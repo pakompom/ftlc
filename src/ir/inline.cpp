@@ -1602,6 +1602,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             for (const Block* b : f->blocks) max_count = max(max_count, b->count);
     const u64 hot_count = max_count ? max<u64>(max_count / 64, 1) : ~u64{0};
     auto zmm_inst = [](const Inst* i) {
+        if constexpr (!target_has_x86_vector_ops) return false;
         return i->ty == Ty::V512 || i->mem == Ty::V512
             || (i->op == Op::VMem && i->ops.size() > 1 && !is_vec_ty(i->ops[1]->ty))
             || (i->op == Op::VOp && x86_vop_is_evex(i->imm));

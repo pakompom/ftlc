@@ -16,8 +16,17 @@ constexpr u32 lane_size(u32 op) {
 }
 constexpr u32 lane_offset(u32 op) { return ((op >> 16 & 31) - lane_size(op)) / 2; }
 constexpr u32 extract(u32 size, u32 offset) { return 0x5E000400 | lane(size, offset); }
+// UMOV into a W register also clears the upper half of X. Only SMOV
+// needs the result width independently of the source element size.
+constexpr u32 extract_gpr(u32 size, u32 offset, u32 result, bool sign) {
+    bool extend = sign && size < result;
+    return (extend ? 0x0E002C00 : 0x0E003C00) | u32((extend ? result : size) == 8) << 30 | lane(size, offset);
+}
 constexpr u32 insert(u32 size, u32 dst, u32 src) { return 0x6E000400 | lane(size, dst) | src << 11; }
-constexpr bool is_insert(u32 op) { return (op & 0xFFE08400) == 0x6E000400; }
+constexpr u32 insert_gpr(u32 size, u32 dst) { return 0x4E001C00 | lane(size, dst); }
+constexpr bool is_insert(u32 op) {
+    return (op & 0xFFE08400) == 0x6E000400 || (op & 0xFFE0FFFF) == 0x4E001C00;
+}
 constexpr u32 bsl = 0x6E601C00;
 
 }

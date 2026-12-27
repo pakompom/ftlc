@@ -166,8 +166,8 @@ void pass_in_registers(Module& m) {
                 Ty wt[4];
                 bool pr[4];
                 int n = pl.pieces[k].empty() ? 0 : reg_words(pl.pieces[k], wt, pr);
-                if (!n) (f.params[k] == Ty::F64 || f.params[k] == Ty::F32 ? xi : gi)++;
-                for (int j = 0; j < n; ++j) (wt[j] == Ty::F64 || wt[j] == Ty::F32 || wt[j] == Ty::V128 ? xi : gi)++;
+                if (!n) wt[n++] = f.params[k];
+                for (int j = 0; j < n; ++j) (wt[j] == Ty::F64 || wt[j] == Ty::F32 || is_vec_ty(wt[j]) ? xi : gi)++;
             }
             if (gi <= target_int_arg_regs && xi <= target_fp_arg_regs) break;
             usize k = f.params.size();

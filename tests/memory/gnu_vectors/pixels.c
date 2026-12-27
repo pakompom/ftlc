@@ -3,6 +3,7 @@ typedef double d2 __attribute__((vector_size(16)));
 typedef int i4 __attribute__((vector_size(16)));
 typedef unsigned u4 __attribute__((vector_size(16)));
 typedef unsigned long u2 __attribute__((vector_size(16)));
+typedef signed char b16 __attribute__((vector_size(16)));
 
 // No NEON include. The same operations should work through the C frontend
 // and the C++ operator overloads. Exercise masks across type changes.
@@ -19,6 +20,15 @@ __attribute__((noinline)) float project(const f4 *x, const f4 *y, float depth) {
     a[2] = depth;
     f4 p = a + *x;
     return (p[0] + p[1]) + (p[2] + p[3]);
+}
+
+// By-value vectors use larger argument slots than the values they hold.
+// The byte write truncates and both signed reads must extend to int.
+__attribute__((noinline)) i4 patch(i4 v, b16 bytes, int value) {
+    bytes[10] = value;
+    v[3] = bytes[10] + bytes[13];
+    v[1] = v[2];
+    return v;
 }
 
 int main(int argc, char **argv) {
@@ -48,6 +58,11 @@ int main(int argc, char **argv) {
     if (project(&x, &y, argc * 2.0f) != 6) return 6;
     f4 cancellation = {0x1p60f, 1, -0x1p60f, 1}, zero = {0};
     if (project(&cancellation, &zero, 0) != 0) return 7;
+
+    b16 bytes = {0};
+    bytes[13] = -9;
+    i4 updated = patch((i4)a, bytes, 256 - argc);
+    if (updated[3] != -10 || updated[1] != 63 || updated[2] != 63 || (unsigned)updated[0] != a[0]) return 8;
 
     x[1] = __builtin_nanf("");
     i4 ne = x != y, lt = x < y, ge = x >= y;

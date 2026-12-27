@@ -210,13 +210,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return zero >= halves - 1 || ones >= halves - 1 || bitmask_imm(v, sf) >= 0;
     }
     bool takes_imm(const Inst* u, const Inst* c) const { return !opt_ || imm_use(u, c); }
-    // INS (element) encodes both lane indices in the instruction. Like
-    // three-input NEON operations it reads the old destination as input 0.
-    static bool neon_ins(const Inst* i) {
-        return i->op == Op::VOp && i->ops.size() == 2 && Neon::is_insert(u32(i->imm));
-    }
+    // Both forms of INS read the old destination, as do ternary operations.
     static bool neon_tied(const Inst* i) {
-        return (i->op == Op::VOp && i->ops.size() == 3) || neon_ins(i);
+        return i->op == Op::VOp && (i->ops.size() == 3 || (i->ops.size() == 2 && Neon::is_insert(u32(i->imm))));
     }
     void def_hints(Inst* i, LiveInterval& iv, Block*, usize) {
         if ((i->op == Op::Copy || i->op == Op::Trunc || i->op == Op::ZExt) && !folded(i->ops[0]->id))
@@ -227,8 +223,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 iv.add_hint(i->ops[1]->id);
                 iv.add_hint(i->ops[2]->id);
             } else {
-                if (!folded(i->ops[1]->id)) iv.avoid = i->ops[1]->id;
-                if (i->ops.size() == 3) iv.avoid2 = i->ops[2]->id;
+                if (in_v(i->ops[1]->ty) && !folded(i->ops[1]->id)) iv.avoid = i->ops[1]->id;
+                if (i->ops.size() == 3 && !folded(i->ops[2]->id)) iv.avoid2 = i->ops[2]->id;
             }
         }
         if (calls(i)) iv.fixed_hint = i8(in_v(i->ty) ? V : 0);
@@ -1727,7 +1723,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 moves.push_back({a.reg, loc_of(o), o});
                 continue;
             }
-            bool fp = loc_of(o) >= V || is_vec_ty(o->ty);
+            bool fp = in_v(o->ty);
             mem_access(std::countr_zero(a.width), 0, fp, fp ? F(o, FS0) : R(o, S0), SP, a.offset);
         }
         if (layout.variadic()) {
@@ -2000,12 +1996,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     void neon_update(Inst* i, u32 d) {
         u32 enc = u32(i->imm);
-        u32 n = F(i->ops[1], FS1);
+        bool from_v = in_v(i->ops[1]->ty);
+        u32 n = from_v ? F(i->ops[1], FS1) : R(i->ops[1], S0);
         bool three = i->ops.size() == 3;
         u32 m = three ? F(i->ops[2], FS2) : 0;
         // The allocator may reuse a dying input as Rd. Do not copy the
         // accumulator over it. FS0 is also the slot for a spilled result.
-        bool overlap = d == n || (three && d == m);
+        bool overlap = (from_v && d == n) || (three && d == m);
         u32 acc = F(i->ops[0], overlap ? FS0 : d);
         if (overlap && d != acc && enc == Neon::bsl) {
             // BSL mask, yes, no can update either data input with BIF/BIT.
@@ -2020,7 +2017,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     void vector(Inst* i) {
         static constexpr VOp3 ops[] = {VOp3::FAdd, VOp3::FSub, VOp3::FMul, VOp3::FDiv};
         bool f32 = i->ty == Ty::V128 && i->mem == Ty::F32, lanes = f32 || i->ty == Ty::V2F64;
-        u32 d = D(i, FS0), dbl = !f32;
+        u32 d = D(i, in_v(i->ty) ? FS0 : S0), dbl = !f32;
         Inst* x = i->ops.empty() ? nullptr : i->ops[0];
         if (i->op == Op::Splat && x->is_const(0)) {
             a_.ins(vmovi_zero(d));

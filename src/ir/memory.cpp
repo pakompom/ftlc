@@ -2069,13 +2069,72 @@ static constexpr i64 lane_blend(bool ymm) {
     return (ymm ? vpblendd : 0x0E | 2 << vop_map_shift) | vop_has_imm;
 }
 
+// Rewrite only the memory access. Scalar arithmetic retains its original
+// evaluation order, including rounding at the lane boundary.
+static Inst* neon_lane(IRBuilder& b, Inst* i, Inst* v, u32 offset) {
+    u32 size = ty_size(i->mem);
+    bool fp = !is_int_ty(i->mem);
+    if (i->op == Op::Load) {
+        Inst* e = b.make(Op::VOp, fp ? i->mem : i->ty, {v});
+        e->imm = fp ? Neon::extract(size, offset) : Neon::extract_gpr(size, offset, ty_size(i->ty), i->mem_signed);
+        return fp && i->ty != i->mem ? b.make(Op::FExt, i->ty, {e}) : e;
+    }
+    Inst* t = i->ops[1];
+    if (fp && t->ty != i->mem) t = b.make(Op::FTrunc, Ty::F32, {t});
+    Inst* z = b.make(Op::VOp, v->ty, {v, t});
+    z->imm = fp ? Neon::insert(size, offset, 0) : Neon::insert_gpr(size, offset);
+    return z;
+}
+
+static Inst* x86_lane(IRBuilder& b, Inst* i, Inst* v, i64 r) {
+    Ty vt = v->ty;
+    i64 w = ty_size(vt), s = ty_size(i->mem);
+    bool fp = i->mem == Ty::F32 || i->mem == Ty::F64;
+    Ty it = s == 8 ? Ty::I64 : Ty::I32;
+    if (i->op == Op::Load) {
+        Inst* c = v;
+        if (w > 16) {
+            i64 q = r / 16;
+            c = b.make(Op::VOp, Ty::V128, {v});
+            c->imm = w == 32 ? (q ? x86_vop_high128 : x86_vop_low128)
+                             : 0x39 | 2 << vop_map_shift | vop_evex | vop_l512 | vop_x512 | vop_rev | vop_has_imm
+                    | q << vop_imm_shift;
+        }
+        i64 j = r % 16 / s;
+        Inst* e = b.make(Op::VToInt, it, {c});
+        e->imm = j == 0 && s >= 4 ? i64(s == 8 ? VToIntKind::Low64 : VToIntKind::Low32)
+                                  : i64(VToIntKind::Extract) | j << 8 | s << 16;
+        if (fp) {
+            e = b.make(Op::Bitcast, i->mem, {e});
+            if (i->ty != i->mem) e = b.make(Op::FExt, i->ty, {e});
+        } else {
+            if (s == 1) e = b.make(i->mem_signed ? Op::SExt8 : Op::ZExt8, Ty::I32, {e});
+            if (s == 2) e = b.make(i->mem_signed ? Op::SExt16 : Op::ZExt16, Ty::I32, {e});
+            if (i->ty == Ty::I64 && it == Ty::I32) e = b.make(i->mem_signed ? Op::SExt : Op::ZExt, Ty::I64, {e});
+        }
+        return e;
+    }
+    Inst* x0 = i->ops[1];
+    if (i->mem == Ty::F32 && x0->ty == Ty::F64) x0 = b.make(Op::FTrunc, Ty::F32, {x0});
+    if (!fp && s <= 4 && x0->ty == Ty::I64) x0 = b.make(Op::Trunc, Ty::I32, {x0});
+    if (s == 2)
+        x0 = b.make(Op::Mul, Ty::I32, {b.make(Op::ZExt16, Ty::I32, {x0}), b.constant(Ty::I32, 0x10001)});
+    Inst* sp = b.make(Op::Splat, vt, {x0});
+    sp->mem = fp ? i->mem : s == 8 ? Ty::I64 : Ty::I32;
+    i64 unit = w == 16 ? 2 : 4, mask = ((i64{1} << (s / unit)) - 1) << (r / unit);
+    Inst* bl = b.make(Op::VOp, vt, {v, sp});
+    bl->imm = lane_blend(w == 32) | mask << vop_imm_shift;
+    return bl;
+}
+
 bool vector_lane_accesses(const Module& m, Function& f) {
     constexpr bool neon = arch_info.arch == Arch::A64;
     if constexpr (!target_has_x86_vector_ops && !neon) return false;
-    if (!m.gnu_vectors || f.is_runtime) return false;
+    if (f.is_runtime || (!neon && !m.gnu_vectors)) return false;
     u64 isa = f.low_isa ? f.low_isa : isa_of(m.isa, f);
     auto cand = [](const Inst* i) {
-        return i->op == Op::Alloca && (i->imm == 16 || (!neon && (i->imm == 32 || i->imm == 64)));
+        // Register arguments get a 32-byte slot even for a single Q register.
+        return i->op == Op::Alloca && (i->imm == 16 || i->imm == 32 || i->imm == 64);
     };
     if ((!neon && !(isa & Sse41)) || !any_of(f.blocks[0]->insts, cand)) return false;
     bool vec = false;
@@ -2111,22 +2170,21 @@ bool vector_lane_accesses(const Module& m, Function& f) {
         i64& w = width[x.a->id];
         i64 s = ty_size(x.i->mem);
         if (w < 0) continue;
-        if (is_ivec_ty(x.i->mem)) {
-            if ((w && w != s) || x.at % s || x.at + s > x.a->imm) w = -1;
-            else w = s;
-        } else if (x.i->mem == Ty::None || is_vec_ty(x.i->mem) || x.at % s || x.at + s > x.a->imm) {
+        Ty mem = x.i->mem;
+        if (!s || x.at < 0 || x.at % s || x.at > x.a->imm - s || mem == Ty::V2F64) {
             w = -1;
+        } else if (is_ivec_ty(mem)) {
+            w = (w && w != s) || (neon && s != 16) ? -1 : s;
         } else {
             if constexpr (neon) {
                 Ty t = x.i->op == Op::Load ? x.i->ty : x.i->ops[1]->ty;
-                if (x.at < 0 || (x.i->mem != Ty::F32 && x.i->mem != Ty::F64)
-                    || (t != x.i->mem && !(t == Ty::F64 && x.i->mem == Ty::F32)))
-                    w = -1;
+                if (is_int_ty(mem) ? !is_int_ty(t) || ty_size(t) < s
+                                   : t != mem && !(t == Ty::F64 && mem == Ty::F32)) w = -1;
             }
             scalar[x.a->id] = 1;
         }
     }
-    for (const Acc& x : acc) {
+    if constexpr (target_has_x86_vector_ops) for (const Acc& x : acc) {
         i64 w = width[x.a->id], s = ty_size(x.i->mem);
         if (w > 0 && x.i->op == Op::Store && !is_ivec_ty(x.i->mem)
             && (s < 2 || w == 64 || (w == 32 && (s < 4 || !(isa & Avx2)))))
@@ -2136,65 +2194,16 @@ bool vector_lane_accesses(const Module& m, Function& f) {
     bool any = false;
     for (const Acc& x : acc) {
         Inst *i = x.i, *a = x.a;
-        i64 w = width[a->id], s = ty_size(i->mem);
+        i64 w = width[a->id];
         if (w <= 0 || !scalar[a->id] || is_ivec_ty(i->mem)) continue;
         Ty vt = w == 64 ? Ty::V512 : w == 32 ? Ty::V256 : Ty::V128;
         IRBuilder b = IRBuilder(f).before(i);
         i64 pb = x.at / w * w, r = x.at - pb;
         Inst* p = b.offset(a, pb);
         Inst* v = b.load(vt, vt, p);
-        bool fp = i->mem == Ty::F32 || i->mem == Ty::F64;
-        Ty it = s == 8 ? Ty::I64 : Ty::I32;
-        if constexpr (neon) {
-            // Handle the memory access only. Keep the original scalar
-            // arithmetic and its rounding order, even in reductions.
-            if (i->op == Op::Load) {
-                Inst* e = b.make(Op::VOp, i->mem, {v});
-                e->imm = Neon::extract(u32(s), u32(r));
-                if (i->ty != i->mem) e = b.make(Op::FExt, i->ty, {e});
-                rep.set(i, e);
-            } else {
-                Inst* t = i->ops[1];
-                if (t->ty != i->mem) t = b.make(Op::FTrunc, Ty::F32, {t});
-                Inst* z = b.make(Op::VOp, vt, {v, t});
-                z->imm = Neon::insert(u32(s), u32(r), 0);
-                b.store(vt, p, z);
-            }
-        } else if (i->op == Op::Load) {
-            Inst* c = v;
-            if (w > 16) {
-                i64 q = r / 16;
-                c = b.make(Op::VOp, Ty::V128, {v});
-                c->imm = w == 32 ? (q ? x86_vop_high128 : x86_vop_low128)
-                                 : 0x39 | 2 << vop_map_shift | vop_evex | vop_l512 | vop_x512 | vop_rev | vop_has_imm
-                        | q << vop_imm_shift;
-            }
-            i64 j = r % 16 / s;
-            Inst* e = b.make(Op::VToInt, it, {c});
-            e->imm = j == 0 && s >= 4 ? i64(s == 8 ? VToIntKind::Low64 : VToIntKind::Low32)
-                                      : i64(VToIntKind::Extract) | j << 8 | s << 16;
-            if (fp) {
-                e = b.make(Op::Bitcast, i->mem, {e});
-                if (i->ty != i->mem) e = b.make(Op::FExt, i->ty, {e});
-            } else {
-                if (s == 1) e = b.make(i->mem_signed ? Op::SExt8 : Op::ZExt8, Ty::I32, {e});
-                if (s == 2) e = b.make(i->mem_signed ? Op::SExt16 : Op::ZExt16, Ty::I32, {e});
-                if (i->ty == Ty::I64 && it == Ty::I32) e = b.make(i->mem_signed ? Op::SExt : Op::ZExt, Ty::I64, {e});
-            }
-            rep.set(i, e);
-        } else {
-            Inst* x0 = i->ops[1];
-            if (i->mem == Ty::F32 && x0->ty == Ty::F64) x0 = b.make(Op::FTrunc, Ty::F32, {x0});
-            if (!fp && s <= 4 && x0->ty == Ty::I64) x0 = b.make(Op::Trunc, Ty::I32, {x0});
-            if (s == 2)
-                x0 = b.make(Op::Mul, Ty::I32, {b.make(Op::ZExt16, Ty::I32, {x0}), b.constant(Ty::I32, 0x10001)});
-            Inst* sp = b.make(Op::Splat, vt, {x0});
-            sp->mem = fp ? i->mem : s == 8 ? Ty::I64 : Ty::I32;
-            i64 unit = w == 16 ? 2 : 4, mask = ((i64{1} << (s / unit)) - 1) << (r / unit);
-            Inst* bl = b.make(Op::VOp, vt, {v, sp});
-            bl->imm = lane_blend(w == 32) | mask << vop_imm_shift;
-            b.store(vt, p, bl);
-        }
+        Inst* lane = neon ? neon_lane(b, i, v, u32(r)) : x86_lane(b, i, v, r);
+        if (i->op == Op::Load) rep.set(i, lane);
+        else b.store(vt, p, lane);
         i->dead = true;
         any = true;
     }

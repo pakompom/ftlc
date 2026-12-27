@@ -305,7 +305,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             eliminate_dead_code(f);
             thread_constant_branches(f);
         }
-        if (lanes && vector_from_lane_loads(f)) eliminate_dead_code(f);
+        if (target_has_x86_vector_ops && lanes && vector_from_lane_loads(f)) eliminate_dead_code(f);
         if (float_phi_webs(f)) simplify(f), eliminate_dead_code(f);
         if ((tables = constant_local_tables(m, f))) fold_unwritten_loads(m, f), eliminate_dead_code(f);
         if (sanitize.checks && fold_ranged_checks(f)) [[unlikely]] clean();
