@@ -721,8 +721,14 @@ void Parser::finish_exceptions() {
         if (!t.empty()) tries.push_back({i, std::move(t)});
     };
     if (parse_setup.native_object)
-        for (Func* f : prog_.funcs)
-            if (!f->body && !f->runtime && !f->extern_c && !f->link && !f->is_noexcept) f->may_throw = true;
+        for (Func* f : prog_.funcs) {
+            if (f->body || f->runtime || f->link || f->is_noexcept) continue;
+            // A C-linkage declaration can name C++ code in another object.
+            // Only explicit host imports bypass FTLC's exception protocol.
+            auto host = prog_.host_names.find(f);
+            if (host != prog_.host_names.end() && (host->second[0] || host->second[1])) continue;
+            f->may_throw = true;
+        }
     for (Func* f : prog_.funcs)
         if (f->body && !f->may_throw) {
             graph.push_back({f, {}});

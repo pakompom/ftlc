@@ -603,8 +603,8 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
             if (overloads) nf->next_overload = head, nf->hides_rt = !cur_ns_;
             if (name == S_handle_contract_violation && !overloads) head->link = nf;
             // A previous unit can already have materialized the library
-            // body. Distinct struct views of the same C interface (e.g.
-            // getopt_long) can look like overloads, even in extern "C".
+            // body. Even the SDK's char *const * versus char ** for
+            // getopt_long looks like an overload despite C linkage.
             if ((!cxx() || user_extern_c_) && !decl_internal_ && is(Tok::LBrace)
                 && ((same_signature(head->ty, ty) && same_type(head->ty->base, ty->base))
                     || (head->c_runtime && replaces_library(head->ty, ty))

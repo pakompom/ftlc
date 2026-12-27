@@ -1023,6 +1023,23 @@ int main() {
 """)
     check(work, ["catch.cpp", "fail.cpp"], 2, "")
 
+    # C linkage fixes the symbol name, but a C++ definition can still
+    # throw. Even a discarded pure call must retain that exceptional edge.
+    (work / "api.hpp").write_text('extern "C" __attribute__((pure, noinline)) int maybe(int);\n')
+    (work / "api.cpp").write_text("""
+#include "api.hpp"
+int maybe(int n) { if (n < 0) throw 13; return n; }
+""")
+    (work / "call.cpp").write_text("""
+#include "api.hpp"
+int main(int argc, char**) {
+    try { maybe(-argc); }
+    catch (int n) { return n != 13; }
+    return 3;
+}
+""")
+    check(work, ["call.cpp", "api.cpp"], 2, "")
+
 
 def function_values(work):
     # All six arguments designate the same function and therefore share
