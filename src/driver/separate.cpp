@@ -155,18 +155,11 @@ static Clock::time_point link(const Options& opt, Vec<String>& paths, Vec<String
     return loaded;
 }
 
-// The normal -c format stores source for a whole-program build. Here the
-// driver's graph ends at machine code. The linker never opens a source file.
-// Each output owns one object per input, so old edits do not accumulate.
-static int build(const Options& opt, int argc, char** argv, int cache_flag) {
-    auto start = Clock::now();
-    String dir = opt.output + ".ftlc";
-    Vec<String> paths(opt.inputs.size());
-    Vec<usize> dirty;
-    Dependencies inputs;
+static Hash128 command_key(const Options& opt, int argc, char** argv, bool shared = false, bool standalone = false) {
     Hasher flags;
     String compiler = Track::stat_sig("/proc/self/exe", false);
     if (compiler.empty()) compiler = Track::stat_sig(argv[0], false);
+    if (compiler.empty() || !uncached_variable().empty()) return {};
     flags.field(current_dir()).field(compiler);
     if (const char* stamp = std::getenv("SOURCE_DATE_EPOCH")) flags.field(stamp);
     // parse_args retains the argv pointers. Do not let adding a translation
@@ -178,17 +171,48 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         if (a == "-j") ++k;
         else if (!a.starts_with("-j")) flags.field(a);
     }
+    return flags.add_u64(shared).add_u64(standalone).finish();
+}
+
+// Multi-megabyte sources can leave thousands of functions unchanged after
+// inlining. Share one pack per source across edits, including explicit -c.
+static int compile_unit(Options& o, Vec<Unit>* units, const char* object, const Config& cfg, Hash128 key,
+                        FunctionPack& pack, bool quiet) {
+    struct stat st;
+    if (cfg.enabled && key != Hash128{} && o.opt_level >= 2 && !o.link.debug
+        && !stat(o.input, &st) && st.st_size >= (4 << 20)) {
+        Hash128 file = Hasher().field("ftlc separate pack 1").field(current_dir()).field(o.input)
+                           .add_u64(u64(input_lang(o, o.input))).finish();
+        pack.load(cfg, file, key.hex());
+    }
+    int rc = compile(o, units, object);
+    pack.finish(!rc && (!Track::recorder || !Track::recorder->uncacheable), &cfg, quiet);
+    return rc;
+}
+
+// The normal -c format stores source for a whole-program build. Here the
+// driver's graph ends at machine code. The linker never opens a source file.
+// Each output owns one object per input, so old edits do not accumulate.
+static int build(const Options& opt, int argc, char** argv, int cache_flag) {
+    auto start = Clock::now();
+    String dir = opt.output + ".ftlc";
+    Vec<String> paths(opt.inputs.size());
+    Vec<usize> dirty;
+    Dependencies inputs;
     // Avoid a library build for small programs. Explicit -c objects remain
     // self-contained and never require the cache directory at link time.
     usize sources = count_if(opt.inputs, [](const char* s) { return !is_object_path(s); });
     bool shared = sources >= 8;
-    // With no other link inputs there is no object boundary. Let the usual
-    // whole-program optimizer see the definitions and cache only the link.
+    // Like link(), ignore -lm and other bundled libraries when deciding
+    // whether an external input could change the link.
+    bool source_only = sources == opt.inputs.size()
+        && std::ranges::all_of(opt.libs, [](const auto& lib) { return runtime_library(lib.second); });
+    // A single closed unit can use ordinary whole-program optimization.
     // Plugin emitters can produce additional outputs outside this index.
-    bool standalone = sources == 1 && opt.inputs.size() == 1 && opt.libs.empty() && Plugin::all().empty();
-    Hash128 key = flags.add_u64(shared).add_u64(standalone).finish();
+    bool standalone = source_only && sources == 1 && Plugin::all().empty();
     Config cfg = config(cache_flag == 0 ? 0 : 1);
-    bool reuse = !compiler.empty() && cfg.enabled && uncached_variable().empty();
+    Hash128 key = cfg.enabled ? command_key(opt, argc, argv, shared, standalone) : Hash128{};
+    bool reuse = key != Hash128{};
     String index = dir + "/deps";
     for (usize k = 0; k < paths.size(); ++k) {
         const char* in = opt.inputs[k];
@@ -205,7 +229,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     if (reuse) inputs.load(index, key, paths);
     // A pure source invocation owns every link input. Preserve the output
     // only when its identity, the ordered link and all dependencies match.
-    bool owned_link = reuse && sources == opt.inputs.size() && opt.libs.empty();
+    bool owned_link = reuse && source_only;
     bool linked = owned_link && !inputs.linked.empty()
         && inputs.linked == Track::stat_sig(opt.output.c_str(), false);
     for (usize k = 0; k < opt.inputs.size(); ++k)
@@ -234,24 +258,14 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         o.inputs = {o.input};
         o.time_phases &= dirty.size() == 1, o.time_json = false;
         catch_crashes(o.inputs);
-        // For multi-megabyte generated files a one-line edit can still leave
-        // thousands of functions unchanged after inlining. Smaller units
-        // only need their object. Keep one pack per source across edits.
         FunctionPack pack;
-        struct stat st;
-        if (reuse && o.opt_level >= 2 && !o.link.debug && k < opt.inputs.size()
-            && !stat(o.input, &st) && st.st_size >= (4 << 20)) {
-            Hash128 file = Hasher().field("ftlc separate pack 1").field(current_dir()).field(o.input)
-                               .add_u64(u64(input_lang(opt, o.input, k))).finish();
-            pack.load(cfg, file, key.hex());
-        }
         Track::Recorder rec;
         if (reuse) Track::recorder = &rec;
         const String& p = paths[k];
         if (reuse && dirty.size() == 1) inputs.prefetch(p, rec);
-        int rc = compile(o, lib.empty() ? nullptr : &lib, standalone ? nullptr : p.c_str());
+        int rc = compile_unit(o, lib.empty() ? nullptr : &lib, standalone ? nullptr : p.c_str(), cfg,
+                              lib.empty() ? key : Hash128{}, pack, opt.time_json || opt.time_phases);
         Track::recorder = nullptr;
-        pack.finish(!rc && !rec.uncacheable, &cfg, opt.time_json || opt.time_phases);
         if (dirty.size() == 1) reused = pack.funcs.hits.load(), generated = pack.funcs.misses.load();
         if (!rc && reuse) {
             // Publish after the atomic object rename. Tie the manifest to
@@ -343,14 +357,12 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
                                  "\"load\":%.6f,\"link\":%.6f,\"total\":%.6f",
                          compiled, opt.inputs.size(), ms(start, scanned) / 1000, ms(scanned, built) / 1000,
                          ms(built, loaded) / 1000, ms(loaded, end) / 1000, ms(start, end) / 1000);
-            if (reused || generated)
-                std::fprintf(stderr, ",\"functions_reused\":%zu,\"functions_generated\":%zu", reused, generated);
+            FunctionPack::report(true, reused, generated);
             std::fputs("}\n", stderr);
         } else {
             std::fprintf(stderr, "ftlc: %zu/%zu compiled, scan %.2f ms, compile %.2f ms, load %.2f ms, link %.2f ms\n",
                          compiled, opt.inputs.size(), ms(start, scanned), ms(scanned, built), ms(built, loaded), ms(loaded, end));
-            if (reused || generated)
-                std::fprintf(stderr, "ftlc: function code cache: %zu reused, %zu generated\n", reused, generated);
+            FunctionPack::report(false, reused, generated);
         }
     }
     return 0;

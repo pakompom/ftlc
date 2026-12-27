@@ -2803,6 +2803,13 @@ struct FunctionPack {
     Ftl::Backend::FuncCodeCache funcs;
     String path, bytes;
 
+    static void report(bool json, usize reused, usize generated) {
+        if (!reused && !generated) return;
+        if (json)
+            std::fprintf(stderr, ",\"functions_reused\":%zu,\"functions_generated\":%zu", reused, generated);
+        else std::fprintf(stderr, "ftlc: function code cache: %zu reused, %zu generated\n", reused, generated);
+    }
+
     void load(const Ftl::BuildCache::Config& cfg, Ftl::Hash128 key, String salt) {
         using namespace Ftl;
         path = BuildCache::entry_path(cfg, 'p', key);
@@ -2894,7 +2901,7 @@ void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& unde
                    args[0].c_str() + link_want_flag.size(), std::strerror(errno));
 }
 
-int compile_main(Options& opt);
+int compile_main(Options& opt, Ftl::Hash128 separate_key = {});
 StringView uncached_variable();
 #include "driver/incremental.cpp"
 
@@ -3388,7 +3395,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (inline_notes) IR::collect_inline_notes(true);
     bool facts = !opt.facts.empty() && !opt.emit_ir;
     static Backend::FuncMemo memo;
-    bool can_memo = Ftl::target_is_x64 || (opt.separate && !opt.compile_only && Backend::func_code_cache);
+    bool can_memo = Ftl::target_is_x64 || (opt.separate && Backend::func_code_cache);
     if (can_memo && !opt.emit_ir && !inline_notes && !facts && opt.pgo == Options::Pgo::None && !co.debug
         && !co.symbols && !debug_env().syms) {
 #if defined(FTL_ARCH_X64)
@@ -3506,9 +3513,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (opt.time_json) {
         auto s = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<f64>(b - a).count(); };
         std::fprintf(
-            stderr, "{\"lex\": %.6f, \"parse\": %.6f, \"lower\": %.6f, \"optimize\": %.6f, \"codegen\": %.6f, \"total\": %.6f}\n",
+            stderr, "{\"lex\": %.6f, \"parse\": %.6f, \"lower\": %.6f, \"optimize\": %.6f, \"codegen\": %.6f, \"total\": %.6f",
             s(t0, t1), s(t1, t2), s(t2, t3), s(t3, t4), s(t4, t5), s(t0, t5)
         );
+        if (auto* p = Backend::func_code_cache) FunctionPack::report(true, p->hits.load(), p->misses.load());
+        std::fputs("}\n", stderr);
     }
 
     if (opt.time_phases) {
@@ -3550,6 +3559,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                              f64(p.b.work - p.a.work) / 1000, f64(p.b.took - p.a.took) / 1000, R);
         }
         std::fprintf(stderr, "  %s%-18s %9.1f us%s\n", B, "total", total, R);
+        if (auto* p = Backend::func_code_cache; opt.compile_only && p)
+            FunctionPack::report(false, p->hits.load(), p->misses.load());
     }
     diag_summary();
     if (skip_teardown && !opt.separate && !cache_session && !std::getenv("FTLC_PROFILE")) {
@@ -3724,10 +3735,12 @@ int main_on_large_stack(int argc, char** argv) {
     catch_crashes(opt.inputs);
     if (wp.source_dep_target && opt.deps && opt.input)
         opt.dep_target = make_quote(source_stem(opt.input) + ".o");
+    Hash128 separate_key;
     if (opt.separate) {
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
         Separate::check(opt);
         if (!opt.compile_only) return Separate::build(opt, wp.argc, wp.argv, cache_flag);
+        if (cache_flag != 0) separate_key = Separate::command_key(opt, wp.argc, wp.argv);
 #else
         fatal("--separate is available for macOS arm64");
 #endif
@@ -3750,13 +3763,13 @@ int main_on_large_stack(int argc, char** argv) {
             return replay(hit);
         }
         cache_session = &session;
-        session.pack.load(cache_cfg, pack_key, BuildCache::build_id(cache_cfg));
+        if (!opt.separate) session.pack.load(cache_cfg, pack_key, BuildCache::build_id(cache_cfg));
         Track::recorder = &session.rec;
         diag_capture(&session.result.err);
-        int status = compile_main(opt);
+        int status = compile_main(opt, separate_key);
         diag_capture(nullptr);
         Track::recorder = nullptr;
-        session.pack.finish(status == 0);
+        if (!opt.separate) session.pack.finish(status == 0);
         if (status == 0 && session.storable && !session.rec.uncacheable) {
             BuildCache::store(cache_cfg, session.key, std::move(session.rec.entries), session.result);
             BuildCache::count_outcome(cache_cfg, 1);
@@ -3765,10 +3778,10 @@ int main_on_large_stack(int argc, char** argv) {
         }
         return status;
     }
-    return compile_main(opt);
+    return compile_main(opt, separate_key);
 }
 
-int compile_main(Options& opt) {
+int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
     using namespace Ftl;
     if (opt.assembly && !opt.preprocess && !opt.syntax_only) {
         if (opt.inputs.size() > 1 && opt.output_set && opt.output != "-"
@@ -3881,6 +3894,13 @@ int compile_main(Options& opt) {
                 units.push_back(unit_from_source(opt, in));
                 opt.input = in;
                 if (sources.size() > 1) catch_crashes({in});
+#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+                if (separate_key != Hash128{}) {
+                    FunctionPack pack;
+                    return Separate::compile_unit(opt, &units, out.c_str(), BuildCache::config(1),
+                                                  separate_key, pack, opt.time_json || opt.time_phases);
+                }
+#endif
                 return compile(opt, &units, out.c_str());
             };
             if (sources.size() == 1) return one();

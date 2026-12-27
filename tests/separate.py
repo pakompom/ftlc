@@ -50,6 +50,13 @@ int main(void) {
 """)
     check(work, ["-x", "c++", "dialect.c"], 1, "C++\n")
     check(work, ["dialect.c", "-x", "c++"], 1, "C\n")
+    # Bundled libraries don't contribute another object. Repeating
+    # this invocation should preserve the linked executable.
+    args = ["dialect.c", "-lm", "-lpthread"]
+    check(work, args, 1, "C\n")
+    before = (work / "test").stat()
+    check(work, args, 0, "C\n")
+    assert (work / "test").stat().st_mtime_ns == before.st_mtime_ns
 
 
 def libc_replacements(work):
@@ -617,6 +624,27 @@ int main(void) {
     unit.write_text(padding + folded.replace("= 3", "= 7") + steady)
     stats = check(work, files, 1, "12 16 35\n")
     assert stats["functions_reused"] and stats["functions_generated"], stats
+
+    # Build systems compile the same unit directly. A timed edit still
+    # reuses functions, while --cache can replay both build outputs.
+    env = dict(os.environ, FTLC_NOCACHE="0", FTLC_CACHE_DIR=str(work / "cache"))
+    def obj(*flags):
+        cmd = [compiler, "--separate", "-O3", "-c", "-MMD", "-MF", "generated.d",
+               "generated.c", "-o", "generated.o", *flags]
+        return subprocess.run(cmd, check=True, cwd=work, env=env, capture_output=True, text=True).stderr
+    obj("--cache")
+    unit.write_text(padding + steady + folded)
+    stats = json.loads(obj("--time=json"))
+    assert stats["functions_reused"] and stats["functions_generated"], stats
+    assert "functions_reused" not in json.loads(obj("--cache=off", "--time=json"))
+    obj("--cache")
+    (work / "generated.o").unlink()
+    (work / "generated.d").unlink()
+    obj("--cache")
+    assert "generated.c" in (work / "generated.d").read_text()
+    subprocess.run([compiler, "--separate", "generated.o", "client.c", "-o", "client"],
+                   check=True, cwd=work, env=env)
+    assert subprocess.check_output([work / "client"], text=True) == "12 16 15\n"
 
 
 def shared_runtime(work):

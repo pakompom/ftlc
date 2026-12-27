@@ -33,15 +33,30 @@ For a program made of independent C or C++ files, repeat the same command after 
 ftlc --separate -O3 -j 10 --time main.cpp physics.cpp sound.c -o app
 ```
 
-Each invocation starts a fresh process. The first build writes optimized code and a dependency graph to
-`app.ftlc/`. Later builds check source files, headers, include search results and compilation options.
-One changed file gets all the workers. A change to a shared header rebuilds its users in parallel.
-A source-only command with unchanged inputs and output skips linking too. `--time=json` reports the
-number of files compiled and seconds spent checking inputs, compiling, loading objects and linking.
+Each invocation starts a fresh process. For several sources, the first build writes optimized objects
+and a dependency graph to `app.ftlc/`. Later builds check source files, headers, include search results
+and compilation options. A source-only command with unchanged inputs and output skips linking too.
+One changed file gets all the compiler workers. On large source-only links the reader resolves names in
+unchanged objects during compilation. Input order still determines which weak definition wins and
+the order of equal-priority initializers. A changed header rebuilds its users in parallel.
 
-Choose this mode for edits. Separate units cannot inline through one another, and the first build can
-take longer than the default whole-program build. Use the default mode to regain whole-program optimization.
-The cache is disposable. `--cache=off` forces recompilation.
+Use this mode for edits confined to a few files. Separate units cannot inline through one another.
+The default whole-program build can be faster on a clean tree or after a widely included header changes.
+With just one source and no external link inputs, `--separate` uses ordinary whole-program compilation
+and remembers the executable. Bundled libraries such as `-lm` and `-lpthread` still allow this.
+An explicit `-c` produces a relocatable FTLC object.
+
+For sources of at least 4 MiB, `--separate` can also reuse individual functions, including with `-c`.
+This applies at full or size optimization (for example `-O3` or `-Os`) without debug information.
+The compiler parses the changed file and runs interprocedural optimization, including inlining,
+before looking up function code. A hit skips the remaining local passes and code generation.
+The linker resolves addresses again for this build. Use `FTLC_CACHE_DIR` to select the function
+cache directory. `--cache=off` forces recompilation.
+
+For a source link, `--time=json` reports the number of files compiled and seconds spent checking
+inputs, compiling, loading objects and linking. Work overlapped with compilation is included in
+the compile time. With `-c`, it reports compiler phase times. On a single-file rebuild using the
+function cache, `functions_reused` and `functions_generated` count eligible functions.
 
 For an existing build system, use `--separate` for both compilation and linking.
 
@@ -57,9 +72,10 @@ Only FTLC's separate linker understands their code and relocations. Build all me
 compiler. Ordinary FTLC source objects, Apple linker inputs, assembly, plugins and PGO are unsupported.
 `-g` keeps function and global names without DWARF types or line tables.
 
-After upgrading the compiler, rebuild any separately managed `.o` files and archives. The driver
-invalidates its own cache automatically. The current object format distinguishes bundled runtime
-fallbacks from weak project definitions. Older objects may already contain an inlined fallback.
+After upgrading the compiler, rebuild separately managed `.o` files and archives. The driver
+invalidates its own cache automatically. The current object format carries the startup order
+across translation units. Archive members are selected by symbol references. Pass a constructor-only
+object directly if it must always participate in startup.
 
 Project definitions of public C functions such as `getopt_long` and `strnlen` take precedence over
 the bundled runtime. This applies to ordinary calls, including dynamic `printf` and `scanf` formats.
