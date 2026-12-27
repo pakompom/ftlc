@@ -318,6 +318,7 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
 #endif
 
 static bool known_system_header(StringView name) {
+    if (name == "arm_neon.h") return arch_info.arch == Arch::A64;
     static constexpr StringView hdrs[] = {"assert.h", "complex.h", "ctype.h", "errno.h", "fenv.h", "float.h",
         "inttypes.h", "iso646.h", "limits.h", "locale.h", "math.h", "setjmp.h", "signal.h", "stdalign.h", "stdarg.h",
         "stdatomic.h", "stdbit.h", "stdbool.h", "stdckdint.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h",

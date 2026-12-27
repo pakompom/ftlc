@@ -1910,6 +1910,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 }
                 return epilogue();
             case Op::Unreachable: a_.ins(brk0()); return;
+            case Op::VToInt:
+                if (i->imm == i64(VToIntKind::Low64)) {
+                    if (!live(i)) return;
+                    u32 d = D(i, S0);
+                    a_.ins(fmov_to_gpr(1, d, F(i->ops[0], FS0)));
+                    return done(i, d);
+                }
+                break;
             case Op::VMem:
                 if (is_prefetch(i)) {
                     static constexpr u32 level[] = {1, 4, 2, 0};
@@ -1936,7 +1944,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
             a_.mov_imm(1, S1, half[1]);
             a_.ins(fmov_from_gpr(1, d, S0));
             a_.ins(vins_d1(d, S1));
-        } else if (i->op == Op::Splat && lanes && i->imm == 0 && x->ty == (f32 ? Ty::F32 : Ty::F64)) {
+        } else if (i->op == Op::VOp) {
+            // The prelude supplies the lane type and opcode. Resolve
+            // spilled operands into distinct scratch registers before Rd.
+            u32 n = F(x, FS0), m = i->ops.size() == 2 ? F(i->ops[1], FS1) : 0;
+            a_.ins(u32(i->imm) | m << 16 | n << 5 | d);
+        } else if (i->op == Op::Splat && !is_fp(x->ty) && !i->imm) {
+            a_.ins(0x4E000C00u | ty_size(i->mem) << 16 | R(x, S0) << 5 | d);
+        } else if (i->op == Op::Splat && (lanes || i->mem == Ty::F64) && i->imm == 0 && x->ty == (f32 ? Ty::F32 : Ty::F64)) {
             a_.ins(vdup_lane0(dbl, d, F(x, FS1)));
         } else if (i->op == Op::Copy || i->op == Op::Bitcast) {
             if (u32 r = F(x, FS0); r != d) a_.ins(vmov(d, r));

@@ -2273,6 +2273,29 @@ class Lowerer {
             Inst* st = emit(Op::Store, Ty::None, {p, v});
             st->mem = v->ty;
         };
+        if constexpr (arch_info.arch == Arch::A64) {
+            // Neon instructions use the normal V128 load/store path so
+            // inlining and promotion can eliminate the wrapper objects.
+            bool reduce = n == "__builtin_ftl_vnred" && e->cargs().size() == 2;
+            if (reduce || (n == "__builtin_ftl_vnop1" && e->cargs().size() == 3)
+                || (n == "__builtin_ftl_vnop2" && e->cargs().size() == 4)) {
+                i64 enc = constant(e->cargs()[0]);
+                Inst* d = reduce ? nullptr : value(e->cargs()[1]);
+                Inst* x = vload(value(e->cargs()[reduce ? 1 : 2]));
+                Inst* r = e->cargs().size() == 4
+                    ? emit(Op::VOp, Ty::V128, {x, vload(value(e->cargs()[3]))})
+                    : emit(Op::VOp, Ty::V128, {x});
+                r->imm = enc;
+                if (reduce) {
+                    // Scalar reductions clear the rest of the register.
+                    Inst* low = emit(Op::VToInt, Ty::I64, {r});
+                    low->imm = i64(VToIntKind::Low64);
+                    return low;
+                }
+                vstore(d, r);
+                return d;
+            }
+        }
         if ((n == "__builtin_ftl_vop" && e->cargs().size() == 4)
             || (n == "__builtin_ftl_vop3" && e->cargs().size() == 5)) {
             i64 enc = constant(e->cargs()[0]);
@@ -2416,6 +2439,10 @@ class Lowerer {
                     : emit(Op::Trunc, Ty::I32, {x});
             Inst* r = emit(Op::Splat, lanes & 256 ? Ty::V256 : Ty::V128, {x});
             r->mem = fp ? (four ? Ty::F32 : Ty::F64) : (four ? Ty::I32 : Ty::I64);
+            if constexpr (arch_info.arch == Arch::A64) {
+                if (lanes == 16) r->mem = Ty::I8;
+                if (lanes == 8) r->mem = Ty::I16;
+            }
             r->imm = lanes >> 9 & 3;
             vstore(d, r);
             return d;

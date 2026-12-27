@@ -43,3 +43,16 @@ These features are local to this fork. The upstream installer and `ftlc upgrade`
 the release compiler. For local checks on Apple silicon, run
 `python3 -B tests/separate.py /path/to/ftlc macos` from the checkout. The tests use
 Clang to build independent libraries. Omit `macos` to run all groups.
+
+## NEON intrinsics
+
+Both arm64 targets include a [subset of `<arm_neon.h>`](../../src/rt/prelude/arm_neon.hpp).
+It covers 128-bit loads, stores, broadcasts, lane reads, integer arithmetic,
+comparisons, bitwise operations, sums and basic float and double arithmetic.
+For example, `vaddlvq_u8(vld1q_u8(bytes))` sums 16 unsigned bytes into
+a 16-bit result. The sum can reach 4080 without wrapping.
+
+Include the header explicitly. FTLC leaves `__ARM_NEON` undefined so libraries
+that need the full intrinsic set keep their portable path. These vector types
+use FTLC's internal struct layout. Pass pointers across a system library
+boundary, since passing native vector registers by value is unsupported.
