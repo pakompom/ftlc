@@ -153,3 +153,28 @@ int main(void) {
 """)
     subprocess.run([compiler, "app.c", "-o", "app"], cwd=work, check=True)
     subprocess.run(["./app"], cwd=work, check=True)
+
+
+def test_library_shutdown(compiler, work):
+    # Returning from main must let dyld finish its own libraries. Buffered
+    # native stdio and atexit handlers are separate from FTLC's lists.
+    (work / "native.c").write_text("""
+#include <stdio.h>
+#include <stdlib.h>
+static void finish(void) { fputs("done", stdout); }
+void start(void) { fputs("start ", stdout); atexit(finish); }
+""")
+    (work / "main.c").write_text("""
+#include <stdlib.h>
+void start(void);
+int main(int argc, char **argv) {
+    start();
+    if (argc > 1) _Exit(7);
+    return 7;
+}
+""")
+    subprocess.run(["clang", "-dynamiclib", "native.c", "-o", "libnative.dylib"], cwd=work, check=True)
+    subprocess.run([compiler, "--separate", "main.c", "-L.", "-lnative", "-o", "test"], cwd=work, check=True)
+    for args, expected in (([], b"start done"), (["immediate"], b"")):
+        result = subprocess.run(["./test", *args], cwd=work, stdout=subprocess.PIPE)
+        assert (result.returncode, result.stdout) == (7, expected), result

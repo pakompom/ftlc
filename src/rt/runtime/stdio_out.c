@@ -189,7 +189,13 @@ void __ftl_exit(int code) {
   if (__ftl_atexit_hook) __ftl_atexit_hook();
   if (__ftl_fflush_hook) __ftl_fflush_hook();
   __ftl_flush();
+#if defined(__APPLE__)
+  // Native libraries register their finalizers and buffer output with
+  // libSystem. Only normal termination runs those after FTLC cleanup.
+  __darwin_exit(code);
+#else
   __builtin_syscall(__FTL_NR_exit_group, code);
+#endif
 }
 void exit(int code) { __ftl_exit(code); }
 

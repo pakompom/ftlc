@@ -7,10 +7,11 @@ does not support gives one error (the few noted below throw at run time instead)
 
 ## Building
 
-- The output is one executable: static on Linux; on macOS and Windows it links only the system's own libraries.
-  No shared libraries; `dlopen` returns null.
-- FTLC links only what it compiles: no prebuilt `.o`, `.a` or `.so`. Put a library's sources on the command line.
-- All source files of one command are compiled together; each header is read once.
+- The output is one executable. Linux executables are static. On [Apple silicon](targets/a64-macos.md)
+  this fork can link dylibs and frameworks and use `dlopen` at run time.
+- Object files and static archives must come from FTLC. Add source files for other static libraries.
+- The default build compiles all source files together. On Apple silicon `--separate` compiles
+  independent translation units and reuses them across edits.
 - A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty; `__has_include` gives 0.
 - `-f` options are a fixed list: an unknown one is an error. `-ffast-math` has no effect.
 - `-fno-exceptions` and `-fno-rtti` have no effect.
@@ -34,7 +35,9 @@ does not support gives one error (the few noted below throw at run time instead)
 - `_BitInt` is at most 128 bits.
 - No single object of 4 GiB or more (`malloc` has no limit).
 - In C++, `offsetof(S, a[n])` needs a constant `n`.
-- A function pointer holds a small number, not a code address. Assembly that calls through one, or puts one on a
+- On Apple silicon, separate objects and programs linked against dylibs or using `dlsym` or `dladdr`
+  use real function addresses. In the closed whole-program mode, function pointers can hold small
+  numeric identifiers. Assembly that calls through one of these identifiers, or puts one on a
   new stack as a return address (hand-written fiber switches), crashes. Call the function by name from a
   file-scope `asm` block (`call f`, `jmp f`); an `asm` statement inside a function cannot name it yet.
 - Machine code made at run time (a JIT) is callable through a cast pointer with up to 5 integer and 8
@@ -82,7 +85,7 @@ does not support gives one error (the few noted below throw at run time instead)
   at run time; `setlocale` returns null.
 - Wide-character functions (`iswalpha`, `towupper` ...) know only ASCII.
 - `scanf` follows the C standard where glibc does not: a field that only begins a number (`"12e+3"` read with `%4lf`, `"0xZ"` with `%x`, `"0b2"` with `%b`) is a matching failure, not 12 or 0.
-- No `iconv`: UTF-8 only.
+- On Apple silicon, use `-liconv` for the SDK's `iconv`. The built-in library supports UTF-8 only.
 - Time zones: `std::chrono` knows only UTC; on Linux `localtime` and `TZ` use the system's zone files.
 - No DNS on Linux: `getaddrinfo` takes numeric addresses, `localhost` and `/etc/hosts` names.
   On macOS and Windows it uses the system's resolver.

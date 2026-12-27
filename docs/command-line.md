@@ -13,14 +13,19 @@ ones.
 ## Output
 
 ```sh
-ftlc -o app main.c util.c   # a static executable (default name: a.out)
+ftlc -o app main.c util.c   # an executable (default name: a.out)
 ftlc -c util.c              # an object, for a later ftlc link only
 ftlc -S main.c              # writes main.s, an assembly listing for reading (needs objdump)
 ftlc -E main.c              # preprocess only
 ftlc -MD -MF dep.d main.c   # make dependencies (also -MMD -MT -MP)
 ```
 
-`-lm`, `-lpthread`, `-lstdc++` need nothing; any other library: add its sources.
+`-lm`, `-lpthread`, `-lstdc++` use the bundled runtime. For other libraries, add their
+sources or an FTLC archive. On [Apple silicon](targets/a64-macos.md) this fork also accepts
+`-Ldir -lname`, `-Fdir -framework Name`, and paths to dylibs, framework binaries and SDK
+`.tbd` files. Use `-iframework dir` for headers alone. `-isysroot dir` selects the SDK
+and takes precedence over `SDKROOT`. Pass runtime paths with `-Wl,-rpath,path` or
+`-Xlinker -rpath -Xlinker path`. Dynamic linking is unavailable in `--live` sessions.
 
 By default an object file (`-c`) and an archive of them hold the source text, absolute paths and the `-D` definitions:
 treat them as source; only `ftlc` can link them. To share a program without its source, ship the linked executable.
@@ -41,6 +46,7 @@ ftlc --separate -O3 -j 10 --time main.cpp physics.cpp sound.c -o app
 Each invocation starts a fresh process. For several sources, the first build writes optimized objects
 and a dependency graph to `app.ftlc/`. Later builds check source files, headers, include search results
 and compilation options. A source-only command with unchanged inputs and output skips linking too.
+Replacing a dylib at the same path or switching its symlink triggers a relink without rebuilding callers.
 One changed file gets all the compiler workers. On large source-only links the reader resolves names in
 unchanged objects during compilation. Input order still determines which weak definition wins and
 the order of equal-priority initializers. A changed header rebuilds its users in parallel.
@@ -74,13 +80,13 @@ ftlc --separate main.cpp sound.c -L. -lphysics -o app
 For CMake, use a fresh build directory with `"-DCMAKE_C_COMPILER=ftlc;--separate"` and
 `"-DCMAKE_CXX_COMPILER=ftlc;--separate"`. Apple `ar` and `ranlib` can store these objects.
 Only FTLC's separate linker understands their code and relocations. Build all members with the same
-compiler. Ordinary FTLC source objects, Apple linker inputs, assembly, plugins and PGO are unsupported.
+compiler. Ordinary FTLC source objects, Apple object files and static archives, assembly, plugins and PGO are unsupported.
 `-g` keeps function and global names without DWARF types or line tables.
 
 After upgrading the compiler, rebuild separately managed `.o` files and archives. The driver
-invalidates its own cache automatically. The current `FTLC-A04` objects carry element alignment
-in calls to vector helpers. Older helpers would misread those arguments, so the linker rejects
-mixed versions. Archive members are selected by symbol references. Pass a constructor-only
+invalidates its own cache automatically. The current `FTLC-A05` objects use the Darwin arm64
+calling convention at external interfaces and identify callback addresses. The linker rejects
+older versions. Archive members are selected by symbol references. Pass a constructor-only
 object directly if it must always participate in startup.
 
 Project definitions of public C functions such as `getopt_long` and `strnlen` take precedence over

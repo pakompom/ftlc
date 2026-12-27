@@ -57,6 +57,7 @@ __FTL_SAME3(long, writev, int, const void*, int) __FTL_SAME3(int, fchown, int, u
 int* __darwin___error(void); long __darwin___getdirentries64(int, void*, unsigned long, long*);
 int __darwin___ulock_wait(unsigned, volatile void*, unsigned long, unsigned);
 int __darwin___ulock_wake(unsigned, volatile void*, unsigned long); void __darwin__exit(int);
+_Noreturn void __darwin_exit(int);
 int __darwin__NSGetExecutablePath(char*, unsigned*); int __darwin_accept(int, void*, unsigned*);
 void __darwin_arc4random_buf(void*, unsigned long); int __darwin_bind(int, const void*, unsigned);
 int __darwin_clock_getres(int, void*); int __darwin_clock_gettime(int, void*);
