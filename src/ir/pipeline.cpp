@@ -311,8 +311,11 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (sanitize.checks && fold_ranged_checks(f)) [[unlikely]] clean();
         if (widen_sign_extensions(f)) eliminate_dead_code(f);
         if (widen_counted_extensions(f)) eliminate_dead_code(f);
-        if (GATED(any_inst(f, [](const Inst* i) { return is_ivec_ty(i->ty); }), fold_vector_constants(m, f)))
-            eliminate_dead_code(f);
+        auto fold_vectors = [&] {
+            if (GATED(any_inst(f, [](const Inst* i) { return is_ivec_ty(i->ty); }), fold_vector_constants(m, f)))
+                eliminate_dead_code(f);
+        };
+        if constexpr (arch_info.arch != Arch::A64) fold_vectors();
         number_blocks(f);
         bool loops = has_cycle(f, true);
         if (GATED(loops, propagate_loop_constants(f))) {
@@ -495,6 +498,9 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         sink_increments(f);
         if (floats) floats = has_floats(f);
         if (GATED(floats, narrow_floats(f))) eliminate_dead_code(f);
+        // The frontend widens float lanes to double. Select indexed NEON
+        // operands once the scalar simplifier has exposed the source lane.
+        if constexpr (arch_info.arch == Arch::A64) fold_vectors();
         if (GATED(floats, form_fp_abs(f))) eliminate_dead_code(f);
         if (target_has_x86_vector_ops && (isa_of(m.isa, f) & Avx2)
             && GATED(floats, if_convert(f, vectors_free(m, f), true)))

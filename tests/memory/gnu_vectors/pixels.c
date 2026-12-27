@@ -31,6 +31,11 @@ __attribute__((noinline)) i4 patch(i4 v, b16 bytes, int value) {
     return v;
 }
 
+__attribute__((noinline)) f4 scale_lane(f4 v, f4 factors) {
+    v[1] = factors[2];
+    return factors[3] * v;
+}
+
 int main(int argc, char **argv) {
     f4 x = {1, 2, -1, -2}, y = {-1, 2, 0.5f, -0.5f};
     u4 out;
@@ -63,6 +68,8 @@ int main(int argc, char **argv) {
     bytes[13] = -9;
     i4 updated = patch((i4)a, bytes, 256 - argc);
     if (updated[3] != -10 || updated[1] != 63 || updated[2] != 63 || (unsigned)updated[0] != a[0]) return 8;
+    f4 scaled = scale_lane(x, y);
+    if (scaled[0] != -0.5f || scaled[1] != -0.25f || scaled[2] != 0.5f || scaled[3] != 1) return 9;
 
     x[1] = __builtin_nanf("");
     i4 ne = x != y, lt = x < y, ge = x >= y;

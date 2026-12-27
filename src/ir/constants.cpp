@@ -106,39 +106,54 @@ bool vector_shift_immediates(const Module& m, Function& f) {
     });
 }
 
-// A scalar broadcast and a DUP of an existing lane can both be consumed
-// directly by the by-element forms. Match after inlining so the same rule
-// handles a vector expression, an intrinsic and a user-defined wrapper.
+// A multiply can take either factor from a lane. INS can copy a lane
+// directly, even when the scalar read and write cross register banks.
 static bool neon_by_element(Inst* i) {
-    if (i->ops.size() < 2) return false;
-    Inst* v = i->ops.back();
-    u32 width, offset = 0, op = u32(i->imm);
-    if (v->op == Op::Splat && (v->mem == Ty::F32 || v->mem == Ty::F64) && !v->imm) {
-        width = ty_size(v->mem);
-    } else if (v->op == Op::VOp && (v->imm & 0xFFE0FFFF) == 0x4E000400) {
-        width = Neon::lane_size(u32(v->imm));
-        offset = Neon::lane_offset(u32(v->imm));
-    } else return false;
-    if (Neon::is_insert(op)) {
-        // A 64-bit insert may need two copies of a broadcast float.
-        if (Neon::lane_size(op) != width) return false;
-        op = (op & ~0x7800u) | offset << 11;
-    } else {
-        // Keep constant splats eligible for vector immediates and literal
-        // loads. Materializing a general FP constant in a scalar can cost
-        // multiple integer instructions and a register transfer.
-        if ((width != 4 && width != 8) || v->ops[0]->op == Op::FConst) return false;
-        u32 precision = width == 8 ? 1u << 22 : 0;
-        switch (op ^ precision) {
-            case 0x6E20DC00: op = 0x4F809000; break; // FMUL
-            case 0x4E20CC00: op = 0x4F801000; break; // FMLA
-            case 0x4EA0CC00: op = 0x4F805000; break; // FMLS
-            default: return false;
+    u32 op = u32(i->imm), indexed = Neon::indexed_mul(op);
+    if (!indexed && !Neon::is_insert(op)) return false;
+    u32 width = indexed ? (op & Neon::fp64 ? 8 : 4) : Neon::lane_size(op);
+    usize last = i->ops.size() - 1;
+    auto fold = [&](usize k) {
+        Inst* v = i->ops[k];
+        u32 offset = 0;
+        if (v->op == Op::Splat && !v->imm && ty_size(v->mem) == width) {
+            v = v->ops[0];
+            // Keep constants eligible for vector immediates and literal loads.
+            if (v->op == Op::FConst || is_int_ty(v->ty)) return false;
         }
-        op |= precision | (offset & 4) << 19 | (offset & 8) << 8;
-    }
-    set_imm(i, op);
-    set_operand(i, i->ops.size() - 1, v->ops[0]);
+        if (v->op == Op::VOp && Neon::lane_size(u32(v->imm)) == width
+            && (Neon::is_dup(u32(v->imm)) || (Neon::is_extract(u32(v->imm)) && !is_vec_ty(v->ty)))) {
+            offset = Neon::lane_offset(u32(v->imm));
+            v = v->ops[0];
+        }
+        if (v == i->ops[k]) return false;
+        set_imm(i, indexed ? indexed | Neon::mul_index(offset) : Neon::insert(width, Neon::lane_offset(op), offset));
+        if (k != last) set_operand(i, k, i->ops[last]);
+        set_operand(i, last, v);
+        return true;
+    };
+    return fold(last) || (indexed && fold(last - 1));
+}
+
+// Reuse the known vector bytes from the constant walk. SSHL/USHL take a
+// signed byte per lane, with negative counts denoting right shifts.
+static bool neon_operands(Inst* i, const Vec<i32>& known, const Vec<u8>& bytes) {
+    if (i->ops.size() < 2) return false;
+    u32 op = u32(i->imm);
+    if (!Neon::is_shift(op)) return neon_by_element(i);
+    u32 lane = 1u << (op >> 22 & 3);
+    Inst* c = i->ops[1];
+    bool neg = c->op == Op::VOp && c->imm == (Neon::neg | (op & Neon::int_size));
+    if (neg) c = c->ops[0];
+    if (known[c->id] < 0) return false;
+    const u8* p = bytes.data() + known[c->id];
+    for (u32 k = lane; k < ty_size(i->ty); k += lane)
+        if (p[k] != p[0]) return false;
+    i32 bits = i32(lane * 8), count = neg ? -i32(i8(*p)) : i32(i8(*p));
+    if (count < -bits || count >= bits) return false;
+    set_imm(i, count < 0 ? 0x4F000400 | (op & Neon::unsigned_bit) | ((2 * bits + count) << 16)
+                         : 0x4F005400 | ((bits + count) << 16));
+    truncate_operands(i, 1);
     return true;
 }
 
@@ -174,26 +189,8 @@ bool fold_vector_constants(const Module& m, Function& f) {
                 u64 v = w == 8 ? std::bit_cast<u64>(c) : std::bit_cast<u32>(f32_value(c));
                 for (u32 k = 0; k < size; ++k) out[k] = i->imm && k >= w ? u8{0} : u8(v >> (8 * (k % w)));
                 ok = true;
-            } else if (arch_info.arch == Arch::A64 && i->op == Op::VOp && (i->imm & 0xDF3FFFFF) == 0x4E204400) {
-                // SSHL/USHL take a signed byte count in each lane. A scalar
-                // shift by a constant needs neither the splat nor the NEG
-                // used to request right shifts. This also sees inlined C++.
-                u32 lane = 1u << (i->imm >> 22 & 3);
-                Inst* c = i->ops[1];
-                bool neg = c->op == Op::VOp && c->imm == (0x6E20B800 | (i->imm & 0xC00000));
-                if (neg) c = c->ops[0];
-                if (known[c->id] < 0) continue;
-                const u8* p = bytes.data() + known[c->id];
-                bool uniform = true;
-                for (u32 k = lane; k < size; k += lane) uniform &= p[k] == p[0];
-                i32 bits = i32(lane * 8), count = neg ? -i32(i8(*p)) : i32(i8(*p));
-                if (!uniform || count < -bits || count >= bits) continue;
-                i->imm = count < 0 ? 0x4F000400 | (i->imm & 0x20000000) | ((2 * bits + count) << 16)
-                                   : 0x4F005400 | ((bits + count) << 16);
-                truncate_operands(i, 1);
-                simplified = true;
             } else if (arch_info.arch == Arch::A64 && i->op == Op::VOp) {
-                simplified |= neon_by_element(i);
+                simplified |= neon_operands(i, known, bytes);
             } else if (target_has_x86_vector_ops && i->op == Op::VOp && !i->ops.empty()) {
                 in.clear();
                 ok = true;
@@ -253,9 +250,11 @@ bool fold_vector_constants(const Module& m, Function& f) {
         if (!needed[i->id] || i->op == Op::VConst) continue;
         const u8* v = bytes.data() + known[i->id];
         u32 size = ty_size(i->ty);
-        bool zero = true, ones = true;
-        for (u32 k = 0; k < size; ++k) zero &= v[k] == 0, ones &= v[k] == 0xFF;
-        if (i->op == Op::Splat && (zero || ones)) continue;
+        if constexpr (target_has_x86_vector_ops) {
+            bool zero = true, ones = true;
+            for (u32 k = 0; k < size; ++k) zero &= v[k] == 0, ones &= v[k] == 0xFF;
+            if (i->op == Op::Splat && (zero || ones)) continue;
+        }
         i->op = Op::VConst;
         i->imm = pool_constant(m, f, v, size);
         i->mem = Ty::None;

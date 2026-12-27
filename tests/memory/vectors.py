@@ -17,6 +17,6 @@ def test_gnu_vectors(compiler, work):
     for name in ("pixels.c", "pixels.cpp"):
         check(compiler, work, [name], 1, "")
         ir = subprocess.check_output([compiler, "-O3", "--emit-ir", name], cwd=work, text=True)
-        for fn in ("project", "patch"):
+        for fn in ("project", "patch", "scale_lane"):
             body = ir.split(f"func {fn}(", 1)[1].split("\n}", 1)[0]
             assert "Alloca" not in body, body

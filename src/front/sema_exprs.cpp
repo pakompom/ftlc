@@ -1179,7 +1179,7 @@ Expr* Parser::neon_shuffle(Var* x, Var* y, const Vec<i64>& idx, i64 es, SrcLoc l
         return emit(0x6E000000 | u32(start % n * es) << 11, src, start < n ? y : x);
     }
     if (matches([&](i64) { return lane; }))
-        return emit(0x4E000400 | Neon::lane(u32(es), u32(lane % n * es)), lane < n ? x : y, nullptr);
+        return emit(Neon::dup(u32(es), u32(lane % n * es)), lane < n ? x : y, nullptr);
 
     // The second stage of a 4x4 float transpose interleaves adjacent pairs
     // as 64-bit lanes. Try progressively larger groups of adjacent lanes.
@@ -1299,7 +1299,7 @@ Expr* Parser::vec_shuffle_op(Var* x, Var* y, const Vec<i64>& mask, Type* elem, S
         Var* hi = new_temp(x->ty, loc);
         permute(hi, y, pick(true));
         if (b16) {
-            op(neon ? 0x4EA01C00 : 0xEB, out, out, hi);
+            op(neon ? Neon::orr : 0xEB, out, out, hi);
         } else if (!z) {
             i64 mask = 0;
             for (i64 k = 0; k < 8; ++k) mask |= i64{from_y(k)} << k;
@@ -1464,33 +1464,34 @@ Expr* Parser::neon_splat(Var* out, Expr* x, Type* elem, SrcLoc loc) {
 }
 
 Expr* Parser::vec_neon(ExprKind op, Type* vt, Type* rt, Type* e, Var* a, Var* b, Expr*& seq, SrcLoc loc) {
+    using namespace IR;
     if (e->size > 8 || e->kind == TypeKind::Bool || !runtime_func("__builtin_ftl_vnop2")) return nullptr;
     bool fp = e->is_float();
     u32 size = (fp ? e->size == 8 : std::countr_zero(e->size)) << 22;
-    u32 uns = e->is_unsigned() ? 1u << 29 : 0;
+    u32 uns = e->is_unsigned() ? Neon::unsigned_bit : 0;
     u32 enc;
     switch (op) {
-        case ExprKind::Add: enc = fp ? 0x4E20D400 : 0x4E208400; break;
-        case ExprKind::Sub: enc = fp ? 0x4EA0D400 : 0x6E208400; break;
+        case ExprKind::Add: enc = fp ? Neon::fadd : 0x4E208400; break;
+        case ExprKind::Sub: enc = fp ? Neon::fsub : 0x6E208400; break;
         case ExprKind::Mul:
             if (!fp && e->size == 8) return nullptr;
-            enc = fp ? 0x6E20DC00 : 0x4E209C00;
+            enc = fp ? Neon::fmul : 0x4E209C00;
             break;
         case ExprKind::Div:
             if (!fp) return nullptr;
-            enc = 0x6E20FC00;
+            enc = Neon::fdiv;
             break;
         case ExprKind::Eq: case ExprKind::Ne: enc = fp ? 0x4E20E400 : 0x6E208C00; break;
         case ExprKind::Lt: case ExprKind::Gt: enc = fp ? 0x6EA0E400 : 0x4E203400 | uns; break;
         case ExprKind::Le: case ExprKind::Ge: enc = fp ? 0x6E20E400 : 0x4E203C00 | uns; break;
         case ExprKind::Shl: case ExprKind::Shr:
             if (fp) return nullptr;
-            enc = 0x4E204400 | uns;
+            enc = Neon::sshl | uns;
             break;
         case ExprKind::BitAnd: case ExprKind::BitOr: case ExprKind::BitXor:
             if (fp) return nullptr;
             size = 0;
-            enc = op == ExprKind::BitAnd ? 0x4E201C00 : op == ExprKind::BitOr ? 0x4EA01C00 : 0x6E201C00;
+            enc = op == ExprKind::BitAnd ? 0x4E201C00 : op == ExprKind::BitOr ? Neon::orr : 0x6E201C00;
             break;
         default: return nullptr;
     }
@@ -1504,7 +1505,7 @@ Expr* Parser::vec_neon(ExprKind op, Type* vt, Type* rt, Type* e, Var* a, Var* b,
     b = splat(b);
     // Signed shift counts select direction. Compare by swapping the inputs,
     // not inverting an ordered comparison, so unordered floats stay false.
-    if (op == ExprKind::Shr) seq = comma(seq, neon_op(0x6E20B800 | size, b, b, nullptr, loc));
+    if (op == ExprKind::Shr) seq = comma(seq, neon_op(Neon::neg | size, b, b, nullptr, loc));
     if (op == ExprKind::Lt || op == ExprKind::Le) std::swap(a, b);
     Var* out = new_temp(rt, loc);
     seq = comma(seq, neon_op(enc | size, out, a, b, loc));

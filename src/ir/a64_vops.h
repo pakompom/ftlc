@@ -7,6 +7,25 @@
 namespace Ftl::IR::Neon {
 
 // VOp carries the AArch64 instruction with its register fields empty.
+// Keep encodings shared by lowering, selection and emission here.
+constexpr u32 fadd = 0x4E20D400, fsub = 0x4EA0D400, fmul = 0x6E20DC00, fdiv = 0x6E20FC00;
+constexpr u32 fmla = 0x4E20CC00, fmls = 0x4EA0CC00, fp64 = 1u << 22;
+constexpr u32 orr = 0x4EA01C00, bsl = 0x6E601C00, bit = 0x6EA01C00, bif = 0x6EE01C00;
+constexpr u32 sshl = 0x4E204400, neg = 0x6E20B800, unsigned_bit = 1u << 29, int_size = 3u << 22;
+constexpr bool is_shift(u32 op) { return (op & ~(unsigned_bit | int_size)) == sshl; }
+
+// Indexed multiply splits the byte offset across H and L. The precision
+// bit is shared with the all-lanes form.
+constexpr u32 indexed_mul(u32 op) {
+    switch (op & ~fp64) {
+        case fmul: return 0x4F809000 | (op & fp64);
+        case fmla: return 0x4F801000 | (op & fp64);
+        case fmls: return 0x4F805000 | (op & fp64);
+        default: return 0;
+    }
+}
+constexpr u32 mul_index(u32 offset) { return (offset & 4) << 19 | (offset & 8) << 8; }
+
 // For DUP and INS the lowest set bit in imm5 gives the element width.
 // Use byte offsets throughout so a swizzle can group several lanes.
 constexpr u32 lane(u32 size, u32 offset) { return (2 * offset + size) << 16; }
@@ -15,7 +34,12 @@ constexpr u32 lane_size(u32 op) {
     return field & -field;
 }
 constexpr u32 lane_offset(u32 op) { return ((op >> 16 & 31) - lane_size(op)) / 2; }
+constexpr u32 dup(u32 size, u32 offset) { return 0x4E000400 | lane(size, offset); }
 constexpr u32 extract(u32 size, u32 offset) { return 0x5E000400 | lane(size, offset); }
+constexpr bool is_dup(u32 op) { return (op & 0xFFE0FFFF) == dup(0, 0); }
+constexpr bool is_extract(u32 op) {
+    return (op & 0xFFE0FFFF) == extract(0, 0) || (op & 0xBFE0EFFF) == 0x0E002C00;
+}
 // UMOV into a W register also clears the upper half of X. Only SMOV
 // needs the result width independently of the source element size.
 constexpr u32 extract_gpr(u32 size, u32 offset, u32 result, bool sign) {
@@ -27,6 +51,5 @@ constexpr u32 insert_gpr(u32 size, u32 dst) { return 0x4E001C00 | lane(size, dst
 constexpr bool is_insert(u32 op) {
     return (op & 0xFFE08400) == 0x6E000400 || (op & 0xFFE0FFFF) == 0x4E001C00;
 }
-constexpr u32 bsl = 0x6E601C00;
 
 }

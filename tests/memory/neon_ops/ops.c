@@ -33,6 +33,8 @@ int main(int argc, char **argv) {
     float32x4_t scaled = vfmaq_n_f32(b, a, (float)argc);
     scaled = vfmsq_f32(scaled, b, vdupq_laneq_f32(b, 2));
     if (vgetq_lane_f32(scaled, 0) != -36 || vgetq_lane_f32(scaled, 2) != -63) return 16;
+    scaled = vfmsq_f32(a, vdupq_n_f32(vgetq_lane_f32(b, 2)), b);
+    if (vgetq_lane_f32(scaled, 0) != -40 || vgetq_lane_f32(scaled, 3) != -128) return 20;
 
     // Extracting one lane starts on the second float, not the second byte.
     int n = 0;

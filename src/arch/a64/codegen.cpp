@@ -2006,8 +2006,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
         u32 acc = F(i->ops[0], overlap ? FS0 : d);
         if (overlap && d != acc && enc == Neon::bsl) {
             // BSL mask, yes, no can update either data input with BIF/BIT.
-            if (d == n) return a_.ins(0x6EE01C00 | acc << 16 | m << 5 | d);
-            return a_.ins(0x6EA01C00 | acc << 16 | n << 5 | d);
+            if (d == n) return a_.ins(Neon::bif | acc << 16 | m << 5 | d);
+            return a_.ins(Neon::bit | acc << 16 | n << 5 | d);
         }
         u32 rd = overlap && d != acc ? FS0 : d;
         if (rd != acc) a_.ins(vmov(rd, acc));
@@ -2015,7 +2015,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (rd != d) a_.ins(vmov(d, rd));
     }
     void vector(Inst* i) {
-        static constexpr VOp3 ops[] = {VOp3::FAdd, VOp3::FSub, VOp3::FMul, VOp3::FDiv};
+        static constexpr u32 ops[] = {Neon::fadd, Neon::fsub, Neon::fmul, Neon::fdiv};
         bool f32 = i->ty == Ty::V128 && i->mem == Ty::F32, lanes = f32 || i->ty == Ty::V2F64;
         u32 d = D(i, in_v(i->ty) ? FS0 : S0), dbl = !f32;
         Inst* x = i->ops.empty() ? nullptr : i->ops[0];
