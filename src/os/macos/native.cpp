@@ -5,6 +5,7 @@
 // cache boundary is exactly LinkImage: local branches are already fixed,
 // calls and addresses are still symbolic. Keep each body's relocations
 // together so an unused definition never pulls in its dependencies.
+#include "arch/a64/a64_asm.h"
 #include "dylib.cpp"
 
 namespace Ftl::Backend::Native {
@@ -18,7 +19,7 @@ constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
     Import = 128, Export = 256, Entry = 512, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384,
-    Fallback = 32768
+    Fallback = 32768, Callback = 65536
 };
 struct Symbol {
     u32 flags, align, name, len, data, size, first, count;
@@ -52,6 +53,7 @@ void write(const char* path, LinkImage& img, Module& m) {
         auto [it, fresh] = funcs.try_emplace(f);
         if (!fresh) return it->second;
         u32 flags = Code;
+        if (f->callback) flags |= Callback;
         if (f->external || f->undefined) flags |= External;
         // The signal-only entry omits the thread trampoline. Its local
         // specialization cannot serve a different unit's pthread_create.
@@ -244,7 +246,7 @@ struct Index {
     Definitions defs;
     Node* entry = nullptr;
     String error;
-    bool symbols = false;
+    bool symbols = false, foreign = false;
     usize total = 0, edge_count = 0, data_count = 0;
     explicit Index(usize count) : objects(count) {}
 
@@ -268,7 +270,8 @@ struct Index {
                 if (entry) return "multiple definitions of main";
                 entry = u.get(i);
             }
-            if (flags & Export) u.exports.push_back(u.get(i));
+            if (flags & Export) u.exports.push_back(u.get(i)), foreign = true;
+            if ((flags & Import) && s.size) foreign = true;
             if (!(flags & External)) continue;
             if (usize(s.name) + s.len > u.bytes.size()) return "truncated native symbol";
             StringView name = u.bytes.substr(s.name, s.len);
@@ -278,7 +281,10 @@ struct Index {
             // Break weak ties by input position, never by arrival time.
             Rank next = rank(flags), prev = rank(n->sym.flags);
             if (next == Strong && prev == Strong) return "multiple definitions of '" + String(name) + "'";
+            // A different unit can take the address of this definition.
+            u32 callback = (n->sym.flags | flags) & Callback;
             if (next > prev || (next == prev && &u < n->unit)) n->unit = &u, n->sym = s;
+            n->sym.flags |= callback;
         }
         return {};
     }
@@ -351,7 +357,6 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
             img.code_align = max(img.code_align, s.align);
             text.append((-text.size()) & (s.align - 1), '\0');
             n->pos = u32(text.size());
-            if (s.flags & Export) m.host_exports.push_back({n->function(), String(n->name())});
             if (img.symbols || debug_env().syms) m.funcs.push_back(n->function());
             text += data;
         } else if (s.flags & Literal) {
@@ -391,8 +396,55 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
             patch_call(text.data() + at, i64(n->pos) - at);
         }
     }
+    // A foreign pthread has no FTLC thread block until its first callback.
+    // Guard the observable address once, never a direct call, virtual
+    // dispatch or TLS load. All relocations for &f share the same address.
+    // The runtime's own pthread hooks manage their thread blocks themselves.
+    // --live partitions a closed program after parsing. It has no native
+    // callback ABI and does not request the foreign-thread runtime.
+    auto attach = defs.find("__ftl_tls_enter");
+    bool callbacks = attach != defs.end() && (foreign || !options.dylibs.empty() || defs.contains("__darwin_dlsym"));
+    Node* slot = nullptr;
+    auto address = [&](Node* n) {
+        if (n->fn && n->fn->text_pos != n->pos) return n->fn;
+        if (!callbacks || !(n->sym.flags & (Callback | Export)) || (n->sym.flags & (Import | Fallback)))
+            return n->function();
+        Node* enter = attach->second;
+        if (!slot) {
+            auto it = defs.find("__ftl_tls_slot");
+            if (it == defs.end()) fatal("missing Darwin TLS slot");
+            slot = it->second;
+            if (!slot->live) place(slot);
+            if (!enter->live) place(enter);
+        }
+        using namespace A64;
+        Function* fn = arena().make<Function>();
+        fn->text_pos = i64(text.size());
+        auto emit = [&](u32 word) { put_le(text, word); };
+        auto branch = [&](u32 word, u32 target) {
+            usize at = text.size();
+            emit(word);
+            patch_call(text.data() + at, i64(target) - i64(at));
+        };
+        emit(mrs_tpidrro(16));
+        emit(logic_imm(Logic::And, 1, 16, 16, u32(bitmask_imm(~u64{7}, 1))));
+        img.relocs.push_back({u32(text.size()), RelocKind::A64PagePair, false, slot->index});
+        emit(0x90000000u | 17);
+        emit(ldst_uimm(3, 1, false, 17, 17, 0));
+        emit(ldst_reg(3, 1, false, 16, 16, 17));
+        emit(cbnz(1, 16, 16));
+        emit(ldst_pre(3, 0, false, LR, SP, -16));
+        branch(bl(0), enter->pos);
+        emit(ldst_post(3, 1, false, LR, SP, 16));
+        branch(b(0), n->pos);
+        n->fn = fn; // Export and address relocations must agree.
+        return fn;
+    };
     for (Unit& u : objects)
-        for (Node* n : u.exports) place(n);
+        for (Node* n : u.exports) {
+            place(n);
+            m.host_exports.push_back({address(n), String(n->name())});
+        }
     for (usize i = 0; i < live.size(); ++i) {
         Node* n = live[i];
         for (u32 k = 0; k < n->sym.count; ++k) {
@@ -414,9 +466,10 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
             // without storage in this image. Mark the latter and imported
             // function pointers for dyld binding instead of local rebasing.
             if ((d->sym.flags & (Code | Import)) && !call && d->index < 0) {
+                Function* target = address(d);
                 d->index = i32(m.globals.size());
                 Global& alias = m.globals.emplace_back();
-                alias.function = d->function();
+                alias.function = target;
                 alias.undefined = d->sym.flags & Import;
             }
             if (n->sym.flags & Code) {

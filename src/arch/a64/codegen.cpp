@@ -58,7 +58,44 @@ bool in_v(Ty t) { return is_fp(t) || is_vec_ty(t); }
 u32 sf_of(Ty t) { return t == Ty::I32 || t == Ty::I16 || t == Ty::I8 ? 0 : 1; }
 u32 dbl_of(Ty t) { return t == Ty::F64 ? 1 : 0; }
 u32 log2_size(Ty t) { return u32(std::countr_zero(ty_size(t))); }
-i32 next_arg(bool fp, u32 (&n)[3]) { return n[fp] < 8 ? i32(n[fp]++) : -1 - i32(n[2]++); }
+
+// Use the same allocation rules for frame sizing, register hints and
+// emission in both directions. Darwin packs fixed arguments on the stack
+// at their natural alignment. A multi-register value that doesn't fit
+// exhausts that register bank and moves to the stack as a whole.
+struct ArgLocation {
+    i32 reg;
+    u32 offset = 0, width = 8;
+    bool sign = false;
+};
+struct ArgLayout {
+    const DarwinABI* abi;
+    bool darwin;
+    i32 indirect;
+    u32 next[2] = {}, stack = 0;
+
+    ArgLayout(const Function& f, bool native)
+        : abi(f.darwin), darwin(target_os_macos && native),
+          indirect(native && f.undefined ? f.dispatch_arg : -1) {}
+    u32 target() const { return abi && abi->sret ? T0 : X8; }
+    bool variadic() const { return abi && abi->variadic; }
+    ArgLocation take(usize k, Ty t) {
+        // The indirect target is an IR operand, not a C argument. x8
+        // belongs to the caller's result buffer on an indirect return.
+        if (i32(k) == indirect) return {i32(target())};
+        if (abi && abi->sret && !k) return {i32(X8)};
+        bool fp = is_fp(t);
+        const DarwinArg* a = abi && k < abi->args.size() ? &abi->args[k] : nullptr;
+        if (a && next[fp] + a->count > 8) next[fp] = 8;
+        if (next[fp] < 8) return {(fp ? V : 0) + i32(next[fp]++)};
+        u32 width = darwin ? ty_size(t) : 8, align = width;
+        if (a && a->count) width = a->bytes / a->count, align = a->align;
+        u32 off = (stack + align - 1) & -align;
+        stack = off + width;
+        return {-1, off, width, a && a->sign};
+    }
+    u32 varargs_at() const { return (stack + 7) & ~7u; }
+};
 
 const RegisterFile& a64_register_file() {
     static const RegisterFile rf = [] {
@@ -187,16 +224,18 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (i->op == Op::Ret)
             for (usize k = 0; k < i->ops.size() && k < 2; ++k) hint(i->ops[k], result_reg(i->ops[0], k ? i->ops[1] : nullptr));
         if (i->op == Op::Call) {
-            u32 n[3] = {};
-            for (Inst* o : i->ops)
-                if (i32 r = next_arg(is_fp(o->ty), n); r >= 0) hint(o, is_fp(o->ty) ? V + r : r);
+            ArgLayout layout(*i->callee, mod_.native_object);
+            for (usize k = 0; k + layout.variadic() < i->ops.size(); ++k) {
+                Inst* o = i->ops[k];
+                if (i32 r = layout.take(k, o->ty).reg; r >= 0) hint(o, r);
+            }
         }
     }
     void arg_hints() {
         Vec<i32> reg(f_.params.size(), -1);
-        u32 n[3] = {};
-        for (usize k = 0; k < f_.params.size(); ++k)
-            if (i32 r = next_arg(is_fp(f_.params[k]), n); r >= 0) reg[k] = is_fp(f_.params[k]) ? V + r : r;
+        ArgLayout layout(f_, mod_.native_object);
+        for (usize k = 0; k + layout.variadic() < f_.params.size(); ++k)
+            reg[k] = layout.take(k, f_.params[k]).reg;
         for (Inst* i : f_.blocks[0]->insts)
             if (i->op == Op::Arg && usize(i->imm) < reg.size() && reg[i->imm] >= 0)
                 intervals_[i->id].fixed_hint = i8(reg[i->imm]);
@@ -306,6 +345,20 @@ class FuncGen : public FuncAlloc<FuncGen> {
     const Inst* saved_val(const CallSave& cs) const { return save_vals_[cs.slot - first_save_slot_]; }
     Vec<const Inst*> save_vals_;
 
+    // The parser already packs promoted varargs into consecutive words.
+    // Keep that representation through inlining. Only a surviving call
+    // across a native boundary needs to move them to the outgoing stack.
+    static u32 vararg_bytes(const Inst* pack) {
+        if (pack->op == Op::Alloca) return u32(pack->imm);
+        if (pack->is_const(0)) return 0;
+        fatal("cannot determine size of variadic arguments in '{}'", codegen_fn);
+    }
+    u32 outgoing(const Inst* c) const {
+        ArgLayout layout(*c->callee, mod_.native_object);
+        for (usize k = 0; k + layout.variadic() < c->ops.size(); ++k)
+            layout.take(k, c->ops[k]->ty);
+        return layout.variadic() ? layout.varargs_at() + vararg_bytes(c->ops.back()) : layout.stack;
+    }
     bool tail_call(const Inst* c) const {
         if (c->op != Op::Call || !may_tail_ || !c->block) return false;
         const Vec<Inst*>& v = c->block->insts;
@@ -316,9 +369,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         while (k > 0 && v[k - 1]->dead) --k;
         if (!k || v[k - 1] != c || !(r->ops.empty() || (r->ops.size() == 1 && r->ops[0] == c))) return false;
         if (target_os_macos && c->callee && c->callee->undefined && c->ty == Ty::I32) return false;
-        u32 n[3] = {};
-        for (const Inst* o : c->ops) next_arg(is_fp(o->ty), n);
-        return n[2] == 0;
+        return !outgoing(c);
     }
     void frame_facts() {
         if (facts_) return;
@@ -332,9 +383,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (i->op == Op::Alloca) align_ = max(align_, i->align()), alloca = true;
         }
         may_tail_ = !alloca && !f_.calls_setjmp;
-        u32 n[3] = {};
-        for (Ty t : f_.params) next_arg(is_fp(t), n);
-        stack_params_ = n[2] > 0;
+        ArgLayout layout(f_, mod_.native_object);
+        for (usize k = 0; k + layout.variadic() < f_.params.size(); ++k)
+            layout.take(k, f_.params[k]);
+        stack_params_ = layout.stack || layout.variadic();
         for (Inst* i : insts_of(f_))
             if (!i->dead && i->op == Op::Call && !tail_call(i)) has_call_ = true;
     }
@@ -751,11 +803,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         frame_facts();
         for (Inst* i : insts_of(f_)) {
             if (i->dead) continue;
-            if (i->op == Op::Call) {
-                u32 n[3] = {};
-                for (Inst* o : i->ops) next_arg(is_fp(o->ty), n);
-                out_area = max<u64>(out_area, 8 * n[2]);
-            }
+            if (i->op == Op::Call) out_area = max<u64>(out_area, outgoing(i));
         }
         for (u32 r = 19; r <= 28; ++r)
             if (used_mask_ >> r & 1) saved_int_.push_back(r);
@@ -855,6 +903,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
 
     static i32 result_reg(const Inst* first, const Inst* second) {
         if (!second) return is_fp(first->ty) ? V : 0;
+        if (second->op == Op::CallHi && second->imm > 0 && second->ops[0] == first)
+            return (is_fp(second->ty) ? V : 0) + i32(second->imm);
         bool same = is_fp(first->ty) == is_fp(second->ty);
         return (is_fp(second->ty) ? V : 0) + (same ? 1 : 0);
     }
@@ -1271,6 +1321,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
             && (skip_[g->id] == Fold::Remat || skip_[g->id] == Fold::Page);
     }
     Addr page(const Inst* g, i64 k) {
+        // The final link may resolve this declaration to a dylib. Keep
+        // the address pair intact so it can load a GOT slot instead.
+        if (target_os_macos && mod_.native_object && mod_.globals[g->imm].undefined) {
+            data_addr(S1, i32(g->imm), false);
+            return {S1, k};
+        }
         out_.data.push_back({u32(a_.pos()), i32(g->imm), k, false, RelocKind::A64AdrPage21});
         a_.ins(0x90000000u | S1);
         Addr r{S1};
@@ -1607,34 +1663,31 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (!i->callee) fatal("internal: a64: call without a callee in {}", codegen_fn);
         save_before_call(i);
         Vec<PMove> moves;
-        u32 n[3] = {};
-        // Unbound dispatchers carry the target as an extra operand. Move
-        // that operand alongside the real arguments to handle cycles such
-        // as a target in x0 and the first argument in x8. The FTLC ABI
-        // uses x0..x7 for arguments, including the hidden return slot.
-        i32 indirect = mod_.native_object && i->callee->undefined ? i->callee->dispatch_arg : -1;
-        for (usize k = 0; k < i->ops.size(); ++k) {
+        ArgLayout layout(*i->callee, mod_.native_object);
+        for (usize k = 0; k + layout.variadic() < i->ops.size(); ++k) {
             Inst* o = i->ops[k];
-            if (i32(k) == indirect) {
-                moves.push_back({X8, loc_of(o), o});
-                continue;
-            }
-            bool fp = is_fp(o->ty);
-            i32 r = next_arg(fp, n);
-            if (r >= 0) {
-                moves.push_back({fp ? V + r : r, loc_of(o), o});
+            ArgLocation a = layout.take(k, o->ty);
+            if (a.reg >= 0) {
+                moves.push_back({a.reg, loc_of(o), o});
                 continue;
             }
             i32 l = loc_of(o);
-            if (l >= V) mem_access(3, 0, true, u32(l - V), SP, 8 * (-1 - r));
-            else mem_access(3, 0, false, R(o, S0), SP, 8 * (-1 - r));
+            mem_access(std::countr_zero(a.width), 0, l >= V, l >= V ? u32(l - V) : R(o, S0), SP, a.offset);
+        }
+        if (layout.variadic()) {
+            Inst* pack = i->ops.back();
+            u32 bytes = vararg_bytes(pack);
+            for (u32 off = 0; off < bytes; off += 8) {
+                mem_access(3, 1, false, S0, SP, alloca_off_[pack->id] + off);
+                mem_access(3, 0, false, S0, SP, layout.varargs_at() + off);
+            }
         }
         parallel(moves);
         Inst* r = next_inst(i);
         bool host_int = target_os_macos && i->callee->undefined && i->ty == Ty::I32;
         if (tail_call(i)) {
             epilogue(false);
-            if (indirect >= 0) a_.ins(br(X8));
+            if (layout.indirect >= 0) a_.ins(br(layout.target()));
             else {
                 out_.calls.push_back({u32(a_.pos()), i->callee});
                 a_.ins(b(0));
@@ -1642,17 +1695,22 @@ class FuncGen : public FuncAlloc<FuncGen> {
             tail_ret_ = r;
             return;
         }
-        if (indirect >= 0) a_.ins(blr(X8));
+        if (layout.indirect >= 0) a_.ins(blr(layout.target()));
         else {
             out_.calls.push_back({u32(a_.pos()), i->callee});
             a_.ins(bl(0));
         }
         if (host_int) a_.ins(mov_reg(0, X0, X0));
-        Inst* hi = next_inst(i);
-        if (!hi || hi->op != Op::CallHi || hi->ops[0] != i || !live(hi)) hi = nullptr;
         Vec<PMove> results;
         if (i->ty != Ty::None && live(i)) results.push_back({loc_[i->id], result_reg(i, nullptr), i});
-        if (hi) results.push_back({loc_[hi->id], result_reg(i, hi), hi});
+        // A homogeneous floating aggregate returns up to four lanes.
+        // Dead lanes can be absent, so use the index carried by CallHi.
+        for (usize k = at_ + 1; k < i->block->insts.size(); ++k) {
+            Inst* hi = i->block->insts[k];
+            if (hi->dead) continue;
+            if (hi->op != Op::CallHi || hi->ops[0] != i) break;
+            if (live(hi)) results.push_back({loc_[hi->id], result_reg(i, hi), hi});
+        }
         parallel(results);
         restore_after_call(i);
     }
@@ -1840,9 +1898,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case Op::Switch: return jump_table(i);
             case Op::Ret:
                 if (i == tail_ret_) return;
-                if (i->ops.size() == 2) {
-                    Vec<PMove> moves = {{result_reg(i->ops[0], nullptr), loc_of(i->ops[0]), i->ops[0]},
-                                        {result_reg(i->ops[0], i->ops[1]), loc_of(i->ops[1]), i->ops[1]}};
+                if (i->ops.size() > 1) {
+                    Vec<PMove> moves;
+                    i32 r[2] = {0, V};
+                    for (Inst* o : i->ops) moves.push_back({r[is_fp(o->ty)]++, loc_of(o), o});
                     parallel(moves);
                 } else if (!i->ops.empty()) {
                     move(result_reg(i->ops[0], nullptr), loc_of(i->ops[0]), i->ops[0]);
@@ -2065,20 +2124,24 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (Inst* i : f_.blocks[0]->insts)
             if (i->op == Op::Arg && !i->dead && usize(i->imm) < args.size() && live(i)) args[i->imm] = i;
         Vec<PMove> moves;
-        Vec<Pair<Inst*, i32>> stack;
-        u32 n[3] = {};
-        for (usize k = 0; k < f_.params.size(); ++k) {
-            bool fp = is_fp(f_.params[k]);
-            i32 r = next_arg(fp, n);
+        Vec<Pair<Inst*, ArgLocation>> stack;
+        ArgLayout layout(f_, mod_.native_object);
+        for (usize k = 0; k + layout.variadic() < f_.params.size(); ++k) {
+            ArgLocation a = layout.take(k, f_.params[k]);
             if (!args[k]) continue;
-            if (r >= 0) moves.push_back({loc_[args[k]->id], fp ? V + r : r, args[k]});
-            else stack.push_back({args[k], -1 - r});
+            if (a.reg >= 0) moves.push_back({loc_[args[k]->id], a.reg, args[k]});
+            else stack.push_back({args[k], a});
         }
         parallel(moves);
-        for (auto [arg, k] : stack) {
+        for (auto [arg, a] : stack) {
             i32 l = loc_[arg->id];
             u32 r = l >= V ? u32(l - V) : l >= 0 ? u32(l) : S0;
-            mem_access(3, 1, l >= V, r, FP, i64(upper_) + 8 * k);
+            mem_access(std::countr_zero(a.width), a.sign && a.width < 4 ? 3 : 1, l >= V, r, FP, i64(upper_) + a.offset);
+            if (l < 0) mem_access(3, 0, false, S0, SP, slot_off(l));
+        }
+        if (layout.variadic() && args.back()) {
+            i32 l = loc_[args.back()->id];
+            add_off(l < 0 ? S0 : u32(l), FP, upper_ + layout.varargs_at());
             if (l < 0) mem_access(3, 0, false, S0, SP, slot_off(l));
         }
     }
@@ -2419,6 +2482,21 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
         for (u32 k = 0; k < 8; k += 2) a.ins(ldstp(true, true, 2, 8 + k, 9 + k, 0, i32(104 + 8 * k)));
         a.ins(cmp_imm(0, 1, 0));
         a.ins(csinc(0, X0, 1, ZR, NE));
+        a.ins(ret());
+        return true;
+    }
+    if (n == "__ftl_tls_enter" && target_os_macos) {
+        // A callback veneer saw a null TCB before the real function's
+        // prologue. Preserve incoming arguments, including the indirect
+        // return buffer in x8. Stack arguments stay above the veneer.
+        a.ins(ldstp(false, false, 3, FP, LR, SP, -16));
+        a.ins(mov_sp(FP, SP));
+        for (u32 k = 0; k < 10; k += 2) a.ins(ldstp(false, false, 3, k, k + 1, SP, -16));
+        for (u32 k = 0; k < 8; k += 2) a.ins(ldstp_q(false, 3, k, k + 1, SP, -32));
+        emit_call(out, find_function(m, "__ftl_host_attach"));
+        for (int k = 6; k >= 0; k -= 2) a.ins(ldstp_q(true, 1, k, k + 1, SP, 32));
+        for (int k = 8; k >= 0; k -= 2) a.ins(ldstp(true, false, 1, k, k + 1, SP, 16));
+        a.ins(ldstp(true, false, 1, FP, LR, SP, 16));
         a.ins(ret());
         return true;
     }

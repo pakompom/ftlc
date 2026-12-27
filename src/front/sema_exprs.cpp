@@ -389,10 +389,11 @@ Vec<Expr*> Parser::pack_varargs(Vec<Expr*> args, usize fixed, SrcLoc loc) {
     usize extra = args.size() > fixed ? args.size() - fixed : 0;
     usize nslots = extra;
     for (usize j = 0; j < extra; ++j) {
-        const Type* t = args[fixed + j]->ty;
-        bool two = (is_sf(t) && t->size == 16) || is_i128(const_cast<Type*>(t));
+        Type* t = args[fixed + j]->ty;
+        bool two = (is_sf(t) && t->size == 16) || is_i128(t);
         nslots += two;
-        if (!cxx() && t->is_struct() && !two && !is_sf(t) && !is_i128(const_cast<Type*>(t))) nslots += (t->size + 7) / 8 - (t->size != 0);
+        if (t->is_struct() && t->size > 8 && !two && !is_sf(t) && !indirect_vararg(t))
+            nslots += (t->size + 7) / 8 - 1;
         if (is_ld(t) || ((t->kind == TypeKind::Ptr || t->kind == TypeKind::Array) && t->base && is_ld(t->base)))
             ld_used_ = true;
     }
@@ -422,10 +423,17 @@ Vec<Expr*> Parser::pack_varargs(Vec<Expr*> args, usize fixed, SrcLoc loc) {
             seq = comma(seq, assign(pun(deref(cast(addr_of(slot), ptr(double_type)), loc)), cast(x, double_type)));
         } else if (x->ty->is_scalar()) {
             seq = comma(seq, assign(slot, cast(x, long_type)));
-        } else if (x->ty->is_struct() && (x->ty->size <= 8 || !cxx())) {
+        } else if (x->ty->is_struct() && !indirect_vararg(x->ty)) {
             seq = comma(seq, assign(deref(cast(addr_of(slot), ptr(x->ty)), loc), x));
             if (x->ty->size > 8) at += (x->ty->size + 7) / 8 - 1;
-        } else if (cxx() && x->ty->is_class()) {
+        } else if (x->ty->is_class()) {
+            // An indirect by-value argument still needs a caller-owned
+            // copy. promote_vararg already materializes the C++ one.
+            if (!cxx()) {
+                Var* copy = new_temp(Types::unqual(x->ty), loc);
+                seq = assign(var_ref(copy, loc), x);
+                x = var_ref(copy, loc);
+            }
             seq = comma(seq, assign(slot, cast(addr_of(materialize(x)), long_type)));
         } else {
             fatal(x->loc, "a variadic argument of type '{}' is not supported by FTLC yet",

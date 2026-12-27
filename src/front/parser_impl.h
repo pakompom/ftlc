@@ -4122,6 +4122,10 @@ class Parser {
     static bool packs_varargs(const Func* f) {
         return f->ty->variadic && (!f->cls || !f->runtime);
     }
+    bool indirect_vararg(Type* t) const {
+        if (target_os_macos && parse_setup.native_object) return darwin_record_lane(t) == TypeKind::Void;
+        return cxx() && t->size > 8;
+    }
     Vec<Expr*> pack_varargs(Vec<Expr*> args, usize fixed, SrcLoc loc);
     Expr* rt_call(StringView name, Vec<Expr*> args, SrcLoc loc) { return call(rt(name), std::move(args), loc); }
     Expr* rt_call(HookId h, Vec<Expr*> args, SrcLoc loc) { return call(rt(h), std::move(args), loc); }

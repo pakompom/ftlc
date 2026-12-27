@@ -63,6 +63,12 @@ void key_bytes(KeyWords& h, const Vec<T>& v) {
 }
 
 void key_pieces(KeyWords& h, const Function& f) {
+    // Scalar IR cannot distinguish an HFA from several independent
+    // floating arguments, or an indirect result from an ordinary pointer.
+    if (f.darwin) {
+        h.add_u64(u64(f.darwin->sret) | u64(f.darwin->variadic) << 1);
+        key_bytes(h, f.darwin->args);
+    }
     h.add_u64(f.ret_pieces.size());
     for (const Function::RetPiece& r : f.ret_pieces)
         key_u64(h, u64(r.offset) | u64(u8(r.mem)) << 8 | u64(r.sign) << 16);
@@ -75,7 +81,7 @@ void key_pieces(KeyWords& h, const Function& f) {
 u64 key_flags(const Function& f) {
     return u64(f.writes_other) | u64(f.raises_isa) << 1 | u64(f.avx512_target) << 2 | u64(f.is_runtime) << 3 | u64(f.grows) << 4
          | u64(f.declared_inline) << 5 | u64(f.in_class) << 6 | u64(f.always_inline) << 7 | u64(f.never_entered) << 8
-         | u64(f.reg_ret) << 9 | u64(f.has_call_hi) << 10 | u64(f.weak_inline) << 11
+         | u64(f.reg_ret) << 9 | u64(f.has_call_hi) << 10 | u64(f.weak_inline) << 11 | u64(f.darwin != nullptr) << 13
          | u64(u8(f.allocator)) << 16 | u64(f.attrs) << 24 | u64(u8(f.dispatch_arg)) << 40
          | u64(f.ret_align) << 48 | u64(u8(f.ret_ty)) << 56;
 }
@@ -120,7 +126,7 @@ void key_global(KeyWords& h, const Module& m, i64 g, bool bytes, const CodeRefs*
         h.add_u64(x.data.size()).add_u64(data.lo).add_u64(data.hi);
     } else if (bytes) key_bytes(h, x.data);
     key_u64(h, u64(x.size) | u64(x.align) << 32);
-    key_u64(h, u64(x.zero) | u64(x.tls) << 1);
+    key_u64(h, u64(x.zero) | u64(x.tls) << 1 | u64(x.undefined) << 2);
     if (bytes) {
         key_u64(h, x.relocs.size());
         for (const Global::Reloc& r : x.relocs) {

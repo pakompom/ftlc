@@ -144,11 +144,28 @@ String file_id(const String& path) {
 }
 bool file_exists(const String& path) { return !file_id(path).empty(); }
 
+#if defined(FTL_OS_MACOS)
+// FTLC supplies libc itself. Searching SDK/usr/include as an ordinary -I
+// directory would shadow that library with incompatible system types.
+struct DarwinHeaders {
+    String sdk;
+    Vec<String> frameworks;
+    static bool sdk_header(StringView name) {
+        return name.find('.') != StringView::npos &&
+               (name == "iconv.h" || name.starts_with("Availability") || name == "TargetConditionals.h"
+                || !Ftl::builtin_header(name, true, true));
+    }
+};
+#endif
+
 struct IncludeFiles {
     Vec<String> dirs;
     usize quote_dirs = 0;
     UnorderedMap<String, String> exists_cache{};
     UnorderedMap<String, String> canon_cache{};
+#if defined(FTL_OS_MACOS)
+    const DarwinHeaders* darwin = nullptr;
+#endif
     String resolve_include(StringView name, bool angle, const String& dir, int from = -1, int* at = nullptr) {
         String n(name);
         if (at) *at = -1;
@@ -161,6 +178,20 @@ struct IncludeFiles {
                 if (at) *at = int(k);
                 return path;
             }
+#if defined(FTL_OS_MACOS)
+        if (darwin && usize(max(from, 0)) <= dirs.size() && DarwinHeaders::sdk_header(n)) {
+            if (at) *at = int(dirs.size());
+            if (usize slash = n.find('/'); slash != String::npos) {
+                String suffix = "/" + n.substr(0, slash) + ".framework/Headers" + n.substr(slash);
+                for (const String& d : darwin->frameworks)
+                    if (String path = d + suffix; exists(path)) return path;
+            }
+            if (!darwin->sdk.empty()) {
+                String path = darwin->sdk + "/usr/include/" + n;
+                if (exists(path)) return path;
+            }
+        }
+#endif
         return "";
     }
     const String& id_of(const String& p) {

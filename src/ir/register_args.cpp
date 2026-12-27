@@ -358,8 +358,160 @@ void pass_in_registers(Module& m) {
     for (Function* f : m.funcs) f->byval_plan = -1;
 }
 
+namespace {
+
+// Each side of the ABI boundary sees an ordinary FTLC address for a
+// by-value record up to this pass. Marshal that address to the same lanes
+// for incoming arguments and outgoing results, and vice versa. A short
+// last word must not read or overwrite adjacent bytes in the user's object.
+void darwin_lanes(IRBuilder b, DarwinArg a, Inst* base, Inst** words, bool load) {
+    u32 width = ty_size(a.lane);
+    for (u32 j = 0; j < a.count; ++j) {
+        u32 offset = j * width;
+        if (offset + width <= a.payload) {
+            Inst* p = b.offset(base, offset);
+            if (load) words[j] = b.load(a.lane, a.lane, p);
+            else b.store(a.lane, p, words[j]);
+            continue;
+        }
+        // Only the integer convention has partial lanes.
+        Inst* w = nullptr;
+        u32 used = 0;
+        for (Ty part : {Ty::I32, Ty::I16, Ty::I8}) {
+            if (offset + used + ty_size(part) > a.payload) continue;
+            Inst* p = b.offset(base, offset + used);
+            if (load) {
+                Inst* x = b.load(Ty::I64, part, p);
+                if (used) x = b.make(Op::Shl, Ty::I64, {x, b.constant(Ty::I64, used * 8)});
+                w = w ? b.make(Op::Or, Ty::I64, {w, x}) : x;
+            } else {
+                Inst* x = words[j];
+                if (used) x = b.make(Op::Shr, Ty::I64, {x, b.constant(Ty::I64, used * 8)});
+                b.store(part, p, b.make(Op::Trunc, Ty::I32, {x}));
+            }
+            used += ty_size(part);
+        }
+        if (load) words[j] = w;
+    }
+}
+
+void darwin_definition(Function& f) {
+    const DarwinABI& d = *f.darwin;
+    bool result = d.result.count != 0;
+    // The dispatcher address is an operand, but never a user argument.
+    // Remap it along with the actual parameters as words are inserted.
+    Vec<u32> first(f.params.size(), 0);
+    Vec<Ty> params;
+    Vec<u8> restrict_params, no_capture;
+    Vec<u32> deref_params;
+    u64 written = 0;
+    for (usize old = result, k = 0; k < d.args.size(); ++old) {
+        const DarwinArg& a = d.args[k];
+        first[old] = u32(k);
+        if (!a.payload && old < 64 && (f.written_params >> old & 1)) {
+            if (k < 64) written |= u64{1} << k;
+            else f.writes_other = true;
+        }
+        for (u32 j = 0; j < a.count; ++j) {
+            params.push_back(a.payload ? a.lane : f.params[old]);
+            if (old < f.restrict_params.size()) restrict_params.push_back(a.payload ? 0 : f.restrict_params[old]);
+            if (old < f.no_capture.size()) no_capture.push_back(a.payload ? 0 : f.no_capture[old]);
+            if (old < f.deref_params.size()) deref_params.push_back(a.payload ? 0 : f.deref_params[old]);
+        }
+        k += a.count;
+    }
+    if (f.dispatch_arg >= 0) f.dispatch_arg = i8(first[f.dispatch_arg]);
+    f.params = std::move(params);
+    f.written_params = written;
+    f.no_capture = std::move(no_capture);
+    f.deref_params = std::move(deref_params);
+    f.restrict_params = std::move(restrict_params);
+    if (result) f.ret_ty = d.result.lane;
+    if (f.blocks.empty()) return;
+
+    Block* entry = f.blocks[0];
+    Vec<Inst*> slots(first.size(), nullptr);
+    Vec<Inst*> words(d.args.size(), nullptr);
+    for (usize old = 0; old < first.size(); ++old) {
+        bool ret = result && old == 0;
+        DarwinArg a = ret ? d.result : d.args[first[old]];
+        if (!a.payload) continue;
+        Inst* s = slots[old] = f.new_inst(Op::Alloca, ptr_ty);
+        s->imm = a.payload;
+        s->set_align(a.align);
+    }
+    for (Inst* i : insts_of(f)) {
+        if (i->op == Op::Arg) {
+            if (slots[i->imm]) kill(i);
+            else set_imm(i, first[i->imm]);
+        }
+        for (usize k = 0; k < i->ops.size(); ++k)
+            if (Inst* x = i->ops[k]; x->op == Op::Arg && x->dead) set_operand(i, k, slots[x->imm]);
+    }
+    entry->erase_if([](const Inst* i) { return i->op == Op::Arg && i->dead; });
+    usize at = entry->count_leading(Op::Arg);
+    IRBuilder ib = IRBuilder(f).at(entry, at);
+    for (usize old = result; old < first.size(); ++old) {
+        if (!slots[old]) continue;
+        DarwinArg a = d.args[first[old]];
+        for (u32 j = 0; j < a.count; ++j) {
+            usize k = first[old] + j;
+            words[k] = ib.make(Op::Arg, a.lane);
+            set_imm(words[k], i64(k));
+        }
+    }
+    for (Inst* s : slots)
+        if (s) ib.put(s);
+    for (usize old = result; old < first.size(); ++old)
+        if (slots[old]) darwin_lanes(ib, d.args[first[old]], slots[old], words.data() + first[old], false);
+    if (result)
+        for (Block* b : f.blocks) {
+            Inst* r = b->terminator();
+            if (!r || r->op != Op::Ret) continue;
+            Inst* out[4];
+            darwin_lanes(IRBuilder(f).before_terminator(b), d.result, slots[0], out, true);
+            set_operands(r, out, out + d.result.count);
+        }
+}
+
+void darwin_call(Function& f, Block* b, usize& k, Inst* c) {
+    const DarwinABI& d = *c->callee->darwin;
+    Inst* dst = d.result.count ? c->ops[0] : nullptr;
+    Inst* w[4];
+    OpList args;
+    for (usize j = dst != nullptr; j < c->ops.size(); ++j) {
+        if (args.size() >= d.args.size() || !d.args[args.size()].payload) {
+            args.push_back(c->ops[j]);
+            continue;
+        }
+        DarwinArg a = d.args[args.size()];
+        darwin_lanes(IRBuilder(f).at(b, k), a, c->ops[j], w, true);
+        for (u32 h = 0; h < a.count; ++h) args.push_back(w[h]);
+    }
+    edit_ops(c, [&](OpList& o) { o = std::move(args); });
+    if (!dst) return;
+    set_ty(c, d.result.lane);
+    usize at = k + 1;
+    auto ib = IRBuilder(f).at(b, at);
+    w[0] = c;
+    for (u32 j = 1; j < d.result.count; ++j) {
+        w[j] = ib.make(Op::CallHi, d.result.lane, {c});
+        set_imm(w[j], j);
+        f.has_call_hi = true;
+    }
+    darwin_lanes(ib, d.result, dst, w, false);
+    k = at - 1;
+}
+
+} // namespace
+
 void return_in_registers(Module& m) {
-    bool any = false;
+    // Preserve the front-end's uniform by-address convention through
+    // inlining. A platform signature is mandatory even at -O0 and on
+    // declarations. Rewrite all calls in the existing parallel walk.
+    bool any = target_os_macos && !m.darwin_aggregates.empty();
+    if (any)
+        for (Function* f : m.darwin_aggregates) darwin_definition(*f);
     for (Function* f : m.funcs) {
         if (f->attrs & (FnAttr::Pure | FnAttr::Const)) f->reg_ret = false;
         any |= f->reg_ret;
@@ -401,7 +553,12 @@ void return_in_registers(Module& m) {
         for (Block* b : f.blocks)
             for (usize k = 0; k < b->insts.size(); ++k) {
                 Inst* c = b->insts[k];
-                if (c->op != Op::Call || !c->callee || !c->callee->reg_ret || c->ops.empty()) continue;
+                if (c->op != Op::Call || !c->callee || c->ops.empty()) continue;
+                if (target_os_macos && c->callee->darwin && c->callee->darwin->expand) {
+                    darwin_call(f, b, k, c);
+                    continue;
+                }
+                if (!c->callee->reg_ret) continue;
                 const Function& g = *c->callee;
                 int n = reg_words(g.ret_pieces, wty, pair);
                 Inst* p = c->ops[0];

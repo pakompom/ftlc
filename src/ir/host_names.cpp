@@ -6,7 +6,7 @@
 
 namespace Ftl::IR {
 
-static Function* host_wrapper(Function* f) {
+static Function* host_wrapper(Function* f, bool native) {
     Function* w = arena().make<Function>();
     w->name = "__ftl_export." + f->name;
     w->params = f->params, w->ret_ty = f->ret_ty, w->ret_bool = f->ret_bool;
@@ -14,7 +14,7 @@ static Function* host_wrapper(Function* f) {
     Inst* call = b.make(Op::Call, f->ret_ty);
     call->callee = f;
     for (usize k = 0; k < f->params.size(); ++k) {
-        bool narrow = arch_info.arch == Arch::A64
+        bool narrow = !native && arch_info.arch == Arch::A64
             && f->params[k] == Ty::I32;
         Inst* arg = w->new_inst(Op::Arg, narrow ? w->params[k] = Ty::I64 : f->params[k]);
         arg->imm = i64(k);
@@ -37,10 +37,12 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
         auto number = [](const Type* t) { return t->is_scalar() && t->size <= 8; };
         bool numbers =
             (f->ty->base->kind == TypeKind::Void || number(f->ty->base)) && std::ranges::all_of(f->ty->params, number);
-        if (f->va || !numbers)
+        // Native object calls already have real function addresses and
+        // pass through the Darwin ABI lowering used by ordinary C symbols.
+        if (!mod.native_object && (f->va || !numbers))
             fatal(f->loc, "'{}' is imported or exported: its parameters and result must be numbers or pointers",
                   irf->name);
-        if constexpr (target_os_unix) {
+        if (target_os_unix && !mod.native_object) {
             auto code = [](const Type* t) { return t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func; };
             if (any_of(f->ty->params, code))
                 fatal(
@@ -58,7 +60,11 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
         if (!f->body && (names[0] || names[1]))
             mod.host_imports[irf] = {names[0] ? text(names[0]) : String("env"), names[1] ? text(names[1]) : irf->name};
         if (f->body && names[2]) {
-            Function* w = host_wrapper(irf);
+            if (mod.native_object && f->va)
+                fatal(f->loc, "'{}': cannot forward variadic arguments through export_name", irf->name);
+            Function* w = host_wrapper(irf, mod.native_object);
+            w->darwin = irf->darwin;
+            if (w->darwin && w->darwin->expand) mod.darwin_aggregates.push_back(w);
             mod.funcs.push_back(w);
             mod.host_exports.push_back({w, text(names[2])});
         }

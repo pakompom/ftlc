@@ -833,5 +833,6 @@ String ubsan_type_name(const Type* t, bool cxx);
 bool obj_vol(const Expr* e);
 bool points_to_vol(const Expr* p);
 bool trivially_copyable(Type* t);
+TypeKind darwin_record_lane(Type* t); // Void for an indirect argument or result.
 
 }

@@ -38,6 +38,40 @@ bool Type::empty_class() const {
         if (!f.zero_size) return false;
     return std::ranges::all_of(sd->bases, [](const BaseSpec& b) { return b.ty->empty_class(); });
 }
+
+// A homogeneous floating-point aggregate (HFA) uses one SIMD register
+// per member, including members of nested arrays and records. Holes or
+// a mixture of element types disqualify the whole value.
+static bool darwin_hfa(const Type* t, TypeKind& lane) {
+    if (t->is_float()) {
+        if (lane == TypeKind::Void) lane = t->kind;
+        return lane == t->kind;
+    }
+    if (t->kind == TypeKind::Array) return t->count > 0 && darwin_hfa(t->base, lane);
+    if (!t->is_struct() || !t->sd || !t->size) return false;
+    u32 end = 0;
+    auto part = [&](Type* p, u32 offset) {
+        if (!p || offset > end || !darwin_hfa(p, lane)) return false;
+        end = max(end, offset + p->size);
+        return true;
+    };
+    for (const BaseSpec& b : t->sd->bases)
+        if (!part(b.ty, b.offset)) return false;
+    for (const Field& f : t->sd->fields)
+        if (!f.zero_size && (f.bit_width || !part(f.ty, f.offset))) return false;
+    return end == t->size;
+}
+
+// Darwin uses the same classification for fixed arguments, return values
+// and the unnamed arguments on the stack. A large HFA still travels
+// inline even though an ordinary record that size travels by address.
+TypeKind darwin_record_lane(Type* t) {
+    if (!t->is_struct() || !t->sd || !t->size || t->size > 32 || !trivially_copyable(t)) return TypeKind::Void;
+    TypeKind lane = TypeKind::Void;
+    if (darwin_hfa(t, lane) && t->size <= (lane == TypeKind::Float ? 16u : 32u)) return lane;
+    return t->size <= 16 ? TypeKind::ULong : TypeKind::Void;
+}
+
 static thread_local bool walk_saw_incomplete_class = false;
 
 bool Type::needs_zero_init() const {

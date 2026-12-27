@@ -123,16 +123,18 @@ static constexpr StringView runtime[] = {
     "__ftl_alloc", "__ftl_alloc_exc", "__ftl_node_take", "__ftl_node_alloc", "__ftl_node_free", "__ftl_vec_set_capacity",
     "__ftl_str_set_slow", "__ftl_str_copy_slow", "__ftl_str_append_slow", "__ftl_str_cat_slow", "__ftl_str_push_slow",
     "__ftl_vec_set_capacity_slow", "__ftl_alloc_aligned", "__ftl_put_str", "__ftl_fflush_all", "__ftl_put_fmt_f64",
-    "memcpy", "memset", "memmove"
+    "memcpy", "memset", "memmove", "__ftl_tls_enter"
 };
 
 static Clock::time_point link(const Options& opt, Vec<String>& paths, Vec<String>& objects, Backend::NativeLink& linker) {
+    linker.dylibs = opt.dylibs;
+    linker.rpaths = opt.rpaths;
     usize added = 0;
-    for (const auto& [at, name] : opt.libs) {
-        if (runtime_library(name)) continue;
-        String path = find_archive(opt, name);
-        if (path.empty()) fatal("--separate: cannot find -l{}", name);
-        paths.insert(paths.begin() + at + added++, std::move(path));
+    for (const auto& lib : opt.libs) {
+        if (runtime_library(lib.name)) continue;
+        String path = find_archive(opt, lib.name);
+        if (path.empty()) fatal("--separate: cannot find -l{}", lib.name);
+        paths.insert(paths.begin() + lib.at + added++, std::move(path));
     }
     objects.resize(paths.size());
     parallel_for(iota_order(paths.size()), paths.size() * 100000, [&](u32 k) {
@@ -161,7 +163,7 @@ static Hash128 command_key(const Options& opt, int argc, char** argv, bool share
     String compiler = Track::stat_sig("/proc/self/exe", false);
     if (compiler.empty()) compiler = Track::stat_sig(argv[0], false);
     if (compiler.empty() || !uncached_variable().empty()) return {};
-    flags.field(current_dir()).field(compiler);
+    flags.field(current_dir()).field(compiler).field(opt.headers.sdk);
     if (const char* stamp = std::getenv("SOURCE_DATE_EPOCH")) flags.field(stamp);
     // parse_args retains the argv pointers. Do not let adding a translation
     // unit, reordering the link or changing -j invalidate every other object.
@@ -207,10 +209,10 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     // Like link(), ignore -lm and other bundled libraries when deciding
     // whether an external input could change the link.
     bool source_only = sources == opt.inputs.size()
-        && std::ranges::all_of(opt.libs, [](const auto& lib) { return runtime_library(lib.second); });
+        && std::ranges::all_of(opt.libs, [](const auto& lib) { return runtime_library(lib.name); });
     // A single closed unit can use ordinary whole-program optimization.
     // Plugin emitters can produce additional outputs outside this index.
-    bool standalone = source_only && sources == 1 && Plugin::all().empty();
+    bool standalone = source_only && sources == 1 && opt.dylibs.empty() && opt.rpaths.empty() && Plugin::all().empty();
     Config cfg = config(cache_flag == 0 ? 0 : 1);
     Hash128 key = cfg.enabled ? command_key(opt, argc, argv, shared, standalone) : Hash128{};
     bool reuse = key != Hash128{};
@@ -228,11 +230,16 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     }
     if (shared) paths.push_back(dir + "/runtime.o");
     if (reuse) inputs.load(index, key, paths);
-    // A pure source invocation owns every link input. Preserve the output
-    // only when its identity, the ordered link and all dependencies match.
+    // Dylib exports and install names affect only the final link. Record
+    // them once, outside the per-source dependency graph, so replacing a
+    // library relinks the program without recompiling any clients.
+    auto link_stamp = [&] {
+        String id = Track::stat_sig(opt.output.c_str(), false);
+        for (auto& path : opt.dylibs) id += "/" + Track::stat_sig(path.c_str(), false);
+        return id;
+    };
     bool owned_link = reuse && source_only;
-    bool linked = owned_link && !inputs.linked.empty()
-        && inputs.linked == Track::stat_sig(opt.output.c_str(), false);
+    bool linked = owned_link && !inputs.linked.empty() && inputs.linked == link_stamp();
     for (usize k = 0; k < opt.inputs.size(); ++k)
         if (!is_object_path(opt.inputs[k]) && (!inputs.hit(paths[k]) || (standalone && !linked))) dirty.push_back(k);
     usize compiled = dirty.size();
@@ -348,7 +355,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     if (!current) {
         if (!standalone) loaded = link(opt, paths, objects, linker);
         if (reuse && (owned_link || !dirty.empty()))
-            inputs.save(index, key, paths, owned_link ? Track::stat_sig(opt.output.c_str(), false) : String{});
+            inputs.save(index, key, paths, owned_link ? link_stamp() : String{});
     }
     if (opt.time_phases || opt.time_json) {
         auto ms = [](auto a, auto b) { return std::chrono::duration<f64, std::milli>(b - a).count(); };

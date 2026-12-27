@@ -139,7 +139,13 @@ Expr* Parser::func_address(Func* f, SrcLoc loc) {
 // needs a relocation. Only the encoding changes, never the declaration
 // seen by constant evaluation, overload resolution or template deduction.
 Expr* Parser::function_pointer(Func* f, Type* ty, SrcLoc loc) {
-    if (parse_setup.native_object) return un(ExprKind::AddrOf, ty, var_ref(function_symbol(f), loc));
+    if (parse_setup.native_object) {
+        Var* symbol = function_symbol(f);
+        // A C function pointer can escape into a library. Internal aliases
+        // for vtables, member pointers and exception tables cannot.
+        if (!ty->mem_of) symbol->addr_taken = true;
+        return un(ExprKind::AddrOf, ty, var_ref(symbol, loc));
+    }
     i64 id = func_id(f, ty->base);
     if (!ty->mem_of && (f->attrs & FnAttr::Weak) && !f->runtime && !((!fn_ || static_init_) && f->body)) {
         Var* g = nullptr;

@@ -207,12 +207,22 @@ struct LinkFlags {
     bool frame_pointer = false;
 };
 
+struct LinkLibrary {
+    usize at;
+    String name;
+    enum Kind { Named, File, Framework } kind = Named;
+};
+
 struct Options {
     const char* input = nullptr;
     Vec<const char*> inputs;
     Vec<String> lib_dirs;
     Vec<String> exports;
-    Vec<Pair<usize, String>> libs;
+    Vec<LinkLibrary> libs;
+#if defined(FTL_OS_MACOS)
+    DarwinHeaders headers;
+    Vec<String> dylibs, rpaths;
+#endif
     String dep_file, dep_target;
     String output = Ftl::target_os_windows ? "a.exe" : "a.out";
     Vec<String> include_dirs, embed_dirs;
@@ -266,6 +276,10 @@ struct Options {
     bool plugin_trace = false;
     enum class Pgo : u8 { None, Generate, Use } pgo = Pgo::None;
 };
+
+#if defined(FTL_OS_MACOS)
+#include "driver/darwin.cpp"
+#endif
 
 static void wasm_link_options(Options& o, const String& a, Vec<String>& warnings) {
     Vec<String> w;
@@ -390,10 +404,17 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-fsyntax-only\tcheck the program, write nothing\n"
      "-MD, -MMD\talso write make dependencies (.d), as gcc does\n"
      "-MF -MT -MQ -MP\tthe dependency file's name, targets, phony rules\n"
+#if defined(FTL_OS_MACOS)
+     "-l<name>, -L<dir>\tlink a dylib or FTLC archive from <dir>\n"
+     "-framework <name>, -F<dir>\tlink an Apple framework, add a framework search path\n"
+     "-isysroot <dir>\tuse the SDK under <dir> for headers and library stubs\n"
+     "-Wl,-rpath,<path>\tadd a runtime library search path\n"
+#else
      "-l<name>, -L<dir>\tlink lib<name>.a, made by ftlc, from <dir>; -lm,\n"
      "\t-lpthread, -lstdc++ need nothing\n"
      "-Wl,<options>\tlinker options: only -l and -L have an effect\n"
      "-static, -s\thave no effect: FTLC's programs are static\n"
+#endif
      "--separate\tcache machine code per file under <output>.ftlc (arm64 macOS)\n"
      "--live=<file>\tkeep one unity parse for interactive body edits (arm64 macOS)\n"
      "-Odev\tlocal optimization for edit builds (experimental)\n"
@@ -826,7 +847,8 @@ bool takes_value(StringView a) {
         || a == "-isystem" || a == "-iquote" || a == "-idirafter" || a == "-D" || a == "-U" || a == "-include"
         || a == "--color" || a == "--colour" || a == "-Xlinker" || a == "-Xassembler" || a == "--param"
         || a == "--pgo-train" || a == "--embed-directory"
-        || (Ftl::target_os_macos && (a == "-arch" || a == "-isysroot"));
+        || (Ftl::target_os_macos && (a == "-arch" || a == "-isysroot" || a == "-F" || a == "-framework"
+                                   || a == "-rpath" || a == "--sysroot"));
 }
 
 int asm_extension(StringView path) {
@@ -845,6 +867,9 @@ bool is_object_path(StringView p) {
 
 Options parse_args(int argc, char** argv) {
     Options o;
+#if defined(FTL_OS_MACOS)
+    String pending_link_option;
+#endif
     IsaState isa;
     if (argc < 2) help();
     bool raw_diagnostics = false;
@@ -885,6 +910,12 @@ Options parse_args(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strncmp(argv[i], "--std=", 6) == 0) ++argv[i];
         if (argv[i][0] != '-') {
+#if defined(FTL_OS_MACOS)
+            if (o.lang == Options::Lang::ByExtension && darwin_library_path(argv[i])) {
+                o.libs.push_back({o.inputs.size(), argv[i], LinkLibrary::File});
+                continue;
+            }
+#endif
             o.inputs.push_back(argv[i]), o.input_langs.push_back(o.lang);
             continue;
         }
@@ -934,7 +965,24 @@ Options parse_args(int argc, char** argv) {
         else if (Ftl::target_os_macos && a == "-arch" && i + 1 < argc) {
             if (StringView(argv[++i]) != "arm64")
                 option_error("'-arch %s': this ftlc builds arm64 programs only", argv[i]);
-        } else if (Ftl::target_os_macos && a == "-isysroot" && i + 1 < argc) ++i;
+        }
+#if defined(FTL_OS_MACOS)
+        else if ((a == "-isysroot" || a == "--sysroot") && i + 1 < argc) o.headers.sdk = argv[++i];
+        else if (a.starts_with("--sysroot=") || (a.starts_with("-isysroot") && a.size() > 9))
+            o.headers.sdk = a.substr(a[1] == '-' || a[9] == '=' ? 10 : 9);
+        else if (a == "-framework" && i + 1 < argc)
+            o.libs.push_back({o.inputs.size(), argv[++i], LinkLibrary::Framework});
+        else if (a == "-rpath" && i + 1 < argc) add_rpath(o, argv[++i]);
+        else if (a.starts_with("-F") && (a.size() > 2 || i + 1 < argc))
+            o.headers.frameworks.push_back(a.size() == 2 ? String(argv[++i]) : a.substr(2));
+        else if (a == "-Xlinker" && i + 1 < argc) darwin_link_option(o, pending_link_option, argv[++i]);
+        else if (a.starts_with("-Wl,")) {
+            for (usize at = 4, end; at < a.size(); at = end + 1) {
+                end = min(a.find(',', at), a.size());
+                darwin_link_option(o, pending_link_option, a.substr(at, end - at));
+            }
+        }
+#endif
         else if (Ftl::target_os_macos && a.starts_with("-mmacosx-version-min=")) continue;
         else if (!Ftl::target_is_x64 && a.starts_with("-mbranch-protection=")) {
             if (a != "-mbranch-protection=none" && !contains(ignored_hardening, a)) ignored_hardening.push_back(a);
@@ -1205,8 +1253,8 @@ Options parse_args(int argc, char** argv) {
             while (++i < argc) o.inputs.push_back(argv[i]), o.input_langs.push_back(o.lang);
         else if (a == "--param" && i + 1 < argc) ++i;
         else if (a.starts_with("--param=")) continue;
-        else if (a == "-shared")
-            option_error("'%s': FTLC does not support shared libraries (it writes static executables)",
+        else if (a == "-shared" || (Ftl::target_os_macos && a == "-dynamiclib"))
+            option_error("'%s': FTLC does not produce shared libraries",
                          a.c_str());
         else if (a == "-pg" || a == "--coverage")
             option_error("'%s': FTLC does not support profiling or coverage",
@@ -1249,6 +1297,10 @@ Options parse_args(int argc, char** argv) {
         print_version(o.inputs.empty() ? stdout : stderr);
         if (o.inputs.empty()) std::exit(0);
     }
+#if defined(FTL_OS_MACOS)
+    if (!pending_link_option.empty()) option_error("missing argument to '%s'", pending_link_option.c_str());
+    darwin_sdk(o.headers);
+#endif
     if (o.inputs.empty()) usage("no input files", nullptr, true);
     for (usize k = 0; k < o.inputs.size(); ++k) {
         StringView in = o.inputs[k];
@@ -1457,20 +1509,25 @@ bool includes_intrinsics(StringView src, const Vec<usize>& offsets) {
     }
     return false;
 }
-bool has_quoted_include(StringView src, const Vec<usize>& offsets) {
+bool needs_header_search(StringView src, const Vec<usize>& offsets) {
     if (src.find("embed") != StringView::npos || src.find("__has_include") != StringView::npos) return true;
     for (usize i : offsets) {
         usize k = i + 8;
         if (src.substr(k, 5) == "_next") k += 5;
         while (k < src.size() && (src[k] == ' ' || src[k] == '\t')) ++k;
         if (k < src.size() && src[k] != '<') return true;
+#if defined(FTL_OS_MACOS)
+        if (k < src.size())
+            if (usize end = src.find('>', k); end != StringView::npos &&
+                DarwinHeaders::sdk_header(src.substr(k + 1, end - k - 1))) return true;
+#endif
     }
     return false;
 }
 bool may_include_intrinsics(StringView src, bool include_dirs, StringView predefs) {
     if (include_dirs || predefs.find("#include \"") != StringView::npos) return true;
     Vec<usize> offsets = include_offsets(src);
-    return includes_intrinsics(src, offsets) || has_quoted_include(src, offsets);
+    return includes_intrinsics(src, offsets) || needs_header_search(src, offsets);
 }
 
 struct PreludeSelection {
@@ -2345,6 +2402,9 @@ bool pull_units(const Vec<Unit>& units, IncludePlan& plan, Vec<u8>& main_lines) 
         if (s == plan.searches.size()) plan.searches.push_back(std::move(search));
         String forced = take_forced_includes(own[k]);
         IncludeFiles inc{u.include_dirs, u.quote_count};
+#if defined(FTL_OS_MACOS)
+        inc.darwin = plan.files->darwin;
+#endif
         resolve_forced(forced, inc, u.cxx);
         own[k] += forced;
         String target = isa_predefs(pragma_target_isa(u.src, u.isa));
@@ -2903,6 +2963,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     front_end_cache_group(true);
     Vec<u8> main_lines, foreign_main_lines;
     IncludeFiles inc{opt.include_dirs, opt.quote_count};
+#if defined(FTL_OS_MACOS)
+    inc.darwin = &opt.headers;
+#endif
     diag_set_system_dirs(Vec<String>(opt.include_dirs.begin() + opt.system_from, opt.include_dirs.end()));
     Vec<String> deps;
     StringSet system_deps;
@@ -3013,7 +3076,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         deferred = macros;
         String forced = take_forced_includes(opt.predefs);
         resolve_forced(forced, inc, cxx);
-        if (!opt.predefs.empty() || !opt.include_dirs.empty() || has_quoted_include(src, offsets)
+        if (!opt.predefs.empty() || !opt.include_dirs.empty() || needs_header_search(src, offsets)
             || !forced.empty()) {
             plan.searches.push_back({{}, opt.embed_dirs, cxx});
             every_header = !plan.build(opt.input, opt.predefs + forced, src);
@@ -3223,6 +3286,18 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Plugin::whole_program = !object;
     // A standalone --separate source already contains the complete link.
     bool native_object = opt.separate && object;
+#if defined(FTL_OS_MACOS)
+    // dlsym supplies a code address even in a one-file program. Select
+    // address-based dispatch before parsing any function pointer constants.
+    bool native_link = false;
+    if (!object && !opt.assembly && opt.live.empty()) {
+        u32 lookup = interner().intern("dlsym");
+        native_link = !opt.dylibs.empty() || !opt.rpaths.empty()
+            || std::any_of(lx.tokens.begin() + user_start, lx.tokens.end(),
+                           [&](const Token& t) { return t.kind == Tok::Ident && t.sym == lookup; });
+        native_object |= native_link;
+    }
+#endif
     parse_setup.native_object = native_object;
     parse_setup.main_optional = opt.assembly || object || opt.reactor;
     Program prog = parse(lx, user_start, cxx);
@@ -3453,8 +3528,19 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (cache_session) cache_session->inputs_done();
     String exe_bytes;
     if (cache_session) Ftl::output_copy = &exe_bytes;
+#if defined(FTL_OS_MACOS)
+    // The ordinary source-object workflow can keep its single combined
+    // parse. Feed its final image to the same binder as --separate.
+    String native_bytes;
+    if (native_link) mod.object_bytes = &native_bytes;
+#endif
     exe.write(object ? object : opt.output.c_str());
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+    if (native_link) {
+        Backend::NativeLink linker;
+        linker.dylibs = opt.dylibs, linker.rpaths = opt.rpaths;
+        linker.write(opt.output.c_str(), {native_bytes});
+    }
     if (Edit::active() && !Edit::finish(opt.output.c_str())) Edit::refresh("new call target");
 #endif
     Ftl::output_copy = nullptr;
@@ -3619,6 +3705,9 @@ bool cache_key(const Options& opt, int argc, char** argv, const Ftl::BuildCache:
     if (cwd.empty()) return false;
     Ftl::Hasher h;
     h.field("ftlc build cache 1").field(id).field(Ftl::target_name()).field(cwd);
+#if defined(FTL_OS_MACOS)
+    h.field(opt.headers.sdk);
+#endif
     h.add_u64(Ftl::diag_color());
     for (const Ftl::Plugin::Plugin* p : Ftl::Plugin::all()) h.field(p->name);
     Ftl::Hasher p;
@@ -3722,7 +3811,10 @@ int main_on_large_stack(int argc, char** argv) {
     if (opt.separate) {
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
         Separate::check(opt);
-        if (!opt.compile_only) return Separate::build(opt, wp.argc, wp.argv, cache_flag);
+        if (!opt.compile_only) {
+            darwin_libraries(opt);
+            return Separate::build(opt, wp.argc, wp.argv, cache_flag);
+        }
         if (cache_flag != 0) separate_key = Separate::command_key(opt, wp.argc, wp.argv);
 #else
         fatal("--separate is available for macOS arm64");
@@ -3892,11 +3984,14 @@ int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
         }
         return status;
     }
+#if defined(FTL_OS_MACOS)
+    if (!opt.assembly) darwin_libraries(opt);
+#endif
     Vec<Vec<Unit>> lib_units(opt.libs.size());
     Vec<String> lib_paths(opt.libs.size());
     bool libs_linked = false;
     for (usize l = 0; l < opt.libs.size() && !opt.assembly; ++l) {
-        const String& name = opt.libs[l].second;
+        const String& name = opt.libs[l].name;
         lib_paths[l] = find_archive(opt, name);
         if (!lib_paths[l].empty() && !contains(lib_paths.begin(), lib_paths.begin() + l, lib_paths[l]))
             read_objects(lib_paths[l].c_str(), lib_units[l], runtime_library(name));
@@ -3920,7 +4015,7 @@ int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
     for (const String& d : opt.include_dirs) dirs.push_back(canonical_path(d));
     for (usize k = 0; k <= opt.inputs.size(); ++k) {
         for (usize l = 0; l < opt.libs.size(); ++l)
-            if (opt.libs[l].first == k && !lib_units[l].empty() && first_mention(lib_paths[l]))
+            if (opt.libs[l].at == k && !lib_units[l].empty() && first_mention(lib_paths[l]))
                 std::ranges::move(lib_units[l], std::back_inserter(units));
         if (k == opt.inputs.size()) break;
         const char* in = opt.inputs[k];

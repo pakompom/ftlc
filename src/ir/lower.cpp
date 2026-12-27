@@ -259,6 +259,52 @@ bool reg_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out, u32 limit) {
     return true;
 }
 
+DarwinArg darwin_aggregate(Type* t) {
+    TypeKind kind = darwin_record_lane(t);
+    if (kind == TypeKind::Void) return {};
+    Ty lane = mem_tys[usize(kind)];
+    u32 width = ty_size(lane), n = (t->size + width - 1) / width;
+    // Darwin rounds integer aggregates to complete words on the stack,
+    // even for a four-byte record. Keep the actual object extent too.
+    return {u8(n * width), u8(max(width, min(16u, t->align))), u8(n), false, lane, u8(t->size)};
+}
+
+void darwin_signature(const Func& src, Function& f) {
+    const auto& ps = src.ty->params;
+    bool result = src.ty->base->is_aggregate() && !ps.empty() && ps[0]->is_ptr();
+    bool va = src.ty->variadic && (!src.cls || !src.runtime);
+    if (!va && !result && none_of(ps, [&](const Type* t) {
+            return (t->kind == TypeKind::Ref && t->copy_in) || (ps.size() > 8 && t->is_integer() && t->size < 4);
+        })) return;
+    auto& d = *(f.darwin = arena().make<DarwinABI>());
+    d.variadic = va;
+    if (result) {
+        d.result = darwin_aggregate(src.ty->base);
+        d.sret = !d.result.count;
+        d.expand = !d.sret;
+    }
+    d.args.reserve(ps.size() + va);
+    for (usize k = d.result.count != 0; k < ps.size(); ++k) {
+        Type* p = ps[k];
+        if (p->kind == TypeKind::Ref && p->copy_in) {
+            if (DarwinArg g = darwin_aggregate(p->base); g.count) {
+                d.expand = true;
+                d.args.push_back(g);
+                for (u32 j = 1; j < g.count; ++j) d.args.emplace_back();
+                continue;
+            }
+        }
+        u8 size = u8(ty_size(mem_ty(p)));
+        d.args.push_back({size, size, 1, p->is_integer() && !p->is_unsigned()});
+    }
+    if (va) {
+        // A declaration lacks the synthetic va local created when parsing
+        // a body. Its callers still provide the same argument pack.
+        if (!src.va) f.params.push_back(Ty::I64);
+        d.args.push_back({8, 8, 1});
+    }
+}
+
 struct LoweredRefs {
     Vec<u32> nodes;
     Vec<i32> strings;
@@ -438,6 +484,7 @@ class Lowerer {
             for (auto [f, symbol] : prog.function_addresses) {
                 Function* target = l.func_of(f);
                 target->addressed = true;
+                target->callback = symbol->addr_taken;
                 mod.globals[symbol->id].function = target;
             }
         }
@@ -702,10 +749,11 @@ class Lowerer {
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
-        // Register promotion changes the signature on both ends of a call.
-        // For an escaped or external function the other end can be in a
-        // cached object, so retain the original hidden return and copy slots.
-        bool private_abi = !prog_.native_object || (!f->external && !prog_.function_addresses.contains(f));
+        // Only a private function can use body-dependent register promotion.
+        // The other end of an escaped call may be a cached object or an
+        // external library. On Darwin fix that ABI from its declaration.
+        bool private_abi = !prog_.native_object || (!f->external && !prog_.function_addresses.contains(f)
+            && !prog_.host_names.contains(f) && f->body);
         if (private_abi && f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
             irf->reg_ret = target_is_x64 && (f->attrs & FnAttr::Naked) ? sysv_ret_pieces(f->ty->base, irf->ret_pieces)
@@ -725,6 +773,7 @@ class Lowerer {
                         {static_cast<u8>(i), u8(max<u32>(p->align, 8)), rp});
             }
         if (f->va) irf->params.push_back(Ty::I64);
+        if (target_os_macos && !private_abi) darwin_signature(*f, *irf);
         // The parser can reuse a library declaration for a user body.
         // Folding strlen or memcmp by name would discard its effects.
         irf->is_runtime = f->runtime && !f->user_def;
@@ -801,10 +850,15 @@ class Lowerer {
                 symbol = arena().make<Function>();
                 symbol->name = irf->name, symbol->params = irf->params;
                 symbol->ret_ty = irf->ret_ty, symbol->ret_bool = irf->ret_bool;
+                symbol->darwin = irf->darwin;
                 symbol->external = symbol->undefined = true;
             }
             symbol->attrs = never_returns(irf) ? FnAttr::NoReturn : 0;
             symbol->is_runtime = false;
+        }
+        if (irf->darwin && irf->darwin->expand) {
+            sh_.mod.darwin_aggregates.push_back(irf);
+            if (symbol != irf) sh_.mod.darwin_aggregates.push_back(symbol);
         }
         slot.store(arena().make<LowerShared::Node>(LowerShared::Node{symbol, index}), std::memory_order_release);
         if (!f->body || f->imported) return symbol;
@@ -3172,7 +3226,8 @@ class Lowerer {
                     Inst* v = early.empty() ? value(a) : early[ai];
                     if (atomic_word_struct(a->ty) && a->kind != ExprKind::Call) v = atomic_struct_copy(a->ty, v);
                     usize k = c->ops.size();
-                    if (k == 0 && checked && callee->reg_ret && !fresh_temporary(a)) {
+                    if (k == 0 && checked && (callee->reg_ret || (callee->darwin && callee->darwin->result.count))
+                        && !fresh_temporary(a)) {
                         ret_dst = v;
                         v = ret_tmp = new_alloca(e->fn->ty->base->size, e->fn->ty->base->align);
                     }
@@ -3183,7 +3238,7 @@ class Lowerer {
                 for (usize k = c->ops.size(); e->fn->link && k < callee->params.size(); ++k)
                     c->ops.push_back(zero_of(callee->params[k]));
                 if constexpr (target_has_host_names)
-                    if (e->fn->ty->variadic && !e->fn->body && args.size() > e->fn->ty->params.size()
+                    if (!prog_.native_object && e->fn->ty->variadic && !e->fn->body && args.size() > e->fn->ty->params.size()
                         && args.back()->kind == ExprKind::Comma && prog_.host_names.contains(e->fn)) {
                         StringView n = interner().name(e->fn->name);
                         fatal(e->loc, "'{}' is imported from the host, which cannot receive variadic arguments: pass only "

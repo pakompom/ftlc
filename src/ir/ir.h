@@ -404,6 +404,23 @@ struct GlobalUses {
     bool operator==(const GlobalUses&) const = default;
 };
 
+// Most native calls need no descriptor. A narrow stack argument or an
+// aggregate carries layout the scalar IR types alone cannot express.
+// The first lane of an aggregate owns the whole group, so register
+// exhaustion spills the entire value without splitting it at x7 or v7.
+struct DarwinArg {
+    u8 bytes = 0, align = 0, count = 0;
+    bool sign = false;
+    Ty lane = Ty::None;
+    u8 payload = 0;
+};
+struct DarwinABI {
+    Vec<DarwinArg> args;
+    bool sret = false, variadic = false;
+    bool expand = false;
+    DarwinArg result;
+};
+
 struct Function {
     String name;
     GlobalUses global_uses;
@@ -424,6 +441,7 @@ struct Function {
     Vec<u32> deref_params;
     u64 asm_impossible_at = 0;
     Vec<Ty> params;
+    DarwinABI* darwin = nullptr;
     Vec<Block*> blocks;
     Vec<SwitchTable> switches;
     Vec<SwitchCase> switch_cases;
@@ -452,6 +470,7 @@ struct Function {
     bool undefined = false;
     bool external = false;
     bool addressed = false;
+    bool callback = false; // A source function pointer can escape to a native library.
     bool undefined_called = false;
     bool may_rem = false;
     bool may_div = false;
@@ -775,6 +794,7 @@ struct AsmFix {
 
 struct Module {
     Vec<Function*> funcs;
+    Vec<Function*> darwin_aggregates;
     bool native_object = false;
     String* object_bytes = nullptr;
     Unique<UnorderedMap<const Function*, Vec<AsmFix>>> asm_fixes;

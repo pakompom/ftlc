@@ -39,15 +39,22 @@ inline usize uses_in(const Function& f, const Inst* v) {
     return n;
 }
 
+// CallHi reads a second (or later) result register at the call itself.
+// Scalar CSE and loop hoisting move just the call, leaving these reads
+// at the old site. Keep a multi-register return together as one unit.
+inline bool darwin_multi_return(const Function* f) {
+    return target_os_macos && f->darwin && f->darwin->result.count > 1;
+}
+
 inline bool pure_call(const Inst* i) {
     return i->op == Op::Call && i->callee && (i->callee->attrs & (FnAttr::Pure | FnAttr::Const))
-        && i->callee->ret_ty != Ty::None && i->ty != Ty::None;
+        && i->callee->ret_ty != Ty::None && i->ty != Ty::None && !darwin_multi_return(i->callee);
 }
 
 inline bool readonly_call(const Inst* i) {
     const Function* g = i->op == Op::Call ? i->callee : nullptr;
     return g && !g->writes_other && g->written_params == 0 && !g->reg_ret && g->ret_ty != Ty::None
-        && i->ty != Ty::None;
+        && i->ty != Ty::None && !darwin_multi_return(g);
 }
 
 inline bool grows_call(const Inst* i) { return i->op == Op::Call && i->callee && i->callee->grows; }
