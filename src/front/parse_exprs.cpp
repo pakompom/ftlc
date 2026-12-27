@@ -4931,7 +4931,8 @@ Expr* Parser::primary_full() {
         if (!fn_ || func_name().empty()) return str_literal("top level", loc);
         return str_literal(cxx() ? pretty_name(fn_) : func_name(), loc);
     }
-    if (name == "NULL" || name == "RTLD_DEFAULT") return int_lit(0, ptr(void_type), loc);
+    if (name == "NULL") return int_lit(0, ptr(void_type), loc);
+    if (name == "RTLD_DEFAULT") return int_lit(target_os_macos ? -2 : 0, ptr(void_type), loc);
     if (name == "MB_CUR_MAX") return rt_call(HookId::rt_mb_cur_max, {}, loc);
     if (name == "MAP_FAILED" || name == "RTLD_NEXT") return int_lit(-1, ptr(void_type), loc);
     if (name == "SEM_FAILED") return cxx() ? int_lit(0, long_type, loc) : int_lit(0, ptr(void_type), loc);

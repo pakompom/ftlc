@@ -147,6 +147,14 @@ struct LinkImage {
     bool cxx = true;
     const char* input = nullptr;
     Vec<FuncDebug> funcs;
+#if defined(FTL_OS_MACOS)
+    struct DylibId {
+        StringView name;
+        u32 current = 0x10000, compat = 0x10000;
+    };
+    Span<const DylibId> dylib_ids;
+    Span<const String> rpaths;
+#endif
 #if defined(FTL_OS_WINDOWS)
     Vec<ImportLibrary> imports;
     Vec<Pair<String, u32>> exports;
@@ -190,6 +198,7 @@ namespace Native { struct Index; }
 class NativeLink {
     Unique<Native::Index> index;
    public:
+    Vec<String> dylibs, rpaths;
     NativeLink();
     ~NativeLink();
     // The source driver knows the link order before the dirty object

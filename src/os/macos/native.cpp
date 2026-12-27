@@ -5,13 +5,15 @@
 // cache boundary is exactly LinkImage: local branches are already fixed,
 // calls and addresses are still symbolic. Keep each body's relocations
 // together so an unused definition never pulls in its dependencies.
+#include "dylib.cpp"
+
 namespace Ftl::Backend::Native {
 
 using namespace IR;
 
-// Runtime helpers can come from any linked object. A03 vector helpers
-// would interpret an over-aligned element's layout as a huge byte stride.
-constexpr StringView magic = "FTLC-A04";
+// A05 uses Darwin calling conventions at native boundaries and keeps
+// external data addresses available for GOT relaxation at link time.
+constexpr StringView magic = "FTLC-A05";
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
@@ -239,7 +241,7 @@ StringView Node::name() const { return unit->bytes.substr(sym.name, sym.len); }
 // the link order. A background reader can leave holes for dirty inputs.
 struct Index {
     Vec<Unit> objects;
-    UnorderedMap<StringView, Node*> defs;
+    Definitions defs;
     Node* entry = nullptr;
     String error;
     bool symbols = false;
@@ -280,10 +282,10 @@ struct Index {
         }
         return {};
     }
-    bool link(const char* path, const Vec<StringView>& units, bool try_link);
+    bool link(const char* path, const Vec<StringView>& units, const NativeLink& options, bool try_link);
 };
 
-bool Index::link(const char* path, const Vec<StringView>& units, bool try_link) {
+bool Index::link(const char* path, const Vec<StringView>& units, const NativeLink& options, bool try_link) {
     if (!error.empty()) fatal("{}", error);
     Vec<Pair<u32, Node*>> init;
     for (usize k = 0; k < units.size(); ++k) {
@@ -303,6 +305,23 @@ bool Index::link(const char* path, const Vec<StringView>& units, bool try_link) 
     Vec<Node*> live;
     Module m;
     LinkImage img;
+    Dylibs libs(options.dylibs);
+    img.dylib_ids = libs.ids;
+    img.rpaths = options.rpaths;
+    // Archive and source definitions have already won their names. Only
+    // look up live unresolved references, once per coalesced symbol. The
+    // first matching library supplies dyld's two-level namespace ordinal.
+    auto resolve = [&](Node* n) {
+        StringView library = libs.lookup(n->name(), defs);
+        if (library.empty()) return false;
+        if (n->sym.flags & Tls) fatal("importing thread-local '{}' is unsupported", n->name());
+        n->live = true;
+        n->sym.flags = (n->sym.flags & ~Undefined) | Import;
+        Function* f = n->function();
+        f->undefined = true, f->text_pos = -1;
+        m.host_imports[f] = {String(library), String(n->name())};
+        return true;
+    };
     img.symbols = symbols;
     img.relocs.reserve(edge_count);
     m.globals.reserve(data_count);
@@ -383,19 +402,22 @@ bool Index::link(const char* path, const Vec<StringView>& units, bool try_link) 
                 fatal("invalid native relocation");
             Node* d = n->unit->get(r.target());
             if (!d->live) {
-                if (d->sym.flags & Undefined) {
+                if (!(d->sym.flags & Undefined)) place(d);
+                else if (!resolve(d)) {
                     if (try_link) return false; // A new edge may require expanding a cached unit's roots.
                     fatal("undefined symbol '{}' used by '{}'", d->name(), n->name());
                 }
-                place(d);
             }
             bool str = d->sym.flags & Literal;
             bool call = r.kind() == RelocKind::A64Call26;
-            // Function addresses look like storage-free globals to the
-            // Mach-O writer, in both code and static initializers.
-            if ((d->sym.flags & Code) && !call && d->index < 0) {
+            // Both a function address and imported data denote symbols
+            // without storage in this image. Mark the latter and imported
+            // function pointers for dyld binding instead of local rebasing.
+            if ((d->sym.flags & (Code | Import)) && !call && d->index < 0) {
                 d->index = i32(m.globals.size());
-                m.globals.emplace_back().function = d->function();
+                Global& alias = m.globals.emplace_back();
+                alias.function = d->function();
+                alias.undefined = d->sym.flags & Import;
             }
             if (n->sym.flags & Code) {
                 u32 at = n->pos + r.at;
@@ -471,7 +493,7 @@ void NativeLink::prepare(const Vec<String>& objects) {
 
 bool NativeLink::write(const char* path, const Vec<StringView>& units, bool try_link) {
     auto ready = std::move(index);
-    if (ready) return ready->link(path, units, try_link);
-    return Native::Index(units.size()).link(path, units, try_link);
+    if (ready) return ready->link(path, units, *this, try_link);
+    return Native::Index(units.size()).link(path, units, *this, try_link);
 }
 }

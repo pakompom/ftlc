@@ -482,7 +482,12 @@ const HeaderInt* find_header_int(StringView name) {
         {"LOG_LOCAL3", 152}, {"LOG_LOCAL4", 160}, {"LOG_LOCAL5", 168}, {"LOG_LOCAL6", 176}, {"LOG_LOCAL7", 184},
         {"LOG_PID", 1}, {"LOG_CONS", 2}, {"LOG_ODELAY", 4}, {"LOG_NDELAY", 8}, {"LOG_NOWAIT", 16}, {"LOG_PERROR", 32},
         {"LOCK_SH", 1}, {"LOCK_EX", 2}, {"LOCK_NB", 4}, {"LOCK_UN", 8}, {"RTLD_LAZY", 1}, {"RTLD_NOW", 2},
-        {"RTLD_NOLOAD", 4}, {"RTLD_GLOBAL", 256}, {"RTLD_LOCAL", 0}, {"RTLD_NODELETE", 4096}, {"SI_USER", 0},
+#if defined(FTL_OS_MACOS)
+        {"RTLD_NOLOAD", 16}, {"RTLD_GLOBAL", 8}, {"RTLD_LOCAL", 4}, {"RTLD_NODELETE", 128}, {"RTLD_FIRST", 256},
+#else
+        {"RTLD_NOLOAD", 4}, {"RTLD_GLOBAL", 256}, {"RTLD_LOCAL", 0}, {"RTLD_NODELETE", 4096},
+#endif
+        {"SI_USER", 0},
         {"SI_KERNEL", 128}, {"SI_QUEUE", -1}, {"SIGTTIN", 21}, {"SIGTTOU", 22}, {"NSIG", 65}, {"S_ISUID", 04000},
         {"S_ISGID", 02000}, {"S_ISVTX", 01000}, {"NI_NUMERICHOST", 1}, {"NI_NUMERICSERV", 2}, {"NI_NOFQDN", 4},
         {"NI_NAMEREQD", 8}, {"NI_DGRAM", 16}, {"NI_MAXHOST", 1025}, {"NI_MAXSERV", 32}, {"EAI_OVERFLOW", -12},
@@ -913,6 +918,8 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm) {
     }
 #endif
 #if defined(FTL_OS_MACOS)
+    if (included("dlfcn.h"))
+        text("RTLD_NEXT ((void*)-1)\nRTLD_DEFAULT ((void*)-2)\nRTLD_SELF ((void*)-3)\nRTLD_MAIN_ONLY ((void*)-5)\n");
     if (included("TargetConditionals.h"))
         text(
             "TARGET_OS_MAC 1\nTARGET_OS_OSX 1\nTARGET_OS_IPHONE 0\nTARGET_OS_IOS 0\nTARGET_OS_TV 0\nTARGET_OS_WATCH "
@@ -1341,6 +1348,8 @@ struct Preprocessor {
                 "__ATOMIC_RELAXED", "__ATOMIC_CONSUME", "__ATOMIC_ACQUIRE", "__ATOMIC_RELEASE", "__ATOMIC_ACQ_REL",
                 "__ATOMIC_SEQ_CST", "__STDC_ENDIAN_LITTLE__", "__STDC_ENDIAN_BIG__", "__STDC_ENDIAN_NATIVE__"};
             for (const char* n : names) r.insert(interner().intern(n));
+            if constexpr (target_os_macos)
+                for (const char* n : {"__BEGIN_DECLS", "__END_DECLS"}) r.insert(interner().intern(n));
             for (auto& [n, v] : cxx_feature_macros) r.insert(interner().intern(n));
             for (const char* text : {gnu_type_macros, gnu_compiler_macros, arch_macros, os_macros, gnu_float_macros,
                                      gnu_float_c(), gnu_double_c(false), gnu_ldbl_x87})
@@ -1485,6 +1494,10 @@ struct Preprocessor {
         for (const char* n : {"__extension__", "_Noreturn"}) macros[interner().intern(n)] = Macro{};
         if (lex_options.cxx) text_macros("__decltype decltype\n");
         if (lex_options.cxx) text_macros(alt_token_macros);
+        // Darwin SDK headers rely on sys/cdefs.h to give their function
+        // declarations C linkage. FTLC supplies that header internally.
+        if constexpr (target_os_macos)
+            text_macros(lex_options.cxx ? "__BEGIN_DECLS extern \"C\" {\n__END_DECLS }\n" : "__BEGIN_DECLS\n__END_DECLS\n");
         text_macros("__restrict __ftl_restrict\n__restrict__ __ftl_restrict\n");
         if (!lex_options.cxx) text_macros("restrict __ftl_restrict\n");
         text_macros("PTHREAD_MUTEX_INITIALIZER {0}\nPTHREAD_COND_INITIALIZER {0}\nPTHREAD_RWLOCK_INITIALIZER {0}\n");
