@@ -1281,7 +1281,8 @@ struct ConstEval {
         }
         if (e->ty->kind == TypeKind::Bool) return from->is_ptr() && weak_addr(v) ? weak_test() : v != 0;
         if (from->is_ptr() != e->ty->is_ptr()) [[unlikely]] {
-            if (from->is_ptr() && from->base->kind == TypeKind::Func) v = fn_block(v);
+            // The native alias is already an address in the evaluator.
+            if (!parse_setup.native_object && from->is_ptr() && from->base->kind == TypeKind::Func) v = fn_block(v);
             if (from->is_ptr() && blk_of(v) < mem.size() && mem[blk_of(v)].named && depth == 0) {
                 if (e->ty->size < target_ptr_size) return fail(), 0;
                 addr_ints = true;
@@ -1795,7 +1796,16 @@ struct ConstEval {
         Type* base = f->cls;
         if (!base || !base->sd || !f->hidden || vals.size() < f->hidden) return nullptr;
         i64& self = vals[f->hidden - 1];
-        i64 cid = load(self + base->sd->cid_offset, Types::int_type);
+        i64 slot = self + base->sd->cid_offset;
+        i64 cid = 0;
+        if (parse_setup.native_object) {
+            // During evaluation the linker hasn't assigned type numbers.
+            // The first relocation of the vtable names this base's tag.
+            Var* tab = block_var(blk_of(load(slot, Types::long_type)));
+            if (!ok || !tab || tab->relocs.empty()) return nullptr;
+            for (auto [id, tag] : p->object_tags_)
+                if (tag == tab->relocs.front().target) { cid = id; break; }
+        } else cid = load(slot, Types::int_type);
         if (!ok) return nullptr;
         bool known = cid >= 1 && u64(cid) <= p->poly_classes_.size();
         if (cid < -1 || (known && p->poly_classes_[cid - 1]->sd->poly_repeat)) [[unlikely]] {
@@ -1941,7 +1951,15 @@ struct ConstEval {
                     id = fid;
                     break;
                 }
-        Func* t = p->func_of_id(id);
+        Func* t = nullptr;
+        if (parse_setup.native_object) {
+            // Only a constexpr indirect call needs the reverse lookup.
+            // Keep ordinary symbol creation and code generation one-way.
+            if (u32(id) || blk_of(id) >= mem.size()) return nullptr;
+            Var* symbol = block_var(blk_of(id));
+            for (auto [fn, alias] : p->prog_.function_addresses)
+                if (alias == symbol) { t = fn; break; }
+        } else t = p->func_of_id(id);
         if (!t || t->dispatcher) return nullptr;
         argstack.erase(argstack.begin() + at);
         return t;
@@ -2338,6 +2356,12 @@ bool Parser::pointer_offsets(Type* t, u32 base, Vec<u32>& out) {
                 return t->size % 8 == 0;
             }
             if (!t->sd || (t->sd->polymorphic && !t->sd->vbases.empty())) return false;
+            // Native objects store a vtable address where a whole-program
+            // build stores a class number. The slot isn't a declared field.
+            // Visit it at the base that introduces it, once per subobject.
+            if (parse_setup.native_object && t->sd->polymorphic
+                && none_of(t->sd->bases, [](const BaseSpec& b) { return b.ty->sd->polymorphic; }))
+                out.push_back(base + t->sd->cid_offset);
             for (const Field& f : t->sd->fields) {
                 usize n = out.size();
                 if (!pointer_offsets(f.ty, base + f.offset, out)) return false;
@@ -2349,7 +2373,8 @@ bool Parser::pointer_offsets(Type* t, u32 base, Vec<u32>& out) {
             return true;
         case TypeKind::Ptr:
         case TypeKind::Ref:
-            if (t->base->kind != TypeKind::Func) out.push_back(base);
+            // Native callbacks likewise carry a linkable address.
+            if (parse_setup.native_object || t->base->kind != TypeKind::Func) out.push_back(base);
             else if constexpr (target_ptr_size == 4) out.push_back(base | fn_offset);
             return true;
         case TypeKind::String:
@@ -2368,8 +2393,8 @@ bool Parser::plain_data(Type* t) {
                 if (!plain_data(f.ty)) return false;
             for (const BaseSpec& b : t->sd->bases)
                 if (!plain_data(b.ty)) return false;
-            return !t->sd->polymorphic || t->sd->vbases.empty();
-        default: return t->is_arith() || (t->kind == TypeKind::Ptr && t->base->kind == TypeKind::Func);
+            return !t->sd->polymorphic || (!parse_setup.native_object && t->sd->vbases.empty());
+        default: return t->is_arith() || (!parse_setup.native_object && t->is_ptr() && t->base->kind == TypeKind::Func);
     }
 }
 

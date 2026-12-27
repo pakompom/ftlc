@@ -100,7 +100,9 @@ void write(const char* path, LinkImage& img, Module& m) {
     };
     for (u32 k = 0; k < m.globals.size(); ++k) {
         const auto& g = m.globals[k];
-        if (g.external && !g.undefined && !g.is_runtime) data(false, k);
+        // A function alias has no data definition. Emit its target with
+        // the code, or when a live initializer actually takes its address.
+        if (g.external && !g.undefined && !g.is_runtime && !g.function) data(false, k);
     }
     usize r = 0;
     auto body = [&](u32 n, u32 from, u32 to) {

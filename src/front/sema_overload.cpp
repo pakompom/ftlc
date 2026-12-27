@@ -1609,7 +1609,7 @@ classify:
         complete_lazy(pt);
         if (!pt->is_class() || !pt->sd->user_class || !cxx()) return bad;
     }
-    if (!mfp_overloads_.empty() && a->kind == ExprKind::Int && at->mem_of && mfp_overloads_.contains(a)) [[unlikely]] {
+    if (!mfp_overloads_.empty() && at->mem_of && mfp_overloads_.contains(a)) [[unlikely]] {
         Type* pt = unref(q);
         if (pt->mem_of && pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func)
             return member_fn_overload_for(a, pt) ? seq(ConvSeq::Standard, ConvSeq::Exact, Pointer) : bad;

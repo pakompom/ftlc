@@ -7,14 +7,50 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-def check(work, sources, compiled, expected):
+def check(work, sources, compiled, expected, expected_err=""):
     cmd = [compiler, "--separate", "--time=json", "-j4", "-O3", "-w", *sources, "-o", "test"]
     build = subprocess.run(cmd, cwd=work, env=dict(os.environ, FTLC_NOCACHE="0"),
                            text=True, stderr=subprocess.PIPE)
     assert build.returncode == 0, build.stderr
     assert json.loads(build.stderr)["compiled"] == compiled, build.stderr
-    result = subprocess.check_output([work / "test"], cwd=work, text=True)
-    assert result == expected, result
+    result = subprocess.run([work / "test"], cwd=work, text=True, capture_output=True, check=True)
+    assert (result.stdout, result.stderr) == (expected, expected_err), result
+
+
+def member_templates(work):
+    # Both files instantiate their first callback with the same type but
+    # different targets. Only the two plus specializations share a counter.
+    (work / "adapter.h").write_text(r"""
+template<auto F> struct Adapter;
+template<class R, class T, class... A, R (T::*F)(A...)>
+struct Adapter<F> {
+    static R bind(T* p, A... args) {
+        static int calls;
+        return (p->*F)(args...) + ++calls;
+    }
+};
+template<auto F, class T> int make(T* p) { return Adapter<F>::bind(p, 7); }
+struct Widget {
+    int n = 34;
+    int plus(int i) { return n + i; }
+    int minus(double i) { return n - 2 * i; }
+    int minus(int i) { return n - i; }
+};
+""")
+    (work / "plus.cpp").write_text(r"""
+#include "adapter.h"
+int first() { Widget w; return make<&Widget::plus>(&w); }
+""")
+    (work / "second.cpp").write_text(r"""
+#include "adapter.h"
+int first();
+int main() {
+    Widget w;
+    int x = make<static_cast<int (Widget::*)(int)>(&Widget::minus)>(&w);
+    return x != 28 || first() != 42 || make<&Widget::plus>(&w) != 43;
+}
+""")
+    check(work, ["-std=c++20", "plus.cpp", "second.cpp"], 2, "")
 
 
 def callbacks(work):
@@ -182,6 +218,38 @@ int main() {
     check(work, ["catch.cpp", "fail.cpp"], 2, "")
 
 
+def static_addresses(work):
+    # cerr's buffer is a polymorphic function-local static. Its implicit
+    # vtable slot and an explicit callback both need a real relocation.
+    (work / "stream.cpp").write_text(r"""
+#include <iostream>
+int add(int n) { return n + 1; }
+struct Handler {
+    int (*fn)(int);
+    constexpr Handler() : fn(add) {}
+};
+int main() {
+    std::cerr << "hello\n";
+    static Handler h;
+    return h.fn != add || h.fn(41) != 42;
+}
+""")
+    check(work, ["-std=c++20", "stream.cpp"], 1, "", "hello\n")
+    # Check the same two address kinds before linking. Promote the
+    # unchecked-static-assert warning so skipping the call fails the test.
+    (work / "constant.cpp").write_text("""
+struct Base { virtual constexpr int value() const { return 0; } };
+struct Derived : Base { constexpr int value() const override { return 41; } };
+constexpr int inc(int n) { return n + 1; }
+constexpr int run(const Base& obj, int (*f)(int)) { return f(obj.value()); }
+static_assert(run(Derived{}, inc) == 42);
+int main() { return run(Derived{}, inc) != 42; }
+""")
+    subprocess.run([compiler, "--separate", "-std=c++20", "-O3", "-Werror", "constant.cpp", "-o", "test"],
+                   cwd=work, check=True)
+    subprocess.run([work / "test"], cwd=work, check=True)
+
+
 def live(work):
     # Both inlined callers and callees need the new definition. Change
     # different bodies before a refresh, then recover from a failed edit.
@@ -233,8 +301,10 @@ if __name__ == "__main__":
     compiler = Path(sys.argv[1]).resolve()
     with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         callbacks(Path(tmp))
+        member_templates(Path(tmp))
         shared_runtime(Path(tmp))
         archives(Path(tmp))
         virtuals(Path(tmp))
         exceptions(Path(tmp))
+        static_addresses(Path(tmp))
         live(Path(tmp))

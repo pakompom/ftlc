@@ -115,6 +115,9 @@ Var* Parser::function_symbol(Func* f) {
     Var*& g = prog_.function_addresses[same_entity(f)];
     if (!g) {
         g = new_global(String(interner().name(f->name)), char_type);
+        // A pointer template argument inherits the linkage of its target.
+        g->external = !(f->attrs & FnAttr::Internal) && !anonymous_namespace(f->ns)
+            && !(f->cls && f->cls->is_struct() && f->cls->sd->local_class);
         use(f);
     }
     return g;
@@ -674,7 +677,7 @@ Expr* Parser::resolve_member_fn_pointer(Expr* e, Type* to) {
 }
 
 Func* Parser::member_fn_overload_for(Expr* e, Type* to) {
-    if (mfp_overloads_.empty() || e->kind != ExprKind::Int || !to->mem_of || to->kind != TypeKind::Ptr
+    if (mfp_overloads_.empty() || !to->mem_of || to->kind != TypeKind::Ptr
         || to->base->kind != TypeKind::Func)
         return nullptr;
     auto it = mfp_overloads_.find(e);

@@ -3062,10 +3062,25 @@ void Parser::append_key_id(String& k, const void* entity) {
 
 void Parser::targ_key_rare(const TArg& a, String& k) {
     if (Var* o = a.obj) {
+        // These keys become link names for weak template instantiations.
+        // The first function seen in two parses can be unrelated, and the
+        // same function can be seen in a different order.
+        auto address = [&](Var* v) {
+            if (!parse_setup.native_object || !v) return append_key_id(k, v);
+            k += '&', k += interner().name(v->link_name ? v->link_name : v->name);
+            if (!v->external) {
+                // A private target is unique within its input file. Two
+                // separate -c invocations may use the same relative name.
+                if (private_unit_.empty() && diag_file()) private_unit_ = real_path(diag_file());
+                k += '@', k += private_unit_;
+                append_key_id(k, v);
+            }
+        };
         static const char* hex = "0123456789abcdef";
         if (a.ref) {
-            k += "ref:", k += interner().name(o->name);
-            append_key_id(k, o);
+            k += "ref:";
+            if (!parse_setup.native_object) k += interner().name(o->name);
+            address(o);
             return;
         }
         type_key_to(o->ty, k);
@@ -3076,7 +3091,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
         }
         for (const Var::Reloc& r : o->relocs) {
             k += ':', k += std::to_string(r.offset), k += ':', k += std::to_string(r.string_index);
-            append_key_id(k, r.target);
+            address(r.target);
             k += '+';
             k += std::to_string(r.addend);
         }
@@ -10664,6 +10679,9 @@ bool Parser::match_partial(TemplateDef* td, TemplateDef* ps, const Vec<TArg>& ar
             out[j] = args[i];
             bound[j] = true;
             Type* vt = args[i].vty;
+            // A symbolic address is stored as a relocation on an NTTP
+            // object. Deduce its pointer type before auto defaults to int.
+            if (!vt && args[i].obj && !args[i].ref && args[i].obj->ty->is_ptr()) vt = args[i].obj->ty;
             bool by_auto = false;
             if (j < ps->params.size() && ps->params[j].type_pos && !td->params.empty() && !args[i].fn) {
                 usize k = min(i, td->params.size() - 1);
