@@ -705,7 +705,17 @@ struct IncludePlan : Ftl::ProgramFiles {
         if (share && !late_defs) blank_dead_groups();
         return named;
     }
-    u8 known_if(u32 f, StringView rest) {
+    static bool compiler_guard(StringView name) {
+        return name == "__FTLC__" || name == "__cplusplus";
+    }
+    u8 known_if(u32 f, StringView w, StringView rest, bool predefined) {
+        if (w != "if") {
+            if (!predefined || (w != "ifdef" && w != "ifndef")) return 0;
+            StringView name = IncludeText::word(rest, w.size());
+            if (!compiler_guard(name)) return 0;
+            bool defined = name == "__FTLC__" || context(f).cxx;
+            return defined == (w == "ifdef") ? 1 : 2;
+        }
         usize z = rest.find_first_not_of(" \t", 2);
         StringView c = z == StringView::npos ? StringView() : rest.substr(z);
         if (!c.starts_with('0') && !c.starts_with("__has_") && !c.starts_with("defined(__has_")) return 0;
@@ -892,6 +902,11 @@ struct IncludePlan : Ftl::ProgramFiles {
         auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\f' || c == '\v'; };
         auto at = [&](const char* p) { return usize(p - text.data()); };
         Vec<u8> groups;
+        // Avoid opening entire header trees behind compiler/language guards.
+        // This scan is breadth first, so an earlier #undef can turn up later.
+        // In that case the preprocessor resolves skipped includes on demand,
+        // and must have the full library prelude available for their headers.
+        bool predefined = true;
         MacroIndex macros;
         for (u32 f = 0; f < paths.size() || (!computed.empty() && read_computed(ok, builtins, macros)); ++f) {
             first_line.push_back(line);
@@ -954,7 +969,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                     continue;
                 }
                 if (w.starts_with("if")) {
-                    groups.push_back(w == "if" ? known_if(f, rest) : 0);
+                    groups.push_back(known_if(f, w, rest, predefined));
                     dead = groups.back() == 2;
                     continue;
                 }
@@ -963,6 +978,8 @@ struct IncludePlan : Ftl::ProgramFiles {
                     else dead = groups.back() == 1;
                     continue;
                 }
+                if ((w == "undef" || w == "define") && compiler_guard(IncludeText::word(rest, w.size())))
+                    predefined = false, late_defs = true;
                 if (w == "define") macros.pending.push_back(at(k) + 6);
                 if (!rest.starts_with("include")) continue;
                 bool next = rest.starts_with("include_next");
@@ -1023,7 +1040,7 @@ struct IncludePlan : Ftl::ProgramFiles {
         first_line.push_back(next_line);
         for (usize f = 1; f < first_line.size(); ++f)
             end_lines.push_back(first_line[f] - 2), end_lines.push_back(first_line[f] - 1);
-        return ok;
+        return ok && predefined;
     }
 };
 

@@ -29,6 +29,29 @@ int main(void) {
     assert (work / "test").stat().st_mtime_ns == before.st_mtime_ns
 
 
+def test_guarded_includes(compiler, work):
+    # The planner sees both branches before the preprocessor chooses one.
+    # An edit to a disabled dependency should not invalidate the object.
+    (work / "prefix.h").write_text("""
+#ifndef __FTLC__
+#include "other.h"
+#else
+#define VALUE 42
+#endif
+""")
+    (work / "main.cpp").write_text('#include "prefix.h"\nint main() { return VALUE != 42; }')
+    other = work / "other.h"
+    other.write_text("#error inactive\n")
+    check(compiler, work, ["main.cpp"], 1, "")
+    other.write_text("#include <map>\n#define VALUE std::map<int,int>{{1,42}}[1]\n")
+    check(compiler, work, ["main.cpp"], 0, "")
+    # Scanning main.cpp can skip the include before it discovers that an
+    # earlier header removed the predefined macro. Supply the late STL type.
+    (work / "override.h").write_text("#undef __FTLC__\n")
+    (work / "prefix.h").write_text('#include "override.h"\n' + (work / "prefix.h").read_text())
+    check(compiler, work, ["main.cpp"], 1, "")
+
+
 def test_embedded_files(compiler, work):
     # Neither a missing resource nor a failed probe before the selected
     # directory appears in a make depfile. Both affect a cached build.
