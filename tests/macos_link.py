@@ -1,13 +1,9 @@
-"""Run with python3 tests/macos_link.py path/to/ftlc on macOS arm64."""
 import json
 import os
-from pathlib import Path
 import subprocess
-import sys
-from tempfile import TemporaryDirectory
 
 
-def check(compiler, work):
+def test_link(compiler, work):
     def run(*cmd):
         subprocess.run(cmd, cwd=work, check=True)
 
@@ -86,8 +82,3 @@ int main() {
         run(compiler, *mode, "-w", "-FFrameworks", "app.cpp", "-framework", "Point",
             "-Wl,-framework,OpenGL", "-lz", "-Wl,-rpath,@loader_path/Frameworks", "-o", "app")
         run("./app")
-
-
-if __name__ == "__main__":
-    with TemporaryDirectory(dir=".") as scratch:
-        check(Path(sys.argv[1]).resolve(), Path(scratch).resolve())

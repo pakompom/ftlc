@@ -1,8 +1,4 @@
-"""Use Clang as the other side of a Darwin ABI call. Pass the path to FTLC."""
-from pathlib import Path
-import subprocess
-import sys
-from tempfile import TemporaryDirectory
+from separate_support import check_native_calls
 
 
 header = r"""
@@ -50,7 +46,7 @@ static long unpack(Large *source, ...) {
 """
 
 library = r"""
-#include "abi.h"
+#include "calls.h"
 long rescale(long x, Ratio a, Ratio b) { return x*a.num*b.den/(a.den*b.num); }
 Area run(Transform f, Area value) { return f(17,value); }
 Area bounds(int x) { Area a={{x,x+1},{x+2,x+3}}; return a; }
@@ -75,7 +71,7 @@ long invoke(Sum f) {
 """
 
 client = r"""
-#include "abi.h"
+#include "calls.h"
 static Area transform(int k, Area a) {
     a.low.x+=k; a.low.y*=k; a.high.x-=k; a.high.y+=1;
     return a;
@@ -120,16 +116,6 @@ int main(int argc, char **argv) {
 }
 """
 
-compiler = Path(sys.argv[1]).resolve()
-with TemporaryDirectory(dir=Path.cwd()) as temp:
-    work = Path(temp)
-    (work / "abi.h").write_text(header)
-    (work / "library.c").write_text(library)
-    subprocess.run(["clang", "-O2", "-dynamiclib", "library.c", "-o", work / "libabi.dylib"],
-                   cwd=work, check=True)
-    for source in ("client.c", "client.cpp"):
-        (work / source).write_text(client)
-        for flag in ("-O0", "-O3"):
-            subprocess.run([compiler, "--separate", flag, source, "-L.", "-labi", "-o", "app"],
-                           cwd=work, check=True)
-            subprocess.run([work / "app"], cwd=work, check=True)
+
+def test_aggregate(compiler, work):
+    check_native_calls(compiler, work, header, library, client)

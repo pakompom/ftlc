@@ -1,11 +1,7 @@
-"""Run with python3 tests/macos_runtime.py path/to/ftlc on macOS arm64."""
-from pathlib import Path
 import subprocess
-import sys
-from tempfile import TemporaryDirectory
 
 
-def check(work, compiler):
+def test_runtime(compiler, work):
     def run(*cmd):
         subprocess.run(cmd, cwd=work, check=True, timeout=30)
 
@@ -94,8 +90,3 @@ int main() {
         run("./test")
     run(compiler, "-O3", "main.cpp", "callback.cpp", "-o", "whole")
     run("./whole")
-
-
-if __name__ == "__main__":
-    with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
-        check(Path(tmp), Path(sys.argv[1]).resolve())

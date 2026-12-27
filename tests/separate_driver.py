@@ -1,0 +1,245 @@
+import json
+import os
+import subprocess
+
+from separate_support import check
+
+
+def test_standalone_language(compiler, work):
+    # Both argv lists contain the same flags in the same order. Only
+    # their position relative to the source determines the language.
+    (work / "dialect.c").write_text(r"""
+#include <stdio.h>
+int main(void) {
+#ifdef __cplusplus
+    puts("C++");
+#else
+    puts("C");
+#endif
+}
+""")
+    check(compiler, work, ["-x", "c++", "dialect.c"], 1, "C++\n")
+    check(compiler, work, ["dialect.c", "-x", "c++"], 1, "C\n")
+    # Bundled libraries don't contribute another object. Repeating
+    # this invocation should preserve the linked executable.
+    args = ["dialect.c", "-lm", "-lpthread"]
+    check(compiler, work, args, 1, "C\n")
+    before = (work / "test").stat()
+    check(compiler, work, args, 0, "C\n")
+    assert (work / "test").stat().st_mtime_ns == before.st_mtime_ns
+
+
+def test_embedded_files(compiler, work):
+    # Neither a missing resource nor a failed probe before the selected
+    # directory appears in a make depfile. Both affect a cached build.
+    for folder in ("first", "second"):
+        (work / folder).mkdir()
+    (work / "pixel.h").write_text("""#pragma once
+#if __has_embed("pixel.bin")
+static unsigned char pixel[] = {
+#embed "pixel.bin"
+};
+#else
+static unsigned char pixel[] = {0};
+#endif
+""")
+    (work / "read.cpp").write_text('#include "pixel.h"\nint read_pixel() { return pixel[0]; }')
+    (work / "show.cpp").write_text('#include <cstdio>\nint read_pixel(); int main() { printf("%d", read_pixel()); }')
+    args = ["--embed-directory", "first", "--embed-dir=second", "read.cpp", "show.cpp"]
+    check(compiler, work, args, 2, "0")
+    (work / "second/pixel.bin").write_bytes(b"B")
+    check(compiler, work, args, 1, "66")
+    (work / "first/pixel.bin").write_bytes(b"A")
+    check(compiler, work, args, 1, "65")
+    check(compiler, work, args, 0, "65")
+
+    # Ordinary -c stores source. Each object must replay the header with
+    # its own search paths, just as a native object does at compile time.
+    (work / "other.cpp").write_text('#include "pixel.h"\nint other() { return pixel[0]; }')
+    (work / "pair.cpp").write_text('int read_pixel(), other(); int main() { return read_pixel()!=65 || other()!=66; }')
+    for flags in ([], ["--separate"]):
+        for name, folder in (("read", "first"), ("other", "second")):
+            subprocess.run([compiler, *flags, "-c", "-MMD", "--embed-directory", folder, name + ".cpp"],
+                           cwd=work, check=True)
+            assert folder + "/pixel.bin" in (work / (name + ".d")).read_text()
+        subprocess.run([compiler, *flags, "other.o", "read.o", "pair.cpp", "-o", "pair"], cwd=work, check=True)
+        subprocess.run([work / "pair"], cwd=work, check=True)
+
+
+def test_assembler_names(compiler, work):
+    # The C++ declaration keeps its own pointed-to type for overload
+    # resolution. Calls, function addresses and data still use the C labels.
+    (work / "client.cpp").write_text("""
+namespace api {
+struct Client { int n; };
+extern "C" Client* read_handle(int) __asm__("fetch");
+extern int n __asm__("counter");
+}
+int read(api::Client* p) { return p->n; }
+int read(void*) { return -1; }
+int main() {
+    auto f = &api::read_handle;
+    return read(api::read_handle(api::n)) != 16 || read(f(10)) != 17;
+}
+""")
+    (work / "server.c").write_text("""
+struct Server { int n; };
+int counter = 9;
+static struct Server value;
+struct Server* fetch(int v) { value.n = v + 7; return &value; }
+""")
+    sources = ["client.cpp", "server.c"]
+    check(compiler, work, sources, 2, "")
+    check(compiler, work, sources[::-1], 0, "")
+
+
+def test_large_source(compiler, work):
+    # Reach the large-file policy without generating thousands of test
+    # functions. Reorder definitions so surviving code has to bind its
+    # global, TLS and call references in the new module.
+    padding = "/*" + " " * (4 << 20) + "*/\n"
+    unit = work / "generated.c"
+    steady = """
+extern int adjust(int);
+_Thread_local int serial = 10;
+int stable(int n) { return adjust(n) + serial++; }
+"""
+    folded = """
+static const int rate = 3;
+static const int *const ptr = &rate;
+int price(int n) { return n * *ptr; }
+"""
+    (work / "client.c").write_text(r"""
+#include <stdio.h>
+int adjust(int x) { return x + 1; }
+int price(int), stable(int);
+int main(void) {
+    int a = stable(1), b = stable(4);
+    printf("%d %d %d\n", a, b, price(5));
+}
+""")
+    files = ["generated.c", "client.c"]
+    unit.write_text(padding + steady + folded)
+    check(compiler, work, files, 2, "12 16 15\n")
+    unit.write_text(padding + folded.replace("= 3", "= 7") + steady)
+    stats = check(compiler, work, files, 1, "12 16 35\n")
+    assert stats["functions_reused"] and stats["functions_generated"], stats
+
+    # Build systems compile the same unit directly. A timed edit still
+    # reuses functions, while --cache can replay both build outputs.
+    env = dict(os.environ, FTLC_NOCACHE="0", FTLC_CACHE_DIR=str(work / "cache"))
+    def obj(*flags):
+        cmd = [compiler, "--separate", "-O3", "-c", "-MMD", "-MF", "generated.d",
+               "generated.c", "-o", "generated.o", *flags]
+        return subprocess.run(cmd, check=True, cwd=work, env=env, capture_output=True, text=True).stderr
+    obj("--cache")
+    unit.write_text(padding + steady + folded)
+    stats = json.loads(obj("--time=json"))
+    assert stats["functions_reused"] and stats["functions_generated"], stats
+    assert "functions_reused" not in json.loads(obj("--cache=off", "--time=json"))
+    obj("--cache")
+    (work / "generated.o").unlink()
+    (work / "generated.d").unlink()
+    obj("--cache")
+    assert "generated.c" in (work / "generated.d").read_text()
+    subprocess.run([compiler, "--separate", "generated.o", "client.c", "-o", "client"],
+                   check=True, cwd=work, env=env)
+    assert subprocess.check_output([work / "client"], text=True) == "12 16 15\n"
+
+
+def test_shared_runtime(compiler, work):
+    # Each initializer grows the same allocation. Only one unit changes on
+    # the second build, and every initializer must still run exactly once.
+    files = [f"init{i}.c" for i in range(8)]
+    for i, path in enumerate(files):
+        (work / path).write_text(f"""
+#include <stdlib.h>
+extern int *values, n;
+__attribute__((weak)) int preferred(void) {{ return {i}; }}
+__attribute__((constructor)) static void init(void) {{
+    values = realloc(values, (n + 1) * sizeof(int));
+    values[n++] = {i};
+}}
+""")
+    (work / "sum.c").write_text(r"""
+#include <stdlib.h>
+#include <stdio.h>
+int *values, n;
+int preferred(void);
+int main(void) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) sum += values[i];
+    free(values);
+    printf("%d %d %d\n", n, sum, preferred());
+}
+""")
+    files.append("sum.c")
+    check(compiler, work, files, 9, "8 28 0\n")
+    # The first weak definition is compiled last on a warm edit.
+    one = work / files[0]
+    one.write_text(one.read_text().replace("= 0;", "= 10;"))
+    check(compiler, work, files, 1, "8 38 0\n")
+    # A changed link set must run even when all remaining objects are current.
+    check(compiler, work, files[1:], 0, "7 28 1\n")
+    two = work / files[2]
+    two.write_text(two.read_text().replace("__attribute__((weak)) ", ""))
+    check(compiler, work, files[1:], 1, "7 28 2\n")
+
+
+def test_archives(compiler, work):
+    # The first member is required only by the second. The third member's
+    # constructor must stay out of the executable.
+    (work / "root.c").write_text("int value(void); int main(void) { return value() != 42; }")
+    (work / "leaf.c").write_text("int base = 41;")
+    (work / "middle.c").write_text("extern int base; int value(void) { return base + 1; }")
+    (work / "unused.c").write_text("extern int base; __attribute__((constructor)) void init(void) { base = 0; }")
+    subprocess.run([compiler, "--separate", "-c", "root.c", "leaf.c", "middle.c", "unused.c"], cwd=work, check=True)
+    subprocess.run(["ar", "rcs", "libtest.a", "leaf.o", "middle.o", "unused.o"], cwd=work, check=True)
+    check(compiler, work, ["root.o", "-L.", "-ltest"], 0, "")
+
+
+def test_live(compiler, work):
+    # Both inlined callers and callees need the new definition. Change
+    # different bodies before a refresh, then recover from a failed edit.
+    header = work / "value.h"
+    header.write_text("#define VALUE 4\n")
+    source = work / "counter.cpp"
+    code = """#include <stdio.h>
+#include "value.h"
+#ifdef VALUE
+struct Counter { int n; int read(); };
+__attribute__((export_name("leaf_abi"))) int leaf(int x) { return x + VALUE; }
+int Counter::read() { return leaf(n) * 2; }
+#endif
+int main() { printf("%d\\n", Counter{3}.read()); }
+"""
+    source.write_text(code)
+    cmd = [compiler, "-O3", "-w", "--live=counter.cpp", "counter.cpp", "-o", "test"]
+    with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as proc:
+        def edit(text, expected):
+            if text:
+                source.write_text(text)
+                proc.stdin.write("\n")
+                proc.stdin.flush()
+            status = proc.stdout.readline()
+            if expected is None:
+                assert status == "ftlc: 1\n", status
+            else:
+                assert status == "ftlc: 0\n", status
+                assert int(subprocess.check_output([work / "test"])) == expected
+        edit(None, 14)
+        code = code.replace("x + VALUE", "2 * x + VALUE")
+        edit(code, 20)
+        code = code.replace("leaf(n) * 2", "leaf(n) * 3")
+        edit(code, 30)
+        edit(code.replace("leaf(n)", "unknown(n)"), None)
+        edit(code, 30)
+        header.write_text("#define VALUE 6\n")
+        edit(code, 36)
+        edit(code.replace("Counter{3}", "Counter{5}"), 48)
+        proc.stdin.close()
+        assert proc.wait(timeout=5) == 0
+        errors = proc.stderr.read()
+        assert "3 editable bodies" in errors, errors
+        assert "unknown(n)" in errors and "internal compiler error" not in errors, errors

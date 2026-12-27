@@ -1,8 +1,4 @@
-"""Cross the Apple arm64 stack argument boundary in both directions."""
-from pathlib import Path
-import subprocess
-import sys
-from tempfile import TemporaryDirectory
+from separate_support import check_native_calls
 
 
 header = r"""
@@ -68,19 +64,5 @@ int main(void) {
 """
 
 
-def check(compiler, work):
-    (work / "calls.h").write_text(header)
-    (work / "library.c").write_text(library)
-    subprocess.run(["clang", "-O2", "-dynamiclib", "library.c", "-o", work / "libcalls.dylib"],
-                   cwd=work, check=True)
-    for source in ("client.c", "client.cpp"):
-        (work / source).write_text(client)
-        for args in (["-O0"], ["--separate", "-O3"]):
-            subprocess.run([compiler, *args, source, "-L.", "-lcalls", "-o", "app"],
-                           cwd=work, check=True)
-            subprocess.run([work / "app"], cwd=work, check=True)
-
-
-if __name__ == "__main__":
-    with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
-        check(Path(sys.argv[1]).resolve(), Path(tmp))
+def test_calls(compiler, work):
+    check_native_calls(compiler, work, header, library, client)
