@@ -103,6 +103,28 @@ int main() {
     check(work, ["-std=c++20", "events.cpp", "worker.cpp"], 2, trace)
 
 
+def header_identity(work):
+    # The entire include chain can be replayed. A private type is fresh
+    # per unit even then, while the public specialization stays shared.
+    (work / "tag.h").write_text("""#pragma once
+namespace { struct Tag {}; }
+template<class T> int tick() { static int n; return ++n; }
+""")
+    (work / "outer.h").write_text('#pragma once\n#include "tag.h"\n')
+    (work / "first.cpp").write_text("""
+#include "outer.h"
+bool first() { return tick<Tag>() == 1 && tick<int>() == 1; }
+""")
+    (work / "second.cpp").write_text("""
+#include "outer.h"
+bool first();
+int main() { return !first() || tick<Tag>() != 1 || tick<int>() != 2; }
+""")
+    sources = ["first.cpp", "second.cpp"]
+    whole(work, sources)
+    check(work, sources, 2, "")
+
+
 def template_identity(work):
     # Keep a real call at -O3. The same ordinal or spelling in two files
     # must not make private targets or comparator types interchangeable.
@@ -436,6 +458,7 @@ if __name__ == "__main__":
         callbacks(Path(tmp))
         libc_replacements(Path(tmp))
         thread_lifetime(Path(tmp))
+        header_identity(Path(tmp))
         template_identity(Path(tmp))
         member_templates(Path(tmp))
         shared_runtime(Path(tmp))

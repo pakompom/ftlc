@@ -5892,16 +5892,14 @@ void Parser::top_level() {
         u32 saved = cur_ns_;
         bool saved_std = in_user_std_, in_user_std = false;
         if (!is(Tok::Ident)) {
-            bool header = tu_main_lines_ && !in_runtime() && (!in_tu_main(peek().loc()) || in_group_header(peek().loc()));
             u32 found = 0;
             for (u32 k = 1; k < nss_.size() && !found; ++k)
-                if (nss_[k].sym == 0 && nss_[k].parent == cur_ns_ && (cur_ns_ || nss_[k].header == header)) found = k;
+                if (nss_[k].sym == 0 && nss_[k].parent == cur_ns_) found = k;
             if (!found) {
-                nss_.push_back({0, cur_ns_, true, false, {}, {}, toks_[pos_ - 1].loc()});
+                nss_.push_back({0, cur_ns_, true, {}, {}, toks_[pos_ - 1].loc()});
                 found = u32(nss_.size() - 1);
                 inline_nss_ |= cur_ns_ != 0;
             }
-            if (header) nss_[found].header = true;
             cur_ns_ = found;
         }
         while (is(Tok::Ident)) {
@@ -5945,7 +5943,7 @@ void Parser::top_level() {
                 auto is_ns = [](const Entry& x) { return x.kind == EntryKind::Namespace; };
                 if (n < table_.size() && any_of(table_[n], is_ns))
                     ns_dup_syms_.resize(max<usize>(ns_dup_syms_.size(), n + 1)), ns_dup_syms_[n] = true;
-                nss_.push_back({n, cur_ns_, inl, false, {}, {}, toks_[pos_ - 1].loc()});
+                nss_.push_back({n, cur_ns_, inl, {}, {}, toks_[pos_ - 1].loc()});
                 inline_nss_ |= inl;
                 u32 id = u32(nss_.size() - 1);
                 if ((in_user_std || in_user_std_) && cur_ns_ == 0

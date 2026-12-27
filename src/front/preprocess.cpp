@@ -4219,7 +4219,6 @@ struct Preprocessor {
                 while (k + 1 < s.size() && !s[k + 1].line_start) ++k;
                 continue;
             }
-            if (t == Tok::KwNamespace && k + 1 < s.size() && s[k + 1].kind == Tok::LBrace) return file_state[id] = 3;
             if (t == Tok::KwNamespace || (t == Tok::KwExtern && first)) ns = true;
             else if (t == Tok::KwStatic) is_static = true;
             else if (t == Tok::KwConst || t == Tok::KwConstexpr) is_const = true;
@@ -4271,6 +4270,11 @@ struct Preprocessor {
         u32 n = open_reads.back().n;
         for (; plain_from < dst->size(); ++plain_from) {
             const Token& t = (*dst)[plain_from];
+            // Unnamed namespaces introduce new types in every translation
+            // unit. Check expanded tokens so a macro can introduce one too.
+            // A cached parent include would skip this declaration as well.
+            if (t.kind == Tok::KwNamespace && plain_from + 1 < dst->size() && (*dst)[plain_from + 1].kind == Tok::LBrace)
+                for (OpenRead& r : open_reads) r.kept = false;
             if (t.kind != Tok::Ident) continue;
             if (t.sym >= plain_seen.size()) plain_seen.resize(t.sym + 1 + t.sym / 2, 0);
             if (exchange(plain_seen[t.sym], n) != n && !macros.contains(t.sym)) plain_in[t.sym].push_back(n);
@@ -4418,8 +4422,7 @@ struct Preprocessor {
         if (!open_reads.empty()) read_log.push_back({read_guard_sym[n], n, 3, {}});
         if (!open_reads.empty() && c == 0) read_nested[open_reads.back().n].push_back(n);
         open_reads.push_back({{}, {}, {}, {}, {}, n, u32(read_log.size()), frames.size() + 1, c, include_ctx, true, next_counter});
-        if (file_state_of(file) == 2
-            && none_of(open_reads, [&](const OpenRead& r) { return file_state[read_file[r.n]] == 3; }))
+        if (file_state_of(file) == 2)
             for (OpenRead& r : open_reads) r.kept = false;
         u32 guard = g ? g : po ? 0 : bg;
         if (guard)

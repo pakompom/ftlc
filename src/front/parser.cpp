@@ -1685,7 +1685,7 @@ void Parser::end_translation_unit() {
     ++tu_count_;
     tu_start_ = pos_;
     for (usize k = 1; k < nss_.size(); ++k)
-        if (nss_[k].sym == 0 && (!nss_[k].header || group_end)) {
+        if (nss_[k].sym == 0) {
             nss_[k].sym =
                 interner().intern("(tu" + std::to_string(tu_count_) + "-anonymous" + std::to_string(k) + ")");
             nss_[k].inl = false;

@@ -373,7 +373,6 @@ struct NsInfo {
     u32 sym;
     u32 parent;
     bool inl;
-    bool header;
     Vec<u32> usings;
     Vec<usize> using_pos{};
     SrcLoc loc{};
@@ -555,7 +554,7 @@ class Parser {
     void define_decl_only_instances();
     bool link_earlier_unit_instance(Func* f);
     Vec<u32> last_named_, earlier_named_;
-    Vec<NsInfo> nss_{NsInfo{0, 0, false, false, {}}};
+    Vec<NsInfo> nss_{NsInfo{0, 0, false, {}}};
     u32 cur_ns_ = 0;
     int decl_ns_ = -1;
     Vec<Pair<u32, u32>> block_usings_;
