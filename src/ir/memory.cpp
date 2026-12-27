@@ -44,52 +44,55 @@ static void offsets_from_bases(Function& f, Vec<P>& base, Vec<i64>& off) {
 
 bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
     bool any = false;
-    InstMap<u8> vec_local_kind(f);
-    bool any_v128 = false, any_wide = false, any_small_copy = false;
+    constexpr bool neon = arch_info.arch == Arch::A64;
+    // A whole local's access width can recover the copy width when the
+    // type was erased. A vector at a subobject offset only tells us that
+    // typed vector copies should stay packed, not how wide the object is.
+    struct VectorUse {
+        u8 width = 0;
+        bool packed = false;
+    };
+    InstMap<VectorUse> use(f);
+    bool any_v128 = false, any_vector = false;
     auto local_base = [](const Inst* a) -> const Inst* {
         if (a->op == Op::Alloca) return a;
         if (a->op == Op::Add && a->ops[0]->op == Op::Alloca && a->ops[1]->is_const()) return a->ops[0];
         return nullptr;
     };
-    Vec<u8> vec_array;
-    bool vec_copies = false;
-    auto small_copy = [&](const Inst* m) {
-        if (m->op != Op::MemCopy || m->imm <= 0 || (vectors_only && m->align() < 16)) return false;
-        if (m->imm <= (m->align() == 64 ? 64 : 32)) return true;
-        if (m->imm > split_local_max) return false;
-        if (m->align() < 16) return local_base(m->ops[0]) || local_base(m->ops[1]);
-        if (vec_array.empty()) return vec_copies = true, false;
-        const Inst *d = local_base(m->ops[0]), *s = local_base(m->ops[1]);
-        return m->imm % m->align() == 0 && ((d && vec_array[d->id]) || (s && vec_array[s->id]));
-    };
     Vec<Block*> copy_blocks;
+    SmallVec<const Inst*, 8> copies;
     for (Inst* i : insts_of(f)) {
-        if (i->op != Op::Load && i->op != Op::Store && i->op != Op::MemCopy) continue;
-        any_small_copy |= small_copy(i);
-        if (i->op == Op::MemCopy && i->imm > 0 && (copy_blocks.empty() || copy_blocks.back() != i->block))
-            copy_blocks.push_back(i->block);
-        if ((i->op == Op::Load || i->op == Op::Store) && i->mem == Ty::V128 && i->ops[0]->op == Op::Alloca)
-            vec_local_kind[i->ops[0]] = 1, any_v128 = true;
-        else if ((i->op == Op::Load || i->op == Op::Store) && i->mem == Ty::V256 && i->ops[0]->op == Op::Alloca)
-            vec_local_kind[i->ops[0]] = 2, any_wide = true;
-        else if ((i->op == Op::Load || i->op == Op::Store) && i->mem == Ty::V512 && i->ops[0]->op == Op::Alloca)
-            vec_local_kind[i->ops[0]] = 3, any_wide = true;
-        else if (arch_info.arch != Arch::A64 && i->op == Op::MemCopy && i->align() == 16 && i->imm == 16)
-            for (Inst* o : i->ops)
-                if (o->op == Op::Alloca) vec_local_kind[o] = 1, any_v128 = true;
-    }
-    for (bool more = (any_v128 || any_wide) && !copy_blocks.empty(); more;) {
-        more = false;
-        for (Block* b : copy_blocks)
-            for (const Inst* m : b->insts) {
-                if (m->op != Op::MemCopy || (m->imm != 16 && m->imm != 32 && m->imm != 64)
-                    || m->ops[0]->op != Op::Alloca || m->ops[1]->op != Op::Alloca)
-                    continue;
-                // A64 tuples contain Q registers, not wider vector values.
-                u8 vk = (m->imm == 16 || arch_info.arch == Arch::A64) ? 1 : m->imm == 32 ? 2 : 3;
-                u8 &d = vec_local_kind[m->ops[0]], &s = vec_local_kind[m->ops[1]];
-                if ((d == vk) != (s == vk) && !(d && s)) d = s = vk, more = true, any_v128 |= vk == 1;
+        if ((i->op == Op::Load || i->op == Op::Store) && is_ivec_ty(i->mem)) {
+            if (const Inst* a = local_base(i->ops[0])) {
+                use[a].packed = any_vector = true;
+                if (a == i->ops[0]) {
+                    use[a].width = u8(ty_size(i->mem));
+                    any_v128 |= i->mem == Ty::V128;
+                }
             }
+        } else if (i->op == Op::MemCopy && i->imm > 0 && i->imm <= split_local_max) {
+            if (copy_blocks.empty() || copy_blocks.back() != i->block) copy_blocks.push_back(i->block);
+            copies.push_back(i);
+            if (!neon && i->align() == 16 && i->imm == 16)
+                for (Inst* o : i->ops)
+                    if (o->op == Op::Alloca) use[o].width = 16, any_v128 = true;
+        }
+    }
+    for (bool more = any_v128 || any_vector; more;) {
+        more = false;
+        for (const Inst* m : copies) {
+            const Inst *d = local_base(m->ops[0]), *s = local_base(m->ops[1]);
+            if (!d || !s) continue;
+            VectorUse &dst = use[d], &src = use[s];
+            if (m->align() >= 16 && (neon || m->imm > 32) && dst.packed != src.packed)
+                dst.packed = src.packed = more = true;
+            if (d != m->ops[0] || s != m->ops[1] || (dst.width && src.width)) continue;
+            u8 width = dst.width ? dst.width : src.width;
+            if (width && m->imm == width) {
+                dst.width = src.width = width;
+                more = true;
+            }
+        }
     }
     for (Block* b : f.blocks) {
         if (!target_has_x86_vector_ops || !any_v128) break;
@@ -102,7 +105,7 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
                 Inst* a = st->ops[0];
                 off = 0;
                 if (a->op == Op::Add && a->ops[1]->is_const()) off = a->ops[1]->imm, a = a->ops[0];
-                return a->op == Op::Alloca && vec_local_kind[a] == 1 && within(off, ty_size(st->mem), 0, 16) ? a : nullptr;
+                return a->op == Op::Alloca && use[a].width == 16 && within(off, ty_size(st->mem), 0, 16) ? a : nullptr;
             };
             i64 off;
             Inst* a = zero_at(v[k], off);
@@ -140,25 +143,19 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
             any = true;
         }
     }
-    if (vec_copies) {
-        vec_array.resize(usize(f.next_id), 0);
-        Vec<const Inst*> copies;
-        for (Inst* i : insts_of(f))
-            if ((i->op == Op::Load || i->op == Op::Store) && is_ivec_ty(i->mem)) {
-                if (const Inst* a = local_base(i->ops[0])) vec_array[a->id] = 1;
-            } else if (i->op == Op::MemCopy && i->align() >= 16 && i->imm > 32 && i->imm <= split_local_max) {
-                copies.push_back(i);
-            }
-        for (bool more = true; more;) {
-            more = false;
-            for (const Inst* m : copies) {
-                const Inst *d = local_base(m->ops[0]), *s = local_base(m->ops[1]);
-                if (d && s && vec_array[d->id] != vec_array[s->id]) vec_array[d->id] = vec_array[s->id] = 1, more = true;
-            }
-        }
-        if (!any_small_copy) any_small_copy = any_of(copies, small_copy);
-    }
-    if (!any_small_copy) return any;
+    auto packed = [&](const Inst* p) {
+        const Inst* a = local_base(p);
+        return a && (use[a].packed || (neon && use[a].width));
+    };
+    auto width_of = [](const Inst* m) { return neon ? 16u : m->align(); };
+    auto small_copy = [&](const Inst* m) {
+        if (m->op != Op::MemCopy || m->imm <= 0 || (vectors_only && m->align() < 16)) return false;
+        if (m->imm <= (m->align() == 64 ? 64 : 32)) return true;
+        if (m->imm > split_local_max) return false;
+        if (m->align() < 16) return local_base(m->ops[0]) || local_base(m->ops[1]);
+        return m->imm % width_of(m) == 0 && (packed(m->ops[0]) || packed(m->ops[1]));
+    };
+    if (none_of(copies, small_copy)) return any;
     usize nid = usize(f.next_id);
     Vec<const Inst*> base(nid, nullptr);
     Vec<i64> base_off(nid, 0);
@@ -243,20 +240,17 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
         return true;
     };
     for (Block* b : copy_blocks) {
-        auto copy = [&](const Inst* m) { return m->op == Op::MemCopy && small_copy(m); };
-        if (none_of(b->insts, copy)) continue;
+        if (none_of(b->insts, small_copy)) continue;
         Vec<Inst*> out;
         out.reserve(b->insts.size());
         for (usize k = 0; k < b->insts.size(); ++k) {
             Inst* m = b->insts[k];
-            if (m->op != Op::MemCopy || !small_copy(m)) {
+            if (!small_copy(m)) {
                 out.push_back(m);
                 continue;
             }
-            for (u8 vk = 1; vk <= 3; ++vk)
-                if (m->imm == 8 << vk && m->align() < m->imm
-                    && (vec_local_kind[m->ops[0]] == vk || vec_local_kind[m->ops[1]] == vk))
-                    m->set_align(u64(m->imm));
+            if (m->align() < m->imm && (use[m->ops[0]].width == m->imm || use[m->ops[1]].width == m->imm))
+                m->set_align(u64(m->imm));
             Inst* dst = m->ops[0];
             Inst* src = m->ops[1];
             if (m->imm > 64) {
@@ -273,19 +267,12 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
             Vec<Inst*> seq;
             Vec<Pair<i64, Inst*>> vals;
             auto sb = IRBuilder(f).collect(b, seq);
-            bool vec = target_has_x86_vector_ops && m->align() >= 16 && m->imm % m->align() == 0;
-            // Copies on the path to a NEON load/store must stay whole. An
-            // aligned GNU vector can also be accessed entirely by lane, in
-            // which case a Q-register copy defeats scalar promotion.
-            if constexpr (arch_info.arch == Arch::A64) {
-                // A tuple's val[k] addresses a subobject of the vector array.
-                auto q = [&](Inst* p) {
-                    const Inst* a = local_base(p);
-                    return a && (vec_local_kind[a] == 1 || (!vec_array.empty() && vec_array[a->id]));
-                };
-                vec = m->imm % 16 == 0 && m->align() == 16 && (q(dst) || q(src));
-            }
-            Ty vt = m->align() == 64 ? Ty::V512 : m->align() == 32 ? Ty::V256 : Ty::V128;
+            // ARM64 tuples always use Q registers, even for over-aligned
+            // objects. Alignment alone would repack scalar-only GNU vectors.
+            u32 width = width_of(m);
+            bool vec = m->align() >= 16 && m->imm % width == 0
+                && (target_has_x86_vector_ops || (neon && (packed(dst) || packed(src))));
+            Ty vt = width == 64 ? Ty::V512 : width == 32 ? Ty::V256 : Ty::V128;
             bool fl = !vec && m->imm % 4 == 0 && m->imm <= 16
                 && ((dst->op == Op::Alloca && floats[dst->id] == OnlyFloatAccess)
                    || (src->op == Op::Alloca && floats[src->id] == OnlyFloatAccess));
@@ -296,7 +283,7 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
             SmallVec<Word, 8> words;
             bool known = true;
             for (i64 off = 0; off < m->imm;) {
-                i64 w = vec             ? m->align()
+                i64 w = vec             ? width
                     : fl                ? 4
                     : m->imm - off >= 8 ? 8
                     : m->imm - off >= 4 ? 4

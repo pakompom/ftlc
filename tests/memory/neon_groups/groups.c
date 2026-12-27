@@ -16,6 +16,15 @@ __attribute__((noinline)) void blend(float *dst, const float *src) {
     vst3q_f32(dst, c);
 }
 
+// The member starts at a nonzero offset. Copies of the tuple must still
+// meet the packed vector accesses inside the local record.
+__attribute__((noinline)) void accumulate(float32x4x2_t *dst, const float32x4x2_t *src) {
+    struct { int tag; float32x4x2_t pair; } box;
+    box.pair = *src;
+    box.pair.val[1] = vaddq_f32(box.pair.val[1], box.pair.val[0]);
+    *dst = box.pair;
+}
+
 int main(int argc, char **argv) {
     float data[97];
     for (int i = 0; i < 97; ++i) data[i] = i + argc;
@@ -27,6 +36,10 @@ int main(int argc, char **argv) {
     vst2q_f32(data, t);
     for (int i = 0; i < 8; ++i)
         if (data[i] != 15 + i / 2 * 2) return 2;
+    accumulate(&t, &t);
+    vst2q_f32(data, t);
+    for (int i = 0; i < 8; ++i)
+        if (data[i] != (15 + i / 2 * 2) * (1 + i % 2)) return 5;
     for (int i = 0; i < 97; ++i) data[i] = i + argc;
     shuffle(data + 1, data + 1);
     for (int i = 0; i < 96; ++i)
