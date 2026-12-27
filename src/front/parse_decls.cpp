@@ -3253,7 +3253,8 @@ Type* Parser::paren_declarator(Type* base, Type* refd, u32* name, Vec<Var*>* par
             return t;
         }
     }
-    if (is(Tok::LParen) && peek(1).kind == Tok::Star) {
+    bool block = target_os_macos && peek(1).kind == Tok::Caret;
+    if (is(Tok::LParen) && (block || peek(1).kind == Tok::Star)) {
         usize open_at = pos_;
         next();
         next();
@@ -3276,6 +3277,7 @@ Type* Parser::paren_declarator(Type* base, Type* refd, u32* name, Vec<Var*>* par
             expect(Tok::RBrack);
         }
         expect(Tok::RParen);
+        if (block && !is(Tok::LParen)) fatal(peek().loc(), "expected a block parameter list");
         Type* qbase = cxx() && spec_cv_ ? Types::qual(base, spec_cv_) : base;
         if (is(Tok::LBrack) && dims.empty()) {
             Type* at = array_suffix(qbase);
@@ -3298,6 +3300,18 @@ Type* Parser::paren_declarator(Type* base, Type* refd, u32* name, Vec<Var*>* par
         Type* fty = declarator(refd, nullptr, nullptr);
         c_fnptr_params_ = sv_fp;
         saw_ellipsis_ = pack;
+        // CoreGraphics exposes block declarations even with __BLOCKS__
+        // disabled. A block points at a closure object, so keep it opaque
+        // instead of letting the function pointer call path jump into data.
+        if (block) {
+            if (!darwin_block_) {
+                darwin_block_ = arena().make<Type>();
+                darwin_block_->kind = TypeKind::Struct;
+                darwin_block_->sd = arena().make<StructDef>();
+                darwin_block_->sd->name = interner().intern("__ftl_darwin_block");
+            }
+            fty = darwin_block_;
+        }
         Type* t = ptr(fty);
         if (vol || atom) t = qualified_type(t, atom);
         for (usize i = dims.size(); i-- > 0;) complete_lazy(t), t = declared_array(t, dims[i]);

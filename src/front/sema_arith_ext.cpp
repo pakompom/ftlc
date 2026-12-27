@@ -1029,6 +1029,8 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         if (String k = sig_key(ft), t = to->kind == TypeKind::Ptr && to->base && to->base->kind == TypeKind::Func
                                             ? sig_key(to->base) : String();
             t != k) {
+            if (target_os_macos && darwin_block_ && to->is_ptr() && to->base == darwin_block_)
+                fatal(e->loc, "cannot convert a C function to a Darwin block");
             Func* fn = e->kind == ExprKind::FuncRef ? e->fn : nullptr;
             Func* named = fn ? fn
                 : e->kind == ExprKind::Int ? func_of_id(e->ival) : nullptr;

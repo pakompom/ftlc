@@ -598,6 +598,7 @@ class Parser {
     bool block_fn_decl_ = false;
     bool c_fnptr_params_ = false;
     Type* volatile_void_ = nullptr;
+    Type* darwin_block_ = nullptr;
     bool sure_fail_ = false;
     bool tu_unit_defs_built_ = false;
     bool catch_all_ = false;

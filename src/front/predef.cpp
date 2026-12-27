@@ -446,6 +446,7 @@ static const char os_int_macro[] = "__wasi__";
 #elif defined(FTL_OS_MACOS)
 static const char os_macros[] = R"(__ftl_host_os__ 1
 __MACH__ 1
+__LITTLE_ENDIAN__ 1
 __APPLE_CC__ 6000
 __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ 110000
 __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__ 110000

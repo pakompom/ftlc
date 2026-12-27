@@ -151,8 +151,13 @@ struct DarwinHeaders {
     String sdk;
     Vec<String> frameworks;
     static bool sdk_header(StringView name) {
+        // FTLC's sys/ catch-all also matches the SDK's private type
+        // fragments. Framework declarations need the SDK's definitions
+        // and attribute macros even when libc comes from the prelude.
         return name.find('.') != StringView::npos &&
                (name == "iconv.h" || name.starts_with("Availability") || name == "TargetConditionals.h"
+                || name.starts_with("sys/_types") || name == "sys/cdefs.h" || name == "sys/acl.h"
+                || name == "mach/vm_statistics.h" || name == "libkern/OSByteOrder.h"
                 || !Ftl::builtin_header(name, true, true));
     }
 };
