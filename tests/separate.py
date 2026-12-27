@@ -58,6 +58,12 @@ size_t strnlen(const char *s, size_t n) { optind = 7; return 23; }
     subprocess.run([compiler, "--separate", "-O3", "-c", *sources], cwd=work, check=True)
     subprocess.run(["ar", "rcs", "liboptions.a", "options_impl.o"], cwd=work, check=True)
     check(work, ["options.o", "liboptions.a"], 0, "")
+    # No function reference to pull this archive member in.
+    (work / "reader.c").write_text("#include <getopt.h>\nint main(void) { return optind != 42; }")
+    (work / "initial.c").write_text("#include <getopt.h>\nint optind = 42;")
+    subprocess.run([compiler, "--separate", "-O3", "-c", "reader.c", "initial.c"], cwd=work, check=True)
+    subprocess.run(["ar", "rcs", "libinitial.a", "initial.o"], cwd=work, check=True)
+    check(work, ["reader.o", "libinitial.a"], 0, "")
 
 
 def thread_lifetime(work):

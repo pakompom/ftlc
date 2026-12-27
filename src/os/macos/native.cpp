@@ -392,7 +392,10 @@ void select_native_members(Vec<StringView>& units, const Vec<StringView>& member
             if (!(s.flags & Native::External)) continue;
             if (usize(s.name) + s.len > u.bytes.size()) fatal("truncated native symbol");
             StringView name = u.bytes.substr(s.name, s.len);
-            if (s.flags & Native::Undefined) {
+            // A call has a separate undefined symbol. Runtime data is
+            // emitted only when referenced and carries its own fallback
+            // value, so that record is also the request for a provider.
+            if ((s.flags & Native::Undefined) || (s.flags & (Native::Fallback | Native::Code)) == Native::Fallback) {
                 if (k == linked) wanted.push_back(name);
             } else if (!(s.flags & Native::Fallback)) {
                 // A libc fallback must not prevent extraction of the
