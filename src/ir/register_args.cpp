@@ -370,7 +370,12 @@ void darwin_lanes(IRBuilder b, DarwinArg a, Inst* base, Inst** words, bool load)
         u32 offset = j * width;
         if (offset + width <= a.payload) {
             Inst* p = b.offset(base, offset);
-            if (load) words[j] = b.load(a.lane, a.lane, p);
+            // F32 memory normally has an F64 value in FTLC. Match those
+            // accesses so scalar promotion can eliminate the copy slot.
+            if (a.lane == Ty::F32) {
+                if (load) words[j] = b.make(Op::FTrunc, Ty::F32, {b.load(Ty::F64, Ty::F32, p)});
+                else b.store(Ty::F32, p, b.make(Op::FExt, Ty::F64, {words[j]}));
+            } else if (load) words[j] = b.load(a.lane, a.lane, p);
             else b.store(a.lane, p, words[j]);
             continue;
         }
