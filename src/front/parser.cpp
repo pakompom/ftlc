@@ -268,7 +268,15 @@ String Parser::object_key(const Func* f) {
     }
     if (f->extern_c && !(f->attrs & FnAttr::Internal)) return String(last_name(interner().name(f->name)));
     if (!cxx() || f == prog_.main) return String(interner().name(f->name));
-    String s(interner().name(f->name));
+    // Keep local-type discriminators out of the source name used for
+    // diagnostics and __PRETTY_FUNCTION__. Only the key needs them.
+    String s;
+    if (f->cls && f->method && (f->cls->sd->local_id || f->cls->sd->outer)) {
+        type_key_to(f->cls, s);
+        s += "::", s += interner().name(f->method);
+        if (f->method == S_dtor) s += interner().name(f->cls->sd->name);
+        if (f->dispatch_of) s += ".dispatch";
+    } else s = interner().name(f->name);
     if (f->member_args != UINT32_MAX) s += '<', s += interner().name(f->member_args), s += '>';
     if (f->attrs & FnAttr::Internal) append_key_id(s, f);
     s += '(';
