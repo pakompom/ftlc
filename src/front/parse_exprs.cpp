@@ -410,8 +410,13 @@ bool Parser::lvalue_behind_comma(const Expr* e) {
 
 bool Parser::arm_converts_to_class(Expr* x, Type* ct) {
     if (x->ty->kind == TypeKind::Void) return false;
-    if (x->ty->is_class() && (x->ty->sd == ct->sd || is_base_of(ct, x->ty, nullptr))) return true;
-    if (x->ty->is_class() && has_conversion_to(x, ct)) return true;
+    if (x->ty->is_class()) {
+        // [expr.cond] considers related class operands in the derived-to-base
+        // direction only, even when Derived has a converting constructor from Base.
+        if (x->ty->sd == ct->sd || is_base_of(ct, x->ty, nullptr)) return true;
+        if (is_base_of(x->ty, ct, nullptr)) return false;
+        if (has_conversion_to(x, ct)) return true;
+    }
     if (is_function_wrapper(ct)) return true;
     if (ct->sd->str_view) return !x->ty->is_class() || x->ty->sd->std_string || string_like_base(x->ty);
     Vec<Func*> ctors;
