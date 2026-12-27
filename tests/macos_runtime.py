@@ -1,0 +1,101 @@
+"""Run with python3 tests/macos_runtime.py path/to/ftlc on macOS arm64."""
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+def check(work, compiler):
+    def run(*cmd):
+        subprocess.run(cmd, cwd=work, check=True, timeout=30)
+
+    # libpthread creates the workers, so none goes through FTLC's thread
+    # trampoline. A second callback on the same thread must retain its state.
+    # A three-word return value exercises the indirect result pointer in
+    # x8 as well as both argument register banks on the initial call.
+    (work / "api.h").write_text(r"""
+#pragma once
+struct Answer { long value, total, ok; };
+typedef struct Answer (*callback)(int, int, double, double);
+""")
+    (work / "native.c").write_text(r"""
+#include <pthread.h>
+#include "api.h"
+struct Request { callback fn; int ok; };
+static void* worker(void* arg) {
+    struct Request* r = arg;
+    struct Answer a = r->fn(12, 1, 1.5, 2.0), b = r->fn(13, 2, 2.5, 3.0);
+    r->ok = a.ok && a.value == 10 && a.total == 11 && b.ok && b.value == 11 && b.total == 13;
+    return 0;
+}
+int invoke(callback fn) {
+    struct Request jobs[2] = {{fn, 0}, {fn, 0}};
+    pthread_t threads[2];
+    for (int i = 0; i < 2; ++i)
+        if (pthread_create(&threads[i], 0, worker, jobs+i)) return 0;
+    for (int i = 0; i < 2; ++i)
+        if (pthread_join(threads[i], 0)) return 0;
+    return jobs[0].ok && jobs[1].ok;
+}
+""")
+    (work / "callback.cpp").write_text(r"""
+#include <pthread.h>
+#include "api.h"
+static pthread_key_t key;
+static int cpp_done, key_done;
+static thread_local int value = 9;
+struct Counter {
+    int total = 10;
+    ~Counter() {
+        if (total == 13 && value == 11) __atomic_fetch_add(&cpp_done, 1, __ATOMIC_SEQ_CST);
+    }
+};
+static thread_local Counter count;
+static void drop(void* p) {
+    if (p == &value && value == 11) __atomic_fetch_add(&key_done, 1, __ATOMIC_SEQ_CST);
+}
+int prepare() { return pthread_key_create(&key, drop); }
+int finish() {
+    return !pthread_key_delete(key) && value == 9 && cpp_done == 2 && key_done == 2;
+}
+Answer visit(int i, int j, double a, double b) {
+    int old = value++;
+    count.total += j;
+    if (j == 1 && pthread_setspecific(key, &value)) return {};
+    return {value, count.total, i == old+3 && j == old-8 && a == j+0.5 && b == j+1 &&
+                                pthread_self() && pthread_getspecific(key) == &value};
+}
+""")
+    (work / "main.cpp").write_text(r"""
+#include <dlfcn.h>
+#include "api.h"
+#if !defined(RTLD_DEFAULT) || RTLD_GLOBAL != 8 || RTLD_LOCAL != 4 || RTLD_NOLOAD != 16 || RTLD_NODELETE != 128
+#error Wrong dlfcn macros
+#endif
+int prepare(), finish();
+Answer visit(int, int, double, double);
+int main() {
+    if ((long)RTLD_DEFAULT != -2 || (long)RTLD_NEXT != -1 ||
+        (long)RTLD_SELF != -3 || (long)RTLD_MAIN_ONLY != -5) return 1;
+    if (!dlsym(RTLD_DEFAULT, "getpid") || prepare()) return 2;
+    void* h = dlopen("./libnative.dylib", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
+    if (!h || dlsym(h, "missing") || !dlerror() || dlerror()) return 3;
+    using Invoke = int (*)(callback);
+    auto invoke = (Invoke)dlsym(h, "invoke");
+    Dl_info info;
+    if (!invoke || !dladdr((void*)invoke, &info) || !info.dli_fname) return 4;
+    if (!invoke(visit) || !finish()) return 5;
+    return dlclose(h);
+}
+""")
+    run("clang", "-O2", "-dynamiclib", "native.c", "-o", "libnative.dylib")
+    for level in ("-O0", "-O3"):
+        run(compiler, "--separate", level, "main.cpp", "callback.cpp", "-o", "test")
+        run("./test")
+    run(compiler, "-O3", "main.cpp", "callback.cpp", "-o", "whole")
+    run("./whole")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+        check(Path(tmp), Path(sys.argv[1]).resolve())

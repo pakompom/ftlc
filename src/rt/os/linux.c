@@ -186,24 +186,35 @@ int __ftl_gettid(void) {
 }
 int __ftl_live_threads = 1;
 __thread void (*__ftl_exit_notes_run)(void);
-void __ftl_thread_exit(void* r) {
-  struct __ftl_thread* t = __ftl_self_thread;
-  __FTL_HANDLE(t)->result = r;
+// Darwin may call back into us on a thread owned by a library. It has
+// the same teardown obligations, but its lifetime belongs to libpthread.
+static void __ftl_thread_destruct(void) {
   if (__builtin_ftl_written(__ftl_tls_top)) __ftl_run_thread_dtors();
   __ftl_tls_dtors();
   if (__ftl_exit_notes_run) __ftl_exit_notes_run();
   __ftl_free_later(0);
-  if (__FTL_XADD4(&__ftl_live_threads, -1) == 1) exit(0);
-  if (!t) {
-    __builtin_syscall(__FTL_NR_set_tid_address, (long)&__ftl_main_thread.tid);
-    for (;;) __builtin_syscall(__FTL_NR_exit, 0);
-  }
+}
+static void __ftl_thread_release(void) {
   if (__ftl_alloca_base)
     __builtin_syscall(__FTL_NR_munmap, (long)__ftl_alloca_base, __ftl_alloca_cap);
   __ftl_owner_exit();
   __ftl_spare_put_all_at_exit();
   for (int k = 0; k < 2; k++)
     if (__ftl_big_cache[k]) __builtin_syscall(__FTL_NR_munmap, (long)(__ftl_big_cache[k] - 16), __ftl_big_size(__ftl_big_cache[k]) + 16);
+}
+void __ftl_thread_exit(void* r) {
+  struct __ftl_thread* t = __ftl_self_thread;
+#if defined(__APPLE__)
+  if (t && !t->fn) __darwin_pthread_exit(r); // The foreign key destructor owns cleanup.
+#endif
+  __FTL_HANDLE(t)->result = r;
+  __ftl_thread_destruct();
+  if (__FTL_XADD4(&__ftl_live_threads, -1) == 1) exit(0);
+  if (!t) {
+    __builtin_syscall(__FTL_NR_set_tid_address, (long)&__ftl_main_thread.tid);
+    for (;;) __builtin_syscall(__FTL_NR_exit, 0);
+  }
+  __ftl_thread_release();
   for (;;) __builtin_syscall(__FTL_NR_exit, 0);
 }
 void __ftl_thread_main(struct __ftl_thread* t) {

@@ -82,6 +82,7 @@ int __darwin_linkat(int, const char*, int, const char*, int); long __darwin_lsee
 unsigned long __darwin_mach_absolute_time(void); int __darwin_mach_timebase_info(void*);
 int __darwin_madvise(void*, unsigned long, int); int __darwin_mkdirat(int, const char*, unsigned short);
 int __darwin_mkfifo(const char*, unsigned short); long __darwin_mmap(void*, unsigned long, int, int, int, long);
+void* __darwin_memcpy(void*, const void*, unsigned long);
 int __darwin_msync(void*, unsigned long, int);
 int __darwin_openat(int, const char*, int, long, long, long, long, long, long); int __darwin_pipe(int*);
 int __darwin_poll(void*, unsigned, int); long __darwin_pread(int, void*, unsigned long, long);

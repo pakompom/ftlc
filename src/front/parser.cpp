@@ -137,6 +137,10 @@ Program Parser::run() {
         prog_.roots.push_back(rt(HookId::rt_exit));
         if (!target_start_hook.empty() && runtime_func(target_start_hook))
             prog_.roots.push_back(rt(target_start_hook));
+        // The linker may expose any unit's callback to a native library.
+        // Larger builds already export this stub from the shared runtime.
+        if (target_os_macos && prog_.native_object && parse_setup.runtime_imports.empty())
+            function_symbol(rt("__ftl_tls_enter"));
     }
     if (profiling)
         for (const char* f : {"__ftl_prof_write", "__ftl_prof_thread", "__ftl_prof_thread_exit"})

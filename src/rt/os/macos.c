@@ -803,9 +803,50 @@ void __ftl_host_init(char* tcb, int argc, char** argv) {
   }
 }
 __attribute__((noinline)) void __ftl_host_thread(struct __ftl_thread* t) {
-  __darwin_pthread_setspecific(__ftl_tls_key, (char*)(((long)t - 64) & -__ftl_tls_info[3]));
+  char* tcb = (char*)(((long)t - 64) & -__ftl_tls_info[3]);
+  if (__darwin_pthread_setspecific(__ftl_tls_key, tcb)) __darwin__exit(134);
   __FTL_CAS4(&t->tid, -1, (int)__darwin_pthread_mach_thread_np(__darwin_pthread_self()));
 }
+// Only threads created outside FTLC acquire this second key. Ordinary
+// threads already release their map through join or the detached list.
+static unsigned long __ftl_foreign_key;
+static pthread_once_t __ftl_foreign_once;
+static void __ftl_foreign_detach(void* p) {
+  struct __ftl_thread* t = (struct __ftl_thread*)p;
+  // libpthread can clear our fast lookup slot before running destructors.
+  // Restore it so destructors see their original thread_local objects.
+  __ftl_host_thread(t);
+  __ftl_thread_destruct();
+  __ftl_thread_release();
+  __darwin_pthread_setspecific(__ftl_tls_key, 0);
+  __darwin_munmap(t->map, (unsigned long)t->map_size);
+}
+static void __ftl_foreign_init(void) {
+  if (__darwin_pthread_key_create(&__ftl_foreign_key, (void*)__ftl_foreign_detach)) __darwin__exit(134);
+  __FTL_STORE4(&__ftl_threaded, 1);
+}
+__attribute__((noinline)) void __ftl_host_attach(void) {
+  // No FTLC library calls before installing the TCB. Even a replacement
+  // memcpy might access TLS. Anonymous memory supplies the zero-filled part.
+  long tls = __ftl_tls_info[1], align = __ftl_tls_info[3], init = __ftl_tls_info[4];
+  long size = (tls + align + 128 + 16383) & -16384L;
+  char* map = (char*)__darwin_mmap(0, (unsigned long)size, 3, 0x1002, -1, 0);
+  if ((long)map == -1) __darwin__exit(134);
+  struct __ftl_thread* t = (struct __ftl_thread*)(map + size - 64);
+  char* tcb = (char*)(((long)t - 64) & -align);
+  *(char**)tcb = tcb;
+  if (__builtin_ftl_stack_protector()) ((long*)tcb)[5] = ((long*)__ftl_tls_info[2])[5];
+  if (init) __darwin_memcpy(tcb - init, (char*)__ftl_tls_info[0] + tls - init, (unsigned long)init);
+  // A null start routine distinguishes library-owned threads at pthread_exit.
+  t->map = map, t->map_size = size, t->detached = 1, t->tid = -1;
+  __ftl_host_thread(t);
+  __ftl_self_thread = t;
+  __ftl_tid = t->tid;
+  pthread_once(&__ftl_foreign_once, __ftl_foreign_init);
+  if (__darwin_pthread_setspecific(__ftl_foreign_key, t)) __darwin__exit(134);
+}
+// The backend replaces this body with a register-preserving slow path.
+__attribute__((noinline)) void __ftl_tls_enter(void) { __ftl_host_attach(); }
 __attribute__((noinline)) long __ftl_clone(long stack, char*, int* ptid, int*, char*, struct __ftl_thread* t) {
   long attr[8], th;
   unsigned long size = ((unsigned long)stack + 16383) & ~16383UL;
