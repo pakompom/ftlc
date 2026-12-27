@@ -50,7 +50,10 @@ void Parser::finish_gates() {
                 more = true;
             } else ++i;
         auto it = runtime_.find("__ftl_thread_create");
-        bool threads = it != runtime_.end() && it->second->body;
+        // The entry and the library functions it calls may be in different
+        // objects from pthread_create. They must agree on the TLS ABI and
+        // retain their runtime locking checks.
+        bool threads = parse_setup.native_object || (it != runtime_.end() && it->second->body);
         if (threads && !thr_gated_.empty()) {
             for (Func* f : thr_gated_) lazy_queue_.push_back(f), f->gated = false;
             thr_gated_.clear();
@@ -69,6 +72,7 @@ void Parser::finish_gates() {
             for (Expr* e : thr_printfs_) *e = threads ? *e->b : *e->c;
             thr_printfs_.clear();
             thr_known_ = threads;
+            prog_.threads_used = threads;
             if (!ld_used_)
                 for (Stmt* s : ld_used_ifs_) empty_if(s);
             return;
@@ -1148,7 +1152,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
                     fatal(e->loc, "call to deleted function '{}'", Types::signature(d, true));
                 }
         Expr* a = func_address(f, e->loc);
-        if (a->kind == ExprKind::Int && a->ty != to) a->ty = to;
+        if (a->kind == ExprKind::Int || a->kind == ExprKind::AddrOf) a->ty = to;
         return a;
     }
     if (cxx() && e->ty->is_class() && to->is_class() && e->ty->sd != to->sd

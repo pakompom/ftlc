@@ -246,6 +246,8 @@ struct LexResult {
     usize lazy_bytes = 0;
     const char* lazy_src = nullptr;
     Shared<void> lazy_macros;
+    StringView edit_path;
+    Shared<void> edit_macros;
     StringView deferred_macros;
     u32 deferred_line = 1;
     Shared<void> predefined_macros;

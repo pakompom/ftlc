@@ -241,7 +241,7 @@ struct Options {
     String facts;
     String p1689_file, p1689_target;
     String plugin_out;
-    String profile, pgo_train;
+    String profile, pgo_train, live;
     int opt_level = 0;
     u32 quote_count = 0;
     u32 system_from = 0;
@@ -259,6 +259,7 @@ struct Options {
     bool c_before_c23 = false;
     bool gnu89_inline = false;
     bool compile_only = false;
+    bool separate = false;
     bool syntax_only = false;
     u8 test_crash = 0;
     bool preprocess = false;
@@ -407,6 +408,9 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "\t-lpthread, -lstdc++ need nothing\n"
      "-Wl,<options>\tlinker options: only -l and -L have an effect\n"
      "-static, -s\thave no effect: FTLC's programs are static\n"
+     "--separate\tcache machine code per file under <output>.ftlc (arm64 macOS)\n"
+     "--live=<file>\tkeep one unity parse for interactive body edits (arm64 macOS)\n"
+     "-Odev\tlocal optimization for edit builds (experimental)\n"
      "--cache\treuse the results of unchanged compiles\n"
      "\t(FTLC_CACHE=1: always)\n"
      "--cache=off\tdo not use the cache (wins over FTLC_CACHE=1)\n"
@@ -907,13 +911,18 @@ Options parse_args(int argc, char** argv) {
             flag = on != no;
             return true;
         };
-        if (a == "-Os" || a == "-Oz") o.opt_level = 2, level_given = true;
+        if (a.starts_with("--live=")) {
+            if (a.size() == 7) option_error("--live requires a source path");
+            o.live = a.substr(7);
+        } else if (a == "-Odev") o.opt_level = 1, level_given = true;
+        else if (a == "-Os" || a == "-Oz") o.opt_level = 2, level_given = true;
         else if (a == "-O" || a == "-Ofast" || a == "-Og") o.opt_level = 3, level_given = true;
         else if (a.size() > 2 && a[0] == '-' && a[1] == 'O' && a.find_first_not_of("0123456789", 2) == String::npos)
             o.opt_level = a.find_first_not_of('0', 2) == String::npos ? 0 : 3, level_given = true;
         else if (a == "-o" && i + 1 < argc) o.output = argv[++i], o.output_set = true;
         else if (a.starts_with("-o") && a.size() > 2) o.output = a.substr(2), o.output_set = true;
         else if (a == "-c") o.compile_only = true;
+        else if (a == "--separate") o.separate = true;
         else if (a == "-E") o.preprocess = true;
         else if (a == "-P") o.linemarkers = false;
         else if (a == "-dM") o.dump_macros = true;
@@ -2809,6 +2818,10 @@ void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& unde
                    args[0].c_str() + link_want_flag.size(), std::strerror(errno));
 }
 
+int compile_main(Options& opt);
+StringView uncached_variable();
+#include "driver/incremental.cpp"
+
 int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Vec<Unit>* front_units = object && units && units->size() == 1 ? nullptr : units;
     using namespace Ftl;
@@ -2978,6 +2991,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!Ftl::target_is_x64 && x87_long_double) Ftl::fatal("-fx87-long-double: the x87 80-bit type exists on x86-64 only");
 
     LexResult lx;
+    lx.edit_path = opt.live;
     PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed);
     sel.all |= every_header;
     auto [img, img_size] = library_image();
@@ -3137,8 +3151,12 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!object && !lx.plugins_used.empty())
         emitters = Plugin::with_hook(lx.plugins_used, true);
     Plugin::whole_program = !object;
-    parse_setup.main_optional = opt.assembly || object || opt.reactor;
+    parse_setup.native_object = opt.separate;
+    parse_setup.main_optional = opt.assembly || object || opt.reactor || opt.separate;
     Program prog = parse(lx, user_start, cxx);
+#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+    if (Edit::phase == Edit::Update) t0 = t1 = Edit::began;
+#endif
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
     Vec<Token>().swap(lx.tokens);
@@ -3168,7 +3186,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         diag_summary();
         return 0;
     }
-    if (object) {
+    if (object && !opt.separate) {
         if (cache_session) cache_session->inputs_done();
         Unit& u = (*units)[0];
         UnorderedSet<StringView> seen;
@@ -3197,8 +3215,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             prog.host_names[*it][2] = interner().intern(name) + 1;
             if (!contains(prog.roots, *it)) prog.roots.push_back(*it);
         }
-    if (!prog.main && !opt.assembly && !opt.reactor) fatal("undefined reference to 'main'");
-    if (!prog.main)
+    if (!prog.main && !opt.assembly && !opt.reactor && !prog.native_object) fatal("undefined reference to 'main'");
+    if (!prog.main && !prog.native_object)
         for (Func* f : prog.funcs)
             if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit) prog.roots.push_back(f);
     Vec<Plugin::Emitted> emitted;
@@ -3230,8 +3248,17 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (warn_on(Warn::UnusedFunction)) lo.reached = &reached;
     Vec<IR::UndefinedUse> undefined_uses;
     lo.undefined = &undefined_uses;
-    lo.link = !opt.assembly;
+    lo.link = !opt.assembly && !opt.separate;
+#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+    if (Edit::active()) {
+        if (Edit::phase != Edit::Update) Edit::partition(prog);
+        lo.link = false;
+    }
+#endif
     IR::Module mod = IR::lower(prog, lo);
+#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+    if (Edit::active()) Edit::lowered(prog, mod);
+#endif
     if (opt.pgo != Options::Pgo::None) {
         String path = opt.profile.empty() ? opt.output + ".ftlprof" : opt.profile;
         if (String cwd = current_dir(); !path.starts_with("/") && !cwd.empty()) path = cwd + "/" + path;
@@ -3301,7 +3328,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (diag_errors()) diag_finish();
     if (!undefined_uses.empty()) {
         erase_if(undefined_uses, [](const IR::UndefinedUse& u) { return !u.irf->undefined_called; });
-        if (!undefined_uses.empty() && !opt.assembly) {
+        if (!undefined_uses.empty() && !opt.assembly && !opt.separate) {
             link_again(prog, undefined_uses);
             IR::report_undefined(prog, undefined_uses, lo.units);
         }
@@ -3352,10 +3379,15 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (cache_session) cache_session->inputs_done();
     String exe_bytes;
     if (cache_session) Ftl::output_copy = &exe_bytes;
-    exe.write(opt.output.c_str());
+    exe.write(object ? object : opt.output.c_str());
+#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+    if (Edit::active() && !Edit::finish(opt.output.c_str())) Edit::refresh("new call target");
+#endif
     Ftl::output_copy = nullptr;
-    if (cache_session) cache_session->wrote('x', opt.output, std::move(exe_bytes));
-    {
+    if (cache_session) cache_session->wrote(object ? 'f' : 'x', object ? String(object) : opt.output, std::move(exe_bytes));
+    if (object) {
+        if (opt.deps) object_deps();
+    } else {
         Vec<String> outputs;
         if (opt.output != "/dev/null" || !opt.plugin_out.empty()) {
             int errors = diag_errors();
@@ -3417,7 +3449,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             {"write object", us(t4, t5), l4, l5}
         };
         std::fprintf(
-            stderr, "%sftlc --time%s  %s%s, -O%s, library from %s%s\n", B, R, D, opt.input, opt.opt_level == 2 ? "s" : opt.opt_level ? "3" : "0", lib_from, R
+            stderr, "%sftlc --time%s  %s%s, -O%s, library from %s%s\n", B, R, D, opt.input, opt.opt_level == 1 ? "dev" : opt.opt_level == 2 ? "s" : opt.opt_level ? "3" : "0", lib_from, R
         );
         for (const Phase& p : phases) {
             f64 frac = total > 0 ? p.t / total : 0;
@@ -3436,14 +3468,13 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         std::fprintf(stderr, "  %s%-18s %9.1f us%s\n", B, "total", total, R);
     }
     diag_summary();
-    if (skip_teardown && !cache_session && !std::getenv("FTLC_PROFILE")) {
+    if (skip_teardown && !opt.separate && !cache_session && !std::getenv("FTLC_PROFILE")) {
         std::fflush(nullptr);
         _exit(0);
     }
     return 0;
 }
 
-int compile_main(Options& opt);
 
 int replay(const Ftl::BuildCache::Result& r) {
     using namespace Ftl;
@@ -3571,6 +3602,8 @@ static void catch_crashes(const Vec<const char*>& inputs) {
 #endif
 }
 
+#include "driver/separate.cpp"
+
 int main_on_large_stack(int argc, char** argv) {
     using namespace Ftl;
     auto [rsp_argc, rsp_argv] = expand_response_files(argc, argv);
@@ -3607,6 +3640,21 @@ int main_on_large_stack(int argc, char** argv) {
     catch_crashes(opt.inputs);
     if (wp.source_dep_target && opt.deps && opt.input)
         opt.dep_target = make_quote(source_stem(opt.input) + ".o");
+    if (opt.separate) {
+#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+        Separate::check(opt);
+        if (!opt.compile_only) return Separate::build(opt, wp.argc, wp.argv, cache_flag);
+#else
+        fatal("--separate is available for macOS arm64");
+#endif
+    }
+    if (!opt.live.empty()) {
+#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+        return Edit::session(opt);
+#else
+        fatal("--live requires macOS arm64");
+#endif
+    }
     BuildCache::Config cache_cfg = BuildCache::config(cache_flag);
     Hash128 key, pack_key;
     if (cache_cfg.enabled && cache_key(opt, argc, argv, cache_cfg, key, pack_key)) {

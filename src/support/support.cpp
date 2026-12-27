@@ -370,13 +370,17 @@ static int cgroup_cpus() {
     }
 }
 
-void set_jobs(int n) { job_request = std::clamp(n, 1, 256); }
+void set_jobs(int n) { job_request = std::clamp(n, 1, 256), job_count = 0; }
 static int address_space_jobs() {
     rlimit rl{};
     if (getrlimit(RLIMIT_AS, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY) return 256;
     return int(min<u64>(1 + rl.rlim_cur / 2 / worker_stack, 256));
 }
+// A live parser checkpoint must never inherit a running thread pool.
+static bool serial_frontend = false;
+void serialize_frontend(bool on) { serial_frontend = on; }
 int jobs() {
+    if (serial_frontend) return 1;
     if (!job_count && job_request) job_count = min(job_request, address_space_jobs());
     if (!job_count) {
         CpuMask m{};

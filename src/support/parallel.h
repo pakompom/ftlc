@@ -14,6 +14,7 @@ namespace Ftl {
 
 void set_jobs(int n);
 int jobs();
+void serialize_frontend(bool on);
 constexpr u64 work_ns = 40;
 constexpr usize small_loop_jobs = 8;
 constexpr u64 parallel_quantum = u64{4000000};

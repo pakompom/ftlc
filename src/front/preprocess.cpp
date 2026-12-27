@@ -3887,6 +3887,15 @@ struct Preprocessor {
         next_rank(program_files->units.empty() ? first_line_of(file) : program_files->line_alias.back().first);
     }
     bool pop_file() {
+        // The editable suffix follows the last directive in this file.
+        // Capture its environment before the enclosing unity source resumes
+        // and undefines file-local macros.
+        if (!lx.edit_path.empty()) {
+            const char* file = nullptr;
+            u32 line;
+            if (diag_line_file(in[i].line, &file, &line) && file && file == lx.edit_path)
+                lx.edit_macros = std::make_shared<MacroTable>(macros);
+        }
         if (frames.empty()) return false;
         if (open_ifs.size() > frames.back().ifs) end_of_input_in_group(open_ifs.back());
         if (!open_reads.empty() && open_reads.back().frame == frames.size()) close_read();

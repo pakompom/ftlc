@@ -1,0 +1,356 @@
+// MIT License, see LICENSE
+// Copyright (c) 2026 Rysana, Inc.
+
+// Private, compiler-versioned object format for separate compilation. The
+// cache boundary is exactly LinkImage: local branches are already fixed,
+// calls and addresses are still symbolic. Keep each body's relocations
+// together so an unused definition never pulls in its dependencies.
+namespace Ftl::Backend::Native {
+
+using namespace IR;
+
+constexpr StringView magic = "FTLC-A01";
+enum : u32 {
+    Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
+    Import = 128, Export = 256, Entry = 512, Init = 1024, Tcb = 2048, TypeTag = 4096, Tls = 8192
+};
+struct Symbol {
+    u32 flags, align, name, len, data, size, first, count;
+};
+struct Edge {
+    u32 at, ref; // The high byte encodes the AArch64 fixup. Data references are pointers.
+    i64 addend;
+    u32 target() const { return ref & 0xffffff; }
+    RelocKind kind() const { return RelocKind(ref >> 24); }
+};
+
+void write(const char* path, LinkImage& img, Module& m) {
+    String bytes;
+    if (img.code_size) bytes.assign(reinterpret_cast<const char*>(img.code), img.code_size);
+    Vec<Symbol> syms;
+    Vec<Edge> edges;
+    syms.reserve(m.funcs.size());
+    edges.reserve(img.relocs.size());
+    auto symbol = [&](u32 flags, StringView name) {
+        u32 n = u32(syms.size());
+        if (n >= (1u << 24)) fatal("too many symbols in a native unit");
+        syms.push_back({flags, 1, u32(bytes.size()), u32(name.size()), 0, 0, 0, 0});
+        bytes += name;
+        return n;
+    };
+    UnorderedMap<Function*, u32> funcs;
+    auto function = [&](Function* f) {
+        auto [it, fresh] = funcs.try_emplace(f);
+        if (!fresh) return it->second;
+        u32 flags = Code;
+        if (f->external || f->undefined) flags |= External;
+        // The signal-only entry omits the thread trampoline. Its local
+        // specialization cannot serve a different unit's pthread_create.
+        if (f->is_runtime && f->name == "__ftl_host_entry" && !f->undefined) flags &= ~External;
+        if (f->is_runtime || f->weak_inline || (f->attrs & FnAttr::Weak)) flags |= Weak;
+        if (!m.main && f->name == "__ftl_global_init") flags = Code | Init;
+        auto host = m.host_imports.find(f);
+        if (host != m.host_imports.end() || (f->undefined && target_host_function(f->name)))
+            flags = Code | Import | Weak | External;
+        else if (f->undefined) flags |= Undefined;
+        u32 n = it->second = symbol(flags, f->name);
+        Symbol& s = syms[n];
+        s.align = max(f->align, 16u);
+        if (host != m.host_imports.end()) {
+            s.data = u32(bytes.size());
+            bytes += host->second.first, bytes += '\0', bytes += host->second.second;
+            s.size = u32(bytes.size()) - s.data;
+        }
+        return n;
+    };
+    for (auto& [f, name] : m.host_exports) {
+        auto& s = syms[function(f)];
+        s.flags = Code | Export;
+        s.name = u32(bytes.size()), s.len = u32(name.size()), bytes += name;
+    }
+
+    // A TU sees all declarations from its headers and the runtime prelude.
+    // Retain public definitions, but only serialize private data reached from
+    // code or initializers. The queue also handles cyclic initializers.
+    Vec<u32> globals(m.globals.size(), ~0u), strings(m.strings.size(), ~0u), work;
+    auto data = [&](bool literal, u32 k) {
+        u32& n = (literal ? strings : globals)[k];
+        if (n != ~0u) return n;
+        if (literal) {
+            const String& str = m.strings[k];
+            n = symbol(Literal, {});
+            syms[n].data = u32(bytes.size()), syms[n].size = u32(str.size()), bytes += str;
+            return n;
+        }
+        const auto& g = m.globals[k];
+        if (g.function) return n = function(g.function);
+        u32 flags = g.zero ? Zero : g.readonly ? Readonly : 0;
+        if (g.external || g.undefined) flags |= External;
+        if (g.undefined) flags |= Undefined;
+        if (g.is_runtime || g.weak) flags |= Weak;
+        if (g.tls) flags |= Tls;
+        if (g.type_tag) flags |= TypeTag;
+        if (i32(k) == img.tcb) flags = Tcb;
+        n = symbol(flags, g.name);
+        if (!g.undefined) work.push_back(k);
+        return n;
+    };
+    for (u32 k = 0; k < m.globals.size(); ++k) {
+        const auto& g = m.globals[k];
+        if (g.external && !g.undefined && !g.is_runtime) data(false, k);
+    }
+    usize r = 0;
+    auto body = [&](u32 n, u32 from, u32 to) {
+        u32 first = u32(edges.size());
+        while (r < img.relocs.size() && img.relocs[r].at < to) {
+            const Reloc& ref = img.relocs[r++];
+            u32 target = ref.func ? function(ref.func) : data(ref.is_string, ref.index);
+            edges.push_back({ref.at - from, target | u32(ref.kind) << 24, ref.addend});
+        }
+        Symbol& s = syms[n];
+        s.data = from, s.size = to - from;
+        s.first = first, s.count = u32(edges.size()) - first;
+    };
+    // Codegen appends functions in module order. The first range is the
+    // synthetic process entry; only the unit defining main has one.
+    u32 from = 0, n = m.main ? symbol(Code | Entry, {}) : ~0u;
+    for (Function* f : m.funcs) {
+        if (f->text_pos < 0) continue;
+        if (n != ~0u) body(n, from, u32(f->text_pos));
+        n = function(f), from = u32(f->text_pos);
+    }
+    if (n != ~0u) body(n, from, u32(img.code_size));
+    while (!work.empty()) {
+        u32 k = take_back(work);
+        auto& g = m.globals[k];
+        u32 first = u32(edges.size());
+        for (auto& ref : g.relocs)
+            edges.push_back({ref.offset, data(ref.global_index < 0, ref.global_index < 0 ? ref.string_index : ref.global_index),
+                             ref.addend});
+        Symbol& s = syms[globals[k]];
+        s.first = first, s.count = u32(edges.size()) - first;
+        s.align = g.align, s.data = u32(bytes.size()), s.size = g.size;
+        if (!g.zero) {
+            bytes.append(reinterpret_cast<const char*>(g.data.data()), g.data.size());
+            if (g.data.size() < g.size) bytes.append(g.size - g.data.size(), '\0');
+        }
+    }
+    String header(magic);
+    put_le(header, u32(syms.size())), put_le(header, u32(edges.size()));
+    auto view = [](const auto& v) { return StringView(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0])); };
+    if (m.object_bytes) {
+        m.object_bytes->reserve(header.size() + view(syms).size() + view(edges).size() + bytes.size());
+        for (StringView part : {StringView(header), view(syms), view(edges), StringView(bytes)}) *m.object_bytes += part;
+    } else write_output_file(path, {header, view(syms), view(edges), bytes}, false);
+}
+
+struct Unit;
+struct Node {
+    Unit* unit;
+    Symbol sym;
+    Function* fn = nullptr;
+    i32 index = -1;
+    u32 pos = 0;
+    bool live = false;
+    StringView name() const;
+    // Most calls never need an IR node. Keep the full descriptor for host
+    // bindings, symbols and function pointers only.
+    Function* function() {
+        if (!fn) {
+            fn = arena().make<Function>();
+            fn->name = name(), fn->text_pos = pos;
+        }
+        return fn;
+    }
+};
+// Most template and runtime definitions will lose to an earlier object.
+// Borrow the packed tables, materializing only live private symbols and
+// one node per public name. memcpy also works for unaligned snapshots.
+template <class T> struct Records {
+    const char* data;
+    T operator[](u32 k) const {
+        T v;
+        std::memcpy(&v, data + sizeof(T) * k, sizeof(T));
+        return v;
+    }
+};
+struct Unit {
+    Records<Symbol> syms;
+    Records<Edge> edges;
+    Vec<Node*> nodes;
+    StringView bytes;
+    u32 ne;
+    void read(StringView in) {
+        if (!in.starts_with(magic) || in.size() < 16) fatal("invalid native unit");
+        u32 ns = get_le<u32>(in, 8);
+        ne = get_le<u32>(in, 12);
+        usize to_edges = 16 + ns * sizeof(Symbol), end = to_edges + ne * sizeof(Edge);
+        if (end > in.size()) fatal("truncated native unit");
+        syms.data = in.data() + 16, edges.data = in.data() + to_edges;
+        bytes = in.substr(end);
+        nodes.resize(ns, nullptr);
+    }
+    Node* get(u32 k) {
+        Node*& n = nodes[k];
+        if (!n) n = arena().make<Node>(), n->unit = this, n->sym = syms[k];
+        return n;
+    }
+};
+StringView Node::name() const { return unit->bytes.substr(sym.name, sym.len); }
+
+bool link(const char* path, const Vec<StringView>& units, bool try_link) {
+    Vec<Unit> objects(units.size());
+    UnorderedMap<StringView, Node*> defs;
+    Vec<Node*> init, exports;
+    Node* entry = nullptr;
+    usize total = 0, edge_count = 0, data_count = 0;
+    for (usize k = 0; k < units.size(); ++k) {
+        Unit& u = objects[k];
+        u.read(units[k]);
+        total += u.bytes.size();
+        edge_count += u.ne;
+        for (u32 i = 0; i < u.nodes.size(); ++i) {
+            Symbol s = u.syms[i];
+            u32 flags = s.flags;
+            data_count += !(flags & Code);
+            if (flags & Entry) {
+                if (entry) fatal("multiple definitions of main");
+                entry = u.get(i);
+            }
+            if (flags & Init) init.push_back(u.get(i));
+            if (flags & Export) exports.push_back(u.get(i));
+            if (!(flags & External)) continue;
+            // All occurrences point to the same mutable node. A later strong
+            // definition replaces a weak one without another resolution pass.
+            if (usize(s.name) + s.len > u.bytes.size()) fatal("truncated native symbol");
+            StringView name = u.bytes.substr(s.name, s.len);
+            auto [it, fresh] = defs.try_emplace(name, nullptr);
+            if (fresh) { it->second = u.get(i); continue; }
+            Node* n = u.nodes[i] = it->second;
+            if (flags & Undefined) continue;
+            if (!(n->sym.flags & Undefined)) {
+                if (flags & Weak) continue;
+                if (!(n->sym.flags & Weak)) fatal("multiple definitions of '{}'", name);
+            }
+            n->unit = &u, n->sym = s;
+        }
+    }
+    if (!entry) fatal("no definition of 'main'");
+    Vec<Node*> live;
+    Module m;
+    LinkImage img;
+    img.relocs.reserve(edge_count);
+    m.globals.reserve(data_count);
+    String text;
+    text.reserve(total);
+    u32 insert_at = 0;
+    // Assign a position the first time a symbol becomes reachable. Both
+    // ends of a branch are then known immediately, even for recursion.
+    auto place = [&](Node* n) {
+        n->live = true;
+        live.push_back(n);
+        Symbol& s = n->sym;
+        if (usize(s.first) + s.count > n->unit->ne || usize(s.name) + s.len > n->unit->bytes.size()
+            || (!(s.flags & Zero) && usize(s.data) + s.size > n->unit->bytes.size()))
+            fatal("truncated native symbol");
+        StringView data = n->unit->bytes.substr(s.data, s.flags & Zero ? 0 : s.size);
+        if (s.flags & Code) {
+            if (s.flags & Import) {
+                Function* f = n->function();
+                f->undefined = true, f->text_pos = -1;
+                if (!data.empty()) {
+                    usize sep = data.find('\0');
+                    m.host_imports[f] = {String(data.substr(0, sep)), String(data.substr(sep + 1))};
+                }
+                return;
+            }
+            img.code_align = max(img.code_align, s.align);
+            text.append((-text.size()) & (s.align - 1), '\0');
+            n->pos = u32(text.size());
+            if (s.flags & Export) m.host_exports.push_back({n->function(), String(n->name())});
+            if (debug_env().syms) m.funcs.push_back(n->function());
+            text += data;
+        } else if (s.flags & Literal) {
+            n->index = i32(m.strings.size());
+            m.strings.emplace_back(data);
+        } else {
+            n->index = i32(m.globals.size());
+            Global& g = m.globals.emplace_back();
+            g.name = n->name();
+            g.align = s.align, g.size = s.size;
+            g.zero = s.flags & Zero, g.readonly = s.flags & Readonly, g.tls = s.flags & Tls;
+            g.data.assign(data.begin(), data.end());
+            // Exception type numbers are local while parsing. The coalesced
+            // symbol supplies a unique nonzero identity for the final image.
+            if (s.flags & TypeTag) {
+                u32 tag = u32(n->index) + 1;
+                g.zero = false, g.readonly = true;
+                g.data.resize(4);
+                std::memcpy(g.data.data(), &tag, 4);
+            }
+            if (s.flags & Tcb) img.tcb = n->index;
+        }
+    };
+    place(entry);
+    // The entry saves argc/argv in callee-saved registers. Add constructor
+    // calls after the runtime startup hook, before restoring the arguments.
+    if (!init.empty()) {
+        for (u32 i = 0; i < entry->sym.count; ++i) {
+            Edge e = entry->unit->edges[entry->sym.first + i];
+            if (e.target() < entry->unit->nodes.size() && entry->unit->get(e.target())->name() == target_start_hook)
+                insert_at = e.at + 4;
+        }
+        if (!insert_at || insert_at > text.size()) fatal("missing native startup hook");
+        text.insert(insert_at, 4 * init.size(), '\0');
+        for (usize k = 0; k < init.size(); ++k) {
+            place(init[k]);
+            u32 at = insert_at + u32(k * 4);
+            text[at + 3] = char(0x94); // BL
+            patch_call(text.data() + at, i64(init[k]->pos) - at);
+        }
+    }
+    for (Node* n : exports) place(n);
+    for (usize i = 0; i < live.size(); ++i) {
+        Node* n = live[i];
+        for (u32 k = 0; k < n->sym.count; ++k) {
+            Edge r = n->unit->edges[n->sym.first + k];
+            if (r.target() >= n->unit->nodes.size() || usize(r.at) + (n->sym.flags & Code ? 4 : 8) > n->sym.size)
+                fatal("invalid native relocation");
+            Node* d = n->unit->get(r.target());
+            if (!d->live) {
+                if (d->sym.flags & Undefined) {
+                    if (try_link) return false; // A new edge may require expanding a cached unit's roots.
+                    fatal("undefined symbol '{}' used by '{}'", d->name(), n->name());
+                }
+                place(d);
+            }
+            bool str = d->sym.flags & Literal;
+            bool call = r.kind() == RelocKind::A64Call26;
+            // Function addresses look like storage-free globals to the
+            // Mach-O writer, in both code and static initializers.
+            if ((d->sym.flags & Code) && !call && d->index < 0) {
+                d->index = i32(m.globals.size());
+                m.globals.emplace_back().function = d->function();
+            }
+            if (n->sym.flags & Code) {
+                u32 at = n->pos + r.at;
+                if (n == entry && at >= insert_at) at += u32(init.size() * 4);
+                if (call && !(d->sym.flags & Import)) patch_call(text.data() + at, i64(d->pos) - at);
+                else img.relocs.push_back({at, r.kind(), str, d->index, r.addend, call ? d->fn : nullptr});
+            } else {
+                m.globals[n->index].relocs.push_back({r.at, str ? d->index : -1, str ? -1 : d->index, r.addend});
+            }
+        }
+    }
+    if (img.tcb < 0) fatal("missing native entry thread block");
+    img.code = reinterpret_cast<u8*>(text.data()), img.code_size = text.size();
+    write_executable(path, img, m);
+    return true;
+}
+}
+
+namespace Ftl::Backend {
+bool link_native(const char* path, const Vec<StringView>& units, bool try_link) {
+    return Native::link(path, units, try_link);
+}
+}

@@ -493,6 +493,7 @@ void fold_unwritten_globals(Module& m) {
     for (usize g = 0; g < n; ++g) {
         const auto& name = m.globals[g].name;
         if (name == "environ" || name == "__ftl_envp" || name == "__ftl_tls_info") written[g] = taken[g] = 1;
+        if (m.globals[g].external) written[g] = taken[g] = 1;
         if (m.globals[g].readonly) written[g] = 0;
         if (m.globals[g].tls) taken[g] = 1;
     }
@@ -1676,6 +1677,7 @@ void propagate_constant_arguments(Module& m) {
     for_each_function(m, m.funcs, [&](Function& f, usize k) {
         for (Inst* i : insts_of(f))
             if (i->op == Op::Call && i->callee && !i->callee->is_runtime && i->callee != m.main
+                && !i->callee->external && !i->callee->addressed
                 && !i->callee->params.empty() && !from_asm.contains(i->callee))
                 calls[k].push_back(i);
     });

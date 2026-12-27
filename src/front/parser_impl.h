@@ -526,6 +526,9 @@ class Parser {
     Program run();
 
    private:
+    void prepare_edits();
+    void edit_bodies();
+
     LexResult& lx_;
     Vec<Token>& toks_;
     usize user_start_;
@@ -647,6 +650,7 @@ class Parser {
         Func* fn;
         u32 name;
         Var* var;
+        Var* guard = nullptr;
     };
     Vec<FnStatic> fn_statics_;
     u32 floor_ = 0;
@@ -1484,6 +1488,16 @@ class Parser {
     void member_tail_rest(Func* f, Vec<Var*>& params, bool listed);
     void finish_class(Type* st);
     Expr* store_class_id(Type* cls, Expr* obj);
+    UnorderedMap<i32, Var*> object_tags_;
+    UnorderedMap<u64, Var*> object_vtables_;
+    Var* object_tag(i32 id);
+    Var* object_vtable(Type* c, u32 word);
+    Expr* vtable_word(Type* base, Expr* p, u32 index, Type* ty);
+    Expr* runtime_cid(Type* base, Expr* p);
+    Expr* offset_to_top(Type* base, Expr* p);
+    Var* typeinfo_symbol(Type* t, Type* ti, SrcLoc loc);
+    Func* object_cast_ = nullptr;
+    Func* object_cast();
     void collect_cid_offsets(Type* cls, u32 base, Vec<u32>& out);
     Func* final_overrider(Type* c, Func* f);
     static bool overrides(Func* m, Func* v);
@@ -3106,6 +3120,7 @@ class Parser {
     Func* exc_end_ = nullptr;
     Func* exc_free_ = nullptr;
     Vec<Type*> exc_types_;
+    Vec<Var*> exc_tags_;
     UnorderedMap<String, int> exc_type_ids_;
     Vec<int> caught_types_;
     usize exc_boundary_ = 0;
@@ -3113,6 +3128,7 @@ class Parser {
     bool new_may_throw() const { return try_fn_ && try_fn_ == fn_; }
     void init_exceptions();
     int exc_type_id(Type* t);
+    Expr* exc_tag(usize id, SrcLoc loc);
     bool class_ptr_catch(Type* thrown, Type* caught);
     bool catchable_base(Type* base, Type* derived);
     Expr* exc_cleanup() { return exc_destroys(exc_boundary_); }
@@ -3332,6 +3348,9 @@ class Parser {
     bool generic_closure_converts(Type* cls, Type* fty);
     void check_wrapper_target(Type* wt, Expr* c, SrcLoc loc);
     UnorderedMap<StructDef*, i64> callable_ids_;
+    UnorderedMap<Func*, UnorderedMap<StructDef*, Var*>> callable_descriptors_;
+    Expr* callable_descriptor(Type* cls, Type* signature, i64 id, SrcLoc loc);
+    void forward_callable(Func* d, Stmt* body, bool manager);
     Vec<Type*> callables_;
     usize built_callables_ = 0;
     Func* callable_mgr_ = nullptr;
@@ -3353,6 +3372,7 @@ class Parser {
     String sig_key(Type* fty);
     String wrap_key(Type* fty);
     i64 func_id(Func* f, Type* sig);
+    Var* function_symbol(Func* f);
     Expr* func_address(Func* f, SrcLoc loc);
     Func* nttp_default_func(Expr* e);
     Expr* nttp_default_overload(Expr* e, TemplateDef* td, const Vec<TArg>& given, usize i);
@@ -3826,6 +3846,12 @@ class Parser {
     u32 ns_mangle(u32 sym) {
         return cur_ns_ ? interner().intern(ns_prefix(cur_ns_).append(interner().name(sym))) : sym;
     }
+    bool anonymous_namespace(u32 ns) const {
+        for (; ns; ns = nss_[ns].parent)
+            if (!nss_[ns].sym) return true;
+        return false;
+    }
+    void object_symbols();
 
     u32 depth() const { return u32(scopes_.size() - 1); }
     void push_scope() { scopes_.emplace_back(); }
@@ -4174,7 +4200,11 @@ class Parser {
         Var* v;
     };
     Vec<WrGated> wr_gated_;
-    bool wr_open(const Var* v) const { return unit_langs_ || v->written || v->addr_taken || v->has_init; }
+    // A runtime helper can be shared by every linked unit. A write in
+    // another unit (e.g. snprintf enabling output capture) counts here too.
+    bool wr_open(const Var* v) const {
+        return parse_setup.native_object || unit_langs_ || v->written || v->addr_taken || v->has_init;
+    }
     void empty_if(Stmt* s);
     void finish_gates();
     Expr* sf_const(Type* t, SfBits b, SrcLoc loc);

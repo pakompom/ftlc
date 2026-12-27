@@ -108,6 +108,18 @@ i64 Parser::func_id(Func* f, Type* sig) {
     return r;
 }
 
+// A callback crossing an object boundary needs a linkable address. Represent
+// it as a symbol alias so initializers, function tables and expressions share
+// the existing data-address relocation path.
+Var* Parser::function_symbol(Func* f) {
+    Var*& g = prog_.function_addresses[same_entity(f)];
+    if (!g) {
+        g = new_global(String(interner().name(f->name)), char_type);
+        use(f);
+    }
+    return g;
+}
+
 Expr* Parser::func_address(Func* f, SrcLoc loc) {
     Type* vt = visible_func_type(f);
     if (fn_ && (no_odr_use_fn_ == fn_ || requires_fn_ == fn_) && !func_ids_.contains(f))
@@ -117,6 +129,7 @@ Expr* Parser::func_address(Func* f, SrcLoc loc) {
             fatal(loc, "taking the address of '{}' (to call it through a pointer) is not supported by FTLC yet: call "
                        "it directly",
                   n);
+    if (parse_setup.native_object) return un(ExprKind::AddrOf, ptr(vt), var_ref(function_symbol(f), loc));
     i64 id = func_id(f, vt);
     {
         if ((f->attrs & FnAttr::Weak) && !f->runtime && !((!fn_ || static_init_) && f->body)) {
@@ -625,6 +638,7 @@ Expr* Parser::member_fn_pointer(Func* f, Type* cls, SrcLoc loc) {
     use(f);
     Func* target = f->is_virtual ? dispatcher_of(f) : f;
     Type* mt = member_fn_type(f, cls);
+    if (parse_setup.native_object) return un(ExprKind::AddrOf, mt, var_ref(function_symbol(target), loc));
     return int_lit(func_id(target, mt->base), mt, loc);
 }
 Type* Parser::member_fn_type(Func* f, Type* cls) {
@@ -1223,7 +1237,7 @@ Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
             callables_.push_back(cls);
         }
         if (is_rvalue(c)) c->xvalue = true;
-        id = int_lit(-cid, long_type, loc);
+        id = parse_setup.native_object ? callable_descriptor(cls, fty, cid, loc) : int_lit(-cid, long_type, loc);
         if (inline_bits) {
             Var* tmp = new_temp(array(long_type, 2), loc);
             Expr* make = copy_into(un(ExprKind::Deref, cls, cast(addr_of(var_ref(tmp, loc)), ptr(cls))), c, loc, true);
@@ -1379,6 +1393,60 @@ bool Parser::copyable_class(Type* t) {
     return ok;
 }
 
+// std::function stores a positive function pointer or a negative callable ID,
+// whose low bit distinguishes heap storage. Keep that layout. For a separate
+// unit, the ID names a descriptor in the defining unit so that a consumer need
+// not see the closure type to invoke, copy or destroy it.
+Expr* Parser::callable_descriptor(Type* cls, Type* signature, i64 id, SrcLoc loc) {
+    Func* invoke = dispatcher_for(signature, true);
+    Var*& g = callable_descriptors_[invoke][cls->sd];
+    if (!g) {
+        Func* manager = static_cast<Func*>(hook_entry(HookId::rt_callable_manage)->p);
+        g = new_global("__ftl_callable", array(long_type, 3));
+        g->relocs.push_back({0, -1, function_symbol(invoke)});
+        g->relocs.push_back({8, -1, function_symbol(manager)});
+        i64 local = -id;
+        std::memcpy(g->data.data() + 16, &local, 8);
+        g->has_init = g->ro_image = true;
+    }
+    return bin(ExprKind::Sub, long_type, int_lit(-(id & 1), long_type), cast(addr_of(var_ref(g, loc)), long_type));
+}
+
+void Parser::forward_callable(Func* d, Stmt* body, bool manager) {
+    SrcLoc loc{};
+    usize id = d->hidden;
+    auto key = [&] { return var_node(d->params[id], long_type, loc); };
+    auto field = [&](u32 at) {
+        Expr* p = bin(ExprKind::Sub, long_type, int_lit(0, long_type), key());
+        p = bin(ExprKind::BitAnd, long_type, p, int_lit(-2, long_type));
+        return member(un(ExprKind::Deref, long_type, cast(p, ptr(long_type))), at, long_type);
+    };
+    // This is already an ABI-level call: forward the existing return slot
+    // and by-value copies. Rebinding parameters here would copy them twice.
+    auto forward = [&](bool plain) {
+        Vec<Type*> ps;
+        Vec<Expr*> args;
+        for (usize i = 0; i < d->params.size(); ++i) {
+            if (plain && i >= id && i < id + 3) continue;
+            Var* v = d->params[i];
+            if (i >= id) ps.push_back(v->ty);
+            args.push_back(i == id ? field(16) : var_node(v, v->ty, loc));
+        }
+        Type* rt = d->ty->base;
+        Func* raw = dispatcher_for(func(rt, ps, false), false);
+        args.insert(args.begin() + raw->fp_id, plain ? key() : field(manager ? 8 : 0));
+        Expr* c = mk(ExprKind::Call, id ? void_type : rt, loc);
+        c->fn = raw, c->args() = std::move(args);
+        Stmt* s = mk_stmt(StmtKind::If, loc);
+        s->expr = bin(plain ? ExprKind::Gt : ExprKind::Lt, int_type, key(), int_lit(0, long_type));
+        s->body = id || rt->kind == TypeKind::Void
+            ? block_of({expr_stmt(c, loc), return_of(nullptr, loc)}, loc) : return_of(c, loc);
+        body->list().push_back(s);
+    };
+    forward(false);
+    if (!manager) forward(true);
+}
+
 bool Parser::build_callable_manager() {
     if (built_callables_ == callables_.size() && callable_mgr_) return false;
     const Entry* e = hook_entry(HookId::rt_callable_manage);
@@ -1435,6 +1503,7 @@ bool Parser::build_callable_manager() {
     }
     sw->body = body;
     Stmt* top = block_of({sw}, loc);
+    if (parse_setup.native_object) forward_callable(d, top, true);
     top->list().push_back(return_of(int_lit(0, ptr(void_type), loc), loc));
     d->body = top;
     return true;
@@ -1658,6 +1727,7 @@ bool Parser::build_fn_dispatchers() {
     bool cands_checked = false;
     auto data_sigs = fp_to_data_ ? fp_cast_from_.find(String()) : fp_cast_from_.end();
     for (auto& [key, info] : fp_dispatchers_) {
+        if (parse_setup.native_object && !info.wrapper) continue;
         auto plain = [&] {
             Type t = *info.fty;
             if (info.wrapper) t.fn_const = false, t.mref = 0;
@@ -2023,6 +2093,7 @@ bool Parser::build_fn_dispatchers() {
         }
         sw->body = body;
         Stmt* outer = block_of({sw}, loc);
+        if (info.wrapper && parse_setup.native_object) forward_callable(d, outer, false);
         if (info.wrapper)
             outer->list().push_back(
                 expr_stmt(cast(lib_call(HookId::lib_throw_bad_function_call, {}, loc), void_type), loc)

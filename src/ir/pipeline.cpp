@@ -540,6 +540,8 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         sink_into_arms(f);
         if (drop_stores_of_loaded_values(f)) drop_dead(f), eliminate_dead_code(f);
         sink_single_uses(f);
+    } else if constexpr (lowers_target_ops) {
+        lower_target_ops(f);
     }
     realign_locals(f);
     if (!f.switches.empty()) lower_switches(f, target_has_jump_tables), canonicalize_constants(f);
@@ -1087,7 +1089,10 @@ void optimize(Module& m, int level, FunctionSink* sink) {
                 if (f->name == "memset") memset_fn = f;
                 if (f->name == "memmove") memmove_fn = f;
             }
-    if (sink) sink->begin(m);
+    if (sink) {
+        sink->memo_new_noreturn = new_noreturn;
+        sink->begin(m);
+    }
     memo_lookup(m, sink, level);
     Vec<i32> rep_of = sink && sink->copies && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
     bool verify = verify_memos();

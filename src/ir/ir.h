@@ -450,6 +450,8 @@ struct Function {
     bool fnptr_thunk = false;
     bool fnptr_unchecked = false;
     bool undefined = false;
+    bool external = false;
+    bool addressed = false;
     bool undefined_called = false;
     bool may_rem = false;
     bool may_div = false;
@@ -742,6 +744,12 @@ struct Global {
     bool tls = false;
     bool lazy_guard = false;
     bool readonly = false;
+    bool external = false;
+    bool undefined = false;
+    bool is_runtime = false;
+    bool weak = false;
+    bool type_tag = false;
+    Function* function = nullptr; // Symbol alias used by address relocations. No storage.
     struct Reloc {
         u32 offset;
         i32 string_index;
@@ -767,6 +775,8 @@ struct AsmFix {
 
 struct Module {
     Vec<Function*> funcs;
+    bool native_object = false;
+    String* object_bytes = nullptr;
     Unique<UnorderedMap<const Function*, Vec<AsmFix>>> asm_fixes;
     Vec<Global> globals;
     Vec<String> strings;

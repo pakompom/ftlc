@@ -363,6 +363,7 @@ class Lowerer {
     static Module run(Program& prog, const LowerOptions& opts) {
         LowerShared sh{prog, opts};
         Module& mod = sh.mod;
+        mod.native_object = prog.native_object;
         mod.strings = std::move(*prog.strings);
         mod.string_used.assign(mod.strings.size(), false);
         mod.global_uses_ready = true;
@@ -384,14 +385,21 @@ class Lowerer {
         mod.globals.reserve(prog.globals.size());
         for (Var* g : prog.globals) {
             Global& gl = mod.globals.emplace_back();
-            gl.name = String(interner().name(g->name));
+            gl.name = String(interner().name(g->link_name ? g->link_name : g->name));
+            if (mod.native_object) {
+                gl.external = g->external || g->undefined;
+                gl.undefined = g->undefined;
+                gl.is_runtime = g->runtime;
+                gl.weak = g->weak;
+                gl.type_tag = g->type_tag;
+            }
             gl.data = std::move(g->data);
             gl.size = u32(max<usize>(g->ty->size, gl.data.size()));
             u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1;
             gl.align = max<u32>(max<u32>(g->ty->align, g->align), by_size);
             gl.zero = g->relocs.empty()
                 && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
-            gl.tls = g->tls;
+            gl.tls = g->tls && (!mod.native_object || prog.threads_used);
             gl.lazy_guard = g->lazy_guard;
             gl.readonly = g->ro_image && !g->tls && !g->lazy_guard && !has_mutable(g->ty);
             mod.lazy_guards |= g->lazy_guard;
@@ -416,6 +424,11 @@ class Lowerer {
             Lowerer l(sh, top);
             if (prog.main) l.func_of(prog.main);
             for (Func* r : prog.roots) l.func_of(r);
+            for (auto [f, symbol] : prog.function_addresses) {
+                Function* target = l.func_of(f);
+                target->addressed = true;
+                mod.globals[symbol->id].function = target;
+            }
         }
         for (usize done = 0; done < sh.created.size();) {
             Vec<Func*> wave(sh.created.begin() + done, sh.created.end());
@@ -470,6 +483,7 @@ class Lowerer {
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
             irf->undefined = true;
+            if (mod.native_object) continue;
             if (g->runtime && target_host_function(irf->name)) continue;
             if (mod.host_imports.contains(irf)) continue;
             opts.undefined->push_back({g, u, irf});
@@ -669,11 +683,16 @@ class Lowerer {
 
     Function* make_ir_function(Func* f) {
         Function* irf = arena().make<Function>();
-        irf->name = String(interner().name(f->name));
+        irf->name = String(interner().name(f->link_name ? f->link_name : f->name));
+        irf->external = f->external;
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
-        if (f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
+        // Register promotion changes the signature on both ends of a call.
+        // For an escaped or external function the other end can be in a
+        // cached object, so retain the original hidden return and copy slots.
+        bool private_abi = !prog_.native_object || (!f->external && !prog_.function_addresses.contains(f));
+        if (private_abi && f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
             irf->reg_ret = target_is_x64 && (f->attrs & FnAttr::Naked) ? sysv_ret_pieces(f->ty->base, irf->ret_pieces)
                                                                          : reg_ret_pieces(f->ty->base, irf->ret_pieces, 16);
@@ -681,7 +700,7 @@ class Lowerer {
             irf->ret_align = u8(std::min<u32>(f->ty->base->align, 16));
             irf->sret_size = f->ty->base->size;
         }
-        if (f->body && !f->va && !f->dispatcher && !f->runtime)
+        if (private_abi && f->body && !f->va && !f->dispatcher && !f->runtime)
             for (usize i = f->hidden; i < f->ty->params.size(); ++i) {
                 Type* p = f->ty->params[i];
                 SmallVec<Function::RetPiece, 2> ps;
@@ -699,7 +718,7 @@ class Lowerer {
         irf->declared_inline = f->declared_inline;
         irf->tmpl_inst = f->tmpl_inst;
         irf->in_class = f->in_class || f->constexpr_kind == 2;
-        irf->weak_inline = f->inline_out_of_class;
+        irf->weak_inline = f->inline_out_of_class || f->mergeable;
         irf->exc_entry_clear = f->may_throw || f->exc_checks;
         irf->keeps_exc_flag = !f->may_throw && (f->body || !f->exc_checks);
         if (f->dispatcher) irf->dispatch_arg = i8(f->fp_id);

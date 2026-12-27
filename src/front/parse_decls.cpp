@@ -5663,6 +5663,13 @@ void Parser::top_level() {
         return;
     }
     if (cxx() && ((is(Tok::KwTemplate) && peek(1).kind != Tok::Lt) || (is(Tok::KwExtern) && peek(1).kind == Tok::KwTemplate))) {
+        // An explicit instantiation supplies a definition to other units even
+        // when this file never calls it. Keep it as a weak linker root.
+        bool multi = parse_setup.native_object || unit_base_files.size() > 1;
+        auto publish = [&](Func* f) {
+            if (parse_setup.native_object) prog_.roots.push_back(f);
+            use(f);
+        };
         usize k = is(Tok::KwExtern) ? 2 : 1, n = k + 1;
         if (peek(n).kind == Tok::ColonColon) ++n;
         while (peek(n).kind == Tok::Ident && peek(n + 1).kind == Tok::ColonColon && peek(n + 2).kind == Tok::Ident) n += 2;
@@ -5683,17 +5690,21 @@ void Parser::top_level() {
                 auto make = [&](auto& self, Type* c) -> void {
                     complete_lazy(c);
                     for (Func* m : c->sd->methods) {
-                        if (m->cls != c || m->body || m->tmpl_inst || m->implicit || m->defaulted || m->req_unsat
+                        if (m->cls != c || m->tmpl_inst || m->implicit || m->defaulted || m->req_unsat
                             || !deferred_constraint_holds(m))
                             continue;
-                        if (m->lazy) continue;
+                        if (parse_setup.native_object) {
+                            if (!m->runtime) publish(m);
+                            continue;
+                        }
+                        if (m->body || m->lazy) continue;
                         if (m->queued) lazy_queue_.push_back(m);
                         else use(m);
                     }
                     for (auto& [sym, n] : c->sd->nested)
                         if (n->is_struct() && n->sd && n->sd->outer == c) self(self, n);
                 };
-                if (unit_base_files.size() > 1 && t->is_struct() && t->sd && t->sd->tmpl) make(make, t);
+                if (multi && t->is_struct() && t->sd && t->sd->tmpl) make(make, t);
             }
         } else if (k == 1 && !in_runtime()) {
             bool made = false;
@@ -5708,7 +5719,7 @@ void Parser::top_level() {
             usize ov_end = 0;
             for (usize j = pos_ + 1; toks_[j].kind != Tok::Semi && toks_[j].kind != Tok::Eof && toks_[j].kind != Tok::LParen; ++j) {
                 if (toks_[j].kind == Tok::Ident && toks_[j + 1].kind == Tok::Lt && toks_[j - 1].kind == Tok::ColonColon
-                    && toks_[j - 2].kind == Tok::Ident && unit_base_files.size() > 1)
+                    && toks_[j - 2].kind == Tok::Ident && multi)
                     if (Type* c = qualified_class_before(j - 2); c && c->is_struct() && c->sd && !c->sd->tmpl) {
                         TemplateDef* mt = nullptr;
                         lazy_named(c->sd, toks_[j].sym);
@@ -5717,7 +5728,7 @@ void Parser::top_level() {
                         if (!mt) break;
                         pos_ = j + 1;
                         Vec<TArg> args = template_args(mt, parse_template_arg_list(mt));
-                        if (Func* f = any_dependent(args) ? nullptr : instantiate_func(mt, args)) use(f), made = true;
+                        if (Func* f = any_dependent(args) ? nullptr : instantiate_func(mt, args)) publish(f), made = true;
                         break;
                     }
                 if (toks_[j].kind != Tok::Ident || toks_[j + 1].kind != Tok::Lt || toks_[j - 1].kind == Tok::ColonColon)
@@ -5740,7 +5751,7 @@ void Parser::top_level() {
                 for (TemplateDef* t = td; t; t = t->next) n += !t->fwd_decl || t->def;
                 for (TemplateDef* t = td; t && n == 1; t = t->next)
                     if (!t->fwd_decl || t->def) td = t;
-                if (n > 1 && unit_base_files.size() > 1)
+                if (n > 1 && multi)
                     softly([&] {
                         pos_ = j + 1;
                         overloaded_args = template_args(td, parse_template_arg_list(td));
@@ -5769,13 +5780,13 @@ void Parser::top_level() {
                     if (!f || !same_visible_params(f, ty))
                         fatal(toks_[j].loc(), "explicit instantiation of '{}' does not match any declaration",
                               String(interner().name(td->name)));
-                    use(f);
+                    publish(f);
                     pos_ = at;
                     while (!is(Tok::Semi) && !is(Tok::Eof)) next();
                     made = true;
                     break;
                 }
-                if (Func* f = any_dependent(args) ? nullptr : instantiate_func(td, args)) use(f);
+                if (Func* f = any_dependent(args) ? nullptr : instantiate_func(td, args)) publish(f);
                 made = true;
                 break;
             }
@@ -5797,10 +5808,10 @@ void Parser::top_level() {
                     deduce_spec_rest(td, got, ty);
                     if (got.size() != td->params.size() || any_dependent(got)) continue;
                     if (Func* f = instantiate_func(td, template_args(td, got)))
-                        use(f), made = true;
+                        publish(f), made = true;
                 }
             }
-            if (!made && unit_base_files.size() > 1) {
+            if (!made && multi) {
                 pos_ = at + 1;
                 Vec<Pair<TemplateDef*, Vec<TArg>>> picks;
                 Type* ty = nullptr;
@@ -5831,7 +5842,7 @@ void Parser::top_level() {
                 });
                 for (auto& [td, got] : picks)
                     if (Func* f = instantiate_func(td, template_args(td, got)); f && same_visible_params(f, ty)) {
-                        use(f);
+                        publish(f);
                         break;
                     }
                 if (overloaded && picks.empty()) {
@@ -5852,7 +5863,7 @@ void Parser::top_level() {
                         if (!td->is_class && (!td->fwd_decl || td->def) && td->params.size() == overloaded_args.size())
                             if (Func* f = instantiate_func(td, overloaded_args); f && f->ty->params.size() - f->hidden == params)
                                 one = f, ++n;
-                    if (n == 1) use(one);
+                    if (n == 1) publish(one);
                 }
             }
         }
@@ -6825,6 +6836,8 @@ Stmt* Parser::function_block(u32 fn_depth) {
     if (nrvo_flag_)
         b->list().insert(b->list().begin(), expr_stmt(assign(var_ref(nrvo_flag_, {}), int_lit(nrvo ? 1 : 0, int_type)), {}));
     if (checked) [[unlikely]] b = contract_body_end(checked, b);
+    if (Edit::phase == Edit::Record && fn_ && diag_body_start >= user_start_)
+        Edit::remember(fn_, toks_[diag_body_start], toks_[pos_ - 1]);
     leave_bodies(outer_bodies_.size() - 1);
     return b;
 }
@@ -6853,6 +6866,7 @@ Func* Parser::global_init_func() {
 }
 
 void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
+    if (parse_setup.native_object) g->undefined = false;
     bool was_ref = g->referenced;
     usize n_objs = static_objs_.size();
     Override defer(constinit_lazy_, lazy);
@@ -6970,6 +6984,17 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
     if (!destroy_runs_code(g->ty)) return c;
     if (in_runtime() && et->is_class() && (derives_from_named(et, "ios_base") || derives_from_named(et, "basic_streambuf")))
         return c;
+    if (parse_setup.native_object) {
+        // No unit can synthesize main's whole-program destructor list. The
+        // runtime's shared atexit stack already preserves construction order.
+        Func* d = internal_func(interner().intern("__ftl_destroy_static"), void_type, {});
+        {
+            Override in_d(fn_, d);
+            d->body = block_of({destroy_var(g)}, loc);
+        }
+        static_objs_.push_back({g, nullptr});
+        return comma(c, rt_call("atexit", {func_address(d, loc)}, loc));
+    }
     if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
     Var* guard = new_global(String(interner().name(g->name)) + ".guard", long_type);
     c = comma(
@@ -7004,6 +7029,7 @@ bool Parser::constant_init(Expr* e) {
 
 void Parser::static_dtor_only(Var* g, usize n_objs, SrcLoc loc, bool lazy, bool was_ref) {
     if (!cxx() || in_runtime() || !g || !g->global || g->alias || g->const_agg || static_objs_.size() > n_objs) return;
+    if (parse_setup.native_object && g->undefined) return;
     Type* et = g->ty->elem();
     if (!et->is_struct()) return;
     for (const StaticObj& so : static_objs_)
@@ -7066,6 +7092,22 @@ void Parser::global_var(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         last_il_array_ = outer_il;
         global_temps(tm, loc);
         if (!ds.is_extern) static_dtor_only(global_named(name), n_objs, loc);
+        if (parse_setup.native_object && ds.is_inline && global_init_ && global_init_->body->list().size() > code) {
+            // The storage of an inline variable is coalesced at link time.
+            // Its initializer and destructor registration must run once too.
+            if (Var* g = global_named(name); g && g->external) {
+                String key(interner().name(g->link_name ? g->link_name : g->name));
+                Var* once = new_global(key + ".init", int_type);
+                once->external = once->weak = true;
+                Stmt* s = mk_stmt(StmtKind::If, loc);
+                s->expr = bin(ExprKind::Eq, int_type, var_ref(once, loc), int_lit(0, int_type));
+                s->body = block_of({expr_stmt(assign(var_ref(once, loc), int_lit(1, int_type)), loc)}, loc);
+                Vec<Stmt*>& list = global_init_->body->list();
+                s->body->list().insert(s->body->list().end(), list.begin() + code, list.end());
+                list.resize(code);
+                list.push_back(s);
+            }
+        }
         if (attrs.init_prio && cxx() && global_init_)
             if (usize end = global_init_->body->list().size(); end > code)
                 init_prio_code_.push_back({attrs.init_prio, code, end});
@@ -7239,6 +7281,12 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         Var* g = new_var(name, ty);
         g->loc = loc;
         g->global = true;
+        if (parse_setup.native_object) {
+            g->runtime = in_runtime();
+            g->external = g->runtime || (!decl_internal_ && !anonymous_namespace(cur_ns_));
+            if (cur_ns_ && !user_extern_c_) g->link_name = ns_mangle(name);
+            g->weak = ds.is_inline || weak_definition();
+        }
         g->tls = ds.is_tls;
         g->is_const = cxx() ? decl_const(ty, ds) : c_const;
         g->data.assign(ty->size, 0);
@@ -9649,12 +9697,18 @@ Expr* Parser::delete_expr(SrcLoc loc) {
         body = comma(destroy_any(deref(var_ref(pv, loc), loc)), release(var_ref(pv, loc)));
     } else if (vdtor) {
         Var* cid = new_temp(int_type, loc);
-        Expr* get = assign(var_ref(cid, loc), member(deref(var_ref(pv, loc), loc), t->sd->cid_offset, int_type));
-        if (alloc_ops_)
+        Expr* get = assign(var_ref(cid, loc), runtime_cid(t, var_ref(pv, loc)));
+        if (alloc_ops_ && parse_setup.native_object) {
+            // Destruction installs base tables. Capture the complete object's
+            // size now, while the derived table is still present.
+            Var* sz = new_temp(ulong_type, loc);
+            get = comma(get, assign(var_ref(sz, loc), vtable_word(t, var_ref(pv, loc), 2, ulong_type)));
+            dyn_size = var_ref(sz, loc);
+        } else if (alloc_ops_)
             dyn_size = call(id_dispatch_func(dsize_funcs_, t, "::__dsize", ulong_type, {int_type}),
                             {var_ref(cid, loc)}, loc);
-        Expr* off =
-            call(dynamic_cast_offset_func(t, nullptr), {var_ref(cid, loc), cast(var_ref(pv, loc), long_type)}, loc);
+        Expr* off = parse_setup.native_object ? offset_to_top(t, var_ref(pv, loc))
+            : call(dynamic_cast_offset_func(t, nullptr), {var_ref(cid, loc), cast(var_ref(pv, loc), long_type)}, loc);
         Expr* top = binary(ExprKind::Add, cast(var_ref(pv, loc), long_type), off, loc);
         Expr* rt_top = cond_of({long_type, call(rt("__builtin_is_constant_evaluated"), {}, loc),
             cast(var_ref(pv, loc), long_type), top}, loc);

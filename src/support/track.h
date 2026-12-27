@@ -10,7 +10,7 @@
 
 namespace Ftl::Track {
 
-enum Kind : char { Read = 'R', Probe = 'P', Canon = 'C', Dir = 'D' };
+enum Kind : char { Read = 'R', Probe = 'P', Identity = 'I', Canon = 'C', Dir = 'D' };
 
 struct Entry {
     Kind kind;
@@ -38,6 +38,11 @@ struct Recorder {
     Vec<Entry> entries;
     UnorderedMap<String, usize> index;
     const char* uncacheable = nullptr;
+    // Optional input from a warm dependency scan. The graph owns the
+    // paths and stamps until compilation finishes.
+    struct Header { String bytes; StringView stamp; };
+    UnorderedMap<StringView, Header> headers;
+    UnorderedMap<StringView, StringView> identities;
 };
 
 inline Recorder* recorder = nullptr;
@@ -62,6 +67,15 @@ inline String probe_value(const char* path) {
     if (S_ISDIR(st.st_mode)) return "d";
     if (!S_ISREG(st.st_mode)) return "o";
     return "f" + std::to_string(u64(st.st_size));
+}
+
+// The include expander uses file identity for #pragma once. One stat
+// answers both "was this found?" and "is this an earlier include?".
+// Track that same answer so aliases behave identically with caching on.
+inline String identity(const char* path) {
+    struct stat st;
+    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) return {};
+    return std::to_string(st.st_dev) + ':' + std::to_string(st.st_ino);
 }
 
 inline String dir_value(const char* path) {

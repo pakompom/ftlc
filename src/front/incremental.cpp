@@ -1,0 +1,120 @@
+// MIT License, see LICENSE
+// Copyright (c) 2026 Rysana, Inc.
+
+// A unity build has one set of C++ identities. Keep the parser after
+// semantic analysis and re-enter it through the lazy method path, which
+// already restores class scope, template bindings and hidden arguments.
+namespace Edit {
+enum Phase { Off, Record, First, Base, Update };
+constexpr int stale = 75;
+static Phase phase;
+static void (*ready)(Program&);
+static StringView path;
+[[noreturn]] static void refresh(const char* why) {
+    std::fprintf(stderr, "ftlc: refreshing program (%s)\n", why);
+    std::fflush(stderr);
+    _exit(stale);
+}
+static String source, updated;
+static Vec<usize> lines;
+struct Body {
+    Func* f;
+    SrcLoc loc;
+    usize begin, end;
+};
+static Vec<Body> bodies;
+
+static void remember(Func* f, const Token& open, const Token& close) {
+    if (open.kind != Tok::LBrace || close.kind != Tok::RBrace || f->runtime || f->is_ctor || f->tmpl_inst
+        || f->implicit || f->va || f->ret_by_auto || f->constexpr_kind >= 2 || f->in_class || f->always_inline
+        || f->friend_of || (f->cls && f->cls->sd && f->cls->sd->is_closure)) return;
+    const char* path = nullptr;
+    u32 from, to;
+    if (!diag_line_file(open.line, &path, &from) || !path || path != Edit::path
+        || !diag_line_file(close.line, &path, &to) || !path || path != Edit::path) return;
+    if (lines.empty()) {
+        lines = {0, 0};
+        for (usize k = 0; k < source.size(); ++k)
+            if (source[k] == '\n') lines.push_back(k + 1);
+    }
+    if (from > to || to >= lines.size()) return;
+    usize a = lines[from] + open.col - 1, b = lines[to] + close.col;
+    if (a < b && b <= source.size() && source[a] == '{' && source[b - 1] == '}')
+        bodies.push_back({f, open.loc(), a, b});
+}
+}
+
+void Parser::prepare_edits() {
+    // Earlier macro environments are not retained. A line marker only
+    // affects diagnostics, so it does not cut off the editable region.
+    usize start = 0;
+    for (usize k = 0; (k = Edit::source.find('#', k)) != String::npos; ++k)
+        if (!StringView(Edit::source).substr(k).starts_with("#line ")) start = k + 1;
+    erase_if(Edit::bodies, [&](const Edit::Body& b) {
+        return b.begin < start || b.f == prog_.main || !b.f->body || b.f->link;
+    });
+    bool supported = lx_.lib_load && lx_.plugins_used.empty() && lx_.collect_uses.empty() && !lx_.plugin_attr_lists
+        && !parse_setup.unit_langs
+        && lx_.asm_regs.empty() && lx_.asm_labels.empty() && lx_.weak_vars.empty()
+        && lx_.pragma_targets.empty() && !lx_.sections;
+    if (!Edit::bodies.empty() && !has_coro_ && supported) {
+        std::ranges::sort(Edit::bodies, {}, &Edit::Body::begin);
+        Edit::ready(prog_);
+        if (Edit::phase == Edit::Update) edit_bodies();
+    } else {
+        std::fprintf(stderr, "ftlc: no eligible body in '%s', rebuilding normally\n", String(Edit::path).c_str());
+        Edit::phase = Edit::Off;
+        serialize_frontend(false);
+    }
+}
+
+// Compare the declaration slices between bodies, including the entire
+// directive prologue. This lets successive edits touch different functions
+// without ever modifying the checkpoint or lexing the surrounding program.
+void Parser::edit_bodies() {
+    using namespace Edit;
+    StringView old = source, now = updated;
+    usize funcs = prog_.funcs.size(), vars = prog_.globals.size(), ids = func_by_id_.size();
+    usize previous = 0;
+    if (lx_.edit_macros) lx_.lazy_tables.push_back(lx_.edit_macros);
+    install_diag_context();
+    for (const Body& b : bodies) {
+        StringView between = old.substr(previous, b.begin - previous);
+        if (!now.starts_with(between)) refresh("declaration changed");
+        now.remove_prefix(between.size());
+        previous = b.end;
+        StringView original = old.substr(b.begin, b.end - b.begin);
+        if (now.starts_with(original)) {
+            now.remove_prefix(original.size());
+            continue;
+        }
+        if (!now.starts_with('{')) refresh("missing opening brace");
+        // Use the runtime's brace scanner, including its handling of quoted
+        // braces and comments. The real lexer only sees the replacement.
+        RawLexer scanner(now, lx_, toks_);
+        Token marker;
+        scanner.lazy_body(marker);
+        auto& sp = lx_.lazy.back();
+        sp.line = b.loc.line, sp.col = b.loc.col;
+        sp.table = lx_.edit_macros ? u32(lx_.lazy_tables.size()) : 0;
+        if (sp.len > now.size() || now.substr(0, sp.len).find('#') != StringView::npos)
+            refresh("body directive");
+        now.remove_prefix(sp.len);
+        usize at = toks_.size();
+        Token eof = toks_.back();
+        lex_lazy_body(lx_, u32(marker.ival), toks_);
+        link_brackets(toks_.data() + at, toks_.size() - at);
+        toks_.push_back(eof);
+        Func* f = b.f;
+        LazyBody body(at, f->params);
+        if (f->lazy) body.bindings = f->lazy->bindings;
+        f->body = nullptr;
+        f->lazy = &body;
+        parse_lazy(f);
+        f->lazy = nullptr;
+        if (diag_errors()) diag_finish();
+        if (!f->body || funcs != prog_.funcs.size() || vars != prog_.globals.size() || ids != func_by_id_.size()
+            || !lazy_queue_.empty()) refresh("new declarations");
+    }
+    if (now != old.substr(previous)) refresh("declaration changed");
+}

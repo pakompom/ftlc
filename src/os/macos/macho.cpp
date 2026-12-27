@@ -5,6 +5,27 @@
 #include "support/parallel.h"
 #include "support/sha256.h"
 
+#if defined(__APPLE__)
+#if defined(__FTLC__)
+extern "C" unsigned char* CC_SHA256(const void*, unsigned, unsigned char*) __attribute__((import_name("CC_SHA256")));
+#else
+#include <CommonCrypto/CommonDigest.h>
+#endif
+#endif
+
+namespace Ftl::Backend {
+// Direct branches depend only on relative offsets in __text. Resolve them
+// as soon as the linker knows both offsets, before laying out the image.
+static void patch_call(void* at, i64 off) {
+    if (off >= (i64{1} << 27) || off < -(i64{1} << 27)) fatal("text too large for a64 branches");
+    u32 w;
+    std::memcpy(&w, at, 4);
+    w |= u32(off >> 2) & 0x3FFFFFF;
+    std::memcpy(at, &w, 4);
+}
+}
+#include "native.cpp"
+
 namespace Ftl::Backend {
 
 using namespace IR;
@@ -137,6 +158,7 @@ String signature(StringView file, StringView ident, u64 text_size, Vec<Array<u8,
 }
 
 void write_executable(const char* path, LinkImage& img, IR::Module& m) {
+    if (m.native_object) return Native::write(path, img, m);
     usize text_off = (headers_size + img.code_align - 1) & ~usize(img.code_align - 1);
     u64 text_addr = image_base + text_off;
     Vec<u8> glob_live(m.globals.size(), 0), str_live(m.strings.size(), 0);
@@ -149,14 +171,14 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     Vec<StringView> libraries{target_host_prefixes[0].module};
     Vec<Import> imports;
     UnorderedMap<const Function*, usize> import_index;
-    for (const Reloc& r : img.relocs) {
-        if (r.kind != RelocKind::A64Call26) live(r.is_string, r.index);
-        else if (auto it = m.host_imports.find(r.func); r.func->text_pos < 0
-                 && (it != m.host_imports.end() || target_host_function(r.func->name))
-                 && import_index.try_emplace(r.func, imports.size()).second) {
+    auto add_import = [&](Function* f) {
+        if (f->text_pos >= 0) return;
+        if (auto it = m.host_imports.find(f);
+            (it != m.host_imports.end() || target_host_function(f->name))
+            && import_index.try_emplace(f, imports.size()).second) {
             if (it == m.host_imports.end()) {
-                imports.push_back({"_" + r.func->name.substr(target_host_prefixes[0].prefix.size()), 1});
-                continue;
+                imports.push_back({"_" + f->name.substr(target_host_prefixes[0].prefix.size()), 1});
+                return;
             }
             StringView library =
                 it->second.first == "env" ? libraries[0] : StringView(it->second.first);
@@ -164,7 +186,13 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             imports.push_back({"_" + it->second.second, usize(at - libraries.begin()) + 1});
             if (at == libraries.end()) libraries.push_back(library);
         }
+    };
+    for (const Reloc& r : img.relocs) {
+        if (r.kind != RelocKind::A64Call26) live(r.is_string, r.index);
+        else add_import(r.func);
     }
+    for (const Global& g : m.globals)
+        if (g.function) add_import(g.function);
     while (!work.empty())
         for (const auto& r : m.globals[take_back(work)].relocs)
             if (r.global_index >= 0 || r.string_index >= 0)
@@ -237,6 +265,13 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             bss += g.size;
         }
 
+    // Address-taken functions denote their code (or import stub), not a
+    // separately allocated data object. The ordinary rebasing pass then
+    // fixes up stored callbacks in exactly the same way as data pointers.
+    for (usize i = 0; i < m.globals.size(); ++i)
+        if (const Function* f = m.globals[i].function)
+            glob_addr[i] = f->text_pos >= 0 ? text_addr + u64(f->text_pos)
+                                           : stubs + import_index.at(f) * stub_size;
     Vec<u64> pointers;
     auto pointer = [&](u64 at, u64 v) { (at < data.addr ? con : data).set(at, v), pointers.push_back(at); };
     pointer(tcb, tcb);
@@ -286,9 +321,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 else if (r.func->text_pos >= 0) addr = text_addr + u64(r.func->text_pos);
                 else if (r.func->undefined) break;
                 else fatal("internal: call to unemitted function '{}'", r.func->name);
-                i64 off = i64(addr - pc);
-                if (off >= (i64{1} << 27) || off < -(i64{1} << 27)) fatal("text too large for a64 branches");
-                patch(at, u32(off >> 2) & 0x3FFFFFF);
+                patch_call(at, i64(addr - pc));
                 break;
             }
             case RelocKind::A64MovTpOff32: {
@@ -297,6 +330,10 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 break;
             }
             case RelocKind::A64AdrPage21: adrp(at, pc, addr); break;
+            case RelocKind::A64PagePair:
+                adrp(at, pc, addr);
+                at += 4;
+                [[fallthrough]];
             case RelocKind::A64Lo12: {
                 u32 w;
                 std::memcpy(&w, at, 4);
@@ -461,17 +498,28 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     if (head.size() > headers_size) fatal("internal: the Mach-O load commands take %zu bytes", head.size());
     file.replace(0, head.size(), head);
 
+    // Ad-hoc signing touches every page on every link. Use the system's
+    // accelerated digest on macOS, keeping the portable cross-host path.
+    auto digest = [](StringView bytes) {
+#if defined(__APPLE__)
+        Array<u8, 32> hash;
+        CC_SHA256(bytes.data(), u32(bytes.size()), hash.data());
+        return hash;
+#else
+        return sha256(bytes);
+#endif
+    };
     Vec<Array<u8, 32>> hashes((sign_off + sign_page - 1) / sign_page);
     static constexpr char zeros[sign_page] = {};
-    static const Array<u8, 32> zero_hash = sha256(StringView(zeros, sign_page));
+    static const Array<u8, 32> zero_hash = digest(StringView(zeros, sign_page));
     auto hash_page = [&](usize k) {
         StringView page = StringView(file).substr(k * sign_page, sign_page);
-        hashes[k] = page == StringView(zeros, sign_page) ? zero_hash : sha256(page);
+        hashes[k] = page == StringView(zeros, sign_page) ? zero_hash : digest(page);
     };
     parallel_runs(hashes.size(), 32, hashes.size() * 12000, [&](usize, usize from, usize to) {
         for (usize k = from; k < to; ++k) hash_page(k);
     });
-    auto id = sha256(StringView(reinterpret_cast<const char*>(hashes.data()), hashes.size() * 32));
+    auto id = digest(StringView(reinterpret_cast<const char*>(hashes.data()), hashes.size() * 32));
     id[6] = u8((id[6] & 0x0F) | 0x40),
     id[8] = u8((id[8] & 0x3F) | 0x80);
     file.replace(uuid, 16, reinterpret_cast<const char*>(id.data()), 16);

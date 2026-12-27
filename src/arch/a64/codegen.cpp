@@ -1603,7 +1603,17 @@ class FuncGen : public FuncAlloc<FuncGen> {
         save_before_call(i);
         Vec<PMove> moves;
         u32 n[3] = {};
-        for (Inst* o : i->ops) {
+        // Unbound dispatchers carry the target as an extra operand. Move
+        // that operand alongside the real arguments to handle cycles such
+        // as a target in x0 and the first argument in x8. The FTLC ABI
+        // uses x0..x7 for arguments, including the hidden return slot.
+        i32 indirect = mod_.native_object && i->callee->undefined ? i->callee->dispatch_arg : -1;
+        for (usize k = 0; k < i->ops.size(); ++k) {
+            Inst* o = i->ops[k];
+            if (i32(k) == indirect) {
+                moves.push_back({X8, loc_of(o), o});
+                continue;
+            }
             bool fp = is_fp(o->ty);
             i32 r = next_arg(fp, n);
             if (r >= 0) {
@@ -1619,13 +1629,19 @@ class FuncGen : public FuncAlloc<FuncGen> {
         bool host_int = target_os_macos && i->callee->undefined && i->ty == Ty::I32;
         if (tail_call(i)) {
             epilogue(false);
-            out_.calls.push_back({u32(a_.pos()), i->callee});
-            a_.ins(b(0));
+            if (indirect >= 0) a_.ins(br(X8));
+            else {
+                out_.calls.push_back({u32(a_.pos()), i->callee});
+                a_.ins(b(0));
+            }
             tail_ret_ = r;
             return;
         }
-        out_.calls.push_back({u32(a_.pos()), i->callee});
-        a_.ins(bl(0));
+        if (indirect >= 0) a_.ins(blr(X8));
+        else {
+            out_.calls.push_back({u32(a_.pos()), i->callee});
+            a_.ins(bl(0));
+        }
         if (host_int) a_.ins(mov_reg(0, X0, X0));
         Inst* hi = next_inst(i);
         if (!hi || hi->op != Op::CallHi || hi->ops[0] != i || !live(hi)) hi = nullptr;
@@ -2516,6 +2532,24 @@ void Executable::begin(IR::Module& m) {
     A64Asm& a = s_->entry.a;
     Function* exit_fn = find_function(m, "__ftl_exit");
     s_->tcb = add_tcb_global(m);
+    if (m.native_object && !m.main) {
+        // The main object's startup code owns the Darwin pthread key. A TU
+        // with TLS references need not have loaded the startup prelude.
+        if (target_os_macos && any_of(m.globals, &Global::tls)
+            && none_of(m.globals, [](const Global& g) { return g.name == "__ftl_tls_slot"; })) {
+            Global& slot = m.globals.emplace_back();
+            slot.name = "__ftl_tls_slot", slot.size = 8, slot.external = slot.undefined = true;
+        }
+        return;
+    }
+    // The runtime is loaded on demand. Its only use of the environment
+    // may live in another object, but only this entry stub receives envp.
+    if (m.native_object)
+        for (const char* name : {"environ", "__ftl_envp"})
+            if (none_of(m.globals, [&](const Global& g) { return g.name == name; })) {
+                Global& g = m.globals.emplace_back();
+                g.name = name, g.size = 8, g.external = g.is_runtime = true;
+            }
     if constexpr (target_os_macos) {
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
     } else {
@@ -2579,6 +2613,19 @@ void Executable::write(const char* path) {
     auto add = [&](usize base, const Vec<DataFix>& data, const Vec<CallFix>& calls, const IR::Function* f) {
         for (const DataFix& d : data) {
             i32 index = d.index < 0 && !d.is_string ? f->local_const_globals[-1 - d.index] : d.index;
+#if defined(FTL_OS_MACOS)
+            // The usual Darwin address materialization is ADRP followed
+            // immediately by ADD or a load/store to the same symbol. Keep
+            // this as one edge all the way through the object and linker.
+            if (d.kind == RelocKind::A64Lo12 && !link.relocs.empty()) {
+                Reloc& p = link.relocs.back();
+                if (p.kind == RelocKind::A64AdrPage21 && p.at + 4 == base + d.at && p.index == index
+                    && p.is_string == d.is_string && p.addend == d.addend) {
+                    p.kind = RelocKind::A64PagePair;
+                    continue;
+                }
+            }
+#endif
             link.relocs.push_back({u32(base + d.at), d.kind,
                                    d.is_string, index, d.addend});
         }

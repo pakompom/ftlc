@@ -413,6 +413,7 @@ void gxx_anon(String& s, const char* as = "{anonymous}");
 
 struct Var {
     u32 name;
+    u32 link_name = 0;
     i32 id = -1;
     u32 dflt_pos = 0;
     u32 ce_slot = ~0u;
@@ -428,6 +429,10 @@ struct Var {
     bool tls_undef = false;
     bool weak_undef = false;
     bool undefined = false;
+    bool external = false;
+    bool runtime = false;
+    bool weak = false;
+    bool type_tag = false;
     bool lazy_guard = false;
     bool addr_taken = false;
     bool written = false;
@@ -624,6 +629,7 @@ struct LazyBody;
 using ParamCv = SmallVec<u8, 8>;
 struct Func {
     u32 name;
+    u32 link_name = 0;
     u32 ns = 0;
     u32 method = 0;
     u32 inst_depth = 0;
@@ -647,6 +653,8 @@ struct Func {
     u8 c_linkage = 0;
     bool referenced = false;
     bool extern_c : 1 = false;
+    bool external : 1 = false;
+    bool mergeable : 1 = false;
     bool body_errors : 1 = false;
     bool own_entry : 1 = false;
     bool view_kept : 1 = false;
@@ -744,6 +752,10 @@ inline bool const_lref_obj(const Func* f) { return f->const_method && !f->vol_me
 struct Program {
     Vec<Func*> funcs;
     Vec<Var*> globals;
+    bool native_object = false;
+    bool threads_used = false;
+    // Separate units need linkable addresses, not indices in one parser's dispatch table.
+    UnorderedMap<Func*, Var*> function_addresses;
     Vec<Var*> global_aliases;
     Vec<Pair<Func*, Var*>> weak_addrs;
     Vec<Pair<Var*, u32>> section_vars;

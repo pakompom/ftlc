@@ -5,7 +5,12 @@
 
 namespace Ftl {
 
+#include "front/incremental.cpp"
+
 Program Parser::run() {
+    // Even a file without a throw or catch can have an exceptional edge
+    // through a call into another unit. Keep its cleanup paths available.
+    if (parse_setup.native_object && cxx()) has_exc_ = prog_.has_handlers = true;
     if (has_exc_) init_exceptions();
     install_diag_context();
     while (peek().kind != Tok::Eof) {
@@ -93,9 +98,14 @@ Program Parser::run() {
         if (auto it = find(prog_.globals, g); it != prog_.globals.end())
             prog_.globals.erase(it), prog_.globals.push_back(g);
     if (diag_errors()) diag_finish();
-    prog_.roots.push_back(rt(HookId::rt_exit));
-    if (!target_start_hook.empty() && runtime_func(target_start_hook))
-        prog_.roots.push_back(rt(target_start_hook));
+    prog_.native_object = parse_setup.native_object;
+    if (!prog_.native_object || any_of(prog_.funcs, [](const Func* f) {
+            return !f->runtime && f->body && interner().name(f->name) == "main";
+        })) {
+        prog_.roots.push_back(rt(HookId::rt_exit));
+        if (!target_start_hook.empty() && runtime_func(target_start_hook))
+            prog_.roots.push_back(rt(target_start_hook));
+    }
     if (profiling)
         for (const char* f : {"__ftl_prof_write", "__ftl_prof_thread", "__ftl_prof_thread_exit"})
             prog_.roots.push_back(rt(f));
@@ -246,8 +256,9 @@ Program Parser::run() {
     for (Func* f : prog_.funcs)
         if (!f->runtime && f->body && interner().name(f->name) == "main") prog_.main = f;
     if (!prog_.main && !tu_main_lines_ && !parse_setup.main_optional) fatal("no definition of 'main'");
-    if constexpr (target_has_host_names)
+    if (target_has_host_names || prog_.native_object)
         if (!prog_.main && global_init_ && !global_init_->body->list().empty()) prog_.roots.push_back(global_init_);
+    if (prog_.native_object) object_symbols();
     std::erase(prog_.globals, nullptr);
     prog_.vec_layout = hook(HookId::vec_layout);
     prog_.str_layout = hook(HookId::str_layout);
@@ -255,7 +266,59 @@ Program Parser::run() {
     prog_.vec_grow[1] = hook(HookId::rt_vec_grow);
     if (view_on_) prog_.view = build_view();
     prog_.fn_ids = first_func_id + i64(func_by_id_.size()) - 1;
+    if (Edit::phase == Edit::Record) prepare_edits();
     return std::move(prog_);
+}
+
+void Parser::object_symbols() {
+    // The parser normally resolves identity by pointer. Freeze just the public
+    // portion before discarding scopes. FTLC objects use the template system's
+    // canonical type keys, not an ABI for linking to another C++ compiler.
+    for (Func* f : prog_.funcs) {
+        if (f->link || f->dispatcher || f->fp_thunk || f->dispatch_of) continue;
+        if (f->runtime && !f->user_def) {
+            f->external = !cxx() || f->c_runtime;
+            continue;
+        }
+        if ((f->attrs & FnAttr::Internal) || anonymous_namespace(f->ns)) continue;
+        bool cpp = cxx() && f != prog_.main && !f->extern_c;
+        if (cpp && (f->implicit || (f->cls ? f->cls->sd->local_class : !f->constexpr_kind))) continue;
+        if (!cpp && f->body && !f->c_ext_unit && !f->declared_inline && f != prog_.main && !f->extern_c) continue;
+        f->external = true;
+        f->mergeable = cpp ? f->in_class || f->declared_inline || f->defaulted || f->tmpl_inst
+                              || f->constexpr_kind >= 2 || (f->cls && f->cls->sd->tmpl)
+                           : f->declared_inline && !f->c_ext_unit;
+        if (cpp && (f->body || f->referenced)) {
+            String s(interner().name(f->name));
+            s += '(';
+            for (usize k = f->hidden; k < f->ty->params.size(); ++k) {
+                if (k != f->hidden) s += ',';
+                type_key_to(f->ty->params[k], s);
+            }
+            if (f->ty->variadic) s += "...";
+            s += ')';
+            if (f->const_method) s += 'K';
+            if (f->vol_method) s += 'V';
+            if (f->ref_qual) s += f->ref_qual == 1 ? "&" : "&&";
+            f->link_name = interner().intern(s);
+        } else if (f->extern_c && f->ns) f->link_name = interner().intern(last_name(interner().name(f->name)));
+        if (f->body && !f->mergeable && f != prog_.main) prog_.roots.push_back(f);
+    }
+    // An inline body may be inlined separately on each side of a call. Its
+    // static objects and their initialization guards still have one identity.
+    if (!cxx()) return;
+    UnorderedMap<Func*, u32> serial;
+    for (auto [f, name, var, guard] : fn_statics_) {
+        if (!f->mergeable || !f->link_name) continue;
+        String s(interner().name(f->link_name));
+        s += "::", s += interner().name(name), s += "." + std::to_string(serial[f]++);
+        var->external = var->weak = true;
+        var->link_name = interner().intern(s);
+        if (guard) {
+            guard->external = guard->weak = true;
+            guard->link_name = interner().intern(s + ".guard");
+        }
+    }
 }
 
 bool Parser::asm_impossible_now(Expr* e) const {

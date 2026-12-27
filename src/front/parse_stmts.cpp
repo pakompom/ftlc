@@ -1901,7 +1901,7 @@ Stmt* Parser::local_decl() {
                         g = static_cast<Var*>(table_[gname][i].p);
             bool cst = cxx() ? decl_const(ty, ds) : c_const;
             if (!g)
-                g = outer_var(gname, gname != name ? 0u : cur_ns_, ty, ds.is_tls, cst, dloc, false, gname == name);
+                g = outer_var(gname, gname != name ? 0u : cur_ns_, ty, ds.is_tls, cst, dloc, parse_setup.native_object, gname == name);
             {
                 Type *a = Types::unqual(g->ty), *b = Types::unqual(ty);
                 if (a->kind == TypeKind::Array && b->kind == TypeKind::Array && (a->count < 0 || b->count < 0))

@@ -1,0 +1,110 @@
+"""Run with python3 tests/separate.py path/to/ftlc on macOS arm64."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+def check(work, sources, compiled, expected):
+    cmd = [compiler, "--separate", "--time=json", "-j4", "-O3", "-w", *sources, "-o", "test"]
+    build = subprocess.run(cmd, cwd=work, env=dict(os.environ, FTLC_NOCACHE="0"),
+                           text=True, stderr=subprocess.PIPE)
+    assert build.returncode == 0, build.stderr
+    assert json.loads(build.stderr)["compiled"] == compiled, build.stderr
+    result = subprocess.check_output([work / "test"], cwd=work, text=True)
+    assert result == expected, result
+
+
+def callbacks(work):
+    # A signal-only unit and a pthread unit must share the right runtime state.
+    # snprintf must not capture the printf from the other translation unit.
+    (work / "main.c").write_text(r"""
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+extern _Thread_local int state;
+extern int (*read_state)(void);
+int local(void);
+void run(const char *);
+int main(int argc, char **argv) {
+    char buf[32];
+    signal(SIGINT, SIG_IGN);
+    snprintf(buf, sizeof buf, "%.2f", argc + 0.25);
+    state = 11;
+    errno = 41;
+    run(buf);
+    return state != 11 || errno != 41 || read_state != local;
+}
+""")
+    (work / "run.c").write_text(r"""
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include "state.h"
+extern int (*read_state)(void);
+static void *worker(void *unused) {
+    errno = 99;
+    state += STEP;
+    return (void *)(long)read_state();
+}
+void run(const char *s) {
+    pthread_t t;
+    void *value;
+    if (pthread_create(&t, 0, worker, 0) || pthread_join(t, &value)) return;
+    printf("%s %.2f %ld %d\n", s, 1.5, (long)value, read_state());
+}
+""")
+    header = work / "state.h"
+    header.write_text("extern _Thread_local int state;\n#define STEP 2\n")
+    state = work / "state.c"
+    state.write_text("""
+#include "state.h"
+_Thread_local int state = 7;
+int local(void) { return state + STEP; }
+int (*read_state)(void) = local;
+""")
+    files = ["main.c", "run.c", "state.c"]
+    check(work, files, 3, "1.25 1.50 11 13\n")
+    check(work, files[::-1], 0, "1.25 1.50 11 13\n")
+    state.write_text(state.read_text().replace("= 7", "= 17"))
+    check(work, files, 1, "1.25 1.50 21 13\n")
+    header.write_text(header.read_text().replace("STEP 2", "STEP 3"))
+    check(work, files, 2, "1.25 1.50 23 14\n")
+
+
+def virtuals(work):
+    (work / "base.hpp").write_text("""
+struct Base { virtual int get() = 0; virtual ~Base() {} };
+struct Other { virtual int times(int) = 0; };
+Base *make();
+""")
+    (work / "make.cpp").write_text("""
+#include "base.hpp"
+#include <cstdio>
+struct Hidden : Base, Other {
+    int x = 7;
+    int get() override { return x; }
+    int times(int y) override { return x * y; }
+    ~Hidden() override { puts("destroyed"); }
+};
+Base *make() { return new Hidden; }
+""")
+    (work / "main.cpp").write_text("""
+#include "base.hpp"
+int main() {
+    Base *p = make();
+    Other *q = dynamic_cast<Other *>(p);
+    if (!q || p->get() != 7 || q->times(5) != 35 || dynamic_cast<void *>(q) != p) return 1;
+    delete p;
+}
+""")
+    check(work, ["main.cpp", "make.cpp"], 2, "destroyed\n")
+
+
+if __name__ == "__main__":
+    compiler = Path(sys.argv[1]).resolve()
+    with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+        callbacks(Path(tmp))
+        virtuals(Path(tmp))

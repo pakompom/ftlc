@@ -251,6 +251,7 @@ inline String observe(const Track::Entry& e) {
             return read_regular_file(e.path, bytes) ? hash128(bytes).hex() : String("-");
         }
         case Track::Probe: return Track::probe_value(e.path.c_str());
+        case Track::Identity: return Track::identity(e.path.c_str());
         case Track::Dir: return Track::dir_value(e.path.c_str());
         case Track::Canon: {
             String s = real_path(e.path.c_str());
@@ -260,6 +261,35 @@ inline String observe(const Track::Entry& e) {
     return "?";
 }
 
+inline bool unchanged(const Track::Entry& e) {
+    usize at = e.kind == Track::Read ? e.value.find('@') : String::npos;
+    if (at != String::npos && Track::stat_sig(e.path.c_str(), false) == StringView(e.value).substr(at + 1)) return true;
+    return observe(e) == StringView(e.value).substr(0, at);
+}
+
+#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+// These checks must complete before the driver knows whether it will fork
+// multiple compiler processes. Join their threads here. Starting the shared
+// codegen pool before a fork would strand its workers in the parent.
+inline String changed_inputs(const Vec<Track::Entry>& inputs, StringView focus = {}) {
+    String mask((inputs.size() + 7) / 8, 0);
+    usize lanes = min(usize(jobs()), 1 + inputs.size() / 384);
+    auto probe = [&](usize lane) {
+        usize begin = mask.size() * lane / lanes, end = mask.size() * (lane + 1) / lanes;
+        for (usize i = begin * 8; i < min(end * 8, inputs.size()); ++i) {
+            auto& e = inputs[i];
+            if (!focus.empty() && e.path == focus && (e.kind == Track::Read || e.kind == Track::Identity)) continue;
+            if (!unchanged(e)) mask[i / 8] |= 1u << (i % 8);
+        }
+    };
+    Vec<std::thread> workers;
+    for (usize i = 1; i < lanes; ++i) workers.emplace_back(probe, i);
+    probe(0);
+    for (auto& worker : workers) worker.join();
+    return mask;
+}
+#endif
+
 inline bool lookup(const Config& c, const Hash128& m, Result& out) {
     String path = entry_path(c, 'm', m), data;
     if (!read_regular_file(path, data)) return false;
@@ -268,26 +298,8 @@ inline bool lookup(const Config& c, const Hash128& m, Result& out) {
         unlink(path.c_str());
         return false;
     }
-    UnorderedMap<String, String> now;
-    UnorderedMap<String, String> sigs;
     for (const Candidate& cand : cs) {
-        bool holds = true;
-        for (const Track::Entry& e : cand.deps) {
-            usize at = e.kind == Track::Read ? e.value.find('@') : String::npos;
-            if (at != String::npos) {
-                auto [s, fresh] = sigs.try_emplace(e.path);
-                if (fresh) s->second = Track::stat_sig(e.path.c_str(), false);
-                if (StringView(s->second) == StringView(e.value).substr(at + 1)) continue;
-            }
-            String key = String(1, char(e.kind)) + e.path;
-            auto [it, fresh] = now.try_emplace(std::move(key));
-            if (fresh) it->second = observe(e);
-            if (StringView(it->second) != StringView(e.value).substr(0, at)) {
-                holds = false;
-                break;
-            }
-        }
-        if (!holds) continue;
+        if (!std::ranges::all_of(cand.deps, unchanged)) continue;
         String rpath = entry_path(c, 'r', cand.result), rdata;
         if (!read_regular_file(rpath, rdata)) continue;
         Result r;

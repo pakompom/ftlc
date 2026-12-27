@@ -86,6 +86,12 @@ String read_source(const char* path) {
 }
 
 StringView read_included_file(const char* path, String& owned) {
+    if (auto* r = Ftl::Track::recorder)
+        if (auto it = r->headers.find(path); it != r->headers.end()) {
+            const auto& h = it->second;
+            Ftl::Track::add(Ftl::Track::Read, path, String(h.stamp));
+            return StringView(h.bytes).substr(bom_size(h.bytes.data(), h.bytes.size()));
+        }
     if (int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC); fd >= 0) {
         struct stat st;
         bool known = fstat(fd, &st) == 0;
@@ -129,10 +135,12 @@ String canonical_path(const String& path) {
 }
 
 String file_id(const String& path) {
-    Ftl::Track::probe(path);
-    struct stat st;
-    if (stat(path.c_str(), &st) != 0 || S_ISDIR(st.st_mode)) return "";
-    return std::to_string(st.st_dev) + ':' + std::to_string(st.st_ino);
+    auto* r = Ftl::Track::recorder;
+    if (!r) return Ftl::Track::identity(path.c_str());
+    auto it = r->identities.find(path);
+    String id = it == r->identities.end() ? Ftl::Track::identity(path.c_str()) : String(it->second);
+    Ftl::Track::add(Ftl::Track::Identity, path, id);
+    return id;
 }
 bool file_exists(const String& path) { return !file_id(path).empty(); }
 
@@ -162,7 +170,6 @@ struct IncludeFiles {
     }
     bool exists(const String& p) { return !id_of(p).empty(); }
     String identity(const String& p) {
-        if (Ftl::Track::on()) return canonical(p);
         const String& id = id_of(p);
         return id.empty() ? p : id;
     }
@@ -467,7 +474,6 @@ struct IncludePlan : Ftl::ProgramFiles {
         Vec<String> names;
     };
     Vec<Computed> computed;
-    Vec<Pair<usize, usize>> dead_text;
     bool late_defs = false;
     Vec<u32> end_lines;
     UnorderedMap<String, u32> ids, canon_ids;
@@ -766,20 +772,30 @@ struct IncludePlan : Ftl::ProgramFiles {
         for (usize f = roots; f < begin.size(); ++f)
             if (!reached[f] && id_file[id[f]] == f && search_cxx[search_of[f]]) blank(begin[f], file_end(f));
     }
-    bool read_computed(bool& ok, String& builtins) {
+    struct MacroIndex {
+        Vec<usize> pending;
+        UnorderedMap<String, SmallVec<usize, 1>> defs;
+    };
+    bool read_computed(bool& ok, String& builtins, MacroIndex& macros) {
         ok = true, builtins.clear();
         bool fresh = false;
+        // Only a computed include needs an index. The directive scan already
+        // skipped comments and dead branches. Index each definition once,
+        // using offsets because appending a new header can move text.
+        for (usize pos : macros.pending) {
+            StringView name = IncludeText::word(text, pos);
+            usize end = usize(name.data() - text.data()) + name.size();
+            if (!name.empty() && (end == text.size() || text[end] != '('))
+                macros.defs[String(name)].push_back(end);
+        }
+        macros.pending.clear();
         for (const Computed& c : computed) {
             Vec<String> names = c.names;
             bool other = false, named = false;
-            for (usize k = 0; k < names.size(); ++k)
-                for (usize at = text.find(names[k]); at != String::npos; at = text.find(names[k], at + 1)) {
-                    usize d = at, e = at + names[k].size();
-                    while (d > 0 && (text[d - 1] == ' ' || text[d - 1] == '\t')) --d;
-                    if (d < 6 || text.compare(d - 6, 6, "define") != 0 || (e < text.size() && is_ident_char(text[e]))
-                        || any_of(dead_text, [&](Pair<usize, usize> r) { return at >= r.first && at < r.second; }))
-                        continue;
-                    if (e < text.size() && text[e] == '(') continue;
+            for (usize k = 0; k < names.size(); ++k) {
+                auto it = macros.defs.find(names[k]);
+                if (it == macros.defs.end()) continue;
+                for (usize e : it->second) {
                     usize q = text.find_first_not_of(" \t", e);
                     if (q != String::npos && text.compare(q, 2, "\\\n") == 0) q = text.find_first_not_of(" \t", q + 2);
                     bool angle = q != String::npos && text[q] == '<';
@@ -804,6 +820,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                     add(read_included(found.c_str(), owned), {});
                     fresh = true;
                 }
+            }
             ok &= named || !other;
             late_defs |= !named;
         }
@@ -817,7 +834,8 @@ struct IncludePlan : Ftl::ProgramFiles {
         auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\f' || c == '\v'; };
         auto at = [&](const char* p) { return usize(p - text.data()); };
         Vec<u8> groups;
-        for (u32 f = 0; f < paths.size() || (!computed.empty() && read_computed(ok, builtins)); ++f) {
+        MacroIndex macros;
+        for (u32 f = 0; f < paths.size() || (!computed.empty() && read_computed(ok, builtins, macros)); ++f) {
             first_line.push_back(line);
             if (f >= head_lines.size()) {
                 map.push_back({.file = paths[f], .first = line, .orig_line = 1});
@@ -875,19 +893,19 @@ struct IncludePlan : Ftl::ProgramFiles {
                     if (w.starts_with("if")) ++dead;
                     else if (w == "endif" && --dead == 0) groups.pop_back();
                     else if (dead == 1 && w.starts_with("el") && groups.back() == 2) dead = 0, groups.back() = 0;
-                    if (!dead) dead_text.back().second = at(h);
                     continue;
                 }
                 if (w.starts_with("if")) {
                     groups.push_back(w == "if" ? known_if(f, rest) : 0);
-                    if ((dead = groups.back() == 2)) dead_text.push_back({at(h), at(e)});
+                    dead = groups.back() == 2;
                     continue;
                 }
                 if (!groups.empty() && (w == "endif" || w.starts_with("el"))) {
                     if (w == "endif") groups.pop_back();
-                    else if ((dead = groups.back() == 1)) dead_text.push_back({at(h), at(e)});
+                    else dead = groups.back() == 1;
                     continue;
                 }
+                if (w == "define") macros.pending.push_back(at(k) + 6);
                 if (!rest.starts_with("include")) continue;
                 bool next = rest.starts_with("include_next");
                 usize kw = next ? 12 : 7, q = kw;

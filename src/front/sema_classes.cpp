@@ -3063,6 +3063,12 @@ Type* Parser::class_body(Type* st, u32 name) {
                     if (!exchange(named, true)) sd->statics.push_back({fname, g}), mark_member_name(fname);
                 };
                 auto add_static = [&] {
+                    if (parse_setup.native_object && !in_runtime() && !anonymous_namespace(sd->ns)) {
+                        g->external = true;
+                        g->link_name = interner().intern(type_key(st) + "::" + String(interner().name(fname)));
+                        g->weak = is_inline || ds.is_inline || is_constexpr || ds.is_constexpr || init;
+                        g->undefined = !g->weak;
+                    }
                     prog_.globals.push_back(g);
                     name_static();
                     note_section(g, member_from, decl_end);
@@ -4694,21 +4700,99 @@ bool Parser::subobject_downcast(Type* c, Type* from, u32 s, Type* target, u32* a
         && is_base_of(target, c, at);
 }
 
+// Class numbers belong to one parse. Separate objects agree on the type
+// symbol instead, including which subobject a repeated base denotes.
+Var* Parser::object_tag(i32 id) {
+    Var*& g = object_tags_[id];
+    if (g) return g;
+    Type* c = id > 0 ? poly_classes_[id - 1] : sub_ids_[-id - 2].cls;
+    String name = "__ftl_class." + type_key(c);
+    if (id < 0) name += "." + std::to_string(sub_ids_[-id - 2].word);
+    g = new_global(name, int_type);
+    g->type_tag = true;
+    g->external = g->weak = !c->sd->local_class && !anonymous_namespace(c->sd->ns);
+    return g;
+}
+
+// A unit containing a virtual call need not see the derived class. Install
+// its dispatch table in the existing eight-byte class slot at construction.
+// Each secondary base has a separate view. Deltas are relative to the slot,
+// not to a possibly different static type used by the caller.
+Var* Parser::object_vtable(Type* c, u32 word) {
+    u64 key = u64(c->sd->class_id) << 32 | word;
+    if (auto it = object_vtables_.find(key); it != object_vtables_.end()) return it->second;
+    Type* view = c;
+    auto views = poly_subobjects(c);
+    if (word != c->sd->cid_offset)
+        for (auto [t, at] : views)
+            if (at + t->sd->cid_offset == word) { view = t; break; }
+    const auto& slots = view->sd->vtable;
+    usize types = 4 + 2 * slots.size();
+    Var* tag = object_tag(word_class_id(c, word));
+    Var* tab = new_global(String(interner().name(tag->name)) + ".vtable." + std::to_string(word),
+                          array(long_type, types + 2 * views.size() + 1));
+    tab->weak = tab->external = tag->external;
+    object_vtables_[key] = tab;
+    tab->has_init = tab->ro_image = true;
+    auto value = [&](usize k, i64 n) { std::memcpy(tab->data.data() + 8 * k, &n, 8); };
+    auto address = [&](usize k, Var* v) { tab->relocs.push_back({u32(8 * k), -1, v}); };
+    address(0, tag);
+    value(1, -i64(word));
+    value(2, c->size);
+    for (usize k = 0; k < slots.size(); ++k) {
+        Func* f = slots[k];
+        u32 at = word - f->cls->sd->cid_offset, io = at;
+        Func* impl = view == c ? f : subobject_overrider(c, at, f, &io);
+        address(4 + 2 * k, function_symbol(impl->is_pure ? rt("__ftl_pure_virtual") : impl));
+        value(5 + 2 * k, i64(io) - word);
+    }
+    // The trailing list starts with the dynamic type itself, followed by
+    // reachable base subobjects. The first null type terminates the list.
+    tab->relocs.push_back({24, -1, tab, i64(8 * types)});
+    for (auto [t, at] : views) {
+        if (t != c && !subobject_downcast(c, view, word - view->sd->cid_offset, t, &at)) continue;
+        address(types++, typeinfo_symbol(t, ptr(char_type), {}));
+        value(types++, i64(at) - word);
+    }
+    return tab;
+}
+
+Expr* Parser::vtable_word(Type* base, Expr* p, u32 index, Type* ty) {
+    Expr* table = member(un(ExprKind::Deref, base, p), base->sd->cid_offset, ptr(long_type));
+    return member(un(ExprKind::Deref, long_type, table), 8 * index, ty);
+}
+
+Expr* Parser::runtime_cid(Type* base, Expr* p) {
+    if (parse_setup.native_object) return un(ExprKind::Deref, int_type, vtable_word(base, p, 0, ptr(int_type)));
+    return member(un(ExprKind::Deref, base, p), base->sd->cid_offset, int_type);
+}
+
+Expr* Parser::offset_to_top(Type* base, Expr* p) {
+    return bin(ExprKind::Add, long_type, vtable_word(base, p, 1, long_type), int_lit(base->sd->cid_offset, long_type));
+}
+
 Expr* Parser::store_class_id(Type* cls, Expr* obj) {
     if (!cls->sd->polymorphic) return nullptr;
     if (!cls->sd->has_objects) cls->sd->has_objects = true, object_classes_.push_back(cls->sd);
-    Expr* r = assign(member(obj, cls->sd->cid_offset, int_type), int_lit(word_class_id(cls, cls->sd->cid_offset), int_type));
+    auto store = [&](Expr* base, u32 off, u32 word) {
+        if (!parse_setup.native_object)
+            return assign(member(base, off, int_type), int_lit(word_class_id(cls, word), int_type));
+        Expr* table = var_ref(object_vtable(cls, word), base->loc);
+        return assign(member(base, off, ptr(long_type)), un(ExprKind::AddrOf, ptr(long_type), table));
+    };
+    Expr* r = store(obj, cls->sd->cid_offset, cls->sd->cid_offset);
     Vec<u32> offs;
     collect_cid_offsets(cls, 0, offs);
     for (u32 o : offs)
         if (o != cls->sd->cid_offset)
-            r = comma(r, assign(member(obj, o, int_type), int_lit(word_class_id(cls, o), int_type)));
+            r = comma(r, store(obj, o, o));
     for (const VBase& v : cls->sd->vbases) {
         if (!v.ty->sd->polymorphic) continue;
         Vec<u32> vo{v.ty->sd->cid_offset};
         collect_cid_offsets(v.ty, 0, vo);
         for (u32 o : vo) {
-            r = comma(r, assign(member(vbase_lvalue(obj, v), o, int_type), int_lit(word_class_id(cls, v.offset + o), int_type)));
+            r = comma(r, store(vbase_lvalue(obj, v), o, v.offset + o));
+            if (parse_setup.native_object) continue;
             Expr* at = bin(ExprKind::Sub, long_type, cast(addr_of(vbase_lvalue(obj, v)), long_type), cast(addr_of(obj), long_type));
             r = comma(r, assign(member(vbase_lvalue(obj, v), o + 4, int_type), cast(bin(ExprKind::Add, long_type, at, int_lit(o, long_type)), int_type)));
         }
@@ -7733,6 +7817,25 @@ void Parser::build_dispatcher(Func* f, Func* d) {
     Var* self = d->params[f->hidden - 1];
     Expr* self_e = var_node(self, self->ty, loc);
     Type* base = f->cls;
+    if (parse_setup.native_object && f->vslot >= 0) {
+        // Forward the already-lowered parameter list. In particular, do not
+        // make another copy of a by-value class or drop its hidden result.
+        bool sret = f->ty->base->is_aggregate();
+        Vec<Type*> ps(f->ty->params.begin() + sret, f->ty->params.end());
+        Func* indirect = dispatcher_for(func(f->ty->base, ps, f->ty->variadic), false);
+        Expr* c = mk(ExprKind::Call, sret ? void_type : f->ty->base, loc);
+        c->fn = indirect;
+        u32 slot = 4 + 2 * u32(f->vslot);
+        Expr* delta = vtable_word(base, self_e, slot + 1, long_type);
+        Expr* word = bin(ExprKind::Add, long_type, cast(self_e, long_type), int_lit(base->sd->cid_offset, long_type));
+        for (Var* p : d->params)
+            c->args().push_back(p == self ? cast(bin(ExprKind::Add, long_type, word, delta), self->ty)
+                                         : var_node(p, p->ty, loc));
+        c->args().insert(c->args().begin() + indirect->fp_id, vtable_word(base, self_e, slot, long_type));
+        d->body = c->ty->kind == TypeKind::Void ? block_of({expr_stmt(c, loc), return_of(nullptr, loc)}, loc)
+                                                : block_of({return_of(c, loc)}, loc);
+        return;
+    }
     Stmt* sw = mk_stmt(StmtKind::Switch, loc);
     sw->expr = member(un(ExprKind::Deref, base, self_e), base->sd->cid_offset, int_type);
     Stmt* body = mk_stmt(StmtKind::Block, loc);
@@ -7852,6 +7955,26 @@ Expr* Parser::destroying_call(Func* dd, Type* tag, Type* cls, Expr* obj, SrcLoc 
     return call_func(dd, args, loc);
 }
 
+// Look up a destination in the actual object's table instead of assuming
+// every possible derived class is visible where the cast occurs.
+Func* Parser::object_cast() {
+    if (object_cast_) return object_cast_;
+    SrcLoc loc{};
+    Func* f = object_cast_ = class_id_func("__ftl_object_cast", long_type, {long_type, long_type, long_type});
+    Override in_f(fn_, f);
+    Expr* p = var_ref(f->params[0], loc);
+    Expr* row = un(ExprKind::Deref, long_type, cast(p, ptr(long_type)));
+    Stmt* loop = mk_stmt(StmtKind::While, loc);
+    loop->expr = bin(ExprKind::Ne, int_type, row, int_lit(0, long_type));
+    Stmt* found = mk_stmt(StmtKind::If, loc);
+    found->expr = bin(ExprKind::Eq, int_type, row, var_ref(f->params[1], loc));
+    found->body = return_of(bin(ExprKind::Add, long_type, member(row, 8, long_type), var_ref(f->params[2], loc)), loc);
+    Expr* next = assign(p, bin(ExprKind::Add, long_type, p, int_lit(16, long_type)));
+    loop->body = block_of({found, expr_stmt(next, loc)}, loc);
+    f->body = block_of({loop, return_of(int_lit(LONG_MIN, long_type), loc)}, loc);
+    return f;
+}
+
 Expr* Parser::dynamic_cast_to(Expr* v, Type* to, SrcLoc loc) {
     bool is_ref = to->kind == TypeKind::Ref;
     Type* target = to->base;
@@ -7883,20 +8006,26 @@ Expr* Parser::dynamic_cast_to(Expr* v, Type* to, SrcLoc loc) {
     if (is_ref) ++not_noexcept_;
     if (to_void) {
         Var* pv = new_temp(p->ty, loc);
-        Func* off = dynamic_cast_offset_func(from, nullptr);
-        Expr* cid = member(un(ExprKind::Deref, from, var_ref(pv, loc)), from->sd->cid_offset, int_type);
+        Expr* cid = runtime_cid(from, var_ref(pv, loc));
+        Expr* off = parse_setup.native_object ? offset_to_top(from, var_ref(pv, loc))
+            : call(dynamic_cast_offset_func(from, nullptr), {cid, cast(var_ref(pv, loc), long_type)}, loc);
         Expr* c = cond_of({to, bin(ExprKind::Ne, int_type, cast(var_ref(pv, loc), long_type), int_lit(0, long_type)),
-            cast(bin(ExprKind::Add, long_type, cast(var_ref(pv, loc), long_type), call(off, {cid, cast(var_ref(pv, loc), long_type)}, loc)), to),
+            cast(bin(ExprKind::Add, long_type, cast(var_ref(pv, loc), long_type), off), to),
             int_lit(0, to, loc)}, loc);
         return comma(assign(var_ref(pv, loc), p), c);
     }
     Var* pv = new_temp(p->ty, loc);
     Expr* set = assign(var_ref(pv, loc), p);
-    Func* off = dynamic_cast_offset_func(from, target);
     Var* ov = new_temp(long_type, loc);
-    Expr* cid = member(un(ExprKind::Deref, from, var_ref(pv, loc)), from->sd->cid_offset, int_type);
+    Expr* off;
+    if (parse_setup.native_object && target->sd->polymorphic) {
+        Var* tag = typeinfo_symbol(Types::unqual(target), ptr(char_type), loc);
+        off = call(object_cast(), {vtable_word(from, var_ref(pv, loc), 3, long_type),
+            cast(addr_of(var_ref(tag, loc)), long_type), int_lit(from->sd->cid_offset, long_type)}, loc);
+    } else off = call(dynamic_cast_offset_func(from, target),
+                      {runtime_cid(from, var_ref(pv, loc)), cast(var_ref(pv, loc), long_type)}, loc);
     Expr* nonnull = bin(ExprKind::Ne, int_type, cast(var_ref(pv, loc), long_type), int_lit(0, long_type));
-    Expr* get_off = assign(var_ref(ov, loc), call(off, {cid, cast(var_ref(pv, loc), long_type)}, loc));
+    Expr* get_off = assign(var_ref(ov, loc), off);
     Expr* ok =
         bin(ExprKind::LogAnd, int_type, nonnull,
             bin(ExprKind::Ne, int_type, comma(get_off, var_ref(ov, loc)), int_lit(LONG_MIN, long_type)));
@@ -7914,9 +8043,15 @@ Expr* Parser::typeid_object(Type* t, SrcLoc loc) {
     if (!e || e->kind != EntryKind::Type || !static_cast<Type*>(e->p)->sd->complete)
         fatal(loc, "'typeid' needs <typeinfo>, which is not included");
     Type* ti = static_cast<Type*>(e->p);
+    Var* g = typeinfo_symbol(t, ti, loc);
+    g->ty = ti;
+    return var_ref(g, loc);
+}
+
+Var* Parser::typeinfo_symbol(Type* t, Type* ti, SrcLoc loc) {
     StructDef* sd = t->is_struct() ? t->sd : nullptr;
     if (sd)
-        if (auto it = class_typeids_.find(sd); it != class_typeids_.end()) return var_ref(it->second, loc);
+        if (auto it = class_typeids_.find(sd); it != class_typeids_.end()) return it->second;
     String key = type_key(t);
     bool internal = false;
     if (Func* lf = sd && sd->local_class ? sd->local_fn : nullptr)
@@ -7933,13 +8068,14 @@ Expr* Parser::typeid_object(Type* t, SrcLoc loc) {
         g->name = interner().intern(gn);
         g->ty = ti;
         g->global = true;
+        g->external = g->weak = parse_setup.native_object && !internal;
         g->data.assign(ti->size, 0);
         g->has_init = true;
         g->relocs.push_back({0, i32(str_literal(m, loc)->ival)});
         prog_.globals.push_back(g);
     }
     if (sd) class_typeids_[sd] = g;
-    return var_ref(g, loc);
+    return g;
 }
 
 Expr* Parser::typeid_dynamic(Expr* v, SrcLoc loc) {
@@ -7950,7 +8086,7 @@ Expr* Parser::typeid_dynamic(Expr* v, SrcLoc loc) {
     Type* from = v->ty;
     while (from->kind == TypeKind::Ref) from = from->base;
     Type* ti = typeid_object(from, loc)->ty;
-    if (!dyn_typeid_) dyn_typeid_ = class_id_func("__ftl_dyn_typeid", ptr(ti));
+    if (!parse_setup.native_object && !dyn_typeid_) dyn_typeid_ = class_id_func("__ftl_dyn_typeid", ptr(ti));
     bool null_check = v->kind == ExprKind::Deref
         && !(v->a->kind == ExprKind::Var && v->a->var->ty->kind == TypeKind::Ref);
     Expr* p = v->kind == ExprKind::Deref ? v->a : addr_of(v->is_lvalue() ? v : materialize(v));
@@ -7959,7 +8095,11 @@ Expr* Parser::typeid_dynamic(Expr* v, SrcLoc loc) {
     if (null_check)
         set = comma(set, when(bin(ExprKind::Eq, int_type, cast(var_ref(pv, loc), long_type), int_lit(0, long_type)),
                               lib_call(HookId::lib_throw_bad_typeid, {}, loc), loc));
-    Expr* cid = member(un(ExprKind::Deref, from, var_ref(pv, loc)), from->sd->cid_offset, int_type);
+    if (parse_setup.native_object) {
+        Expr* types = vtable_word(from, var_ref(pv, loc), 3, ptr(ptr(ti)));
+        return un(ExprKind::Deref, ti, comma(set, un(ExprKind::Deref, ptr(ti), types)));
+    }
+    Expr* cid = runtime_cid(from, var_ref(pv, loc));
     return un(ExprKind::Deref, ti, comma(set, call(dyn_typeid_, {cid}, loc)));
 }
 
@@ -8448,8 +8588,9 @@ void Parser::finish_polymorphism() {
         return &fam;
     };
     auto when_id = [&](Func* f, i64 k, Expr* then, Expr*& r) {
+        Expr* tag = parse_setup.native_object ? var_ref(object_tag(i32(k)), loc) : int_lit(k, int_type);
         Expr* cnd = cond_of({r->ty,
-            bin(ExprKind::Eq, int_type, var_node(f->params[0], int_type, loc), int_lit(k, int_type)), then, r}, loc);
+            bin(ExprKind::Eq, int_type, var_node(f->params[0], int_type, loc), tag), then, r}, loc);
         r = cnd;
     };
     auto ids_of = [&](Type* c) {
@@ -8678,7 +8819,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     guard->lazy_guard = tls;
     if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
     declare(name, EntryKind::Var, g, 0, loc);
-    fn_statics_.push_back({fn_, name, g});
+    fn_statics_.push_back({fn_, name, g, guard});
     usize tm = temps_.size();
     usize rb = ref_bound_.size();
     last_il_array_ = nullptr;
@@ -8846,6 +8987,10 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     }
     if (Expr* e = static_ref_temps(rb, tm, fn_, loc)) c = comma(c, e);
     if (Expr* t = flush_temps(tm)) c = comma(c, t);
+    if (parse_setup.native_object && observable_dtor) {
+        c = register_static_dtor(g, c, loc);
+        observable_dtor = false;
+    }
     Stmt* s = mk_stmt(StmtKind::If, loc);
     Expr* seen = var_ref(guard, loc);
     if (arch_info.arch == Arch::A64 && !tls)
@@ -8877,7 +9022,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
 }
 
 void Parser::wrap_main_for_statics() {
-    if (static_objs_.empty() || !prog_.main) return;
+    if (static_objs_.empty() || !prog_.main || parse_setup.native_object) return;
     for (usize i = 0; i < static_objs_.size(); ++i)
         if (Func* d = full_dtor(static_objs_[i].obj->ty->elem()); d && !d->body) use(d), drain_lazy();
     Func* user = prog_.main;

@@ -95,6 +95,9 @@ struct CallConv {
 enum class RelocKind : u8 {
     CallRel32,  CallRel32Off,  Abs32,          Rel32,         Abs32Code,  FuncAbs32,  TableAbs32,  TpOff32,
     A64Call26,  A64MovAbs32,   A64MovTpOff32,  A64AdrPage21,  A64Lo12,
+#if defined(FTL_OS_MACOS)
+    A64PagePair,
+#endif
 };
 struct Reloc {
     u32 at;
@@ -154,7 +157,7 @@ Vec<Pair<const char*, String>> dwarf_sections(
 );
 
 inline i32 add_tcb_global(IR::Module& m) {
-    if (target_os_unix && none_of(m.funcs, [](const auto* f) { return f->name == "__ftl_clone"; }))
+    if (target_os_unix && !m.native_object && none_of(m.funcs, [](const auto* f) { return f->name == "__ftl_clone"; }))
         for (auto& g : m.globals) g.tls = false;
     IR::Global tcb;
     tcb.name = "__ftl_tcb";
@@ -180,6 +183,9 @@ inline u64 fp_bits(f64 x, bool single) {
 }
 
 void write_executable(const char* path, LinkImage& img, IR::Module& m);
+#if defined(FTL_OS_MACOS)
+bool link_native(const char* path, const Vec<StringView>& units, bool try_link = false);
+#endif
 
 String object_file(const String& payload);
 StringView object_unit_section(StringView o);
