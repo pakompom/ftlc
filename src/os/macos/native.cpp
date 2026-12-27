@@ -192,7 +192,7 @@ struct Node {
 // Borrow the packed tables, materializing only live private symbols and
 // one node per public name. memcpy also works for unaligned snapshots.
 template <class T> struct Records {
-    const char* data;
+    const char* data = nullptr;
     T operator[](u32 k) const {
         T v;
         std::memcpy(&v, data + sizeof(T) * k, sizeof(T));
@@ -203,25 +203,26 @@ struct Unit {
     Records<Startup> startup;
     Records<Symbol> syms;
     Records<Edge> edges;
-    Vec<Node*> nodes;
+    Vec<Node*> nodes, exports;
     StringView bytes;
     u32 ne, ni, startup_at;
-    void read(StringView in) {
+    const char* read(StringView in) {
         if (in.size() >= note_size && get_le<u32>(in, 0) == 0xfeedfacfu && in.substr(40, 4) == "FTLC")
             in.remove_prefix(note_size);
         if (!in.starts_with(magic) && in.starts_with("FTLC-A"))
-            fatal("incompatible FTLC object version, rebuild --separate objects and archives");
-        if (!in.starts_with(magic) || in.size() < 24) fatal("invalid native unit");
+            return "incompatible FTLC object version, rebuild --separate objects and archives";
+        if (!in.starts_with(magic) || in.size() < 24) return "invalid native unit";
         u32 ns = get_le<u32>(in, 8);
         ne = get_le<u32>(in, 12);
         ni = get_le<u32>(in, 16), startup_at = get_le<u32>(in, 20);
         usize to_syms = 24 + ni * sizeof(Startup);
         usize to_edges = to_syms + ns * sizeof(Symbol), end = to_edges + ne * sizeof(Edge);
-        if (end > in.size()) fatal("truncated native unit");
+        if (end > in.size()) return "truncated native unit";
         startup.data = in.data() + 24;
         syms.data = in.data() + to_syms, edges.data = in.data() + to_edges;
         bytes = in.substr(end);
         nodes.resize(ns, nullptr);
+        return nullptr;
     }
     Node* get(u32 k) {
         Node*& n = nodes[k];
@@ -231,44 +232,62 @@ struct Unit {
 };
 StringView Node::name() const { return unit->bytes.substr(sym.name, sym.len); }
 
-bool link(const char* path, const Vec<StringView>& units, bool try_link) {
-    Vec<Unit> objects(units.size());
+// One mutable binding per public name, regardless of which input
+// arrives first. All Unit addresses remain stable and their order is
+// the link order. A background reader can leave holes for dirty inputs.
+struct Index {
+    Vec<Unit> objects;
     UnorderedMap<StringView, Node*> defs;
-    Vec<Pair<u32, Node*>> init;
-    Vec<Node*> exports;
     Node* entry = nullptr;
-    LinkImage img;
+    String error;
+    bool symbols = false;
     usize total = 0, edge_count = 0, data_count = 0;
-    for (usize k = 0; k < units.size(); ++k) {
+    explicit Index(usize count) : objects(count) {}
+
+    enum Rank { Missing, Library, Coalesced, Strong };
+    static Rank rank(u32 flags) {
+        return flags & Undefined ? Missing : flags & Fallback ? Library : flags & Weak ? Coalesced : Strong;
+    }
+    // The parser owns diagnostics while this can run on the reader.
+    // Return a link error to be reported after the two threads join.
+    String bind(usize k, StringView bytes) {
         Unit& u = objects[k];
-        u.read(units[k]);
+        if (auto err = u.read(bytes)) return err;
         total += u.bytes.size();
         edge_count += u.ne;
         for (u32 i = 0; i < u.nodes.size(); ++i) {
             Symbol s = u.syms[i];
             u32 flags = s.flags;
-            if (flags & Symbols) img.symbols = true;
+            if (flags & Symbols) symbols = true;
             data_count += !(flags & Code);
             if (flags & Entry) {
-                if (entry) fatal("multiple definitions of main");
+                if (entry) return "multiple definitions of main";
                 entry = u.get(i);
             }
-            if (flags & Export) exports.push_back(u.get(i));
+            if (flags & Export) u.exports.push_back(u.get(i));
             if (!(flags & External)) continue;
-            // All occurrences point to the same mutable node. A later strong
-            // definition replaces a weak one without another resolution pass.
-            if (usize(s.name) + s.len > u.bytes.size()) fatal("truncated native symbol");
+            if (usize(s.name) + s.len > u.bytes.size()) return "truncated native symbol";
             StringView name = u.bytes.substr(s.name, s.len);
             auto [it, fresh] = defs.try_emplace(name, nullptr);
             if (fresh) { it->second = u.get(i); continue; }
             Node* n = u.nodes[i] = it->second;
-            if (flags & Undefined) continue;
-            if (!(n->sym.flags & Undefined)) {
-                if ((flags & Fallback) || ((flags & Weak) && !(n->sym.flags & Fallback))) continue;
-                if (!(n->sym.flags & Weak)) fatal("multiple definitions of '{}'", name);
-            }
-            n->unit = &u, n->sym = s;
+            // Break weak ties by input position, never by arrival time.
+            Rank next = rank(flags), prev = rank(n->sym.flags);
+            if (next == Strong && prev == Strong) return "multiple definitions of '" + String(name) + "'";
+            if (next > prev || (next == prev && &u < n->unit)) n->unit = &u, n->sym = s;
         }
+        return {};
+    }
+    bool link(const char* path, const Vec<StringView>& units, bool try_link);
+};
+
+bool Index::link(const char* path, const Vec<StringView>& units, bool try_link) {
+    if (!error.empty()) fatal("{}", error);
+    Vec<Pair<u32, Node*>> init;
+    for (usize k = 0; k < units.size(); ++k) {
+        Unit& u = objects[k];
+        if (!u.syms.data)
+            if (auto err = bind(k, units[k]); !err.empty()) fatal("{}", err);
         // A shared helper can be requested by many units. Local initializer
         // functions are distinct, even when they have the same priority.
         for (u32 i = 0; i < u.ni; ++i) {
@@ -281,6 +300,8 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
     if (!entry) fatal("no definition of 'main'");
     Vec<Node*> live;
     Module m;
+    LinkImage img;
+    img.symbols = symbols;
     img.relocs.reserve(edge_count);
     m.globals.reserve(data_count);
     String text;
@@ -349,7 +370,8 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
             patch_call(text.data() + at, i64(n->pos) - at);
         }
     }
-    for (Node* n : exports) place(n);
+    for (Unit& u : objects)
+        for (Node* n : u.exports) place(n);
     for (usize i = 0; i < live.size(); ++i) {
         Node* n = live[i];
         for (u32 k = 0; k < n->sym.count; ++k) {
@@ -401,7 +423,7 @@ void select_native_members(Vec<StringView>& units, const Vec<StringView>& member
     Vec<u8> taken(members.size());
     usize linked = members.size();
     auto scan = [&](StringView bytes, usize k) {
-        u.read(bytes);
+        if (auto err = u.read(bytes)) fatal("{}", err);
         for (u32 i = 0; i < u.nodes.size(); ++i) {
             auto s = u.syms[i];
             if (!(s.flags & Native::External)) continue;
@@ -433,7 +455,21 @@ void select_native_members(Vec<StringView>& units, const Vec<StringView>& member
         if (taken[k]) units.push_back(members[k]);
 }
 
-bool link_native(const char* path, const Vec<StringView>& units, bool try_link) {
-    return Native::link(path, units, try_link);
+NativeLink::NativeLink() = default;
+NativeLink::~NativeLink() = default;
+
+void NativeLink::prepare(const Vec<String>& objects) {
+    index = std::make_unique<Native::Index>(objects.size());
+    for (usize i = 0; i < objects.size(); ++i)
+        if (!objects[i].empty()) {
+            index->error = index->bind(i, objects[i]);
+            if (!index->error.empty()) break;
+        }
+}
+
+bool NativeLink::write(const char* path, const Vec<StringView>& units, bool try_link) {
+    auto ready = std::move(index);
+    if (ready) return ready->link(path, units, try_link);
+    return Native::Index(units.size()).link(path, units, try_link);
 }
 }

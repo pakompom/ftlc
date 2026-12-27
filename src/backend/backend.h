@@ -186,7 +186,17 @@ inline u64 fp_bits(f64 x, bool single) {
 void write_executable(const char* path, LinkImage& img, IR::Module& m);
 #if defined(FTL_OS_MACOS)
 void select_native_members(Vec<StringView>& units, const Vec<StringView>& members);
-bool link_native(const char* path, const Vec<StringView>& units, bool try_link = false);
+namespace Native { struct Index; }
+class NativeLink {
+    Unique<Native::Index> index;
+   public:
+    NativeLink();
+    ~NativeLink();
+    // The source driver knows the link order before the dirty object
+    // exists. Input buffers must remain in place until write returns.
+    void prepare(const Vec<String>& objects);
+    bool write(const char* path, const Vec<StringView>& units, bool try_link = false);
+};
 #endif
 
 String object_file(const String& payload);

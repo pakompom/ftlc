@@ -97,9 +97,9 @@ static bool finish(const char* path) {
         return true;
     }
     StringView original(saved->data + capacity - saved->original, saved->original);
-    if (phase == Update) return Backend::link_native(path, {{saved->data, saved->base}, unit, original}, true);
+    if (phase == Update) return Backend::NativeLink{}.write(path, {{saved->data, saved->base}, unit, original}, true);
     if (unit.size() > capacity - saved->original) fatal("base unit too large");
-    Backend::link_native(path, {unit, original});
+    Backend::NativeLink{}.write(path, {unit, original});
     std::memcpy(saved->data, unit.data(), unit.size());
     saved->base = unit.size();
     return true;

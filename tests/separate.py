@@ -530,6 +530,7 @@ def shared_runtime(work):
         (work / path).write_text(f"""
 #include <stdlib.h>
 extern int *values, n;
+__attribute__((weak)) int preferred(void) {{ return {i}; }}
 __attribute__((constructor)) static void init(void) {{
     values = realloc(values, (n + 1) * sizeof(int));
     values[n++] = {i};
@@ -539,20 +540,25 @@ __attribute__((constructor)) static void init(void) {{
 #include <stdlib.h>
 #include <stdio.h>
 int *values, n;
+int preferred(void);
 int main(void) {
     int sum = 0;
     for (int i = 0; i < n; ++i) sum += values[i];
     free(values);
-    printf("%d %d\n", n, sum);
+    printf("%d %d %d\n", n, sum, preferred());
 }
 """)
     files.append("sum.c")
-    check(work, files, 9, "8 28\n")
-    one = work / files[1]
-    one.write_text(one.read_text().replace("= 1;", "= 11;"))
-    check(work, files, 1, "8 38\n")
+    check(work, files, 9, "8 28 0\n")
+    # The first weak definition is compiled last on a warm edit.
+    one = work / files[0]
+    one.write_text(one.read_text().replace("= 0;", "= 10;"))
+    check(work, files, 1, "8 38 0\n")
     # A changed link set must run even when all remaining objects are current.
-    check(work, files[1:], 0, "7 38\n")
+    check(work, files[1:], 0, "7 28 1\n")
+    two = work / files[2]
+    two.write_text(two.read_text().replace("__attribute__((weak)) ", ""))
+    check(work, files[1:], 1, "7 28 2\n")
 
 
 def archives(work):

@@ -125,7 +125,7 @@ static constexpr StringView runtime[] = {
     "memcpy", "memset", "memmove"
 };
 
-static Clock::time_point link(const Options& opt, Vec<String>& paths, Vec<String>& objects) {
+static Clock::time_point link(const Options& opt, Vec<String>& paths, Vec<String>& objects, Backend::NativeLink& linker) {
     usize added = 0;
     for (const auto& [at, name] : opt.libs) {
         if (runtime_library(name)) continue;
@@ -151,7 +151,7 @@ static Clock::time_point link(const Options& opt, Vec<String>& paths, Vec<String
     }
     if (!members.empty()) Backend::select_native_members(views, members);
     auto loaded = Clock::now();
-    Backend::link_native(opt.output.c_str(), views);
+    linker.write(opt.output.c_str(), views);
     return loaded;
 }
 
@@ -247,15 +247,18 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     };
     // Parsing and lowering use per-process arenas and a single interner.
     // Fan out only for a batch. Give the usual single edit every worker.
+    Backend::NativeLink linker;
     Vec<String> objects(paths.size());
     if (dirty.size() == 1) {
         // A large C++ build can have more saved code than input text.
-        // Stream it in during parsing without borrowing optimizer workers.
+        // Bind public names while the dirty input parses. A source-only
+        // link has fixed object positions, even before compilation finishes.
         std::thread reader;
         if (owned_link && shared && jobs() > 1)
             reader = std::thread([&] {
                 for (usize i = 0; i < paths.size(); ++i)
                     if (i != dirty[0] && !read_regular_file(paths[i], objects[i])) objects[i].clear();
+                linker.prepare(objects);
             });
         int rc = one(dirty[0]);
         if (reader.joinable()) reader.join();
@@ -293,7 +296,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     auto built = Clock::now();
     auto loaded = built;
     if (!current) {
-        loaded = link(opt, paths, objects);
+        loaded = link(opt, paths, objects, linker);
         if (reuse && (owned_link || !dirty.empty()))
             inputs.save(index, key, paths, owned_link ? Track::stat_sig(opt.output.c_str(), false) : String{});
     }
