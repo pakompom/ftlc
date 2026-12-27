@@ -98,6 +98,7 @@ void instrument_profile(Module& m, const String& path, StringView digest) {
     call(m.main, nullptr, rt["__ftl_prof_thread"], "cn");
     call(rt["__ftl_thread_main"], nullptr, rt["__ftl_prof_thread"], "cn");
     call(rt["__ftl_thread_exit"], nullptr, rt["__ftl_prof_thread_exit"], "ctn");
+    // On macOS the runtime lowers exit_group to a call to its Darwin wrapper.
     for (Inst* i : insts_of(*exit))
         if (i->op == Op::Syscall || (i->op == Op::Call && i->callee && i->callee->name == "__FTL_NR_exit_group"))
             return call(exit, i, write, "dstnp");

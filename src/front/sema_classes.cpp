@@ -4911,6 +4911,15 @@ void Parser::collect_cid_offsets(Type* cls, u32 base, Vec<u32>& out) {
 Func* Parser::final_overrider(Type* c, Func* f) {
     if (c->sd == f->cls->sd)
         return f->vslot >= 0 && f->vslot < i32(c->sd->vtable.size()) ? c->sd->vtable[f->vslot] : f;
+    // finish_class copies the primary table and replaces overrides in place.
+    // Check the whole path before using the slot, since a secondary or
+    // virtual base may have a different slot layout.
+    if (f->vslot >= 0 && usize(f->vslot) < c->sd->vtable.size()) {
+        const StructDef* sd = c->sd;
+        while (sd != f->cls->sd && sd->bases.size() == 1 && !sd->bases[0].is_virtual)
+            sd = sd->bases[0].ty->sd;
+        if (sd == f->cls->sd) return c->sd->vtable[f->vslot];
+    }
     for (Func* m : c->sd->methods)
         if (overrides(m, f)) return m;
     Func* best = nullptr;
@@ -7900,7 +7909,9 @@ void Parser::build_dispatcher(Func* f, Func* d) {
             continue;
         }
         Func* impl = final_overrider(c, f);
-        if (impl->is_pure) continue;
+        // An inherited implementation needs no adjustment of 'this' and
+        // already runs after the switch. Repeated bases are handled above.
+        if (impl->is_pure || impl == f) continue;
         Stmt* cs = mk_stmt(StmtKind::Case, loc);
         cs->case_value = c->sd->class_id;
         sw->list().push_back(cs);
