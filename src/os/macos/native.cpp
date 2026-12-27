@@ -9,11 +9,12 @@ namespace Ftl::Backend::Native {
 
 using namespace IR;
 
-constexpr StringView magic = "FTLC-A01";
+constexpr StringView magic = "FTLC-A02";
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
-    Import = 128, Export = 256, Entry = 512, Init = 1024, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384
+    Import = 128, Export = 256, Entry = 512, Init = 1024, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384,
+    Fallback = 32768
 };
 struct Symbol {
     u32 flags, align, name, len, data, size, first, count;
@@ -50,7 +51,8 @@ void write(const char* path, LinkImage& img, Module& m) {
         if (f->is_runtime && f->name == "__ftl_host_entry" && !f->undefined) flags &= ~External;
         // A user definition can reuse a library declaration. It must win
         // over the default implementation regardless of object order.
-        if ((f->is_runtime && !f->user_body) || f->weak_inline || (f->attrs & FnAttr::Weak)) flags |= Weak;
+        if (f->is_runtime && !f->user_body) flags |= Weak | Fallback;
+        else if (f->weak_inline || (f->attrs & FnAttr::Weak)) flags |= Weak;
         if (!m.main && f->name == "__ftl_global_init") flags = Code | Init;
         auto host = m.host_imports.find(f);
         if (host != m.host_imports.end() || (f->undefined && target_host_function(f->name)))
@@ -90,7 +92,8 @@ void write(const char* path, LinkImage& img, Module& m) {
         u32 flags = g.zero ? Zero : g.readonly ? Readonly : 0;
         if (g.external || g.undefined) flags |= External;
         if (g.undefined) flags |= Undefined;
-        if (g.is_runtime || g.weak) flags |= Weak;
+        if (g.is_runtime) flags |= Weak | Fallback;
+        else if (g.weak) flags |= Weak;
         if (g.tls) flags |= Tls;
         if (g.type_tag) flags |= TypeTag;
         if (i32(k) == img.tcb) flags = Tcb;
@@ -200,6 +203,8 @@ struct Unit {
     void read(StringView in) {
         if (in.size() >= note_size && get_le<u32>(in, 0) == 0xfeedfacfu && in.substr(40, 4) == "FTLC")
             in.remove_prefix(note_size);
+        if (!in.starts_with(magic) && in.starts_with("FTLC-A"))
+            fatal("incompatible FTLC object version, rebuild --separate objects and archives");
         if (!in.starts_with(magic) || in.size() < 16) fatal("invalid native unit");
         u32 ns = get_le<u32>(in, 8);
         ne = get_le<u32>(in, 12);
@@ -250,7 +255,7 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
             Node* n = u.nodes[i] = it->second;
             if (flags & Undefined) continue;
             if (!(n->sym.flags & Undefined)) {
-                if (flags & Weak) continue;
+                if ((flags & Fallback) || ((flags & Weak) && !(n->sym.flags & Fallback))) continue;
                 if (!(n->sym.flags & Weak)) fatal("multiple definitions of '{}'", name);
             }
             n->unit = &u, n->sym = s;
@@ -389,8 +394,12 @@ void select_native_members(Vec<StringView>& units, const Vec<StringView>& member
             StringView name = u.bytes.substr(s.name, s.len);
             if (s.flags & Native::Undefined) {
                 if (k == linked) wanted.push_back(name);
-            } else if (k == linked) provider[name] = linked;
-            else provider.try_emplace(name, k);
+            } else if (!(s.flags & Native::Fallback)) {
+                // A libc fallback must not prevent extraction of the
+                // project's implementation, including ordinary weak ones.
+                if (k == linked) provider[name] = linked;
+                else provider.try_emplace(name, k);
+            }
         }
     };
     for (usize k = 0; k < members.size(); ++k) scan(members[k], k);

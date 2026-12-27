@@ -440,7 +440,10 @@ class Lowerer {
             Vec<Func*> wave(sh.created.begin() + done, sh.created.end());
             Vec<LoweredRefs*> out;
             Vec<Function*> irf;
-            for (Func* f : wave) out.push_back(sh.new_refs(f)), irf.push_back(LowerShared::node_of(f).irf);
+            for (Func* f : wave) {
+                out.push_back(sh.new_refs(f));
+                irf.push_back(sh.node[LowerShared::node_of(f).index].irf);
+            }
             u64 work = 0;
             Vec<u32> order =
                 largest_first(wave.size(), [&](usize k) { return (16 + 8 * wave[k]->locals.size()) * work_ns; }, work);
@@ -776,8 +779,24 @@ class Lowerer {
         u32 index = u32(sh_.node.size());
         sh_.node.push_back({f, irf, nullptr});
         refs_.nodes.push_back(index);
-        slot.store(arena().make<LowerShared::Node>(LowerShared::Node{irf, index}), std::memory_order_release);
-        if (!f->body || f->imported) return irf;
+        // Public libc bodies in native objects are weak fallbacks. Keep
+        // the definition for emission, but give callers a declaration:
+        // even a noinline body would leak its effects to the optimizer.
+        Function* symbol = irf;
+        if (prog_.native_object && f->external && f->c_runtime && !f->user_def && !f->imported && !(f->attrs & FnAttr::Internal)
+            && !irf->name.starts_with("__") && irf->name != "setjmp" && irf->name != "sigsetjmp") {
+            if (f->body) {
+                irf->addressed = true;
+                symbol = arena().make<Function>();
+                symbol->name = irf->name, symbol->params = irf->params;
+                symbol->ret_ty = irf->ret_ty, symbol->ret_bool = irf->ret_bool;
+                symbol->external = symbol->undefined = true;
+            }
+            symbol->attrs = never_returns(irf) ? FnAttr::NoReturn : 0;
+            symbol->is_runtime = false;
+        }
+        slot.store(arena().make<LowerShared::Node>(LowerShared::Node{symbol, index}), std::memory_order_release);
+        if (!f->body || f->imported) return symbol;
         sh_.created.push_back(f);
         if (TaskQueue* h = sh_.helpers.load(std::memory_order_relaxed)) {
             LoweredRefs* out = sh_.new_refs(f);
@@ -788,7 +807,7 @@ class Lowerer {
                 l.lower_func(f, irf);
             });
         }
-        return irf;
+        return symbol;
     }
 
     [[gnu::always_inline]] Inst* emit(Op op, Ty ty, InitList<Inst*> ops = {}) {

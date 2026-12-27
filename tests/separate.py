@@ -17,6 +17,49 @@ def check(work, sources, compiled, expected, expected_err=""):
     assert (result.stdout, result.stderr) == (expected, expected_err), result
 
 
+def whole(work, sources):
+    subprocess.run([compiler, "-std=c++20", "-O3", "-w", *sources, "-o", "test"], cwd=work, check=True)
+    subprocess.run([work / "test"], cwd=work, check=True)
+
+
+def libc_replacements(work):
+    # The caller can be cached before a replacement exists. Inlining
+    # strnlen or inferring that it has no side effects would lose this call.
+    (work / "options.cpp").write_text(r"""
+#include <getopt.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    if (optind || getopt_long(argc, argv, "", nullptr, nullptr) != 42) return 1;
+    return strnlen("abc", 42) != 23 || optind != 7;
+}
+""")
+    body = r"""
+#include <getopt.h>
+#include <string.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+int optind = 0;
+int getopt_long(int argc, char *const *argv, const char *spec, const struct option *opts, int *index) {
+    return 42;
+}
+size_t strnlen(const char *s, size_t n) { optind = 7; return 23; }
+#ifdef __cplusplus
+}
+#endif
+"""
+    for impl in ("options_impl.cpp", "options_impl.c"):
+        (work / impl).write_text(body)
+        sources = ["options.cpp", impl]
+        whole(work, sources)
+        check(work, sources, 2 if impl.endswith(".cpp") else 1, "")
+        check(work, sources[::-1], 0, "")
+    # The runtime in options.o must not prevent archive extraction.
+    subprocess.run([compiler, "--separate", "-O3", "-c", *sources], cwd=work, check=True)
+    subprocess.run(["ar", "rcs", "liboptions.a", "options_impl.o"], cwd=work, check=True)
+    check(work, ["options.o", "liboptions.a"], 0, "")
+
+
 def member_templates(work):
     # Both files instantiate their first callback with the same type but
     # different targets. Only the two plus specializations share a counter.
@@ -301,6 +344,7 @@ if __name__ == "__main__":
     compiler = Path(sys.argv[1]).resolve()
     with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         callbacks(Path(tmp))
+        libc_replacements(Path(tmp))
         member_templates(Path(tmp))
         shared_runtime(Path(tmp))
         archives(Path(tmp))

@@ -6699,6 +6699,13 @@ bool Parser::weak_attr_ahead() const {
     return false;
 }
 
+static void clear_weak_initializer(Var* g) {
+    g->data.assign(g->data.size(), 0);
+    g->relocs.clear();
+    g->has_init = g->const_init = g->ro_image = g->const_agg = false;
+    g->const_value = 0;
+}
+
 bool Parser::tu_var_definition(Var* g, SrcLoc loc, bool no_init) {
     bool common = unit_common && tu_count_ < unit_common->size() ? (*unit_common)[tu_count_] : fcommon;
     bool tentative = no_init && !cxx() && common;
@@ -6709,10 +6716,7 @@ bool Parser::tu_var_definition(Var* g, SrcLoc loc, bool no_init) {
     TuDef& first = it->second;
     if (first.unit != tu_count_ && (weak || first.weak)) {
         if (weak) return false;
-        g->data.assign(g->data.size(), 0);
-        g->relocs.clear();
-        g->has_init = g->const_init = g->ro_image = g->const_agg = false;
-        g->const_value = 0;
+        clear_weak_initializer(g);
     }
     if (first.tentative || first.weak || first.unit == tu_count_) {
         first = TuDef{tu_count_, pos_, loc, false, weak};
@@ -6754,7 +6758,11 @@ void Parser::declare_params(Func* f, const Vec<Var*>& params, const Var* lambda_
 
 void Parser::function_body(Func* f, Vec<Var*>& params) {
     if (!f->def_loc.line) f->def_loc = peek().loc();
-    if (f->runtime && !in_runtime()) f->user_def = true;
+    if (f->runtime && !in_runtime()) {
+        f->user_def = true;
+        // A definition reusing a C library declaration keeps its C name.
+        if (cxx() && f->c_runtime) f->extern_c = true;
+    }
     if (!f->cls && !in_runtime() && interner().name(f->name) == "malloc") user_malloc_ = true;
     if (!cxx()) f->constexpr_kind = 0;
     Override saved_class(cur_class_, cur_class_);
@@ -7420,8 +7428,15 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     if (lx_.sections) [[unlikely]]
         add_section(g, var_attrs_->section);
     if (ds.is_constinit) constinit_vars_.insert(g);
-    if (!ds.is_extern || init || paren) g->undefined = g->weak_undef = false;
-    else if (fresh && !in_runtime()) (weak_definition() || pragma_weak(name) ? g->weak_undef : g->undefined) = true;
+    if (!ds.is_extern || init || paren) {
+        g->undefined = g->weak_undef = false;
+        // A program definition may reuse a libc declaration (e.g. optind).
+        // Its initial value must win even when it is zero and linked last.
+        if (g->runtime && !in_runtime()) {
+            g->runtime = false, g->weak = ds.is_inline;
+            clear_weak_initializer(g);
+        }
+    } else if (fresh && !in_runtime()) (weak_definition() || pragma_weak(name) ? g->weak_undef : g->undefined) = true;
     else if (g->undefined && weak_definition()) g->undefined = false, g->weak_undef = true;
     if (weak_definition() || pragma_weak(name)) made_weak(g);
     if (tu_main_lines_ && ds.is_inline && cxx() && (!ds.is_extern || init || paren)) inline_var_defined_.insert(g);
