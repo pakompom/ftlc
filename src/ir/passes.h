@@ -11,7 +11,7 @@ struct FunctionSink {
     virtual ~FunctionSink() = default;
     virtual void begin(Module& m) = 0;
     virtual void take(Function& f) = 0;
-    bool memo_on = false, memo_all = false, memo_new_noreturn = false;
+    bool memo_on = false, memo_all = false;
     virtual bool memo(Function&, int ) { return false; }
     bool copies = false;
     virtual bool take_copy(Function& , const Function& ) { return false; }

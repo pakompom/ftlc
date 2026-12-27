@@ -21,6 +21,8 @@ struct Body {
     Func* f;
     SrcLoc loc;
     usize begin, end;
+    bool changed = false;
+    Vec<u32> callers;
 };
 static Vec<Body> bodies;
 
@@ -45,13 +47,8 @@ static void remember(Func* f, const Token& open, const Token& close) {
 }
 
 void Parser::prepare_edits() {
-    // Earlier macro environments are not retained. A line marker only
-    // affects diagnostics, so it does not cut off the editable region.
-    usize start = 0;
-    for (usize k = 0; (k = Edit::source.find('#', k)) != String::npos; ++k)
-        if (!StringView(Edit::source).substr(k).starts_with("#line ")) start = k + 1;
     erase_if(Edit::bodies, [&](const Edit::Body& b) {
-        return b.begin < start || b.f == prog_.main || !b.f->body || b.f->link;
+        return b.loc.line <= lx_.edit_after || b.f == prog_.main || !b.f->body || b.f->link;
     });
     bool supported = lx_.lib_load && lx_.plugins_used.empty() && lx_.collect_uses.empty() && !lx_.plugin_attr_lists
         && !parse_setup.unit_langs
@@ -78,7 +75,7 @@ void Parser::edit_bodies() {
     usize previous = 0;
     if (lx_.edit_macros) lx_.lazy_tables.push_back(lx_.edit_macros);
     install_diag_context();
-    for (const Body& b : bodies) {
+    for (Body& b : bodies) {
         StringView between = old.substr(previous, b.begin - previous);
         if (!now.starts_with(between)) refresh("declaration changed");
         now.remove_prefix(between.size());
@@ -99,12 +96,29 @@ void Parser::edit_bodies() {
         sp.table = lx_.edit_macros ? u32(lx_.lazy_tables.size()) : 0;
         if (sp.len > now.size() || now.substr(0, sp.len).find('#') != StringView::npos)
             refresh("body directive");
+        // Keep diagnostics on the new text even for incomplete edits.
+        StringView block = now.substr(0, sp.len);
+        u32 line = b.loc.line;
+        usize start = usize(now.data() - updated.data());
+        while (start && updated[start - 1] != '\n') --start;
+        StringView text(updated.data() + start, usize(block.end() - updated.data()) - start);
+        for (StringView part : split(text, '\n')) diag_set_line_text(line++, String(part));
         now.remove_prefix(sp.len);
         usize at = toks_.size();
         Token eof = toks_.back();
         lex_lazy_body(lx_, u32(marker.ival), toks_);
+        // The initial parse builds the catch tables and coroutine state
+        // for the entire program, before any one body can be replaced.
+        if (cxx())
+            for (usize k = at; k < toks_.size(); ++k) {
+                const Token& t = toks_[k];
+                if (t.kind == Tok::Ident && (t.sym == S_try || t.sym == S_throw || t.sym == sym_co_await_
+                        || t.sym == sym_co_yield_ || t.sym == sym_co_return_))
+                    refresh("exception or coroutine syntax");
+            }
         link_brackets(toks_.data() + at, toks_.size() - at);
         toks_.push_back(eof);
+        b.changed = true;
         Func* f = b.f;
         LazyBody body(at, f->params);
         if (f->lazy) body.bindings = f->lazy->bindings;
@@ -115,6 +129,21 @@ void Parser::edit_bodies() {
         if (diag_errors()) diag_finish();
         if (!f->body || funcs != prog_.funcs.size() || vars != prog_.globals.size() || ids != func_by_id_.size()
             || !lazy_queue_.empty()) refresh("new declarations");
+        if (new_exception_edge(f)) refresh("new throwing call");
     }
     if (now != old.substr(previous)) refresh("declaration changed");
+
+    // A caller may contain an inlined copy or a constant folded result.
+    // Use the graph from before optimization, including recursive cycles.
+    Vec<u32> work;
+    for (u32 i = 0; i < bodies.size(); ++i)
+        if (bodies[i].changed) work.push_back(i);
+    while (!work.empty())
+        for (u32 i : bodies[take_back(work)].callers)
+            if (!bodies[i].changed) bodies[i].changed = true, work.push_back(i);
+    prog_.roots.clear();
+    for (const Body& b : bodies) {
+        if (b.changed) prog_.roots.push_back(b.f);
+        else b.f->imported = true;
+    }
 }

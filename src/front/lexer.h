@@ -248,6 +248,7 @@ struct LexResult {
     Shared<void> lazy_macros;
     StringView edit_path;
     Shared<void> edit_macros;
+    u32 edit_after = 0;
     StringView deferred_macros;
     u32 deferred_line = 1;
     Shared<void> predefined_macros;

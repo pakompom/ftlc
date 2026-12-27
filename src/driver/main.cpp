@@ -3159,6 +3159,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     parse_setup.main_optional = opt.assembly || object || opt.reactor || opt.separate;
     Program prog = parse(lx, user_start, cxx);
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+    if (Edit::phase == Edit::First) opt.time_json = opt.time_phases = false;
     if (Edit::phase == Edit::Update) t0 = t1 = Edit::began;
 #endif
     if (opt.test_crash == 1) raise(SIGSEGV);

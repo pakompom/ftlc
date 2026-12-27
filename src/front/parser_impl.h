@@ -3225,6 +3225,7 @@ class Parser {
     );
     Vec<Stmt*> fn_try_prefix_;
     void finish_exceptions();
+    bool new_exception_edge(Func* f);
     String exc_type_name(Type* t);
     Expr* throw_to_terminate(Expr* e, SrcLoc loc);
     void exc_current_body();

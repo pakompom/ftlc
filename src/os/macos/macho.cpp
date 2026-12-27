@@ -116,7 +116,11 @@ void put_export_node(String& o, Span<const Pair<String, u64>> names, usize depth
         for (u32 k = 0; k < 3; ++k) to += char((v >> 7 * k & 127) | (k < 2 ? 128 : 0));
     };
     String leaf;
-    if (names[0].first.size() == depth) leaf += '\0', put_uleb(leaf, names[0].second), names = names.subspan(1);
+    if (names[0].first.size() == depth) {
+        leaf += '\0', put_uleb(leaf, names[0].second), names = names.subspan(1);
+        if (!names.empty() && names[0].first.size() == depth)
+            fatal("duplicate Mach-O export '{}'", names[0].first);
+    }
     o += char(leaf.size()), o += leaf;
     usize count = o.size();
     o += '\0';

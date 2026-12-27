@@ -367,7 +367,10 @@ class Lowerer {
         mod.strings = std::move(*prog.strings);
         mod.string_used.assign(mod.strings.size(), false);
         mod.global_uses_ready = true;
-        for (usize k = 0; k < prog.globals.size(); ++k) prog.globals[k]->id = i32(k);
+        // IDs already assigned at the live checkpoint are shared across
+        // forks. Even a redundant store would copy the surrounding page.
+        for (usize k = 0; k < prog.globals.size(); ++k)
+            if (prog.globals[k]->id != i32(k)) prog.globals[k]->id = i32(k);
         for (Var* v : prog.global_aliases) {
             Var* t = v->alias;
             while (t->alias) t = t->alias;
@@ -393,16 +396,19 @@ class Lowerer {
                 gl.weak = g->weak;
                 gl.type_tag = g->type_tag;
             }
-            gl.data = std::move(g->data);
-            gl.size = u32(max<usize>(g->ty->size, gl.data.size()));
+            gl.size = u32(max<usize>(g->ty->size, g->data.size()));
             u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1;
             gl.align = max<u32>(max<u32>(g->ty->align, g->align), by_size);
-            gl.zero = g->relocs.empty()
-                && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
             gl.tls = g->tls && (!mod.native_object || prog.threads_used);
             gl.lazy_guard = g->lazy_guard;
             gl.readonly = g->ro_image && !g->tls && !g->lazy_guard && !has_mutable(g->ty);
             mod.lazy_guards |= g->lazy_guard;
+            // An imported variable has storage and relocations in its
+            // defining unit. Constant images can still feed computed gotos.
+            if (gl.undefined && !g->const_image) continue;
+            gl.data = std::move(g->data);
+            gl.zero = g->relocs.empty()
+                && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
             for (auto& r : g->relocs) {
                 if (r.target && r.target->weak_undef) [[unlikely]] {
                     u64 v = u64(r.addend);
@@ -418,7 +424,7 @@ class Lowerer {
         if (!prog.section_vars.empty()) place_sections(sh, bounds);
         LoweredRefs top;
         u64 bodies = 0;
-        for (Func* f : prog.funcs) bodies += f->body ? (16 + 8 * f->locals.size()) * work_ns : 0;
+        for (Func* f : prog.funcs) bodies += f->body && !f->imported ? (16 + 8 * f->locals.size()) * work_ns : 0;
         state_program(bodies);
         {
             Lowerer l(sh, top);
@@ -460,7 +466,7 @@ class Lowerer {
             for (u32 nd : r.nodes) {
                 if (seen[nd]) continue;
                 seen[nd] = 1;
-                if (!sh.node[nd].f->body) {
+                if (!sh.node[nd].f->body || sh.node[nd].f->imported) {
                     undefined.push_back({sh.node[nd].f, user});
                     continue;
                 }
@@ -721,7 +727,8 @@ class Lowerer {
         irf->weak_inline = f->inline_out_of_class || f->mergeable;
         irf->exc_entry_clear = f->may_throw || f->exc_checks;
         irf->keeps_exc_flag = !f->may_throw && (f->body || !f->exc_checks);
-        if (f->dispatcher) irf->dispatch_arg = i8(f->fp_id);
+        // A unity import still calls its original closed dispatcher.
+        if (f->dispatcher && !f->imported) irf->dispatch_arg = i8(f->fp_id);
         irf->fnptr_thunk = f->fp_thunk;
         if (f->dispatcher && f->body && !f->body->clist().empty() && f->body->clist()[0]->kind == StmtKind::Switch)
             irf->dispatch_targets =
@@ -770,7 +777,7 @@ class Lowerer {
         sh_.node.push_back({f, irf, nullptr});
         refs_.nodes.push_back(index);
         slot.store(arena().make<LowerShared::Node>(LowerShared::Node{irf, index}), std::memory_order_release);
-        if (!f->body) return irf;
+        if (!f->body || f->imported) return irf;
         sh_.created.push_back(f);
         if (TaskQueue* h = sh_.helpers.load(std::memory_order_relaxed)) {
             LoweredRefs* out = sh_.new_refs(f);

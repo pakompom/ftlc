@@ -162,6 +162,53 @@ int main() {
     check(work, ["catch.cpp", "fail.cpp"], 2, "")
 
 
+def live(work):
+    # Both inlined callers and callees need the new definition. Change
+    # different bodies before a refresh, then recover from a failed edit.
+    header = work / "value.h"
+    header.write_text("#define VALUE 4\n")
+    source = work / "counter.cpp"
+    code = """#include <stdio.h>
+#include "value.h"
+#ifdef VALUE
+struct Counter { int n; int read(); };
+__attribute__((export_name("leaf_abi"))) int leaf(int x) { return x + VALUE; }
+int Counter::read() { return leaf(n) * 2; }
+#endif
+int main() { printf("%d\\n", Counter{3}.read()); }
+"""
+    source.write_text(code)
+    cmd = [compiler, "-O3", "-w", "--live=counter.cpp", "counter.cpp", "-o", "test"]
+    with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as proc:
+        def edit(text, expected):
+            if text:
+                source.write_text(text)
+                proc.stdin.write("\n")
+                proc.stdin.flush()
+            status = proc.stdout.readline()
+            if expected is None:
+                assert status == "ftlc: 1\n", status
+            else:
+                assert status == "ftlc: 0\n", status
+                assert int(subprocess.check_output([work / "test"])) == expected
+        edit(None, 14)
+        code = code.replace("x + VALUE", "2 * x + VALUE")
+        edit(code, 20)
+        code = code.replace("leaf(n) * 2", "leaf(n) * 3")
+        edit(code, 30)
+        edit(code.replace("leaf(n)", "unknown(n)"), None)
+        edit(code, 30)
+        header.write_text("#define VALUE 6\n")
+        edit(code, 36)
+        edit(code.replace("Counter{3}", "Counter{5}"), 48)
+        proc.stdin.close()
+        assert proc.wait(timeout=5) == 0
+        errors = proc.stderr.read()
+        assert "2 editable bodies" in errors, errors
+        assert "unknown(n)" in errors and "internal compiler error" not in errors, errors
+
+
 if __name__ == "__main__":
     compiler = Path(sys.argv[1]).resolve()
     with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
@@ -169,3 +216,4 @@ if __name__ == "__main__":
         shared_runtime(Path(tmp))
         virtuals(Path(tmp))
         exceptions(Path(tmp))
+        live(Path(tmp))

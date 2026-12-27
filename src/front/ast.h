@@ -656,6 +656,9 @@ struct Func {
     bool source_decl : 1 = false;
     bool external : 1 = false;
     bool mergeable : 1 = false;
+    // A live build can see the definition for lookup while its machine
+    // code is supplied by another unit. Keep the AST available to sema.
+    bool imported : 1 = false;
     bool body_errors : 1 = false;
     bool own_entry : 1 = false;
     bool view_kept : 1 = false;

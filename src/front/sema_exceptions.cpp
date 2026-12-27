@@ -574,6 +574,17 @@ static void collect_calls(Expr* e, Vec<Func*>& out, const ThrowFilter& tf) {
     }
 }
 
+// Cached callers may have no cleanup path after this call. The original
+// summary can safely overestimate the new body, but not underestimate it.
+bool Parser::new_exception_edge(Func* f) {
+    if (!exc_active_ || f->may_throw) return false;
+    Vec<Func*> calls;
+    collect_calls(f->body, calls, {});
+    return any_of(calls, [&](Func* c) {
+        return (c->may_throw && !f->strict_noexcept) || (!f->exc_checks && (c->may_throw || c->exc_checks));
+    });
+}
+
 void Parser::finish_exceptions() {
     if (!exc_active_) return;
     for (usize k = 0, a = 0; k < static_objs_.size() || a < exc_types_.size();) {

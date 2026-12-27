@@ -1089,10 +1089,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
                 if (f->name == "memset") memset_fn = f;
                 if (f->name == "memmove") memmove_fn = f;
             }
-    if (sink) {
-        sink->memo_new_noreturn = new_noreturn;
-        sink->begin(m);
-    }
+    if (sink) sink->begin(m);
     memo_lookup(m, sink, level);
     Vec<i32> rep_of = sink && sink->copies && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
     bool verify = verify_memos();

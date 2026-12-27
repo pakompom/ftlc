@@ -10,7 +10,10 @@ namespace Ftl::Run { inline int exit_status(int ws); }
 namespace Ftl::Edit {
 constexpr usize capacity = 128u << 20;
 struct Snapshot {
-    usize bytes;
+    usize base, original;
+    // The two cold workers share this buffer. First writes a function
+    // bitmap and call edges at the front, original code at the end. Once
+    // the edges have been read, Base replaces the bitmap with its code.
     char data[capacity];
 };
 static Snapshot* saved;
@@ -20,7 +23,13 @@ static bool active() { return phase == First || phase == Base || phase == Update
 
 static void partition(Program& p) {
     bool hot = phase != Base;
-    if (hot) p.main = nullptr, p.roots.clear();
+    if (hot) {
+        p.main = nullptr;
+        p.roots.clear();
+        // The base owns the host ABI wrapper. It calls the replaceable
+        // implementation through its ordinary internal symbol.
+        for (auto& [_, names] : p.host_names) names[2] = 0;
+    }
     p.native_object = true;
     UnorderedSet<Func*> selected;
     for (auto& b : bodies) selected.insert(b.f);
@@ -33,16 +42,12 @@ static void partition(Program& p) {
         if (!f->c_runtime && interner().name(f->name) != target_start_hook && interner().name(f->name) != "__ftl_exit")
             f->link_name = interner().intern(".f" + std::to_string(k));
         if (owned == hot) p.roots.push_back(f);
-        else {
-            f->body = nullptr;
-            // These dispatchers already share a closed set of identities.
-            // Import the real switch instead of lowering a raw callback.
-            f->dispatcher = false;
-        }
+        else f->imported = true;
     }
     // Keep the sole initializer and backing storage in the base object.
     for (usize k = 0; k < p.globals.size(); ++k) {
         Var* g = p.globals[k];
+        g->id = i32(k);
         StringView n = interner().name(g->name);
         if (n != "environ" && n != "__ftl_envp" && n != "__ftl_tls_info" && n != "__ftl_tls_slot")
             g->link_name = interner().intern(".g" + std::to_string(k));
@@ -56,31 +61,45 @@ static void partition(Program& p) {
 // and discard private code everywhere else.
 static void lowered(const Program& p, IR::Module& m) {
     if (phase == First) {
-        saved->bytes = p.funcs.size();
-        if (p.funcs.size() > capacity) fatal("too many functions for live editing");
+        saved->base = p.funcs.size();
+        if (saved->base > capacity) fatal("too many functions for live editing");
         for (usize k = 0; k < p.funcs.size(); ++k) saved->data[k] = p.funcs[k]->lower_node != nullptr;
+        UnorderedMap<StringView, u32> ids;
+        for (u32 i = 0; i < bodies.size(); ++i) ids.emplace(interner().name(bodies[i].f->link_name), i);
+        for (auto* f : m.funcs) {
+            auto caller = ids.find(f->name);
+            if (caller == ids.end()) continue;
+            // The next build supplies stronger definitions for affected
+            // functions. Unchanged bodies stay in the original object.
+            f->weak_inline = true;
+            for (auto* inst : IR::insts_of(*f)) {
+                if (inst->op != IR::Op::Call || !inst->callee) continue;
+                auto callee = ids.find(inst->callee->name);
+                if (callee == ids.end()) continue;
+                u32 edge[2] = {callee->second, caller->second};
+                if (saved->base + sizeof(edge) > capacity) fatal("live call graph too large");
+                std::memcpy(saved->data + saved->base, edge, sizeof(edge));
+                saved->base += sizeof(edge);
+            }
+        }
     }
     for (auto* f : m.funcs)
         if (f->external) f->addressed = true;
     m.object_bytes = &unit;
 }
 static bool finish(const char* path) {
-    if (phase != First) {
-        StringView other(saved->data + (phase == Base ? capacity - saved->bytes : 0), saved->bytes);
-        if (phase == Update) return Backend::link_native(path, {other, unit}, true);
-        Backend::link_native(path, {unit, other});
-    }
     if (phase == First) {
-        // Leave the referenced-function bitmap at the beginning until the
-        // base worker has consumed it.
-        if (unit.size() > capacity - saved->bytes) fatal("editable unit too large");
+        if (unit.size() > capacity - saved->base) fatal("editable unit too large");
+        saved->original = unit.size();
         std::memcpy(saved->data + capacity - unit.size(), unit.data(), unit.size());
-        saved->bytes = unit.size();
-    } else {
-        if (unit.size() > capacity) fatal("base unit too large");
-        std::memcpy(saved->data, unit.data(), unit.size());
-        saved->bytes = unit.size();
+        return true;
     }
+    StringView original(saved->data + capacity - saved->original, saved->original);
+    if (phase == Update) return Backend::link_native(path, {{saved->data, saved->base}, unit, original}, true);
+    if (unit.size() > capacity - saved->original) fatal("base unit too large");
+    Backend::link_native(path, {unit, original});
+    std::memcpy(saved->data, unit.data(), unit.size());
+    saved->base = unit.size();
     return true;
 }
 
@@ -123,6 +142,12 @@ static void checkpoint(Program& program) {
             return;
         }
         if (int rc = wait_for(pid)) _exit(rc);
+        if (step == First)
+            for (usize at = program.funcs.size(); at < saved->base; at += 2 * sizeof(u32)) {
+                u32 edge[2];
+                std::memcpy(edge, saved->data + at, sizeof(edge));
+                bodies[edge[0]].callers.push_back(edge[1]);
+            }
     }
     // Both cold workers consumed the complete AST. From here on the
     // checkpoint only emits the small editable part. Prepare imports once

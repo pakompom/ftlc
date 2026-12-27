@@ -3893,8 +3893,21 @@ struct Preprocessor {
         if (!lx.edit_path.empty()) {
             const char* file = nullptr;
             u32 line;
-            if (diag_line_file(in[i].line, &file, &line) && file && file == lx.edit_path)
+            if (diag_line_file(in[i].line, &file, &line) && file && file == lx.edit_path) {
                 lx.edit_macros = std::make_shared<MacroTable>(macros);
+                // Walk raw directives, not bytes. A literal '#', #line or
+                // closing #endif doesn't change the saved macro environment.
+                for (usize k = i; k--;) {
+                    if (in[k].kind != Tok::Hash || !in[k].line_start) continue;
+                    u32 sym = name_sym(in[k + 1]);
+                    if (sym != ~0u) {
+                        StringView d = interner().name(sym);
+                        if (d != "define" && d != "undef" && d != "pragma" && !d.starts_with("include")) continue;
+                    } else if (in[k + 1].kind != Tok::EmbedLit) continue;
+                    lx.edit_after = in[k].line;
+                    break;
+                }
+            }
         }
         if (frames.empty()) return false;
         if (open_ifs.size() > frames.back().ifs) end_of_input_in_group(open_ifs.back());
