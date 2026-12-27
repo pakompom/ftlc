@@ -1094,7 +1094,7 @@ Expr* e = expression();
                     fn_ = sv_fn;
                     if (temps_.size() > tmark) temps_.resize(tmark);
                     expect(Tok::RParen);
-                    if (e->kind == ExprKind::Comma && e->b->kind == ExprKind::Var && (e->b->var->tls_dyn || e->b->var->tls_undef))
+                    if (e->kind == ExprKind::Comma && e->b->kind == ExprKind::Var && e->b->var->needs_tls_init())
                         e = e->b;
                     base = e->ty;
                     auto wide_temp = [&](const Expr* x) {
@@ -6234,7 +6234,7 @@ void Parser::top_level() {
             g->align = u16(max<u32>(g->align, ds.align));
             LexResult::AttrRec attrs = in_runtime() || lx_.attrs.empty() ? LexResult::AttrRec{} : attrs_in(ds.from, pos_);
             Optional<Override<Func*>> target;
-            if (attrs.init_prio) target.emplace(global_init_, priority_init(attrs.init_prio));
+            if (attrs.init_prio) target.emplace(global_init_, priority_init(init_order(attrs.init_prio)));
             note_section(g, ds.from, pos_);
             static_member_definition(g, dloc);
             pop_scope();
@@ -6896,9 +6896,7 @@ Func* Parser::global_init_func() {
 
 // Choose the function before parsing the initializer. This keeps its
 // temporaries, guard and destructor registration together at link time.
-Func* Parser::priority_init(u32 priority, bool registration) {
-    if (!registration && priority == default_priority) return global_init_func();
-    u32 order = registration ? priority : init_order(priority);
+Func* Parser::priority_init(u32 order) {
     for (auto [p, f] : prog_.startup)
         if (p == order) return f;
     Override saved(global_init_, nullptr);
@@ -7141,7 +7139,7 @@ void Parser::global_var(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     usize n_objs = static_objs_.size();
     if (!ds.is_tls || !cxx() || in_runtime()) {
         Optional<Override<Func*>> target;
-        if (attrs.init_prio && cxx()) target.emplace(global_init_, priority_init(attrs.init_prio));
+        if (attrs.init_prio && cxx()) target.emplace(global_init_, priority_init(init_order(attrs.init_prio)));
         usize code = global_init_ ? global_init_->body->list().size() : 0, rb = ref_bound_.size();
         Var* outer_il = exchange(last_il_array_, nullptr);
         bool braced = is(Tok::LBrace) || (is(Tok::Assign) && toks_[pos_ + 1].kind == Tok::LBrace);
@@ -7254,7 +7252,8 @@ void Parser::check_global_redecl(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
 }
 
 void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
-    Override init_owner(lambda_init_, {ds.is_inline && !decl_internal_ ? name : 0, 0});
+    u32 link_name = native_var_name(name, decl_internal_);
+    Override init_owner(lambda_init_, {link_name, 0});
     ConstexprInit cx_init(c_constexpr_init_, !cxx() && ds.is_constexpr);
     if (!unit_hidden_vars_.empty() && !lx_.asm_labels.empty() && !asm_label_target(name, loc))
         if (u32 label = asm_label(name, loc); label && unit_hidden_vars_.contains(label))
@@ -7337,8 +7336,8 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         g->global = true;
         if (parse_setup.native_object) {
             g->runtime = in_runtime();
-            g->external = g->runtime || (!decl_internal_ && !anonymous_namespace(cur_ns_));
-            if (cur_ns_ && !user_extern_c_) g->link_name = ns_mangle(name);
+            g->external = link_name != 0;
+            g->link_name = link_name;
             g->weak = ds.is_inline || weak_definition();
         }
         g->tls = ds.is_tls;
@@ -7377,7 +7376,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
             if (tu_main_lines_ && !ds.is_inline && !decl_internal_) tu_var_definition(into, loc, false);
         }
         if (Var* g = load_variable(name, ty, ds.is_auto, ds.is_const || ds.is_constexpr, loc, into)) {
-            if (into) g->undefined = g->weak_undef = g->tls_undef = false;
+            if (into) g->undefined = g->weak_undef = false;
             g->tls = ds.is_tls;
             g->align = u16(max<u32>(g->align, ds.align));
             if (!into) declare(name, EntryKind::Var, g, 0, loc);
@@ -7442,7 +7441,6 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
             init_abandoned_ = true;
             return;
         }
-        if (!ds.is_extern || init || paren) g->tls_undef = false;
         if (!asm_blobs_.empty() && (init || paren) && asm_blobs_.contains(g))
             fatal(loc, "multiple definition of '{}' (file-scope asm defines it too)",
                   interner().name(name));
@@ -7484,10 +7482,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         else if (paren && args.size() > 1) {
             init = paren_list(args, loc);
         }
-        if (!init && ds.is_extern) {
-            g->tls_undef = fresh && g->tls && !in_runtime();
-            return;
-        }
+        if (!init && ds.is_extern) return;
         if (!init) fatal(loc, "reference must be initialized");
         ref_array_elems(ty, init);
         if (ty->rref && !in_runtime() && init->kind == ExprKind::Var && !init->xvalue && !init->var->prvalue
@@ -7500,10 +7495,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         }
         return;
     }
-    if (cxx() && ds.is_extern && !init && !paren) {
-        g->tls_undef = fresh && g->tls && !in_runtime();
-        return;
-    }
+    if (cxx() && ds.is_extern && !init && !paren) return;
     if (cxx() && !init && !paren && ty->is_class() && !in_runtime() && implicit_default_ctor_deleted(ty)) [[unlikely]] {
         diag_kind(DiagKind::DeletedFunction, {{DiagEntity::Type, ty}});
         fatal(loc, "call to deleted default constructor of '{}'", Types::display(ty));

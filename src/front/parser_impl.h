@@ -3554,11 +3554,12 @@ class Parser {
         Var* var;
     };
     Vec<LazyStatic> lazy_statics_;
-    // Reserve order 0 for runtime setup. Register destructor attributes
-    // before running constructors so that they run after static destruction.
+    // Reserve order 0 for runtime setup and 1..65536 for destructor
+    // registrations. At each priority, initialize C++ objects first,
+    // then run constructor attributes, including across object files.
     static constexpr u32 default_priority = 65536;
-    static constexpr u32 init_order(u32 priority) { return default_priority + priority; }
-    Func* priority_init(u32 priority, bool registration = false);
+    static constexpr u32 init_order(u32 priority) { return default_priority + 2 * priority; }
+    Func* priority_init(u32 order);
     void push_static_init(Var* g, Expr* c, SrcLoc loc, bool lazy, bool was_referenced);
     static bool implicit_instance(const StructDef* sd) { return sd->tmpl && !sd->spec_of && !sd->ctor_name; }
     StructDef* enum_owner_ = nullptr;
@@ -3874,9 +3875,13 @@ class Parser {
     u32 ns_mangle(u32 sym) {
         return cur_ns_ ? interner().intern(ns_prefix(cur_ns_).append(interner().name(sym))) : sym;
     }
+    u32 native_var_name(u32 name, bool internal) {
+        if (!parse_setup.native_object || (!in_runtime() && (internal || anonymous_namespace(cur_ns_)))) return 0;
+        return user_extern_c_ ? name : ns_mangle(name);
+    }
     bool anonymous_namespace(u32 ns) const {
         for (; ns; ns = nss_[ns].parent)
-            if (!nss_[ns].sym) return true;
+            if (!nss_[ns].sym || (tu_main_lines_ && interner().name(nss_[ns].sym).starts_with("(tu"))) return true;
         return false;
     }
     void object_symbols();

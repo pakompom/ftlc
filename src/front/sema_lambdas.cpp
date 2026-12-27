@@ -75,7 +75,7 @@ Expr* Parser::use_var(Var* v, SrcLoc loc) {
     if (!asm_end_labels_.empty() && contains(asm_end_labels_, v))
         fatal(loc, "file-scope asm: label '{}' marks the end of the data before it: not supported by FTLC yet",
               String(interner().name(v->name)));
-    if (v->tls_dyn || v->tls_undef) {
+    if (v->needs_tls_init() && cxx()) {
         Expr* init = parse_setup.native_object && v->undefined ? call(tls_entry(v), {}, loc) : tls_init(loc);
         Expr* e = comma(init, var_ref(v, loc));
         e->lv_comma = true;

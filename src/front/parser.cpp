@@ -163,7 +163,7 @@ Program Parser::run() {
     if (Func* f = runtime_func(HookId::rt_tls_init); f && !f->body)
         f->body = mk_stmt(StmtKind::Block, {});
     if (tls_lazy_ && tls_lazy_->body->list().size() == 1
-        && none_of(prog_.globals, [](const Var* g) { return g && g->tls_undef; })) {
+        && none_of(prog_.globals, [](const Var* g) { return g && g->tls && g->undefined; })) {
         tls_lazy_->body->list()[0] = mk_stmt(StmtKind::Empty, tls_lazy_->loc);
         tls_flag_->tls = tls_flag_->lazy_guard = false;
         tls_flag_->data.assign(int_type->size, 0);
@@ -202,7 +202,7 @@ Program Parser::run() {
     for (auto [f, dtor, prio] : init_fns_) {
         while (f->link) f = f->link;
         if (!f->body && !f->lazy) continue;
-        Override in_init(fn_, priority_init(prio, dtor));
+        Override in_init(fn_, priority_init(dtor ? prio : init_order(prio) + 1));
         if (!dtor) {
             static const char* const main_args[] = {"__ftl_main_argc", "__ftl_main_argv", "__ftl_main_envp"};
             Vec<Expr*> args;
@@ -231,10 +231,10 @@ Program Parser::run() {
     if (!prog_.startup.empty() && !prog_.native_object) {
         std::ranges::stable_sort(prog_.startup, {}, &Pair<u32, Func*>::first);
         Override in_init(fn_, global_init_func());
-        Vec<Stmt*> prefix;
-        for (auto [priority, f] : prog_.startup)
-            prefix.push_back(expr_stmt(call(f, {}, f->loc), f->loc));
         Vec<Stmt*>& code = global_init_->body->list();
+        Vec<Stmt*> prefix;
+        for (auto [order, f] : prog_.startup)
+            (order < init_order(default_priority) ? prefix : code).push_back(expr_stmt(call(f, {}, f->loc), f->loc));
         code.insert(code.begin(), prefix.begin(), prefix.end());
         prog_.startup.clear();
     }

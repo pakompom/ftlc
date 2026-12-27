@@ -120,12 +120,33 @@ struct Second {
     ~Second() { printf("-2 "); }
 };
 Second second __attribute__((init_priority(102)));
-__attribute__((constructor(104))) static void fourth() { printf("+4 "); }
+__attribute__((constructor(103))) static void fourth() { printf("+4 "); }
+__attribute__((constructor)) static void sixth() { printf("+6 "); }
 __attribute__((destructor(104))) static void done() { puts("done"); }
 """)
-    trace = "+1 +2 +3 +4 +5 main -5 -3 -2 -1 done\n"
+    trace = "+1 +2 +3 +4 +5 +6 main -5 -3 -2 -1 done\n"
     check(work, ["first.cpp", "second.cpp"], 2, trace)
     check(work, ["second.cpp", "first.cpp"], 0, trace)
+
+
+def thread_declarations(work):
+    # The first use must run the defining translation unit's initializer
+    # even if a declaration is repeated or only visible inside a block.
+    (work / "definition.cpp").write_text(r"""
+namespace lib {
+    int init() { return 17; }
+    thread_local int value = init();
+}
+""")
+    for decl, local in [("extern thread_local int value;" * 2, ""), ("", "extern thread_local int value;")]:
+        (work / "use.cpp").write_text(f"""
+namespace lib {{
+    {decl}
+    int read() {{ {local} return value; }}
+}}
+int main() {{ return lib::read() != 17; }}
+""")
+        check(work, ["use.cpp", "definition.cpp"], 2 if decl else 1, "")
 
 
 def thread_lifetime(work):
@@ -667,6 +688,7 @@ if __name__ == "__main__":
         callbacks(Path(tmp))
         libc_replacements(Path(tmp))
         startup(Path(tmp))
+        thread_declarations(Path(tmp))
         thread_lifetime(Path(tmp))
         header_callback(Path(tmp))
         header_static_template(Path(tmp))

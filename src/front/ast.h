@@ -426,7 +426,6 @@ struct Var {
     bool global = false;
     bool tls = false;
     bool tls_dyn = false;
-    bool tls_undef = false;
     bool weak_undef = false;
     bool undefined = false;
     bool external = false;
@@ -476,6 +475,9 @@ struct Var {
         i64 addend = 0;
     };
     Vec<Reloc> relocs;
+
+    // An extern declaration cannot rule out a dynamic initializer.
+    bool needs_tls_init() const { return tls && (tls_dyn || undefined); }
 };
 
 enum class ExprKind : u8 {

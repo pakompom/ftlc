@@ -1735,6 +1735,10 @@ Var* Parser::outer_var(u32 sym, u32 ns, Type* ty, bool tls, bool is_const, SrcLo
         g->tls = tls;
         g->is_const = is_const;
         g->undefined = undef;
+        if (hide) {
+            g->link_name = native_var_name(sym, false);
+            g->external = g->link_name != 0;
+        }
         g->data.assign(ty->size, 0);
         prog_.globals.push_back(g);
     }
