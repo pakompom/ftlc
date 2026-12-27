@@ -1,5 +1,4 @@
 import json
-import os
 import subprocess
 
 
@@ -9,8 +8,7 @@ def check(compiler, work, sources, compiled, expected, expected_err=""):
     # never invalidates the incremental link being exercised.
     def run(output, *flags, inputs=sources):
         cmd = [compiler, *flags, "-j4", "-O3", "-w", *inputs, "-o", output]
-        env = dict(os.environ, FTLC_NOCACHE="0", FTLC_CACHE_DIR=str(work / "cache"))
-        build = subprocess.run(cmd, cwd=work, env=env,
+        build = subprocess.run(cmd, cwd=work,
                                text=True, stderr=subprocess.PIPE)
         assert build.returncode == 0, (cmd, build.stderr)
         result = subprocess.run([work / output], cwd=work, text=True, capture_output=True)
@@ -27,7 +25,7 @@ def check(compiler, work, sources, compiled, expected, expected_err=""):
                        cwd=work, check=True)
         run("linked", "--separate", inputs=["unit.o"])
     stats = json.loads(run("test", "--separate", "--time=json"))
-    assert stats["compiled"] == compiled, stats
+    assert stats["compiled"] == compiled, (sources, f"expected {compiled} compiled", stats)
     return stats
 
 
@@ -40,7 +38,7 @@ def check_native_calls(compiler, work, header, library, client):
                    cwd=work, check=True)
     for source in ("client.c", "client.cpp"):
         (work / source).write_text(client)
-        for args in (["-O0"], ["--separate", "-O3"]):
+        for args in (["-O0"], ["-O3"], ["--separate", "-O0"], ["--separate", "-O3"]):
             subprocess.run([compiler, *args, source, "-L.", "-lcalls", "-o", "app"],
                            cwd=work, check=True)
             subprocess.run([work / "app"], cwd=work, check=True)

@@ -1,5 +1,4 @@
 import json
-import os
 import subprocess
 
 
@@ -50,8 +49,7 @@ int main(void) {
     def build(compiled, result):
         link = subprocess.run([compiler, "--separate", "edit.c", "-L.", "-lprobe",
                                "-Wl,-rpath,@loader_path", "-o", "edit", "--time=json"],
-                              cwd=work, stderr=subprocess.PIPE, check=True,
-                              env=dict(os.environ, FTLC_NOCACHE="0", FTLC_CACHE_DIR=str(work / "cache")))
+                              cwd=work, stderr=subprocess.PIPE, check=True)
         stats = json.loads(link.stderr)
         assert stats["compiled"] == compiled, stats
         assert subprocess.run(["./edit"], cwd=work).returncode == result

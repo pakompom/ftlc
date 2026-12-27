@@ -1,5 +1,4 @@
 import json
-import os
 import subprocess
 
 from separate_support import check
@@ -50,6 +49,79 @@ def test_guarded_includes(compiler, work):
     (work / "override.h").write_text("#undef __FTLC__\n")
     (work / "prefix.h").write_text('#include "override.h"\n' + (work / "prefix.h").read_text())
     check(compiler, work, ["main.cpp"], 1, "")
+
+
+def test_language_guards(compiler, work):
+    # Each source sees the same header through a different language
+    # branch. A change to either leaf must rebuild just its reader.
+    (work / "shared.h").write_text("""
+#ifdef __cplusplus
+#include "cpp.h"
+extern "C" int part(void);
+#else
+#include "c.h"
+#endif
+""")
+    (work / "part.c").write_text('#include "shared.h"\nint part(void) { return VALUE; }')
+    (work / "main.cpp").write_text(r"""
+#include "shared.h"
+#include <cstdio>
+int main() { printf("%d %d", part(), VALUE); }
+""")
+    c, cpp = work / "c.h", work / "cpp.h"
+    c.write_text("#define VALUE 11\n")
+    cpp.write_text("#define VALUE 22\n")
+    inputs = ["part.c", "main.cpp"]
+    check(compiler, work, inputs, 2, "11 22")
+    c.write_text("#define VALUE 33\n")
+    check(compiler, work, inputs, 1, "33 22")
+    cpp.write_text("#define VALUE 44\n")
+    check(compiler, work, inputs, 1, "33 44")
+
+
+def test_header_search(compiler, work):
+    # A generated header can appear earlier in the search order between
+    # builds. Once shadowed, the old header is no longer a dependency.
+    for folder in ("generated", "defaults"):
+        (work / folder).mkdir()
+    fallback = work / "defaults/config.h"
+    override = work / "generated/config.h"
+    fallback.write_text("#define LIMIT 10\n")
+    (work / "limit.c").write_text("#include <config.h>\nint limit(void) { return LIMIT; }")
+    (work / "main.c").write_text(r"""
+#include <stdio.h>
+int limit(void);
+int main(void) { printf("%d", limit()); }
+""")
+    inputs = ["-Igenerated", "-Idefaults", "main.c", "limit.c"]
+    check(compiler, work, inputs, 2, "10")
+    override.write_text("#define LIMIT 20\n")
+    check(compiler, work, inputs, 1, "20")
+    fallback.write_text("#define LIMIT 30\n")
+    check(compiler, work, inputs, 0, "20")
+    override.unlink()
+    check(compiler, work, inputs, 1, "30")
+
+
+def test_failed_edit(compiler, work):
+    # A rejected edit must not mark the old object as current or discard
+    # the caller. Fix the callee in place and repeat the same command.
+    files = ["main.c", "value.c"]
+    (work / "main.c").write_text(r"""
+#include <stdio.h>
+int value(void);
+int main(void) { printf("%d", value()); }
+""")
+    source = work / "value.c"
+    source.write_text("int value(void) { return 12; }")
+    check(compiler, work, files, 2, "12")
+    source.write_text("int value(void) { return missing; }")
+    failed = subprocess.run([compiler, "--separate", "-j4", "-O3", "-w", *files, "-o", "test"],
+                            cwd=work, text=True, capture_output=True)
+    assert failed.returncode == 1 and "missing" in failed.stderr, failed
+    source.write_text("int value(void) { return 34; }")
+    check(compiler, work, files, 1, "34")
+    check(compiler, work, files, 0, "34")
 
 
 def test_embedded_files(compiler, work):
@@ -150,11 +222,10 @@ int main(void) {
 
     # Build systems compile the same unit directly. A timed edit still
     # reuses functions, while --cache can replay both build outputs.
-    env = dict(os.environ, FTLC_NOCACHE="0", FTLC_CACHE_DIR=str(work / "cache"))
     def obj(*flags):
         cmd = [compiler, "--separate", "-O3", "-c", "-MMD", "-MF", "generated.d",
                "generated.c", "-o", "generated.o", *flags]
-        return subprocess.run(cmd, check=True, cwd=work, env=env, capture_output=True, text=True).stderr
+        return subprocess.run(cmd, check=True, cwd=work, capture_output=True, text=True).stderr
     obj("--cache")
     unit.write_text(padding + steady + folded)
     stats = json.loads(obj("--time=json"))
@@ -166,7 +237,7 @@ int main(void) {
     obj("--cache")
     assert "generated.c" in (work / "generated.d").read_text()
     subprocess.run([compiler, "--separate", "generated.o", "client.c", "-o", "client"],
-                   check=True, cwd=work, env=env)
+                   check=True, cwd=work)
     assert subprocess.check_output([work / "client"], text=True) == "12 16 15\n"
 
 
