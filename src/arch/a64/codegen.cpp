@@ -2519,6 +2519,7 @@ void generate(Function* f, const Module& m, FuncCode& out, bool optimized) {
 struct ExecutableState {
     FuncCode entry;
     i32 tcb = -1;
+    u32 startup_at = 0;
 };
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__FTLC__)
 #pragma GCC diagnostic pop
@@ -2582,6 +2583,7 @@ void Executable::begin(IR::Module& m) {
         mov_addr(a, s_->entry.data, X0, s_->tcb, false, false);
         for (u32 k = 0; k < 2; ++k) a.ins(mov_reg(1, 1 + k, 19 + k));
         emit_call(s_->entry, find_function(m, String(target_start_hook).c_str()));
+        s_->startup_at = u32(a.pos()); // Before restoring main's arguments.
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, k, 19 + k));
     }
     emit_call(s_->entry, m.main);
@@ -2607,6 +2609,7 @@ void Executable::write(const char* path) {
     IR::Module& m = *m_;
     LinkImage link;
     link.tcb = s_->tcb;
+    link.startup_at = s_->startup_at;
     link.debug = opts_.debug, link.input = opts_.input, link.cxx = opts_.cxx;
     link.symbols = opts_.symbols;
     Vec<u8> text = std::move(s_->entry.a.code);

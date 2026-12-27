@@ -199,21 +199,10 @@ Program Parser::run() {
         l->body = body;
         f->body = block_of({l}, loc);
     }
-    for (const char* n : {"program_invocation_name", "program_invocation_short_name"})
-        if (const Entry* e = lookup(interner().intern(n)); e && e->kind == EntryKind::Var
-            && static_cast<Var*>(e->p)->referenced && prog_.main) {
-            if (Func* f = runtime_func("__ftl_progname_init")) {
-                Override in_init(fn_, global_init_func());
-                global_init_->body->list().push_back(expr_stmt(call(f, {}, prog_.main->loc), prog_.main->loc));
-            }
-            break;
-        }
-    Vec<Stmt*> dtor_regs;
     for (auto [f, dtor, prio] : init_fns_) {
         while (f->link) f = f->link;
         if (!f->body && !f->lazy) continue;
-        Override in_init(fn_, global_init_func());
-        usize at = global_init_->body->list().size();
+        Override in_init(fn_, priority_init(prio, dtor));
         if (!dtor) {
             static const char* const main_args[] = {"__ftl_main_argc", "__ftl_main_argv", "__ftl_main_envp"};
             Vec<Expr*> args;
@@ -221,45 +210,45 @@ Program Parser::run() {
                 Func* r = k < 3 ? runtime_func(main_args[k]) : nullptr;
                 args.push_back(cast(r ? call(r, {}, f->loc) : int_lit(0, long_type, f->loc), f->ty->params[k], true));
             }
-            global_init_->body->list().push_back(expr_stmt(call(f, std::move(args), f->loc), f->loc));
+            fn_->body->list().push_back(expr_stmt(call(f, std::move(args), f->loc), f->loc));
+        } else if (Func* ax = runtime_func("atexit"))
+            fn_->body->list().push_back(expr_stmt(call(ax, {func_address(f, f->loc)}, f->loc), f->loc));
+    }
+    // Startup work belongs to the unit requesting it. Runtime setup
+    // precedes user initialization even if only a constructor reads it.
+    for (const char* n : {"program_invocation_name", "program_invocation_short_name"})
+        if (const Entry* e = lookup(interner().intern(n)); e && e->kind == EntryKind::Var
+            && static_cast<Var*>(e->p)->referenced) {
+            if (Func* f = runtime_func("__ftl_progname_init")) use(f), prog_.startup.push_back({0, f});
+            break;
         }
-        else if (Func* ax = runtime_func("atexit"))
-            global_init_->body->list().push_back(expr_stmt(call(ax, {func_address(f, f->loc)}, f->loc), f->loc)),
-                dtor_regs.push_back(global_init_->body->list().back());
-        if (prio <= 65535 && global_init_->body->list().size() > at) init_prio_code_.push_back({prio, at, at + 1});
-    }
-    if (!init_prio_code_.empty()) {
-        std::ranges::stable_sort(init_prio_code_, {}, &PrioCode::prio);
-        Vec<Stmt*>& list = global_init_->body->list();
-        Vec<Stmt*> order;
-        Vec<bool> moved(list.size());
-        for (const PrioCode& pc : init_prio_code_)
-            for (usize k = pc.begin; k < pc.end; ++k) order.push_back(list[k]), moved[k] = true;
-        for (usize k = 0; k < list.size(); ++k)
-            if (!moved[k]) order.push_back(list[k]);
-        list = std::move(order);
-    }
     drain_lazy();
     finish_gates();
     if (!fp_cast_sites_.empty()) [[unlikely]]
         warn_fp_casts();
-    if (global_init_ && !global_init_->body->list().empty() && prog_.main) {
-        Stmt* b = mk_stmt(StmtKind::Block, prog_.main->loc);
-        Stmt* init = expr_stmt(call(global_init_, {}, prog_.main->loc), prog_.main->loc);
-        if (prog_.main == statics_main_) {
-            Vec<Stmt*>& l = prog_.main->body->list();
-            for (Stmt* x : global_init_->body->list())
-                if (contains(dtor_regs, x)) b->list().push_back(x);
-            erase_if(global_init_->body->list(), [&](Stmt* x) { return contains(dtor_regs, x); });
-            for (Stmt* x : {l[0], init, l[1]}) b->list().push_back(x);
-        } else b->list() = {init, prog_.main->body};
-        prog_.main->body = b;
+    // A whole program can put the calls in its single startup wrapper.
+    // Native units hand the same ordering to the linker, including main's.
+    if (!prog_.startup.empty() && !prog_.native_object) {
+        std::ranges::stable_sort(prog_.startup, {}, &Pair<u32, Func*>::first);
+        Override in_init(fn_, global_init_func());
+        Vec<Stmt*> prefix;
+        for (auto [priority, f] : prog_.startup)
+            prefix.push_back(expr_stmt(call(f, {}, f->loc), f->loc));
+        Vec<Stmt*>& code = global_init_->body->list();
+        code.insert(code.begin(), prefix.begin(), prefix.end());
+        prog_.startup.clear();
+    }
+    if (global_init_ && !global_init_->body->list().empty()) {
+        if (prog_.native_object) prog_.startup.push_back({init_order(default_priority), global_init_});
+        else if (Func* m = prog_.main) {
+            Stmt* init = expr_stmt(call(global_init_, {}, m->loc), m->loc);
+            if (statics_main_) m->body->list().insert(m->body->list().begin() + 1, init);
+            else m->body = block_of({init, m->body}, m->loc);
+        } else if (target_has_host_names) prog_.roots.push_back(global_init_);
     }
     for (Func* f : prog_.funcs)
         if (!f->runtime && f->body && interner().name(f->name) == "main") prog_.main = f;
     if (!prog_.main && !tu_main_lines_ && !parse_setup.main_optional) fatal("no definition of 'main'");
-    if (target_has_host_names || prog_.native_object)
-        if (!prog_.main && global_init_ && !global_init_->body->list().empty()) prog_.roots.push_back(global_init_);
     if (prog_.native_object) object_symbols();
     std::erase(prog_.globals, nullptr);
     prog_.vec_layout = hook(HookId::vec_layout);

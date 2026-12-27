@@ -91,6 +91,43 @@ int scanf(const char *s, ...) { return 5; }
     check(work, formats, 2, "")
 
 
+def startup(work):
+    # Interleave priorities across objects. Only the non-main constructor
+    # asks for the program name, and it needs it before main starts.
+    (work / "first.cpp").write_text(r"""
+#include <cstdio>
+struct Item {
+    int id;
+    Item(int n) : id(n) { printf("+%d ", n); }
+    ~Item() { printf("-%d ", id); }
+};
+Item third __attribute__((init_priority(103))) (3);
+Item first __attribute__((init_priority(101))) (1);
+Item last(5);
+int main(int argc, char **argv) {
+    printf("main ");
+    return argc != 1 || !argv[0] || argv[1] != nullptr;
+}
+""")
+    (work / "second.cpp").write_text(r"""
+#define _GNU_SOURCE
+#include <errno.h>
+#include <cstdio>
+struct Second {
+    Second() {
+        if (program_invocation_name && program_invocation_short_name) printf("+2 ");
+    }
+    ~Second() { printf("-2 "); }
+};
+Second second __attribute__((init_priority(102)));
+__attribute__((constructor(104))) static void fourth() { printf("+4 "); }
+__attribute__((destructor(104))) static void done() { puts("done"); }
+""")
+    trace = "+1 +2 +3 +4 +5 main -5 -3 -2 -1 done\n"
+    check(work, ["first.cpp", "second.cpp"], 2, trace)
+    check(work, ["second.cpp", "first.cpp"], 0, trace)
+
+
 def thread_lifetime(work):
     # Each worker must initialize the defining unit before its first read,
     # then destroy exactly one of each object before join returns.
@@ -587,6 +624,7 @@ if __name__ == "__main__":
     with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         callbacks(Path(tmp))
         libc_replacements(Path(tmp))
+        startup(Path(tmp))
         thread_lifetime(Path(tmp))
         header_callback(Path(tmp))
         header_static_template(Path(tmp))

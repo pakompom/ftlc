@@ -3540,11 +3540,11 @@ class Parser {
         Var* var;
     };
     Vec<LazyStatic> lazy_statics_;
-    struct PrioCode {
-        u32 prio;
-        usize begin, end;
-    };
-    Vec<PrioCode> init_prio_code_;
+    // Reserve order 0 for runtime setup. Register destructor attributes
+    // before running constructors so that they run after static destruction.
+    static constexpr u32 default_priority = 65536;
+    static constexpr u32 init_order(u32 priority) { return default_priority + priority; }
+    Func* priority_init(u32 priority, bool registration = false);
     void push_static_init(Var* g, Expr* c, SrcLoc loc, bool lazy, bool was_referenced);
     static bool implicit_instance(const StructDef* sd) { return sd->tmpl && !sd->spec_of && !sd->ctor_name; }
     StructDef* enum_owner_ = nullptr;

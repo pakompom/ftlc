@@ -139,6 +139,7 @@ struct LinkImage {
     u8* code = nullptr;
     usize code_size = 0;
     u32 code_align = 16;
+    u32 startup_at = 0;
     Vec<Reloc> relocs;
     i32 tcb = -1;
     bool debug = false;

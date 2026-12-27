@@ -785,6 +785,7 @@ struct Module {
     FunctionSizes function_sizes;
     Vec<bool> string_used;
     Function* main = nullptr;
+    Vec<Pair<u32, Function*>> startup;
     i64 exc_flag = -1;
     bool lazy_guards = false;
     bool global_uses_ready = false;

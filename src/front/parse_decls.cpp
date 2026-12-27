@@ -6233,11 +6233,10 @@ void Parser::top_level() {
             if (ds.is_constinit) constinit_vars_.insert(g);
             g->align = u16(max<u32>(g->align, ds.align));
             LexResult::AttrRec attrs = in_runtime() || lx_.attrs.empty() ? LexResult::AttrRec{} : attrs_in(ds.from, pos_);
-            usize code = global_init_ ? global_init_->body->list().size() : 0;
+            Optional<Override<Func*>> target;
+            if (attrs.init_prio) target.emplace(global_init_, priority_init(attrs.init_prio));
             note_section(g, ds.from, pos_);
             static_member_definition(g, dloc);
-            if (attrs.init_prio && global_init_)
-                if (usize end = global_init_->body->list().size(); end > code) init_prio_code_.push_back({attrs.init_prio, code, end});
             pop_scope();
             cur_class_ = sv_cls;
             fn_ = nullptr;
@@ -6895,6 +6894,20 @@ Func* Parser::global_init_func() {
     return global_init_;
 }
 
+// Choose the function before parsing the initializer. This keeps its
+// temporaries, guard and destructor registration together at link time.
+Func* Parser::priority_init(u32 priority, bool registration) {
+    if (!registration && priority == default_priority) return global_init_func();
+    u32 order = registration ? priority : init_order(priority);
+    for (auto [p, f] : prog_.startup)
+        if (p == order) return f;
+    Override saved(global_init_, nullptr);
+    Func* f = global_init_func();
+    f->name = interner().intern("__ftl_global_init." + std::to_string(order));
+    prog_.startup.push_back({order, f});
+    return f;
+}
+
 // Linking merges storage, but each TU also emitted code to initialize it.
 // Put construction and destructor registration under the same shared guard.
 void Parser::guard_shared_init(Var* g, usize from, SrcLoc loc) {
@@ -7127,6 +7140,8 @@ void Parser::global_var(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     usize tm = temps_.size();
     usize n_objs = static_objs_.size();
     if (!ds.is_tls || !cxx() || in_runtime()) {
+        Optional<Override<Func*>> target;
+        if (attrs.init_prio && cxx()) target.emplace(global_init_, priority_init(attrs.init_prio));
         usize code = global_init_ ? global_init_->body->list().size() : 0, rb = ref_bound_.size();
         Var* outer_il = exchange(last_il_array_, nullptr);
         bool braced = is(Tok::LBrace) || (is(Tok::Assign) && toks_[pos_ + 1].kind == Tok::LBrace);
@@ -7148,9 +7163,6 @@ void Parser::global_var(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         global_temps(tm, loc);
         if (!ds.is_extern) static_dtor_only(global_named(name), n_objs, loc);
         if (parse_setup.native_object && ds.is_inline) guard_shared_init(global_named(name), code, loc);
-        if (attrs.init_prio && cxx() && global_init_)
-            if (usize end = global_init_->body->list().size(); end > code)
-                init_prio_code_.push_back({attrs.init_prio, code, end});
         return;
     }
     Func* ti = tls_lazy_func(loc);

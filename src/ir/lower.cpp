@@ -430,6 +430,11 @@ class Lowerer {
             Lowerer l(sh, top);
             if (prog.main) l.func_of(prog.main);
             for (Func* r : prog.roots) l.func_of(r);
+            for (auto [priority, f] : prog.startup) {
+                Function* init = l.func_of(f);
+                init->addressed = true;
+                mod.startup.push_back({priority, init});
+            }
             for (auto [f, symbol] : prog.function_addresses) {
                 Function* target = l.func_of(f);
                 target->addressed = true;

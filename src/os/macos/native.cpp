@@ -9,15 +9,18 @@ namespace Ftl::Backend::Native {
 
 using namespace IR;
 
-constexpr StringView magic = "FTLC-A02";
+constexpr StringView magic = "FTLC-A03";
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
-    Import = 128, Export = 256, Entry = 512, Init = 1024, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384,
+    Import = 128, Export = 256, Entry = 512, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384,
     Fallback = 32768
 };
 struct Symbol {
     u32 flags, align, name, len, data, size, first, count;
+};
+struct Startup {
+    u32 priority, target;
 };
 struct Edge {
     u32 at, ref; // The high byte encodes the AArch64 fixup. Data references are pointers.
@@ -53,7 +56,6 @@ void write(const char* path, LinkImage& img, Module& m) {
         // over the default implementation regardless of object order.
         if (f->is_runtime && !f->user_body) flags |= Weak | Fallback;
         else if (f->weak_inline || (f->attrs & FnAttr::Weak)) flags |= Weak;
-        if (!m.main && f->name == "__ftl_global_init") flags = Code | Init;
         auto host = m.host_imports.find(f);
         if (host != m.host_imports.end() || (f->undefined && target_host_function(f->name)))
             flags = Code | Import | Weak | External;
@@ -148,6 +150,9 @@ void write(const char* path, LinkImage& img, Module& m) {
     if (img.debug) symbol(Symbols, {});
     String header(magic);
     put_le(header, u32(syms.size())), put_le(header, u32(edges.size()));
+    put_le(header, u32(m.startup.size())), put_le(header, img.startup_at);
+    for (auto [priority, f] : m.startup)
+        put_le(header, priority), put_le(header, funcs.at(f));
     auto view = [](const auto& v) { return StringView(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0])); };
     if (m.object_bytes) {
         m.object_bytes->reserve(header.size() + view(syms).size() + view(edges).size() + bytes.size());
@@ -171,7 +176,7 @@ struct Node {
     Function* fn = nullptr;
     i32 index = -1;
     u32 pos = 0;
-    bool live = false;
+    bool live = false, scheduled = false;
     StringView name() const;
     // Most calls never need an IR node. Keep the full descriptor for host
     // bindings, symbols and function pointers only.
@@ -195,22 +200,26 @@ template <class T> struct Records {
     }
 };
 struct Unit {
+    Records<Startup> startup;
     Records<Symbol> syms;
     Records<Edge> edges;
     Vec<Node*> nodes;
     StringView bytes;
-    u32 ne;
+    u32 ne, ni, startup_at;
     void read(StringView in) {
         if (in.size() >= note_size && get_le<u32>(in, 0) == 0xfeedfacfu && in.substr(40, 4) == "FTLC")
             in.remove_prefix(note_size);
         if (!in.starts_with(magic) && in.starts_with("FTLC-A"))
             fatal("incompatible FTLC object version, rebuild --separate objects and archives");
-        if (!in.starts_with(magic) || in.size() < 16) fatal("invalid native unit");
+        if (!in.starts_with(magic) || in.size() < 24) fatal("invalid native unit");
         u32 ns = get_le<u32>(in, 8);
         ne = get_le<u32>(in, 12);
-        usize to_edges = 16 + ns * sizeof(Symbol), end = to_edges + ne * sizeof(Edge);
+        ni = get_le<u32>(in, 16), startup_at = get_le<u32>(in, 20);
+        usize to_syms = 24 + ni * sizeof(Startup);
+        usize to_edges = to_syms + ns * sizeof(Symbol), end = to_edges + ne * sizeof(Edge);
         if (end > in.size()) fatal("truncated native unit");
-        syms.data = in.data() + 16, edges.data = in.data() + to_edges;
+        startup.data = in.data() + 24;
+        syms.data = in.data() + to_syms, edges.data = in.data() + to_edges;
         bytes = in.substr(end);
         nodes.resize(ns, nullptr);
     }
@@ -225,7 +234,8 @@ StringView Node::name() const { return unit->bytes.substr(sym.name, sym.len); }
 bool link(const char* path, const Vec<StringView>& units, bool try_link) {
     Vec<Unit> objects(units.size());
     UnorderedMap<StringView, Node*> defs;
-    Vec<Node*> init, exports;
+    Vec<Pair<u32, Node*>> init;
+    Vec<Node*> exports;
     Node* entry = nullptr;
     LinkImage img;
     usize total = 0, edge_count = 0, data_count = 0;
@@ -243,7 +253,6 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
                 if (entry) fatal("multiple definitions of main");
                 entry = u.get(i);
             }
-            if (flags & Init) init.push_back(u.get(i));
             if (flags & Export) exports.push_back(u.get(i));
             if (!(flags & External)) continue;
             // All occurrences point to the same mutable node. A later strong
@@ -260,6 +269,14 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
             }
             n->unit = &u, n->sym = s;
         }
+        // A shared helper can be requested by many units. Local initializer
+        // functions are distinct, even when they have the same priority.
+        for (u32 i = 0; i < u.ni; ++i) {
+            auto [priority, target] = u.startup[i];
+            if (target >= u.nodes.size()) fatal("invalid native initializer");
+            Node* n = u.get(target);
+            if (!exchange(n->scheduled, true)) init.push_back({priority, n});
+        }
     }
     if (!entry) fatal("no definition of 'main'");
     Vec<Node*> live;
@@ -268,7 +285,7 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
     m.globals.reserve(data_count);
     String text;
     text.reserve(total);
-    u32 insert_at = 0;
+    u32 insert_at = entry->unit->startup_at;
     // Assign a position the first time a symbol becomes reachable. Both
     // ends of a branch are then known immediately, even for recursion.
     auto place = [&](Node* n) {
@@ -317,21 +334,19 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
         }
     };
     place(entry);
-    // The entry saves argc/argv in callee-saved registers. Add constructor
-    // calls after the runtime startup hook, before restoring the arguments.
+    // Codegen marks the point after runtime setup and before restoring
+    // main's arguments. Equal priorities retain link order.
     if (!init.empty()) {
-        for (u32 i = 0; i < entry->sym.count; ++i) {
-            Edge e = entry->unit->edges[entry->sym.first + i];
-            if (e.target() < entry->unit->nodes.size() && entry->unit->get(e.target())->name() == target_start_hook)
-                insert_at = e.at + 4;
-        }
-        if (!insert_at || insert_at > text.size()) fatal("missing native startup hook");
+        if (!insert_at || insert_at > text.size() || insert_at % 4) fatal("invalid native startup offset");
+        std::ranges::stable_sort(init, {}, &Pair<u32, Node*>::first);
         text.insert(insert_at, 4 * init.size(), '\0');
         for (usize k = 0; k < init.size(); ++k) {
-            place(init[k]);
+            Node* n = init[k].second;
+            if ((n->sym.flags & (Code | Undefined | Import)) != Code) fatal("invalid native initializer");
+            place(n);
             u32 at = insert_at + u32(k * 4);
             text[at + 3] = char(0x94); // BL
-            patch_call(text.data() + at, i64(init[k]->pos) - at);
+            patch_call(text.data() + at, i64(n->pos) - at);
         }
     }
     for (Node* n : exports) place(n);

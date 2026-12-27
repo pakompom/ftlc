@@ -799,6 +799,7 @@ struct Program {
     UnorderedMap<u32, u16> rt_fn_attrs;
     Func* main = nullptr;
     Vec<Func*> roots;
+    Vec<Pair<u32, Func*>> startup; // priority, initializer
     UnorderedMap<const Func*, Array<u32, 3>> host_names;
 
     Var* exc_active = nullptr;
