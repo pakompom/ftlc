@@ -1,6 +1,41 @@
 from separate_support import check
 
 
+def test_member_specialization(compiler, work):
+    # A caller must neither instantiate the primary's inline body nor
+    # require the defining file to contain a call of its own.
+    (work / "case.h").write_text("""
+template<class T> struct Cell {
+    T value;
+    int read() const { return 7; }
+    void operator=(const T&);
+};
+template<> int Cell<int>::read() const;
+template<> void Cell<int>::operator=(const int&);
+template<> inline int Cell<bool>::read() const { return 16; }
+""")
+    impl = work / "impl.cpp"
+    impl.write_text("""
+#include "case.h"
+template<> int Cell<int>::read() const { return value + 1; }
+template<> void Cell<int>::operator=(const int& v) { value = v * 2; }
+""")
+    (work / "client.cpp").write_text("""
+#include "case.h"
+#include <cstdio>
+int main() {
+    Cell<int> c{0};
+    c = 20;
+    printf("%d %d %d\\n", c.read(), Cell<char>{}.read(), Cell<bool>{}.read());
+}
+""")
+    files = ["client.cpp", "impl.cpp"]
+    check(compiler, work, files, 2, "41 7 16\n")
+    check(compiler, work, files[::-1], 0, "41 7 16\n")
+    impl.write_text(impl.read_text().replace("value + 1", "value + 3"))
+    check(compiler, work, files, 1, "43 7 16\n")
+
+
 def test_header_callback(compiler, work):
     # An otherwise stateless header function can be used as an identity.
     (work / "callback.h").write_text("""#pragma once

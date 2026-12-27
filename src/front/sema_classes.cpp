@@ -7747,7 +7747,10 @@ void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params
     };
     for (int pass = 0; pass < 2 && !target; ++pass)
         for (Func* m : method_index(cls->sd)->by_name[name]) {
-            if (m->method != name || (m->body && !unit_end_made_.contains(m) && !yields(m)) || (m->inst_of != nullptr))
+            // A second translation unit may repeat the specialization's
+            // declaration after we already parsed its definition.
+            if (m->method != name || m->inst_of
+                || (m->body && !(m->spec_declared && is(Tok::Semi)) && !unit_end_made_.contains(m) && !yields(m)))
                 continue;
             if ((pass == 0 || !in_runtime()) && (m->const_method != last_const_qual_ || m->ref_qual != last_ref_qual_))
                 continue;
@@ -7791,6 +7794,14 @@ void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params
         for (Type* c = cls; c && c->is_struct(); c = c->sd->outer) member_spec |= c->sd->tmpl != nullptr;
         if (member_spec && !target->spec_declared) contracts_.erase(target);
         if (last_contracts_) declare_contracts(target, last_contracts_, params, !tu_main_lines_ && (!member_spec || target->spec_declared));
+    }
+    if (spec_pending_ && !in_runtime() && !target->spec_declared) {
+        // An explicit specialization replaces the primary's implementation.
+        // Even a declaration forbids instantiating the old body in a caller.
+        target->spec_declared = true;
+        target->lazy = nullptr;
+        target->in_class = false;
+        target->declared_inline = is_inline;
     }
     for (Type* c = cls; (is(Tok::Semi) || (is(Tok::Assign) && is_ident(S_delete, 1))) && c && c->is_struct(); c = c->sd->outer)
         if (c->sd->tmpl && is(Tok::Semi)) {
