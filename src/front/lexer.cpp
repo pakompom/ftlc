@@ -427,7 +427,7 @@ static bool lex_chunked(
         Vec<Token> toks;
         Vec<u32> syms;
         usize tok_at = 0, str_at = 0;
-        u32 line_base = 1;
+        u32 line_base = 1, lit_at = 0;
         bool needs = false;
     };
     Vec<Chunk> ch(n);
@@ -462,6 +462,13 @@ static bool lex_chunked(
             if (c.syms[k] == ~u32{0}) c.syms[k] = interner().intern_hashed(StringView(m.s, m.len), m.h);
         }
         for (String& inc : c.lr.includes) out.includes.push_back(std::move(inc));
+        // Stray characters carry deferred diagnostics. Keep them local until
+        // this chunk is known to be part of the accepted token stream.
+        c.lit_at = u32(out.lits.size());
+        for (auto& lit : c.lr.lits) {
+            for (auto& m : lit.messages) m.at.line += c.line_base - 1;
+            out.lits.push_back(std::move(lit));
+        }
     };
     Vec<u32> used;
     usize ntok = 0, nstr = out.strings.size(), redo = ~usize{0};
@@ -513,6 +520,7 @@ static bool lex_chunked(
             else t.sym = g;
         } else {
             if (t.kind == Tok::PPNumber || (t.kind == Tok::StrLit && !(t.suffix & SufUnterminated))) t.str += ds;
+            else if (t.kind == Tok::PluginLit) [[unlikely]] t.str += c.lit_at;
         }
         if (t.spelling) t.spelling += ds;
         return t;
@@ -557,6 +565,7 @@ static bool lex_chunked(
         for (i = rs.stopped + 1; !ch[i].cx.failed;) {
             Chunk& c = ch[i];
             *needs |= c.needs;
+            c.line_base = line;
             take_names(c);
             u32 ds = u32(out.strings.size());
             for (const Token& t : c.toks) raw.push_back(placed(c, t, line - 1, ds));
@@ -810,7 +819,10 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     if (!out.tokens.empty() && out.tokens.back().kind == Tok::Eof) out.tokens.pop_back();
     usize base = out.tokens.size();
     out.tokens.reserve(base + in.size());
-    prefault(out.tokens.data() + base, in.size() * sizeof(Token));
+    // A single translation unit only emits the active subset of its
+    // potential includes. Let those writes fault in the pages they use.
+    if (!lex_options.files || !lex_options.files->units.empty())
+        prefault(out.tokens.data() + base, in.size() * sizeof(Token));
     if (ProgramFiles* pf = lex_options.files; pf && !lazy_bodies) {
         auto* t = const_cast<Token*>(in.p);
         pf->tok_begin.assign(1, 0);

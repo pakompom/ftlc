@@ -1210,13 +1210,12 @@ struct RawLexer {
         std::snprintf(hex, sizeof hex, "U+%04X", v);
         return "character " + String(p, p + len) + " (" + hex + ") is not valid " + (start && ident_char_class(v) ? "at the start of" : "in") + " an identifier";
     }
-    enum class ExtStart : u8 { BackslashNoUcn, Ident, NotIdentInChunk, StrayAdded };
+    enum class ExtStart : u8 { BackslashNoUcn, Ident, StrayAdded };
     [[gnu::noinline]] ExtStart ext_start(Token& t) {
         usize len;
         String why = ext_id_char(true, len);
         if (!len) return ExtStart::BackslashNoUcn;
         if (why.empty()) return ExtStart::Ident;
-        if (chunk) return ExtStart::NotIdentInChunk;
         p += len;
         stray(t, std::move(why), len);
         return ExtStart::StrayAdded;
@@ -1993,7 +1992,6 @@ struct RawLexer {
                 }
                 t.kind = Tok::Hash;
             } else if (c == '`' && in_if) {
-                if (chunk) return fail_chunk();
                 ++p;
                 stray(t, "a backtick is not allowed in #if");
                 continue;
@@ -2004,7 +2002,6 @@ struct RawLexer {
             } else if ((u8(c) >= 0x80 || (c == '\\' && p + 1 < end && (p[1] == 'u' || p[1] == 'U')))
                        && (k = ext_start(t)) != ExtStart::BackslashNoUcn) {
                 if (k == ExtStart::Ident) ident(t, 0);
-                else if (k == ExtStart::NotIdentInChunk) return fail_chunk();
                 else continue;
             } else {
                 t.kind = punct();
@@ -2013,7 +2010,6 @@ struct RawLexer {
                     && !(!toks.empty() && toks.back().kind == Tok::Hash && toks.back().line_start))
                     continue;
                 if (t.kind == Tok::Eof) {
-                    if (chunk) return fail_chunk();
                     String ch(1, c);
                     if (u8(c) < 0x20 || c == 0x7f) ch = {'\\', 'x', "01234567"[c >> 4], "0123456789abcdef"[c & 15]};
                     stray(t, c == '`' ? String("tagged literals and template strings are C++ only")
