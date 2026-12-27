@@ -51,6 +51,17 @@ def test_guarded_includes(compiler, work):
     check(compiler, work, ["main.cpp"], 1, "")
 
 
+def test_scanned_lines(compiler, work):
+    # Dense newlines exhaust byte-sized counters. Keep the final include
+    # unaligned and beyond the first parallel lexer chunk.
+    (work / "value.h").write_text("#define VALUE 5\n")
+    source = work / "main.cpp"
+    for lines in (262147, 262164):
+        source.write_text("\n" * lines + '/* #include "unused.h" */\n#include "value.h"\n'
+                          '#include <cstdio>\nint main() { printf("%d %d", __LINE__, VALUE); }')
+        check(compiler, work, ["main.cpp"], 1, f"{lines + 4} 5")
+
+
 def test_language_guards(compiler, work):
     # Each source sees the same header through a different language
     # branch. A change to either leaf must rebuild just its reader.

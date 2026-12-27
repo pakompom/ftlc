@@ -402,6 +402,9 @@ static Vec<const char*> chunk_starts(const char* b, const char* e, usize size, V
 }
 
 struct TokenBytes {
+    // Each chunk overwrites every byte it owns. Avoid a serial zero-fill
+    // of the entire token stream before handing it to the workers.
+    TokenBytes() {}
     alignas(Token) unsigned char b[sizeof(Token)];
 };
 static bool lex_chunked(
@@ -434,7 +437,7 @@ static bool lex_chunked(
     Vec<u32> first_lines(n, 1);
     first_lines[0] = line0;
     for (usize i = 1; lex_options.files && i < n; ++i)
-        first_lines[i] = first_lines[i - 1] + u32(std::count(lines[i - 1], lines[i], '\n'));
+        first_lines[i] = first_lines[i - 1] + u32(count_byte(lines[i - 1], lines[i], '\n'));
     parallel_for(iota_order(n), size / 16 * work_ns, [&](u32 i) {
         Chunk& c = ch[i];
         c.cx.stops = &stops;
