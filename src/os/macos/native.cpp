@@ -12,9 +12,9 @@ namespace Ftl::Backend::Native {
 
 using namespace IR;
 
-// A06 passes short vectors in D/Q registers. Older objects may pass
-// the same argument as several floating-point or general registers.
-constexpr StringView magic = "FTLC-A06";
+// A07 keeps each vector in a homogeneous aggregate in one D/Q register.
+// Older objects may split it into scalars or pass the aggregate indirectly.
+constexpr StringView magic = "FTLC-A07";
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,

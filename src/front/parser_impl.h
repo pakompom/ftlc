@@ -4124,7 +4124,7 @@ class Parser {
         return f->ty->variadic && (!f->cls || !f->runtime);
     }
     bool indirect_vararg(Type* t) const {
-        if (target_os_macos && parse_setup.native_object) return darwin_record_lane(t) == TypeKind::Void;
+        if (target_os_macos && parse_setup.native_object) return !darwin_record_lane(t);
         return cxx() && t->size > 8;
     }
     bool aligned_vararg(Type* t) const {

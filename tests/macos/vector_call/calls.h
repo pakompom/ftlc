@@ -11,6 +11,12 @@ extern "C" {
 typedef Vec (*Transform)(float32x4_t, float32x2_t, float, float, float, float, float, float, float, Mask, int);
 Vec roundtrip(Transform, float32x4_t, float32x2_t, float, float, float, float, float, float, float, Mask, int);
 float32x2_t upper(Vec);
+
+typedef struct { float32x4_t v; } Row;
+typedef struct { float32x2_t a, b; } Halves;
+// Five registers are occupied before the last tuple. All four of its
+// vectors must spill together, and all four results travel in q0..q3.
+float32x4x4_t rows(Row, Halves, float64x2x2_t, float32x4x4_t, float);
 #ifdef __cplusplus
 }
 #endif

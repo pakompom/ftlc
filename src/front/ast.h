@@ -79,6 +79,7 @@ struct Type {
         return t;
     }
     inline bool is_vector() const;
+    bool is_short_vector() const; // AArch64 SIMD value occupying one D or Q register.
     bool is_struct() const { return kind == TypeKind::Struct; }
     [[gnu::always_inline]] inline bool is_class() const;
     bool has_own_nested() const { return is_class(); }
@@ -833,7 +834,7 @@ String ubsan_type_name(const Type* t, bool cxx);
 bool obj_vol(const Expr* e);
 bool points_to_vol(const Expr* p);
 bool trivially_copyable(Type* t);
-TypeKind darwin_record_lane(Type* t); // Void for an indirect argument or result.
+const Type* darwin_record_lane(Type* t); // Null for an indirect argument or result.
 namespace IR { u32 darwin_vararg_base(const Func& src); }
 
 }

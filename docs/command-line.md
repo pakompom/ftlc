@@ -85,8 +85,8 @@ compiler. Ordinary FTLC source objects, Apple object files and static archives, 
 available in whole-program builds.
 
 After upgrading the compiler, rebuild separately managed `.o` files and archives. The driver
-invalidates its own cache automatically. The current `FTLC-A06` objects pass 64-bit and
-128-bit vectors in SIMD registers at Darwin arm64 interfaces. The linker rejects older
+invalidates its own cache automatically. The current `FTLC-A07` objects pass 64-bit and
+128-bit vectors and their homogeneous aggregates in SIMD registers on Darwin arm64. The linker rejects older
 versions to avoid mixing calling conventions. Archive members are selected by symbol
 references. Pass a constructor-only object directly if it must always participate in startup.
 

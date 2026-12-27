@@ -16,5 +16,18 @@ int main(void) {
     if (r.x != 51 || r.y != 46 || r.z != 61 || r.w != 72) return 1;
     float32x2_t hi = upper(r);
     if (vget_lane_f32(hi, 0) != r.z || vget_lane_f32(hi, 1) != r.w) return 2;
+    Row row = {vld1q_f32(data)};
+    Halves h = {vld1_f32(data), vld1_f32(data + 2)};
+    double values[] = {1, 2, 3, 4};
+    float64x2x2_t pair = {{vld1q_f64(values), vld1q_f64(values + 2)}};
+    float32x4x4_t x;
+    for (int i = 0; i < 4; ++i) x.val[i] = vdupq_n_f32(i);
+    x = rows(row, h, pair, x, 5);
+    float result[16];
+    vst4q_f32(result, x);
+    for (int i = 0; i < 4; ++i) {
+        float *p = result + i * 4;
+        if (p[0] != data[i] || p[1] != data[i ^ 2] + 1 || p[2] != values[i] + 2 || p[3] != 8) return 3;
+    }
     return 0;
 }

@@ -80,11 +80,7 @@ static StringView vector_lanes(const StructDef* sd) {
 // Vector wrappers describe one D or Q register. Flattening their arrays
 // like ordinary records both breaks the native ABI and converts float
 // lanes through double, which can change the bits of a signaling NaN.
-static Ty a64_vector_lane(const Type* t) {
-    if constexpr (arch_info.arch != Arch::A64) return Ty::None;
-    if ((t->size != 8 && t->size != 16) || !t->sd || t->sd->fields.size() != 1) return Ty::None;
-    StringView n = vector_lanes(t->sd);
-    if (n != "__ftl_v" && n != "__ftl_vlanes" && n != "__ftl_vg") return Ty::None;
+static Ty short_vector_ty(const Type* t) {
     return t->size == 16 ? Ty::V128 : Ty::F64;
 }
 
@@ -257,8 +253,8 @@ bool sysv_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out) {
 
 bool reg_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out, u32 limit) {
     if (!t->is_struct() || t->size > limit || !trivially_copyable(t)) return false;
-    if (Ty lane = a64_vector_lane(t); lane != Ty::None) {
-        out.push_back({0, lane, false});
+    if (t->is_short_vector()) {
+        out.push_back({0, short_vector_ty(t), false});
         return true;
     }
     if (target_has_x86_vector_ops && t->size == 16 && vector_object_align(t) == 16) {
@@ -275,10 +271,9 @@ bool reg_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out, u32 limit) {
 }
 
 DarwinArg darwin_aggregate(Type* t) {
-    TypeKind kind = darwin_record_lane(t);
-    if (kind == TypeKind::Void) return {};
-    Ty lane = a64_vector_lane(t);
-    if (lane == Ty::None) lane = mem_tys[usize(kind)];
+    const Type* member = darwin_record_lane(t);
+    if (!member) return {};
+    Ty lane = member->is_struct() ? short_vector_ty(member) : mem_ty(member);
     u32 width = ty_size(lane), n = (t->size + width - 1) / width;
     // Darwin rounds integer aggregates to complete words on the stack,
     // even for a four-byte record. Keep the actual object extent too.

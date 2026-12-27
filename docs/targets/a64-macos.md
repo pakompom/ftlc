@@ -65,5 +65,6 @@ writing either one. Packed boolean vectors are unsupported.
 Include the header explicitly. FTLC leaves `__ARM_NEON` undefined so libraries
 that need the full intrinsic set keep their portable path. Plain 64-bit and
 128-bit vectors can be passed by value through the Darwin C ABI, including
-callbacks. For records containing vectors, pass a pointer across the library
-boundary. FTLC does not classify homogeneous aggregates of vectors yet.
+callbacks. Homogeneous aggregates of up to four same-width vectors, including
+NEON tuples, use one SIMD register per vector. If the argument does not fit
+in the remaining registers, the whole group goes on the stack.
