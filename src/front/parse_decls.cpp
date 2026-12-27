@@ -6761,6 +6761,15 @@ void Parser::function_body(Func* f, Vec<Var*>& params) {
         // A definition reusing a C library declaration keeps its C name.
         if (cxx() && f->c_runtime) f->extern_c = true;
     }
+    // Dynamic formats use private variadic wrappers. In a whole program
+    // redirect those calls here, just as the object linker does at link time.
+    if (f->ty->variadic && !in_runtime() && !parse_setup.native_object
+        && (!cxx() || f->extern_c) && !(f->attrs & FnAttr::Internal)
+        && f->ty->base == int_type && f->ty->params.size() == 1 && f->ty->params[0]->is_ptr()) {
+        StringView name = interner().name(f->name);
+        if (name == "printf" || name == "scanf")
+            if (Func* r = runtime_func(name == "printf" ? HookId::rt_printf : HookId::rt_scanf)) r->link = f;
+    }
     if (!f->cls && !in_runtime() && interner().name(f->name) == "malloc") user_malloc_ = true;
     if (!cxx()) f->constexpr_kind = 0;
     Override saved_class(cur_class_, cur_class_);

@@ -310,6 +310,10 @@ void Parser::object_symbols() {
         if (f->link || f->dispatcher || f->fp_thunk || f->dispatch_of) continue;
         if (f->runtime && !f->user_def) {
             f->external = !cxx() || f->c_runtime;
+            // Keep inline format expansion. Calls that need the variadic
+            // hooks must resolve the same public symbols as function pointers.
+            if (f->name == hook(HookId::rt_printf)) f->link_name = interner().intern("printf");
+            if (f->name == hook(HookId::rt_scanf)) f->link_name = interner().intern("scanf");
             continue;
         }
         if ((f->attrs & FnAttr::Internal) || anonymous_namespace(f->ns)) continue;

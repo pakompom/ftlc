@@ -57,6 +57,15 @@ Only FTLC's separate linker understands their code and relocations. Build all me
 compiler. Ordinary FTLC source objects, Apple linker inputs, assembly, plugins and PGO are unsupported.
 `-g` keeps function and global names without DWARF types or line tables.
 
+After upgrading the compiler, rebuild any separately managed `.o` files and archives. The driver
+invalidates its own cache automatically. The current object format distinguishes bundled runtime
+fallbacks from weak project definitions. Older objects may already contain an inlined fallback.
+
+Project definitions of public C functions such as `getopt_long` and `strnlen` take precedence over
+the bundled runtime. This applies to ordinary calls, including dynamic `printf` and `scanf` formats.
+FTLC can expand literal formats directly into operations with no public function call. Replacing
+`printf` therefore cannot intercept every formatted write.
+
 For a unity build, an experimental session can keep one completed parse in memory.
 
 ```sh

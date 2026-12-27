@@ -18,7 +18,8 @@ def check(work, sources, compiled, expected, expected_err=""):
 
 
 def whole(work, sources):
-    subprocess.run([compiler, "-std=c++20", "-O3", "-w", *sources, "-o", "test"], cwd=work, check=True)
+    std = "-std=c++20" if any(s.endswith(".cpp") for s in sources) else "-std=c11"
+    subprocess.run([compiler, std, "-O3", "-w", *sources, "-o", "test"], cwd=work, check=True)
     subprocess.run([work / "test"], cwd=work, check=True)
 
 
@@ -64,6 +65,30 @@ size_t strnlen(const char *s, size_t n) { optind = 7; return 23; }
     subprocess.run([compiler, "--separate", "-O3", "-c", "reader.c", "initial.c"], cwd=work, check=True)
     subprocess.run(["ar", "rcs", "libinitial.a", "initial.o"], cwd=work, check=True)
     check(work, ["reader.o", "libinitial.a"], 0, "")
+
+    (work / "own.c").write_text(r"""
+#include <string.h>
+volatile int seen;
+size_t strlen(const char *s) { seen = 41; return 0; }
+int main(void) { strlen("abc"); return seen != 41; }
+""")
+    whole(work, ["own.c"])
+    check(work, ["own.c"], 1, "")
+    (work / "formats.cpp").write_text(r"""
+#include <cstdio>
+int main(int argc, char **argv) {
+    int n = 0;
+    return std::scanf(argv[0], &n) != 5 || std::printf(argv[0], n) != 42;
+}
+""")
+    (work / "formats_impl.c").write_text(r"""
+#include <stdio.h>
+int printf(const char *s, ...) { return 42; }
+int scanf(const char *s, ...) { return 5; }
+""")
+    formats = ["formats.cpp", "formats_impl.c"]
+    whole(work, formats)
+    check(work, formats, 2, "")
 
 
 def thread_lifetime(work):
