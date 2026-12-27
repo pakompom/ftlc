@@ -189,10 +189,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
             else if (reads_operands(s)) for_each_use_by(o, fn);
         }
     }
-    static bool calls(const Inst* i) {
-        return i->op == Op::Call || i->op == Op::Syscall || (i->op == Op::MemCopy && i->imm >= 128);
-    }
-    static bool fixed_reg_op(Op op) { return op == Op::Call || op == Op::Syscall || op == Op::MemCopy; }
+    static bool fixed_reg_op(Op op) { return op == Op::Call || op == Op::Syscall; }
+    static bool calls(const Inst* i) { return fixed_reg_op(i->op); }
     RegMask allowed_regs(Ty t, const RegMask* cls) const {
         if (is_vec_ty(t)) return cls[RegisterFile::Float] & ~(RegMask{0xFF} << (V + 8));
         return is_fp(t) ? cls[RegisterFile::Float] : cls[RegisterFile::Int];
@@ -209,7 +207,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     void def_hints(Inst* i, LiveInterval& iv, Block*, usize) {
         if ((i->op == Op::Copy || i->op == Op::Trunc || i->op == Op::ZExt) && !folded(i->ops[0]->id))
             iv.add_hint(i->ops[0]->id);
-        if (calls(i) && i->op != Op::MemCopy) iv.fixed_hint = i8(is_fp(i->ty) ? V : 0);
+        if (calls(i)) iv.fixed_hint = i8(is_fp(i->ty) ? V : 0);
         if (i->op == Op::CallHi) iv.fixed_hint = i8(result_reg(i->ops[0], i));
     }
     void operand_hints(Inst* i) {
@@ -1628,40 +1626,37 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     void mem_copy(Inst* i) {
         i64 n = i->imm;
-        u32 dst, src;
+        u32 dst = Rn(i->ops[0], S0), src = Rn(i->ops[1], S1);
         if (n >= 128) {
-            Vec<PMove> moves = {{static_cast<i32>(T0), loc_of(i->ops[0]), i->ops[0]},
-                                {static_cast<i32>(T1), loc_of(i->ops[1]), i->ops[1]}};
-            parallel(moves);
-            a_.mov_imm(1, 12, u64(n / 32));
+            // Use reserved scratch registers for both post-indexed pointers
+            // and the count, so live values need no caller-save spills.
+            if (dst != S0) a_.ins(mov_reg(1, S0, dst));
+            if (src != S1) a_.ins(mov_reg(1, S1, src));
+            dst = S0, src = S1;
+            a_.mov_imm(1, S2, u64(n / 32));
             usize loop = a_.pos();
-            a_.ins(ldstp_q(true, 1, FS0, FS1, T1, 32));
-            a_.ins(ldstp_q(false, 1, FS0, FS1, T0, 32));
-            a_.ins(subs_imm(1, 12, 12, 1));
+            a_.ins(ldstp_q(true, 1, FS0, FS1, src, 32));
+            a_.ins(ldstp_q(false, 1, FS0, FS1, dst, 32));
+            a_.ins(subs_imm(1, S2, S2, 1));
             a_.ins(b_cond(NE, i64(loop) - i64(a_.pos())));
             n %= 32;
-            dst = T0, src = T1;
-        } else {
-            dst = Rn(i->ops[0], S1), src = Rn(i->ops[1], S2);
         }
         i64 o = 0;
         for (; o + 32 <= n; o += 32) {
             a_.ins(ldstp_q(true, 2, FS0, FS1, src, i32(o)));
             a_.ins(ldstp_q(false, 2, FS0, FS1, dst, i32(o)));
         }
-        if (o + 16 <= n) {
-            a_.ins(ldst_uimm(4, 1, true, FS0, src, u32(o)));
-            a_.ins(ldst_uimm(4, 0, true, FS0, dst, u32(o)));
-            o += 16;
-        }
-        for (u32 size = 3;; --size) {
-            i64 w = i64{1} << size;
-            for (; o + w <= n; o += w) {
-                mem_access(size, 1, false, S0, src, o);
-                mem_access(size, 0, false, S0, dst, o);
-            }
-            if (size == 0) break;
-        }
+        if (o == n) return;
+        // End the last access exactly at the object boundary. Its start
+        // may overlap bytes already copied, even across a loop iteration.
+        u32 size = min<u32>(4, std::bit_width(u64(i->imm)) - 1);
+        i64 width = i64{1} << size;
+        auto chunk = [&](u32 reg, i64 off) {
+            mem_access(size, 1, true, reg, src, off);
+            mem_access(size, 0, true, reg, dst, off);
+        };
+        if (o + width < n) chunk(FS0, o);
+        chunk(FS1, n - width);
     }
 
     void call(Inst* i) {
@@ -1884,11 +1879,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 save_before_call(i);
                 asm_op(i);
                 return restore_after_call(i);
-            case Op::MemCopy:
-                if (calls(i)) save_before_call(i);
-                mem_copy(i);
-                if (calls(i)) restore_after_call(i);
-                return;
+            case Op::MemCopy: return mem_copy(i);
             case Op::Select:
                 if (live(i)) select(i);
                 return;
