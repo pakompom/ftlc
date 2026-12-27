@@ -81,13 +81,14 @@ For CMake, use a fresh build directory with `"-DCMAKE_C_COMPILER=ftlc;--separate
 `"-DCMAKE_CXX_COMPILER=ftlc;--separate"`. Apple `ar` and `ranlib` can store these objects.
 Only FTLC's separate linker understands their code and relocations. Build all members with the same
 compiler. Ordinary FTLC source objects, Apple object files and static archives, assembly, plugins and PGO are unsupported.
-`-g` keeps function and global names without DWARF types or line tables.
+`-g` keeps function and global names and source line tables. Type information is
+available in whole-program builds.
 
 After upgrading the compiler, rebuild separately managed `.o` files and archives. The driver
-invalidates its own cache automatically. The current `FTLC-A05` objects use the Darwin arm64
-calling convention at external interfaces and identify callback addresses. The linker rejects
-older versions. Archive members are selected by symbol references. Pass a constructor-only
-object directly if it must always participate in startup.
+invalidates its own cache automatically. The current `FTLC-A06` objects pass 64-bit and
+128-bit vectors in SIMD registers at Darwin arm64 interfaces. The linker rejects older
+versions to avoid mixing calling conventions. Archive members are selected by symbol
+references. Pass a constructor-only object directly if it must always participate in startup.
 
 Project definitions of public C functions such as `getopt_long` and `strnlen` take precedence over
 the bundled runtime. This applies to ordinary calls, including dynamic `printf` and `scanf` formats.

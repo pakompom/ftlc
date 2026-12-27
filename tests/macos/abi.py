@@ -17,3 +17,4 @@ def check_native_calls(compiler, work):
 
 test_calls = check_native_calls
 test_aggregate = check_native_calls
+test_vector_call = check_native_calls

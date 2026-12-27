@@ -86,10 +86,10 @@ struct ArgLayout : A64ArgCursor {
         // belongs to the caller's result buffer on an indirect return.
         if (i32(k) == indirect) return {i32(target())};
         if (abi && abi->sret && !k) return {i32(X8)};
-        bool fp = is_fp(t);
+        bool fp = in_v(t);
         const DarwinArg* a = abi && k < abi->args.size() ? &abi->args[k] : nullptr;
         if (i32 reg = take_reg(fp, a ? a->count : 1); reg >= 0) return {(fp ? V : 0) + reg};
-        u32 width = darwin ? ty_size(t) : 8, align = width;
+        u32 width = darwin || is_vec_ty(t) ? ty_size(t) : 8, align = width;
         if (a && a->count) width = a->bytes / a->count, align = a->stack_align();
         return {-1, spill(width, align), width, a && a->sign};
     }
@@ -229,7 +229,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 if (i->ops.size() == 3) iv.avoid2 = i->ops[2]->id;
             }
         }
-        if (calls(i)) iv.fixed_hint = i8(is_fp(i->ty) ? V : 0);
+        if (calls(i)) iv.fixed_hint = i8(in_v(i->ty) ? V : 0);
         if (i->op == Op::CallHi) iv.fixed_hint = i8(result_reg(i->ops[0], i));
     }
     void operand_hints(Inst* i) {
@@ -672,8 +672,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
             for (Inst* i : b->insts) {
                 if (i->dead) continue;
                 if (is_vec_ty(i->ty)) slot_ = 16;
-                if ((i->op == Op::Call || i->op == Op::Ret) && any_of(i->ops, [](const Inst* o) { return is_vec_ty(o->ty); }))
-                    fatal("{}: vector arguments and results are not supported on arm64", codegen_fn);
                 auto users = uses_[i->id];
                 // Only blockless values lack a definition to visit. In particular,
                 // scan a stack object's address uses once, not once per field.
@@ -933,11 +931,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
 
     static i32 result_reg(const Inst* first, const Inst* second) {
-        if (!second) return is_fp(first->ty) ? V : 0;
+        if (!second) return in_v(first->ty) ? V : 0;
         if (second->op == Op::CallHi && second->imm > 0 && second->ops[0] == first)
-            return (is_fp(second->ty) ? V : 0) + i32(second->imm);
-        bool same = is_fp(first->ty) == is_fp(second->ty);
-        return (is_fp(second->ty) ? V : 0) + (same ? 1 : 0);
+            return (in_v(second->ty) ? V : 0) + i32(second->imm);
+        bool same = in_v(first->ty) == in_v(second->ty);
+        return (in_v(second->ty) ? V : 0) + (same ? 1 : 0);
     }
     Inst* next_inst(const Inst* i) const {
         const Vec<Inst*>& v = i->block->insts;
@@ -1701,8 +1699,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 moves.push_back({a.reg, loc_of(o), o});
                 continue;
             }
-            i32 l = loc_of(o);
-            mem_access(std::countr_zero(a.width), 0, l >= V, l >= V ? u32(l - V) : R(o, S0), SP, a.offset);
+            bool fp = loc_of(o) >= V || is_vec_ty(o->ty);
+            mem_access(std::countr_zero(a.width), 0, fp, fp ? F(o, FS0) : R(o, S0), SP, a.offset);
         }
         if (layout.variadic()) {
             VarargPack pack = vararg_pack(i->ops.back());
@@ -1873,7 +1871,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
 
     void inst(Inst* i) {
         if (i == paired_ || post_[i->id]) return;
-        if (i->op == Op::VOp || (is_vec_ty(i->ty) && i->op != Op::Load && i->op != Op::Phi)) {
+        if (i->op == Op::Arg || i->op == Op::Phi || i->op == Op::CallHi) return;
+        if (i->op == Op::Call) return call(i);
+        if (i->op == Op::VOp || (is_vec_ty(i->ty) && i->op != Op::Load)) {
             if (live(i)) vector(i);
             return;
         }
@@ -1885,8 +1885,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
             return done(i, d);
         }
         switch (i->op) {
-            case Op::Arg:
-            case Op::Phi: return;
             case Op::Alloca:
             case Op::Const:
             case Op::FConst:
@@ -1904,7 +1902,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case Op::Store:
                 if (!pair(i)) store(i);
                 return;
-            case Op::Call: call(i); return;
             case Op::Syscall:
                 save_before_call(i);
                 asm_op(i);
@@ -1918,7 +1915,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 edge_moves(i->block, i->block->succs[0], true);
                 if (wrap_ && framed_ && restore_at_[i->block->id]) epilogue(false);
                 return jump(i->block, i->block->succs[0]);
-            case Op::CallHi: return;
             case Op::CondBr: return cond_branch(i);
             case Op::Switch: return jump_table(i);
             case Op::Ret:
@@ -1926,7 +1922,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 if (i->ops.size() > 1) {
                     Vec<PMove> moves;
                     i32 r[2] = {0, V};
-                    for (Inst* o : i->ops) moves.push_back({r[is_fp(o->ty)]++, loc_of(o), o});
+                    for (Inst* o : i->ops) moves.push_back({r[in_v(o->ty)]++, loc_of(o), o});
                     parallel(moves);
                 } else if (!i->ops.empty()) {
                     move(result_reg(i->ops[0], nullptr), loc_of(i->ops[0]), i->ops[0]);
@@ -2201,10 +2197,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
         parallel(moves);
         for (auto [arg, a] : stack) {
-            i32 l = loc_[arg->id];
-            u32 r = l >= V ? u32(l - V) : l >= 0 ? u32(l) : S0;
-            mem_access(std::countr_zero(a.width), a.sign && a.width < 4 ? 3 : 1, l >= V, r, FP, i64(upper_) + a.offset);
-            if (l < 0) mem_access(3, 0, false, S0, SP, slot_off(l));
+            bool fp = in_v(arg->ty);
+            u32 r = D(arg, fp ? FS0 : S0);
+            mem_access(std::countr_zero(a.width), a.sign && a.width < 4 ? 3 : 1, fp, r, FP, i64(upper_) + a.offset);
+            done(arg, r);
         }
         if (layout.variadic() && args.back()) {
             i32 l = loc_[args.back()->id];

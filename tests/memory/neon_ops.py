@@ -3,7 +3,13 @@ import subprocess
 from separate_support import Program, check
 
 test_neon_pressure = Program("pressure.c")
-test_neon_halves = Program("halves.c")
+
+
+def test_neon_halves(compiler, work):
+    check(compiler, work, ["halves.c"], 1, "")
+    # -Odev can leave the vector helpers out of line.
+    subprocess.run([compiler, "-Odev", "halves.c", "-o", "dev"], cwd=work, check=True)
+    subprocess.run([work / "dev"], cwd=work, check=True)
 
 
 def test_neon(compiler, work):

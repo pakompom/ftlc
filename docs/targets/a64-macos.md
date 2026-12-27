@@ -53,6 +53,7 @@ For example, `vaddlvq_u8(vld1q_u8(bytes))` sums 16 unsigned bytes into
 a 16-bit result. The sum can reach 4080 without wrapping.
 
 Include the header explicitly. FTLC leaves `__ARM_NEON` undefined so libraries
-that need the full intrinsic set keep their portable path. These vector types
-use FTLC's internal struct layout. Pass pointers across a system library
-boundary, since passing native vector registers by value is unsupported.
+that need the full intrinsic set keep their portable path. Plain 64-bit and
+128-bit vectors can be passed by value through the Darwin C ABI, including
+callbacks. For records containing vectors, pass a pointer across the library
+boundary. FTLC does not classify homogeneous aggregates of vectors yet.

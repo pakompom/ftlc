@@ -1,4 +1,5 @@
 #include <arm_neon.h>
+#include <string.h>
 
 _Static_assert(sizeof(float32x2_t) == 8 && sizeof(uint8x8_t) == 8, "D register width");
 _Static_assert(_Alignof(uint64x1_t) == 8, "D register alignment");
@@ -37,5 +38,17 @@ int main(int argc, char **argv) {
         if (y[9 + i] != (x[i] >= 128 ? 255 : 2 * x[i])) return 4;
         if (y[17 + i] != (x[i] < 4 ? 0 : x[i] - 4)) return 5;
     }
+
+    // Neither entering a vector function nor extracting a half performs
+    // floating-point arithmetic. Converting through double would set the
+    // quiet bit in the first signaling NaN.
+    unsigned raw[4] = {0xff800000u + argc, 0x80000000u, 42, 0x7f800123u};
+    float data[4];
+    memcpy(data, raw, sizeof data);
+    float32x4_t v = vld1q_f32(data);
+    unsigned moved[4];
+    vst1q_u32(moved, vreinterpretq_u32_f32(vcombine_f32(vget_high_f32(v), vget_low_f32(v))));
+    for (int i = 0; i < 4; ++i)
+        if (moved[i] != raw[i ^ 2]) return 6;
     return 0;
 }

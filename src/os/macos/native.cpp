@@ -12,9 +12,9 @@ namespace Ftl::Backend::Native {
 
 using namespace IR;
 
-// A05 uses Darwin calling conventions at native boundaries and keeps
-// external data addresses available for GOT relaxation at link time.
-constexpr StringView magic = "FTLC-A05";
+// A06 passes short vectors in D/Q registers. Older objects may pass
+// the same argument as several floating-point or general registers.
+constexpr StringView magic = "FTLC-A06";
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,

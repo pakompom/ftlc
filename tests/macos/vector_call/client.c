@@ -1,0 +1,20 @@
+#include "calls.h"
+
+static Vec transform(float32x4_t v, float32x2_t u, float a, float b, float c,
+                     float d, float e, float f, float g, Mask m, int k) {
+    float data[4];
+    vst1q_f32(data, vaddq_f32(v, vcombine_f32(u, u)));
+    Vec r = {data[0] + a + 2*b + m[0], data[1] + c + 2*d + m[1],
+             data[2] + e + 2*f + m[2], data[3] + g + k + m[3]};
+    return r;
+}
+
+int main(void) {
+    float data[4] = {10, 20, 30, 40};
+    Mask m = {1, 2, 3, 4};
+    Vec r = roundtrip(transform, vld1q_f32(data), vld1_f32(data), 1, 2, 3, 4, 5, 6, 7, m, 8);
+    if (r.x != 51 || r.y != 46 || r.z != 61 || r.w != 72) return 1;
+    float32x2_t hi = upper(r);
+    if (vget_lane_f32(hi, 0) != r.z || vget_lane_f32(hi, 1) != r.w) return 2;
+    return 0;
+}
