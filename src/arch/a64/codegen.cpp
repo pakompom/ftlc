@@ -53,6 +53,7 @@ struct FuncCode {
     Vec<CallFix> calls;
     bool handwritten = false;
     FuncCodeCache::Code cached;
+    Unique<FuncDebug> dbg;
 };
 
 bool is_fp(Ty t) { return t == Ty::F64 || t == Ty::F32; }
@@ -374,6 +375,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
     void frame_facts() {
         if (facts_) return;
         facts_ = true;
+        // Without unwind tables LLDB needs a frame record even in leaves.
+        if (out_.dbg && !optimized_) needs_fp_ = true;
         bool alloca = false;
         for (Inst* i : insts_of(f_)) {
             if (i->dead) continue;
@@ -2174,6 +2177,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
 
     void emit() {
+        if (out_.dbg) {
+            // A retry with longer branches has a different instruction layout.
+            out_.dbg->lines.clear();
+            out_.dbg->lines.push_back({0, f_.decl_line});
+        }
         if (!wrap_) prologue();
         entry_moves();
         find_forwarders();
@@ -2203,11 +2211,23 @@ class FuncGen : public FuncAlloc<FuncGen> {
             for (at_ = 0; at_ < b->insts.size(); ++at_) {
                 Inst* i = b->insts[at_];
                 if (i->dead) continue;
+                u32 pc = u32(a_.pos());
                 bool segs = !seg_at_.empty() && !seg_at_[i->id].empty();
                 if (segs) segments_before(i);
                 inst(i);
                 if (any_def_slot_ && i->op != Op::Arg && i->op != Op::Phi) store_def_slot(i);
                 if (segs) segments_after(i);
+                // Folded IR instructions need no row. Give the next actual
+                // instruction its own source location, even in a leaf with
+                // no prologue between the declaration and the first line.
+                if (out_.dbg && pc != a_.pos() && usize(i->id) < f_.lines.size()) [[unlikely]] {
+                    u32 line = f_.lines[i->id];
+                    auto& rows = out_.dbg->lines;
+                    if (line && line != rows.back().second) {
+                        if (rows.back().first == pc) rows.back().second = line;
+                        else rows.push_back({pc, line});
+                    }
+                }
             }
             if (!block_segs_.empty())
                 for (auto& [v, r] : block_segs_[b->id]) loc_[v] = loop_slot_[v];
@@ -2825,6 +2845,7 @@ bool Executable::memo(IR::Function& f, int level) {
 void Executable::take(IR::Function& f) {
     auto* code = new FuncCode;
     f.code = code;
+    if (opts_.debug && f.decl_line) code->dbg = std::make_unique<FuncDebug>();
     generate(&f, *m_, *code, opts_.optimize);
     if (auto* p = static_cast<MemoPending*>(f.memo)) {
         String now = encode_code(*code, p->refs, f);
@@ -2893,6 +2914,12 @@ void Executable::write(const char* path) {
         usize base = text.size();
         m.funcs[k]->text_pos = i64(base);
         text.insert(text.end(), fc.a.code.begin(), fc.a.code.end());
+        if (fc.dbg) {
+            FuncDebug& d = link.funcs.emplace_back(std::move(*fc.dbg));
+            d.func = m.funcs[k];
+            d.start = d.entry = u32(base), d.end = u32(text.size());
+            for (auto& row : d.lines) row.first += u32(base);
+        }
         add(base, fc.data, fc.calls, m.funcs[k]);
     }
     link.code = text.data(), link.code_size = text.size();

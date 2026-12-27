@@ -6,7 +6,9 @@ Experimental: macOS 11 or later on Apple silicon (no Intel Macs, no iOS).
 - Programs see FTLC's own C library; Linux-only calls (`epoll`, `inotify`, ...) are compile errors.
 - `int64_t` is `long` (Apple: `long long`); `long double` is 8 bytes.
 - No `-S`, dylib output, or object files and static archives from other compilers.
-- `-g` writes the symbol table and the types, but no function or line information yet.
+- `-g` includes function and line information for LLDB in both whole-program and
+  `--separate` builds. Compile each object with `-g` to keep its source locations.
+  Whole-program builds also include types. Local variable locations are unavailable.
 
 ## Calling native libraries in this fork
 

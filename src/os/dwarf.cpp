@@ -34,7 +34,12 @@ struct Files {
     }
 };
 
-Pair<u32, u32> source_of(Files& files, u32 expanded) {
+Pair<u32, u32> source_of(const LinkImage& img, Files& files, u32 expanded) {
+    if (!img.sources.empty()) {
+        if (!expanded) return {0, 0};
+        auto [path, line] = img.sources[expanded - 1];
+        return {files.of(path), line};
+    }
     const char* file = nullptr;
     u32 line = 0;
     expanded &= ~IR::body_line_flag;
@@ -50,7 +55,7 @@ String line_program(const LinkImage& img, u64 text, Files& files) {
         u32 file = 1, line = 1, at = 0;
         for (auto [pos, expanded] : d.lines) {
             if (pos >= d.end) break;
-            auto [fi, li] = source_of(files, expanded);
+            auto [fi, li] = source_of(img, files, expanded);
             if (!fi) continue;
             if (!open) {
                 prog += '\0', put_uleb(prog, 9), prog += '\x02';
@@ -287,7 +292,7 @@ String info_section(const LinkImage& img, u64 text, Files& files, const IR::Modu
     }
     for (const FuncDebug& d : img.funcs) {
         if (d.lines.empty() || !d.func->decl_line || d.end <= d.entry) continue;
-        auto [fi, li] = source_of(files, d.func->decl_line);
+        auto [fi, li] = source_of(img, files, d.func->decl_line);
         if (!fi) continue;
         const Vec<IR::DebugVar>& vars = d.func->debug_vars;
         bool any = false;

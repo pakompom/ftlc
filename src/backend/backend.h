@@ -147,6 +147,9 @@ struct LinkImage {
     bool cxx = true;
     const char* input = nullptr;
     Vec<FuncDebug> funcs;
+    // At a separate link the original preprocessor line maps are gone.
+    // Nonzero line IDs then index these resolved locations (one-based).
+    Vec<Pair<const char*, u32>> sources;
 #if defined(FTL_OS_MACOS)
     struct DylibId {
         StringView name;

@@ -19,13 +19,16 @@ constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
     Import = 128, Export = 256, Entry = 512, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384,
-    Fallback = 32768, Callback = 65536
+    Fallback = 32768, Callback = 65536, Cxx = 131072
 };
 struct Symbol {
     u32 flags, align, name, len, data, size, first, count;
 };
 struct Startup {
     u32 priority, target;
+};
+struct SourceLine {
+    u32 at, file, line;
 };
 struct Edge {
     u32 at, ref; // The high byte encodes the AArch64 fixup. Data references are pointers.
@@ -151,9 +154,40 @@ void write(const char* path, LinkImage& img, Module& m) {
             if (g.data.size() < g.size) bytes.append(g.size - g.data.size(), '\0');
         }
     }
-    // AArch64 emits named functions and globals for -g, without line
-    // records. Carry the request even when the final link omits -g.
-    if (img.debug) symbol(Symbols, {});
+    if (img.debug) {
+        // Resolve expanded lines while this unit's include map is alive.
+        // Store names once per file and PCs relative to the owning body.
+        // The linker can discard or reorder bodies before emitting DWARF.
+        UnorderedMap<StringView, u32> files;
+        String cwd = current_dir();
+        Vec<SourceLine> rows;
+        for (const FuncDebug& d : img.funcs) {
+            rows.clear();
+            auto add = [&](u32 at, u32 expanded) {
+                const char* path;
+                u32 line;
+                if (!diag_line_file(expanded & ~body_line_flag, &path, &line, true) || !path || !*path || *path == '<')
+                    return;
+                auto [it, fresh] = files.try_emplace(path, u32(bytes.size()));
+                if (fresh) {
+                    if (*path != '/' && !cwd.empty()) bytes += cwd, bytes += '/';
+                    bytes += path, bytes += '\0';
+                }
+                rows.push_back({at, it->second, line});
+            };
+            // The first row is the declaration. The first instruction
+            // at offset zero may already belong to a different line.
+            add(0, d.func->decl_line);
+            if (rows.empty()) continue;
+            for (auto [at, line] : d.lines)
+                if (at < d.end) add(at - d.start, line);
+            Symbol& s = syms[symbol(Symbols | (img.cxx ? Cxx : 0), {})];
+            s.first = funcs.at(d.func), s.count = u32(rows.size());
+            s.data = u32(bytes.size()), s.size = d.end - d.start;
+            bytes.append(reinterpret_cast<const char*>(rows.data()), rows.size() * sizeof(SourceLine));
+        }
+        if (files.empty()) symbol(Symbols, {});
+    }
     String header(magic);
     put_le(header, u32(syms.size())), put_le(header, u32(edges.size()));
     put_le(header, u32(m.startup.size())), put_le(header, img.startup_at);
@@ -264,7 +298,7 @@ struct Index {
         for (u32 i = 0; i < u.nodes.size(); ++i) {
             Symbol s = u.syms[i];
             u32 flags = s.flags;
-            if (flags & Symbols) symbols = true;
+            if (flags & Symbols) { symbols = true; continue; }
             data_count += !(flags & Code);
             if (flags & Entry) {
                 if (entry) return "multiple definitions of main";
@@ -483,6 +517,38 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
         }
     }
     if (img.tcb < 0) fatal("missing native entry thread block");
+    if (symbols) {
+        img.cxx = false;
+        for (Unit& u : objects) for (u32 i = 0; i < u.nodes.size(); ++i) {
+            Symbol s = u.syms[i];
+            if (!(s.flags & Symbols) || !s.count) continue;
+            if (s.first >= u.nodes.size() || s.data + sizeof(SourceLine) * s.count > u.bytes.size())
+                fatal("truncated native line table");
+            Node* n = u.nodes[s.first];
+            if (!n || !n->live || n->unit != &u) continue;
+            if ((n->sym.flags & (Code | Import)) != Code || s.size > n->sym.size) fatal("invalid native line owner");
+            // A callback's public address may now point at an entry veneer.
+            // The original function and its lines still start at n->pos.
+            FuncDebug& d = img.funcs.emplace_back();
+            d.func = n->function();
+            if (d.func->text_pos != n->pos)
+                d.func = *std::ranges::lower_bound(m.funcs, n->pos, {}, &Function::text_pos);
+            if (!(n->sym.flags & External)) d.func->attrs |= FnAttr::Internal;
+            d.start = d.entry = n->pos, d.end = n->pos + s.size;
+            Records<SourceLine> rows{u.bytes.data() + s.data};
+            for (u32 j = 0; j < s.count; ++j) {
+                auto [at, file, line] = rows[j];
+                if (u.bytes.find('\0', file) == StringView::npos) fatal("invalid native source path");
+                const char* name = u.bytes.data() + file;
+                img.sources.push_back({name, line});
+                if (!j) {
+                    d.func->decl_line = u32(img.sources.size());
+                    if (!img.input || n->name() == "main") img.input = name;
+                } else d.lines.push_back({n->pos + at, u32(img.sources.size())});
+            }
+            img.debug = true, img.cxx |= bool(s.flags & Cxx);
+        }
+    }
     img.code = reinterpret_cast<u8*>(text.data()), img.code_size = text.size();
     write_executable(path, img, m);
     return true;

@@ -2,6 +2,33 @@ import json
 import subprocess
 
 
+def test_debug_lines(compiler, work):
+    (work / "main.c").write_text("int add(int, int);\nint main(void) {\n    return add(4, 5) != 9;\n}\n")
+    helper = work / "helper.c"
+    helper.write_text("int add(int a, int b) {\n    int sum = a + b;\n    return sum;\n}\n")
+
+    def check(line, *args, compiled=None):
+        build = subprocess.run([compiler, *args, "--time=json", "-o", "app"], cwd=work,
+                               stderr=subprocess.PIPE, check=True)
+        if compiled is not None:
+            assert json.loads(build.stderr)["compiled"] == compiled, build.stderr
+        subprocess.run(["./app"], cwd=work, check=True)
+        # LLDB otherwise silently leaves unresolved breakpoints pending.
+        out = subprocess.check_output(["lldb", "-x", "-b", "-o", f"b helper.c:{line}",
+                                       "-o", "b main.c:3", "app"], cwd=work, text=True)
+        assert f"at helper.c:{line}," in out and "at main.c:3," in out, out
+
+    check(2, "-g", "main.c", "helper.c")
+    check(2, "-g", "--separate", "main.c", "helper.c", compiled=2)
+    # Only the edited unit moves its lines. The caller is reused from disk.
+    helper.write_text("\n" + helper.read_text())
+    check(3, "-g", "--separate", "main.c", "helper.c", compiled=1)
+    # Linking objects without repeating -g must still preserve both files.
+    for source in ("main.c", "helper.c"):
+        subprocess.run([compiler, "-g", "--separate", "-c", source], cwd=work, check=True)
+    check(3, "--separate", "helper.o", "main.o")
+
+
 def test_link(compiler, work):
     def run(*cmd):
         subprocess.run(cmd, cwd=work, check=True)
