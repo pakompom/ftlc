@@ -1095,7 +1095,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
             }
             Var* v = new_temp(unqual(to), loc);
             if constexpr (arch_info.arch == Arch::A64)
-                if (to->count * to->base->size == 16 && runtime_func("__builtin_ftl_vsplatf"))
+                if (to->size == 16 && runtime_func("__builtin_ftl_vsplatf"))
                     return comma(neon_splat(v, x, to->base, loc), var_ref(v, loc));
             Var* lane = new_temp(to->base, loc);
             Expr* seq = assign(var_ref(lane, loc), x);

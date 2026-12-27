@@ -52,4 +52,14 @@ int main(int argc, char **) {
     v.wzyx = v + 1;
     if (v.x != 4 || v.y != 5 || v.z != 9 || v.w != 8) return 11;
     if (out[3].x != 1 || out[3].y != 2 || out[3].z != 3 || out[3].w != 3) return 12;
+
+    // The second vector starts at logical index 3 even with 16-byte storage.
+    float3 p = {1, 2, 3}, q = {4, -2, 5};
+    float3 cross = p.yzx * q.zxy - p.zxy * q.yzx;
+    float3 positive = cross > 0 ? cross * 0.5f : q;
+    if (positive.x != 8 || positive.y != 3.5f || positive.z != 5) return 13;
+    float3 mix = __builtin_shufflevector(p, q, 2, 3, 5);
+    if (mix.x != 3 || mix.y != 4 || mix.z != 5) return 14;
+    mix.xy = p.yx;
+    if (mix.x != 2 || mix.y != 1 || mix.z != 5) return 15;
 }

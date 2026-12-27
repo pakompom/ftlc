@@ -1114,7 +1114,7 @@ Expr* Parser::vec_shuffle(bool fixed, const Vec<Expr*>& a, SrcLoc loc) {
     if (fixed) {
         i64 k = i64(a.size()) - 2;
         Type* rt = k == n ? vt : vec_like(vt, elem, k * elem->size, loc);
-        if (k == n && n * elem->size == vt->size) {
+        if (k == n) {
             Vec<i64> idx;
             for (i64 i = 0; i < k; ++i) idx.push_back(const_int(a[usize(i) + 2]));
             if (std::ranges::all_of(idx, [&](i64 i) { return i < 2 * n; }))
@@ -1153,6 +1153,18 @@ Expr* Parser::vec_shuffle(bool fixed, const Vec<Expr*>& a, SrcLoc loc) {
 Expr* Parser::vec_shuffle_op(Var* x, Var* y, const Vec<i64>& idx, Type* elem, SrcLoc loc) {
     using namespace IR;
     i64 s = x->ty->size, es = elem->size, n = s / es;
+    if (i64(idx.size()) != n) {
+        // A float3 pair is indexed as six logical lanes. In the actual
+        // registers the second input starts at lane four. Fill the unused
+        // result slot without making it addressable in the source language.
+        if (arch_info.arch != Arch::A64 || s != 16 || idx.empty() || i64(idx.size()) > n) return nullptr;
+        Vec<i64> physical = idx;
+        if (x != y)
+            for (i64& i : physical)
+                if (i >= i64(idx.size())) i += n - i64(idx.size());
+        for (i64 i = i64(idx.size()); i < n; ++i) physical.push_back(idx[0] == idx.back() ? physical[0] : i);
+        return vec_shuffle_op(x, y, physical, elem, loc);
+    }
     u64 isa = vec_isa();
     bool z = (isa & Avx512) && es >= 2 && (s == 64 || (s == 32 && es == 2)), two = false;
     constexpr bool neon = arch_info.arch == Arch::A64;
@@ -1165,7 +1177,7 @@ Expr* Parser::vec_shuffle_op(Var* x, Var* y, const Vec<i64>& idx, Type* elem, Sr
         || !runtime_func(neon ? "__builtin_ftl_vnop2" : "__builtin_ftl_vop"))
         return nullptr;
     if constexpr (neon) {
-        if (idx.size() != usize(n) || y->ty->size != 16) return nullptr;
+        if (y->ty->size != 16) return nullptr;
         // The builtin materializes both arguments even when no selector
         // uses the second. Reuse the first register for cyclic rotations.
         if (!two) y = x;
@@ -1404,7 +1416,9 @@ Expr* Parser::vec_binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     if (!checked) {
         Expr* v = nullptr;
         if constexpr (arch_info.arch == Arch::A64) {
-            if (vn * et->size == 16) v = vec_neon(op, vt, rt, et, a, b, seq, loc);
+            // Lane-wise operations can use the full register even when
+            // ext_vector_type leaves trailing padding, as in float3.
+            if (vt->size == 16) v = vec_neon(op, vt, rt, et, a, b, seq, loc);
         } else v = vec_sse(op, vt, rt, a, b, seq, loc);
         if (v) {
             if (cmp) vec_masks_.insert(v);

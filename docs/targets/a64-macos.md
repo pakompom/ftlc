@@ -50,10 +50,17 @@ Clang to build independent libraries. Omit `macos` to run all groups.
 ## NEON intrinsics
 
 Both arm64 targets include a [subset of `<arm_neon.h>`](../../src/rt/prelude/arm_neon.hpp).
-It covers 128-bit loads, stores, broadcasts, lane reads, integer arithmetic,
-comparisons, bitwise operations, sums and basic float and double arithmetic.
-For example, `vaddlvq_u8(vld1q_u8(bytes))` sums 16 unsigned bytes into
-a 16-bit result. The sum can reach 4080 without wrapping.
+The 128-bit operations include floating-point comparisons, masks and selection,
+fused multiply-add and subtract, min/max, square root, rounding, conversions,
+reductions, lane shuffles, integer shifts and saturating arithmetic. Use
+`vld2q` through `vld4q` and the matching stores for interleaved data.
+The header also supplies 64-bit halves, widening and narrowing operations.
+
+GNU `vector_size(16)` and Clang `ext_vector_type` expressions share the
+same AArch64 SIMD lowering. For example, `typedef float float3
+__attribute__((ext_vector_type(3)));` declares a 16-byte vector with three
+accessible lanes. A swizzle such as `v.xy = v.yx` reads both lanes before
+writing either one. Packed boolean vectors are unsupported.
 
 Include the header explicitly. FTLC leaves `__ARM_NEON` undefined so libraries
 that need the full intrinsic set keep their portable path. Plain 64-bit and

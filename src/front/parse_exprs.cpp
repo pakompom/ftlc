@@ -606,7 +606,7 @@ Expr* Parser::vector_cond(Expr* c, Expr* a, Expr* b) {
     Var* out = new_temp(t, loc);
     u32 width = ct->base->size;
     if constexpr (arch_info.arch == Arch::A64) {
-        if (width * n == 16 && runtime_func("__builtin_ftl_vnop3")) {
+        if (ct->size == 16 && runtime_func("__builtin_ftl_vnop3")) {
             if (!vec_masks_.contains(c))
                 seq = comma(seq, neon_op(0x4E20A800 | std::countr_zero(width) << 22, mask, mask, nullptr, loc));
             auto ref = [&](Var* v) { return addr_of(var_ref(v, loc)); };
@@ -2315,8 +2315,8 @@ Expr* Parser::read_swizzle(Expr* base, const Vec<i64>& lanes, SrcLoc loc) {
     Type* rt = clang_vector(vt->base, i64(lanes.size()), loc);
     Var* x = new_temp(vt, loc);
     Expr* seq = bin(ExprKind::Assign, vt, var_ref(x, loc), base);
-    if (rt == vt && vt->count * vt->base->size == vt->size)
-        if (Expr* v = vec_shuffle_op(x, x, lanes, vt->base, loc)) return comma(seq, v);
+    if (rt == vt || (arch_info.arch == Arch::A64 && rt->size == 16 && vt->size == 16))
+        if (Expr* v = vec_shuffle_op(x, x, lanes, vt->base, loc)) return comma(seq, reinterpret128(v, rt));
     Var* out = new_temp(rt, loc);
     for (usize i = 0; i < lanes.size(); ++i)
         seq = comma(seq, assign(vec_lane(out, i, loc), vec_lane(x, lanes[i], loc)));
@@ -2336,7 +2336,7 @@ Expr* Parser::write_swizzle(Expr* l, Expr* r, ExprKind op, SrcLoc loc) {
     // complete registers. Keep untouched lanes from the old value, and
     // return just the selected lanes of the saved source.
     Type* vt = unqual(sw.base->ty);
-    if (op == ExprKind::Assign && vt->count * vt->base->size == 16 && is_pure(sw.base)) {
+    if (op == ExprKind::Assign && vt->size == 16 && is_pure(sw.base)) {
         auto src = swizzles_.find(r);
         if (src != swizzles_.end() && unqual(src->second.base->ty) == vt
             && src->second.lanes.size() == sw.lanes.size()) {
