@@ -234,6 +234,15 @@ static inline struct __ftl_owner* __ftl_owner_of(char* p) {
   struct __ftl_owner** m = __ftl_owner_map[((unsigned long)p >> 34) & 8191];
   return m ? m[((unsigned long)p >> 22) & 4095] : 0;
 }
+#if defined(__APPLE__)
+// A dylib may return a libSystem allocation for the caller to free.
+// Check ownership before touching a presumed header at p-16. The owner
+// map covers only permanent, 4 MiB-aligned chunks (including their
+// recycled tails). Direct mmaps have no owner and no Darwin zone.
+static inline void* __ftl_darwin_zone(char* p) {
+  return __ftl_owner_of(p) ? 0 : __darwin_malloc_zone_from_ptr(p);
+}
+#endif
 __thread long __ftl_orphan_freed[__FTL_HL_MAX + 1];
 __attribute__((noinline)) void __ftl_free_orphan(char* c) {
   long hc = __ftl_hl_class(c);
@@ -335,7 +344,12 @@ char* __ftl_new_chunk(long* size) {
     *size = 4194304;
     a = __ftl_mmap_aligned(4194304, 4194304, 34);
   }
+#if defined(__APPLE__)
+  // The zone check also needs the chunk map in single-thread programs.
+  if (a) __ftl_own(a, *size);
+#else
   if (__builtin_ftl_threads_used() && a) __ftl_own(a, *size);
+#endif
   return a;
 }
 char* __ftl_chunk(long n) {
@@ -592,6 +606,10 @@ __attribute__((noinline)) void __ftl_free_dead(char* c) {
   if (cls == 255 && (c == __ftl_big_cache[0] || c == __ftl_big_cache[1])) __ftl_double_free_check(c, c);
 }
 __attribute__((noinline)) void __ftl_free_hdr(char* c) {
+#if defined(__APPLE__)
+  void* zone = __ftl_darwin_zone(c);
+  if (zone) { __darwin_malloc_zone_free(zone, c); return; }
+#endif
   if (__FTL_HARD && *(long*)(c - 8) != (__FTL_TAG(c))) __ftl_free_dead(c);
   if (*(long*)(c - 8) != (__FTL_TAG(c))) return;
   *(long*)(c - 8) = 0;
@@ -721,6 +739,9 @@ unsigned long malloc_usable_size(void* p) {
   if (!p) return 0;
   long hc = __ftl_hl_class((char*)p);
   if (hc) return (unsigned long)(hc << 4);
+#if defined(__APPLE__)
+  if (__ftl_darwin_zone((char*)p)) return __darwin_malloc_size(p);
+#endif
   long w = *(long*)((char*)p - 16), sz = __FTL_SIZE(w);
   if ((w >> 48) == 254) return (unsigned long)(__FTL_SIZE(*(long*)((char*)p - sz - 16)) - sz);
   return (unsigned long)sz;
@@ -782,6 +803,14 @@ void* realloc(void* p, unsigned long n) {
     free(p);
     return q;
   }
+#if defined(__APPLE__)
+  void* zone = __ftl_darwin_zone(c);
+  if (zone) {
+    void* q = __darwin_malloc_zone_realloc(zone, p, n);
+    if (!q) errno = 12;
+    return q;
+  }
+#endif
   if (*(long*)(c - 8) != (__FTL_TAG(c))) return 0;
   long w = *(long*)(c - 16);
   long old = __FTL_SIZE(w);

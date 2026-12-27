@@ -80,6 +80,8 @@ int __darwin_ioctl(int, unsigned long, long, long, long, long, long, long, long)
 int __darwin_kill(int, int);
 int __darwin_linkat(int, const char*, int, const char*, int); long __darwin_lseek(int, long, int);
 unsigned long __darwin_mach_absolute_time(void); int __darwin_mach_timebase_info(void*);
+void* __darwin_malloc_zone_from_ptr(const void*); unsigned long __darwin_malloc_size(const void*);
+void __darwin_malloc_zone_free(void*, void*); void* __darwin_malloc_zone_realloc(void*, void*, unsigned long);
 int __darwin_madvise(void*, unsigned long, int); int __darwin_mkdirat(int, const char*, unsigned short);
 int __darwin_mkfifo(const char*, unsigned short); long __darwin_mmap(void*, unsigned long, int, int, int, long);
 void* __darwin_memcpy(void*, const void*, unsigned long);
