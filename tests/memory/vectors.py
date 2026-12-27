@@ -20,3 +20,6 @@ def test_gnu_vectors(compiler, work):
         for fn in ("project", "patch", "scale_lane"):
             body = ir.split(f"func {fn}(", 1)[1].split("\n}", 1)[0]
             assert "Alloca" not in body, body
+        # A reversal of either input needs no permutation tables on arm64.
+        body = ir.split("func reverse_second(", 1)[1].split("\n}", 1)[0]
+        assert "VConst" not in body, body

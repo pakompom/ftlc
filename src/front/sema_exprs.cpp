@@ -1114,16 +1114,27 @@ Expr* Parser::vec_shuffle(bool fixed, const Vec<Expr*>& a, SrcLoc loc) {
     if (fixed) {
         i64 k = i64(a.size()) - 2;
         Type* rt = k == n ? vt : vec_like(vt, elem, k * elem->size, loc);
-        if (k == n) {
-            Vec<i64> idx;
-            for (i64 i = 0; i < k; ++i) idx.push_back(const_int(a[usize(i) + 2]));
-            if (std::ranges::all_of(idx, [&](i64 i) { return i < 2 * n; }))
-                if (Expr* r = vec_shuffle_op(x, y, idx, elem, loc)) return comma(seq, r);
+        Vec<i64> mask;
+        mask.reserve(usize(k));
+        bool only_y = x->ty == y->ty;
+        for (usize i = 2; i < a.size(); ++i) {
+            i64 lane = const_int(a[i]);
+            if (lane >= 2 * n) fatal(loc, "vector shuffle index out of range");
+            only_y &= lane < 0 || lane >= n;
+            mask.push_back(lane);
         }
+        // Normalize before padding logical lanes. Both operands have
+        // already been evaluated, including any effects of the unused one.
+        if (only_y) {
+            x = y;
+            for (i64& lane : mask)
+                if (lane >= n) lane -= n;
+        }
+        if (k == n)
+            if (Expr* r = vec_shuffle_op(x, y, mask, elem, loc)) return comma(seq, r);
         Var* out = new_temp(rt, loc);
         for (i64 i = 0; i < k; ++i) {
-            i64 idx = const_int(a[usize(i) + 2]);
-            if (idx >= 2 * n) fatal(loc, "vector shuffle index out of range");
+            i64 idx = mask[i];
             Expr* lane =
                 idx < 0 ? cast(int_lit(0, int_type, loc), elem) : vec_lane(idx < n ? x : y, idx % n, loc);
             seq = comma(seq, assign(vec_lane(out, i, loc), lane));

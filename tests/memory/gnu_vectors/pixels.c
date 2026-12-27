@@ -36,6 +36,10 @@ __attribute__((noinline)) f4 scale_lane(f4 v, f4 factors) {
     return factors[3] * v;
 }
 
+__attribute__((noinline)) f4 reverse_second(f4 a, f4 b) {
+    return __builtin_shufflevector(a, b, 7, 6, 5, 4);
+}
+
 int main(int argc, char **argv) {
     f4 x = {1, 2, -1, -2}, y = {-1, 2, 0.5f, -0.5f};
     u4 out;
@@ -70,6 +74,8 @@ int main(int argc, char **argv) {
     if (updated[3] != -10 || updated[1] != 63 || updated[2] != 63 || (unsigned)updated[0] != a[0]) return 8;
     f4 scaled = scale_lane(x, y);
     if (scaled[0] != -0.5f || scaled[1] != -0.25f || scaled[2] != 0.5f || scaled[3] != 1) return 9;
+    f4 reversed = reverse_second(x, y);
+    if (reversed[0] != -0.5f || reversed[1] != 0.5f || reversed[2] != 2 || reversed[3] != -1) return 10;
 
     x[1] = __builtin_nanf("");
     i4 ne = x != y, lt = x < y, ge = x >= y;
