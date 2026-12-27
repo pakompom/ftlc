@@ -194,9 +194,9 @@ enum class errc {
   no_space_on_device = 28, no_stream_resources = 63, no_such_device_or_address = 6, no_such_device = 19,
   no_such_file_or_directory = 2, no_such_process = 3, not_a_directory = 20, not_a_socket = 88, not_a_stream = 60,
   not_connected = 107, not_enough_memory = 12, not_supported = 95, operation_canceled = 125,
-  operation_in_progress = 115, operation_not_permitted = 1, operation_not_supported = 95, operation_would_block = 11,
+  operation_in_progress = 115, operation_not_permitted = 1, operation_not_supported = 95, operation_would_block = EWOULDBLOCK,
   owner_dead = 130, permission_denied = 13, protocol_error = 71, protocol_not_supported = 93,
-  read_only_file_system = 30, resource_deadlock_would_occur = 35, resource_unavailable_try_again = 11,
+  read_only_file_system = 30, resource_deadlock_would_occur = EDEADLK, resource_unavailable_try_again = EAGAIN,
   result_out_of_range = 34, state_not_recoverable = 131, stream_timeout = 62, text_file_busy = 26, timed_out = 110,
   too_many_files_open_in_system = 23, too_many_files_open = 24, too_many_links = 31,
   too_many_symbolic_link_levels = 40, value_too_large = 75, wrong_protocol_type = 91

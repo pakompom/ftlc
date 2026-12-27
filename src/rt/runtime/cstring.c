@@ -782,6 +782,7 @@ const char* strerrordesc_np(int e) {
   return m == __ftl_strerror_buf ? 0 : m;
 }
 const char* strerrorname_np(int e) {
+  e = __ftl_error_index(e);
   static const char* const name[134] = {
     "0", "EPERM", "ENOENT", "ESRCH", "EINTR", "EIO", "ENXIO", "E2BIG", "ENOEXEC", "EBADF", "ECHILD", "EAGAIN",
     "ENOMEM", "EACCES", "EFAULT", "ENOTBLK", "EBUSY", "EEXIST", "EXDEV", "ENODEV", "ENOTDIR", "EISDIR", "EINVAL",

@@ -902,7 +902,7 @@ int timer_create(int clock, struct sigevent* ev, timer_t* t) {
   if (ev && ev->sigev_notify == 2) {
     r = (struct __ftl_tthread*)calloc(1, sizeof *r);
     struct __ftl_thread* h = r ? __ftl_thread_create(__ftl_timer_helper, r, 0, 0) : 0;
-    if (!h) return free(r), errno = 11, -1;
+    if (!h) return free(r), errno = EAGAIN, -1;
     __ftl_thread_detach(h);
     while (!__FTL_LOAD4(&r->tid)) __ftl_futex_wait(&r->tid, 0);
     r->fn = ev->sigev_notify_function, r->v = ev->sigev_value;

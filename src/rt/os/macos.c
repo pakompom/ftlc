@@ -422,7 +422,7 @@ long __FTL_NR_rt_sigtimedwait(long set, long info, long ts, long, long, long) {
   long tick[2] = {0, 1000000}, end = ts ? __ftl_now_ns() + ((long*)ts)[0] * 1000000000 + ((long*)ts)[1] : 0;
   int sig = 0;
   while (ts && !(__darwin_sigpending(&pending), pending & s)) {
-    if (__ftl_now_ns() >= end) return -11;
+    if (__ftl_now_ns() >= end) return -EAGAIN;
     __darwin_nanosleep(tick, 0);
   }
   int e = __darwin_sigwait(&s, &sig);

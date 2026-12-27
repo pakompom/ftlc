@@ -310,7 +310,7 @@ int pthread_key_create(pthread_key_t* k, void (*d)(void*)) {
     *k = n | seq << 10;
     return 0;
   }
-  return 11;
+  return EAGAIN;
 }
 int pthread_key_delete(pthread_key_t k) {
   unsigned n = k & 1023;
@@ -410,12 +410,12 @@ extern pthread_attr_t __ftl_default_attr;
 int pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*f)(void*), void* arg) {
   if (a && (unsigned long)a->__stack > (1UL << 62)) return 22;
   struct __ftl_thread* h = __ftl_thread_create(f, arg, a && a->__stack ? a->__stack : __ftl_default_attr.__stack, t);
-  if (!h) return 11;
+  if (!h) return EAGAIN;
   if (a && a->__detach) __ftl_thread_detach(h);
   return 0;
 }
 int pthread_join(pthread_t t, void** res) {
-  if (t == pthread_self()) return 35;
+  if (t == pthread_self()) return EDEADLK;
   void* r = __ftl_thread_join((struct __ftl_thread*)t);
   if (res) *res = r;
   return 0;
@@ -639,7 +639,7 @@ int pthread_tryjoin_np(pthread_t t, void** res) {
 int pthread_clockjoin_np(pthread_t t, void** res, int clk, const void* abstime) {
   const long* ts = (const long*)abstime;
   struct __ftl_thread* h = (struct __ftl_thread*)t;
-  if (t == pthread_self()) return 35;
+  if (t == pthread_self()) return EDEADLK;
   for (int tid; (tid = __FTL_LOAD4(&h->tid));) {
     long ns = __ftl_clock_rel_ns(clk, ts[0], ts[1]);
     if (ns <= 0) return ns ? 22 : 110;
@@ -719,7 +719,7 @@ int pthread_mutex_lock(pthread_mutex_t* m) {
   if (m->__kind) {
     long me = (long)__ftl_gettid();
     if (m->__owner == me) {
-      if (m->__kind == 2) return 35;
+      if (m->__kind == 2) return EDEADLK;
       m->__count++;
       return 0;
     }
@@ -758,7 +758,7 @@ int pthread_mutex_unlock(pthread_mutex_t* m) {
 int pthread_mutex_destroy(pthread_mutex_t* m) { return m->__lock ? 16 : 0; }
 int pthread_mutex_clocklock(pthread_mutex_t* m, int clk, const void* abstime) {
   const long* t = (const long*)abstime;
-  if (m->__kind == 2 && m->__owner == (long)__ftl_gettid()) return 35;
+  if (m->__kind == 2 && m->__owner == (long)__ftl_gettid()) return EDEADLK;
   int r = pthread_mutex_trylock(m);
   if (r != 16) return r;
   for (;;) {
@@ -870,14 +870,14 @@ int pthread_rwlock_init(pthread_rwlock_t* l, const pthread_rwlockattr_t* a) {
 int pthread_rwlock_destroy(pthread_rwlock_t* l) { return 0; }
 #define __FTL_RD_BLOCKED(l) ((l)->__writer || ((l)->__wwait && (l)->__prefer_writer))
 __attribute__((noinline, cold)) static int __ftl_rw_self(pthread_rwlock_t* l) { return l->__writer == __ftl_gettid(); }
-#define __FTL_RW_SELF_TIMED(l, clk, t) (__ftl_rw_self(l) ? (t) && __ftl_clock_rel_ns(clk, (t)[0], (t)[1]) < 0 ? 22 : 35 : 0)
+#define __FTL_RW_SELF_TIMED(l, clk, t) (__ftl_rw_self(l) ? (t) && __ftl_clock_rel_ns(clk, (t)[0], (t)[1]) < 0 ? 22 : EDEADLK : 0)
 __FTL_ATTR_INIT(rwlockattr)
 __FTL_ATTR_BITS(rwlockattr, pshared, 8, 1, 1)
 __FTL_ATTR_BITS(rwlockattr, kind_np, 0, 8, 2)
 int pthread_rwlock_rdlock(pthread_rwlock_t* l) {
   pthread_mutex_lock(&l->__m);
   while (__FTL_RD_BLOCKED(l)) {
-    if (__ftl_rw_self(l)) return pthread_mutex_unlock(&l->__m), 35;
+    if (__ftl_rw_self(l)) return pthread_mutex_unlock(&l->__m), EDEADLK;
     pthread_cond_wait(&l->__c, &l->__m);
   }
   l->__readers++;
@@ -888,7 +888,7 @@ int pthread_rwlock_wrlock(pthread_rwlock_t* l) {
   pthread_mutex_lock(&l->__m);
   l->__wwait++;
   while (l->__writer || l->__readers) {
-    if (__ftl_rw_self(l)) return l->__wwait--, pthread_mutex_unlock(&l->__m), 35;
+    if (__ftl_rw_self(l)) return l->__wwait--, pthread_mutex_unlock(&l->__m), EDEADLK;
     pthread_cond_wait(&l->__c, &l->__m);
   }
   l->__wwait--;

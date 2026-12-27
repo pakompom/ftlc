@@ -738,7 +738,7 @@ int sem_trywait(sem_t* s) {
     if (o == v) return 0;
     v = o;
   }
-  errno = 11;
+  errno = EAGAIN;
   return -1;
 }
 int sem_timedwait(sem_t* s, const void* abstime) {

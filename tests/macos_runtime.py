@@ -107,3 +107,36 @@ int main(void) {
     subprocess.run([compiler, "--separate", "-O3", "file.c", "-o", "file"], cwd=work, check=True)
     subprocess.run(["./file"], cwd=work, check=True)
     assert (work / "b").read_text() == "second" and (work / "c").read_text() == "first"
+
+
+def test_retry_error(compiler, work):
+    # Some media APIs return -EAGAIN directly. They bypass the syscall
+    # adapter, so its errno, the public constants and std::errc must agree.
+    (work / "retry.c").write_text("""
+#include <errno.h>
+int retry(void) { return -EAGAIN; }
+""")
+    (work / "client.cpp").write_text("""
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <pthread.h>
+#include <system_error>
+#include <unistd.h>
+extern "C" int retry();
+static_assert(int(std::errc::resource_unavailable_try_again) == EAGAIN);
+static_assert(int(std::errc::resource_deadlock_would_occur) == EDEADLK);
+int main() {
+    int p[2];
+    char c;
+    if (pipe(p) || fcntl(p[0], F_SETFL, O_NONBLOCK)) return 1;
+    if (read(p[0], &c, 1) != -1 || errno != EWOULDBLOCK) return 2;
+    if (retry() != -EAGAIN || EAGAIN != EWOULDBLOCK) return 3;
+    if (pthread_join(pthread_self(), nullptr) != EDEADLK) return 4;
+    if (strcmp(strerrorname_np(EDEADLK), "EDEADLK")) return 5;
+    return !strstr(strerror(EAGAIN), "temporarily unavailable");
+}
+""")
+    subprocess.run(["clang", "-dynamiclib", "retry.c", "-o", "libretry.dylib"], cwd=work, check=True)
+    subprocess.run([compiler, "--separate", "client.cpp", "-L.", "-lretry", "-o", "test"], cwd=work, check=True)
+    subprocess.run(["./test"], cwd=work, check=True, timeout=5)

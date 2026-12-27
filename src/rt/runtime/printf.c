@@ -626,7 +626,17 @@ unsigned long __fpending(FILE* fp) {
 __thread char __ftl_strerror_buf[32];
 void __ftl_before_stderr(void);
 void __ftl_err_puts(const char* s);
+// Both strerror tables use Linux indices. Darwin APIs such as media
+// decoders also return negative errno values directly, outside libc.
+static int __ftl_error_index(int e) {
+#if defined(__APPLE__)
+  if (e == EAGAIN) return 11;
+  if (e == EDEADLK) return 35;
+#endif
+  return e;
+}
 char* strerror(int e) {
+  e = __ftl_error_index(e);
   static const char* const msg[134] = {
     "Success", "Operation not permitted", "No such file or directory", "No such process", "Interrupted system call",
     "Input/output error", "No such device or address", "Argument list too long", "Exec format error",
