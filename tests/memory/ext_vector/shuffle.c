@@ -1,6 +1,7 @@
 #include "vector.h"
 
 void shuffle(float4 *out, const float4 *input, float scale) {
+    static float4 fill = 7.0f;
     float4 v = scale;
     out[0] = input->wzyx + input->yzwx * v - input->xxxx;
     out[1] = input->s1032;
@@ -9,7 +10,7 @@ void shuffle(float4 *out, const float4 *input, float scale) {
     float3 t = input->zyx;
     out[2] = t.xyzz;
     out[2].hi = t.xy;
-    out[2].yx.x = 7;
+    out[2].yx.x = fill.w;
 
     // Both lanes must be present when the pair is inserted as one 64-bit lane.
     float4 pair = scale + 1;

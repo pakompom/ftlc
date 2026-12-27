@@ -1858,6 +1858,8 @@ Stmt* Parser::local_decl() {
         if (cxx() && ds.is_constexpr && !ds.is_constinit && !ds.is_auto && !in_runtime() && ty->kind != TypeKind::Ref
             && ty->kind != TypeKind::Func && !(ty->is_class() && ty->sd && ty->sd->is_closure))
             dcv |= Var::obj_const;
+        // A constexpr vector broadcast needs constant lanes, not a runtime splat.
+        ConstexprInit wide(static_init_, static_init_ || (ds.is_constexpr && is_ext_vector(ty)));
         if (ds.is_typedef) {
             if (Expr* pre = freeze_vla_bounds(ty, dloc))
                 group->list().push_back(expr_stmt(pre, dloc));

@@ -1088,7 +1088,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         if (e->ty->is_arith() && is_ext_vector(to)) {
             SrcLoc loc = e->loc;
             Expr* x = cast(rvalue(e), to->base);
-            if (!fn_) {
+            if (fold_wide()) {
                 Expr* list = mk(ExprKind::InitList, void_type, loc);
                 list->args().resize(usize(to->count), x);
                 return check_init(to, list);

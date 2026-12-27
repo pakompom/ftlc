@@ -34,6 +34,8 @@ int main(int argc, char **) {
 
     float4 init(3.0f);
     float4 braces{3.0f};
+    constexpr float4 broadcast = 1.5f + 1.5f;
+    static_assert(broadcast.w == 3);
     if (init.w != 3 || braces.w != 0 || plus_one(2.0f).w != 3) return 8;
 
     // Combine rows at single-lane and then double-lane granularity.
@@ -62,4 +64,10 @@ int main(int argc, char **) {
     if (mix.x != 3 || mix.y != 4 || mix.z != 5) return 14;
     mix.xy = p.yx;
     if (mix.x != 2 || mix.y != 1 || mix.z != 5) return 15;
+
+    // Padded results and explicit don't-care lanes may use the same patterns.
+    float3 tail = w.yzw;
+    float4 zip = __builtin_shufflevector(v, w, 0, 4, 1, -1);
+    float4 second = __builtin_shufflevector(v, w, 4, 5, 6, 7);
+    if (tail.x != 6 || tail.z != 8 || zip.x != 4 || zip.y != 5 || zip.z != 5 || second.w != 8) return 16;
 }
