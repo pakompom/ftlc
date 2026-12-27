@@ -632,6 +632,7 @@ using ParamCv = SmallVec<u8, 8>;
 struct Func {
     u32 name;
     u32 link_name = 0;
+    u32 member_args = UINT32_MAX; // Bound arguments of a method specialization, including <>.
     u32 ns = 0;
     u32 method = 0;
     u32 inst_depth = 0;

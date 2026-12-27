@@ -254,8 +254,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
             // All namespace initializers run in one synthetic function.
             // Inline variables and static data members instead own their
             // closure types across every file that sees the definition.
-            owner = cur_class_ ? type_key(cur_class_) + "::" : ns_prefix(cur_ns_);
-            owner += interner().name(lambda_init_.name);
+            owner = interner().name(lambda_init_.name);
             n = lambda_init_.ordinal++;
         } else {
             owner = object_key(fn_);
@@ -986,6 +985,7 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
     auto it = g->inst.find(key);
     if (it != g->inst.end()) return it->second;
     Vec<Pair<u32, TArg>> tb;
+    String specialization;
     if (g->tmpl) {
         Vec<TArg> bound;
         if (given) bound = *given;
@@ -1011,6 +1011,7 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
         }
         if (!check_constraints(g->tmpl, bound))
             fatal(loc, "no matching call to the lambda: its constraints are not satisfied");
+        specialization = targ_key(bound);
         pair_params(g->tmpl->params, bound, tb);
     }
     SavedState s = save();
@@ -1146,7 +1147,7 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
     last_ret_cv_ = lambda_ret_cv(fty->base, trailing_ret_, decl_cv);
     String sig = "sig:" + type_key(fty) + (self_cls != cls ? "this=" + type_key(self_cls) : "")
         + (self_ty ? type_key(self_ty) : "") + (self_from ? "&&" + std::to_string(self_from) : "");
-    for (auto& [sym, a] : tb) sig += targ_key({a});
+    if (g->tmpl) sig += "<" + specialization + ">";
     if (auto it = g->inst.find(sig); it != g->inst.end() && !by_type) {
         leave_closure_body(s, saved_lambdas);
         return it->second;
@@ -1154,8 +1155,8 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
     last_noexcept_ = decl_nx, last_noexcept_spec_ = decl_nx_spec;
     Func* f = make_method(cls, S_operator_call, fty, params, by_type);
     if (contracts_at) declare_contracts(f, contracts_at, params, false);
-    if (by_type || self_from)
-        f->name = interner().intern(String(interner().name(f->name)) + "<" + key + ">");
+    if (by_type || self_from) f->member_args = interner().intern(key);
+    else if (g->tmpl) f->member_args = interner().intern(specialization);
     f->mutable_lambda = lam_mutable || self_mut;
     if (lam_noexcept) f->is_noexcept = true;
     f->strict_noexcept = f->is_noexcept && lam_strict && !in_runtime();

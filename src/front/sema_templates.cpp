@@ -768,6 +768,7 @@ bool Parser::var_template_decl(TemplateDef* td) {
     bool plain = true;
     for (usize j = start;; ++j) {
         Tok tk = toks_[j].kind;
+        if (!ang && tk == Tok::KwStatic) td->is_static = true;
         plain &= tk != Tok::LParen && tk != Tok::LBrace
             && !(tk == Tok::Ident && toks_[j].sym == S_operator);
         if (tk == Tok::Semi && ang == 0 && plain && !class_body_depth_) {
@@ -3117,16 +3118,20 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
     }
     if (Func* f = a.fn) {
         k += '&';
-        if (f->cls) type_key_to(f->cls, k), k += "::", k += interner().name(f->method);
-        else k += interner().name(f->name);
-        k += ':';
-        type_key_to(f->ty, k);
-        if ((f->attrs & FnAttr::Internal) || (f->tmpl_inst && !parse_setup.native_object)) append_key_id(k, f);
+        k += object_key(same_entity(f));
         return;
     }
 }
 
 String Parser::targ_key(const Vec<TArg>& args) { return String(targ_key_view(args)); }
+
+// A header can be parsed once for the whole program. Its internal
+// function and variable templates still have a specialization per unit.
+StringView Parser::specialization_key(const TemplateDef* td, const Vec<TArg>& args) {
+    targ_key_view(args);
+    if (tu_main_lines_ && private_template(td)) key_buf_ += "@tu" + std::to_string(tu_count_);
+    return key_buf_;
+}
 
 StringView Parser::targ_key_view(const Vec<TArg>& args) {
     String& k = key_buf_;
@@ -6197,11 +6202,10 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     if (args.size() > td->params.size()) return nullptr;
     // A header may provide a shared declaration of a file-static
     // template. Both the fast hit and the full map must respect linkage.
-    bool local = td->is_static && !td->owner && !td->runtime && tu_main_lines_;
+    bool local = tu_main_lines_ && private_template(td);
     InstHit& hit = inst_hit(func_hits_, inst_hash(td, args));
     if (!local && hit.td == td && same_targs(hit.args, args)) return hit.f;
-    StringView kv = targ_key_view(args);
-    if (local) key_buf_ += "@tu" + std::to_string(tu_count_), kv = key_buf_;
+    StringView kv = specialization_key(td, args);
     auto it = td->func_inst.find(kv);
     if (it != td->func_inst.end()) {
         if (it->second) hit.td = td, hit.args = args, hit.f = it->second;
@@ -6372,8 +6376,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
         if (ty->kind != TypeKind::Func) return no_candidate();
         Func* f = make_method(td->owner, td->is_ctor ? td->owner->sd->name : name, ty, params, is_static);
         // The argument need not occur in the parameter list, e.g. invoke<F>().
-        if (parse_setup.native_object && !td->runtime)
-            f->name = interner().intern(String(interner().name(f->name)) + "<" + key + ">");
+        if (!td->runtime) f->member_args = interner().intern(key);
         f->strict_noexcept = last_noexcept_strict_ && !td->runtime;
         f->access = td->access;
         declaration_attrs(f, decl_from);
@@ -6443,10 +6446,10 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     ns_prefix_to(td->ns, iname);
     iname += interner().name(td->name), iname += '<', iname += key, iname += '>';
     u32 instance_name = interner().intern(iname);
-    // A main-file declaration leaves scope at the end of its unit, but
-    // its external specialization still owns one address and one set of
-    // statics. Match before returning a function pointer to the caller.
-    if (tu_count_ && !ds.is_static && !td->fwd_decl && in_tu_main(loc) && !anonymous_namespace(td->ns)) {
+    // A declaration can leave scope at the end of its unit. An external
+    // specialization still owns one address and one set of statics,
+    // whether the next definition is in a header or a source file.
+    if (tu_count_ && td->pos >= tu_start_ && !td->runtime && !ds.is_static && !td->fwd_decl && !anonymous_namespace(td->ns)) {
         for (u32 i = last_function_named(instance_name); i != UINT32_MAX; i = earlier_named_[i]) {
             Func* g = prog_.funcs[i];
             TemplateDef* prev = g->inst_of;

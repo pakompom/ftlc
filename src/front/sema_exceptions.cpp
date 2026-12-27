@@ -119,7 +119,7 @@ int Parser::exc_type_id(Type* t) {
         Var* g = new_global("__ftl_exc_tag." + it->first, int_type);
         Type* c = t->is_ptr() ? t->base : t;
         g->type_tag = true;
-        g->external = g->weak = !c || !c->is_struct() || (!c->sd->local_class && !anonymous_namespace(c->sd->ns));
+        g->external = g->weak = !c || !c->is_struct() || shared_class(c->sd);
         exc_tags_.push_back(g);
         // The catches can live elsewhere. Register possible base matches
         // here, while the throwing class and its layout are still available.

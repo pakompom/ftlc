@@ -112,12 +112,12 @@ i64 Parser::func_id(Func* f, Type* sig) {
 // it as a symbol alias so initializers, function tables and expressions share
 // the existing data-address relocation path.
 Var* Parser::function_symbol(Func* f) {
-    Var*& g = prog_.function_addresses[same_entity(f)];
+    f = same_entity(f);
+    Var*& g = prog_.function_addresses[f];
     if (!g) {
         g = new_global(String(interner().name(f->name)), char_type);
-        // A pointer template argument inherits the linkage of its target.
-        g->external = !(f->attrs & FnAttr::Internal) && !anonymous_namespace(f->ns)
-            && !(f->cls && f->cls->is_struct() && f->cls->sd->local_class);
+        g->external = linkage(f) != Linkage::Local;
+        g->link_name = interner().intern(object_key(f));
         use(f);
     }
     return g;

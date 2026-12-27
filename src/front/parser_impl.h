@@ -650,9 +650,9 @@ class Parser {
         Func* fn;
         u32 name;
         Var* var;
-        Var* guard = nullptr;
     };
     Vec<FnStatic> fn_statics_;
+    void bind_static(u32 name, Var* var, Var* guard = nullptr);
     u32 floor_ = 0;
     bool no_gt_ = false;
     Vec<Func*> lazy_queue_;
@@ -1064,9 +1064,20 @@ class Parser {
     int param_count_at(usize k);
     String targ_key(const Vec<TArg>& args);
     StringView targ_key_view(const Vec<TArg>& args);
+    static bool private_template(const TemplateDef* td) {
+        return td->is_static && !td->owner && !td->runtime;
+    }
+    StringView specialization_key(const TemplateDef* td, const Vec<TArg>& args);
     String key_buf_;
     mutable String private_unit_;
     const String& private_unit() const;
+    enum class Linkage : u8 { Local, External, Shared };
+    Linkage linkage(const Func* f) const;
+    bool shared_class(const StructDef* sd) const;
+    static void bind_shared(Var* g, u32 symbol) {
+        g->link_name = symbol;
+        g->external = g->weak = true;
+    }
     String object_key(const Func* f);
     void append_key_id(String& k, const void* entity);
     UnorderedMap<const void*, u32> key_ids_;
@@ -1448,6 +1459,7 @@ class Parser {
     Expr* vtmpl_const_expr_ = nullptr;
     Pair<const Expr*, Type*> vtmpl_ref_{};
     String vtmpl_const_key_;
+    u32 vtmpl_const_name_ = 0;
     Expr* vtmpl_object(Expr* e, SrcLoc loc);
     static bool c_const_result(const Func* f);
     static bool conversion_fn(const Func* f);

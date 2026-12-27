@@ -1905,7 +1905,8 @@ Stmt* Parser::local_decl() {
                         g = static_cast<Var*>(table_[gname][i].p);
             bool cst = cxx() ? decl_const(ty, ds) : c_const;
             if (!g)
-                g = outer_var(gname, gname != name ? 0u : cur_ns_, ty, ds.is_tls, cst, dloc, parse_setup.native_object, gname == name);
+                g = outer_var(gname, gname != name ? 0u : cur_ns_, ty, ds.is_tls, cst, dloc,
+                              parse_setup.native_object || (ds.is_tls && cxx()), gname == name);
             {
                 Type *a = Types::unqual(g->ty), *b = Types::unqual(ty);
                 if (a->kind == TypeKind::Array && b->kind == TypeKind::Array && (a->count < 0 || b->count < 0))
@@ -1962,6 +1963,7 @@ Stmt* Parser::local_decl() {
             g->is_const = c_const;
             Type* elem = ty->elem();
             g->const_image = elem->is_ptr() ? ptr_const : ds.is_const;
+            bind_static(name, g);
             bool early = !cxx() || !(ty->kind == TypeKind::Array && ty->count < 0);
             if (early) declare(name, EntryKind::Var, g, 0, dloc);
             static_init_ = true;
@@ -1998,7 +2000,6 @@ Stmt* Parser::local_decl() {
             }
             if (!again) prog_.globals.push_back(g);
             if (!early) declare(name, EntryKind::Var, g, 0, dloc);
-            fn_statics_.push_back({fn_, name, g});
             note_section(g, ds.from, init_at);
         } else {
             Expr* init = nullptr;

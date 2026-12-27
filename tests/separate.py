@@ -295,6 +295,39 @@ int main() { return !first() || ++local != 1 || tick<Tag>() != 1 || tick<int>() 
     check(work, sources, 2, "")
 
 
+def declaration_owners(work):
+    # Both files share the inline function, its local class, two different
+    # generic lambda operators and the inline variable template. Only the
+    # static variable template and the explicit pick<N> argument differ.
+    (work / "owners.h").write_text(r"""
+template<int *P> int tick() { static int n; return ++n; }
+template<auto F> __attribute__((noinline)) int invoke() { return F(); }
+struct Foo { template<int N> static int pick() { return N; } };
+template<int N> inline constexpr auto shared = [] { static int n; return ++n; };
+template<int N> static constexpr auto local = [] { static int n; return ++n; };
+inline bool step(int i) {
+    static int value;
+    struct Counter { int next() { static int n; return ++n; } };
+    auto next = []<int N>() { static int n; return ++n; };
+    return ++value == i && tick<&value>() == i && Counter{}.next() == i
+        && next.template operator()<1>() == i && next.template operator()<2>() == i;
+}
+""")
+    for name, i in [("one", 1), ("two", 2)]:
+        (work / f"{name}.cpp").write_text(f"""
+#include "owners.h"
+bool {name}() {{
+    return step({i}) && shared<1>() == {i} && local<1>() == 1
+        && invoke<&Foo::pick<{i}>>() == {i};
+}}
+""")
+    (work / "driver.cpp").write_text("bool one(), two(); int main() { return !one() || !two(); }")
+    for level in ("-O0", "-O3"):
+        files = ["one.cpp", "two.cpp", "driver.cpp"]
+        check(work, [level, "-std=c++20", *files], 3, "")
+        check(work, [level, "-std=c++20", *reversed(files)], 0, "")
+
+
 def template_identity(work):
     # Keep a real call at -O3. The same ordinal or spelling in two files
     # must not make private targets or comparator types interchangeable.
@@ -695,6 +728,7 @@ if __name__ == "__main__":
         lambda_variables(Path(tmp))
         repeated_template(Path(tmp))
         header_identity(Path(tmp))
+        declaration_owners(Path(tmp))
         template_identity(Path(tmp))
         member_templates(Path(tmp))
         shared_runtime(Path(tmp))

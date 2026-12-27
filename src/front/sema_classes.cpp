@@ -162,6 +162,8 @@ void Parser::define_pending_var_templates() {
         fn_ = global_init_func();
         this_var_ = nullptr;
         pos_ = var_init;
+        Override init_owner(lambda_init_, {pv.g->link_name, 0});
+        usize code = global_init_size();
         usize tmark = temps_.size();
         bool brace = toks_[pos_ - 1].kind == Tok::LBrace || is(Tok::LBrace);
         if (toks_[pos_ - 1].kind == Tok::LBrace) --pos_;
@@ -173,6 +175,7 @@ void Parser::define_pending_var_templates() {
                                     : assign(var_ref(g, pv.loc), brace ? init->args()[0] : init);
         global_init_->body->list().push_back(expr_stmt(c, pv.loc));
         global_temps(tmark, pv.loc);
+        if (g->external) guard_shared_init(g, code, pv.loc);
         pop_scope();
         restore(st);
     }
@@ -186,10 +189,23 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
     if (!var_init && (in_runtime() || !td->owner || !td->owner->is_struct() || any_dependent(targs)))
         fatal(loc, "static member variable template '{}' is used before its definition",
               String(interner().name(td->name)));
-    auto tkey = [&](const char* kind) { return kind + std::to_string(reinterpret_cast<uptr>(td)) + ":" + targ_key(targs); };
-    u32 obj_align = 0;
+    TemplateDef* primary = td;
+    auto tkey = [&](const char* kind) {
+        return kind + std::to_string(reinterpret_cast<uptr>(primary)) + ":" + String(specialization_key(primary, targs));
+    };
+    // The primary owns the specialization even when a partial provides
+    // its initializer. The object and any closures in it share that name.
+    u32 obj_align = 0, symbol = 0;
+    auto name_object = [&] {
+        if (!parse_setup.native_object || primary->runtime || private_template(primary)
+            || (primary->owner ? !shared_class(primary->owner->sd) : anonymous_namespace(primary->ns))) return;
+        String s = primary->owner ? type_key(primary->owner) + "::" : ns_prefix(primary->ns);
+        s += interner().name(primary->name), s += '<', s += targ_key_view(targs), s += '>';
+        symbol = interner().intern(s);
+    };
     auto new_object = [&](Type* t) {
         Var* g = new_global("__vtmpl" + std::to_string(var_tmpl_objects_.size()), t);
+        if (symbol) bind_shared(g, symbol);
         g->loc = loc;
         g->align = u16(max<u32>(g->align, obj_align));
         return g;
@@ -222,6 +238,7 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
             if (vt->kind == TypeKind::Array || vds.is_auto)
                 fatal(loc, "static member variable template '{}' is used before its definition",
                       String(interner().name(td->name)));
+            name_object();
             g = new_object(Types::unqual(vt));
             vtmpl_pending_.push_back({td, targs, g, loc});
         }
@@ -239,7 +256,6 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
         if (sfinae_) return sfinae_fail_ = true, int_lit(0, int_type, loc);
         fatal(loc, "template constraint failure for '{}'", String(interner().name(td->name)));
     }
-    TemplateDef* primary = td;
     Vec<TArg> out;
     if (TemplateDef* ps = any_dep ? nullptr : pick_partial(primary, targs, out)) {
         td = ps;
@@ -270,6 +286,8 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
     bind_template_params(b);
     pos_ = td == primary ? decl_pos : td->pos;
     auto vds = decl_spec();
+    if (!any_dep) name_object();
+    Override init_owner(lambda_init_, {symbol, 0});
     Type* vt = vds.ty;
     obj_align = vds.align;
     bool deduced = vds.is_auto && !is(Tok::Star);
@@ -376,6 +394,7 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
             pop_scope();
             restore(st);
             vtmpl_const_key_ = memo_key;
+            vtmpl_const_name_ = symbol;
             return vtmpl_const_expr_ = int_lit(it->second, vt, loc);
         }
     }
@@ -391,6 +410,7 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
         && (toks_[pos_ - 1].kind == Tok::LBrace || is(Tok::LBrace) || no_init || is(Tok::StrLit))) {
         Var*& g = var_tmpl_objects_[tkey("arr:")];
         if (!g) {
+            usize code = global_init_size();
             if (toks_[pos_ - 1].kind == Tok::LBrace) pos_ -= 1;
             Expr* list = nullptr;
             {
@@ -414,10 +434,12 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
             g->has_init = true;
             g->is_const = declared_constexpr || vds.is_constexpr || vds.is_const;
             g->ro_image = g->is_const && !dyn;
+            if (symbol) guard_shared_init(g, code, loc);
         }
         return done(g);
     }
 parse_init:
+    lambda_init_.ordinal = 0;
     Expr* init;
     if (toks_[pos_ - 1].kind == Tok::LBrace || is(Tok::LBrace) || no_init) {
         if (toks_[pos_ - 1].kind == Tok::LBrace) pos_ -= 1;
@@ -457,13 +479,6 @@ parse_init:
     if (once && ((deduced ? init->ty : vt)->is_struct() || mutable_var)) {
         Var* g = early ? early : new_object(deduced ? init->ty : vt);
         usize code = global_init_size();
-        if (parse_setup.native_object && !primary->runtime && (primary->owner || !vds.is_static)
-            && !anonymous_namespace(primary->ns)) {
-            String key = primary->owner ? type_key(primary->owner) + "::" : ns_prefix(primary->ns);
-            key += interner().name(primary->name);
-            g->link_name = interner().intern(key + "<" + targ_key(targs) + ">");
-            g->external = g->weak = true;
-        }
         g->tls = vds.is_tls && !in_runtime();
         if (vds.is_constinit) constinit_vars_.insert(g);
         Expr* c = g->ty->is_class() ? init_object(g, init, loc)
@@ -514,8 +529,10 @@ parse_init:
             }
             Var* g = new_object(vt);
             g->is_const = true;
+            usize code = global_init_size();
             global_init_->body->list().push_back(expr_stmt(assign(var_ref(g, loc), r), loc));
             global_temps(tmark, loc);
+            if (symbol) guard_shared_init(g, code, loc);
             var_tmpl_objects_[once_key] = g;
             return done(g);
         }
@@ -538,6 +555,7 @@ parse_init:
     if (known && is_const && r->ty->is_integer() && r->kind != ExprKind::Int) r = int_lit(v, r->ty, loc);
     if (is_const) {
         vtmpl_const_expr_ = r;
+        vtmpl_const_name_ = symbol;
         if (!any_dep) vtmpl_const_key_ = memo ? memo_key : tkey("");
     }
     return r;
@@ -547,6 +565,7 @@ Expr* Parser::vtmpl_object(Expr* e, SrcLoc loc) {
     Var*& g = var_tmpl_objects_["addr:" + vtmpl_const_key_];
     if (!g) {
         Var* v = new_global("__vtmpl" + std::to_string(var_tmpl_objects_.size()), Types::qual(e->ty, Type::cv_const));
+        if (vtmpl_const_name_) bind_shared(v, vtmpl_const_name_);
         v->loc = loc;
         if (!const_eval_into(v, assign(var_ref(v, loc), e), v->data)) {
             if (x87_ld() || !e->ty->is_float() || const_value(e).kind != ConstVal::Float) return nullptr;
@@ -804,7 +823,7 @@ Func* Parser::make_method(Type* cls, u32 name, Type* fty, Vec<Var*>& params, boo
     MethodPrefix& mp = method_prefixes_[cls->sd];
     if (!mp.set || mp.name != cls->sd->name || mp.ns != cls->sd->ns) {
         mp.text.clear();
-        if (parse_setup.native_object && (cls->sd->local_id || cls->sd->outer)) type_key_to(cls, mp.text);
+        if (cls->sd->local_id || cls->sd->outer) type_key_to(cls, mp.text);
         else {
             ns_prefix_to(cls->sd->ns, mp.text);
             mp.text += interner().name(cls->sd->name);
@@ -1270,7 +1289,7 @@ Expr* Parser::static_member(Type* cls, u32 name, SrcLoc loc) {
                 addr = toks_[k].kind != Tok::LParen && toks_[k].kind != Tok::LBrack && toks_[k].kind != Tok::LBrace;
             if (!addr) return folded_const(v, loc);
         }
-        Expr* e = v->tls_dyn || v->tls_undef ? use_var(v, loc) : var_ref(v, loc);
+        Expr* e = v->needs_tls_init() ? use_var(v, loc) : var_ref(v, loc);
         if (in_contract()) contract_const(e);
         return e;
     }
@@ -3045,10 +3064,14 @@ Type* Parser::class_body(Type* st, u32 name) {
                 break;
             }
             if (is_static || ds.is_static) {
-                Override init_owner(lambda_init_, {fname, 0});
                 Var* g = arena().make<Var>();
                 String full = String(interner().name(sd->name)) + "::" + String(interner().name(fname));
                 g->name = interner().intern(full);
+                if (parse_setup.native_object && !in_runtime() && shared_class(sd)) {
+                    g->external = true;
+                    g->link_name = interner().intern(type_key(st) + "::" + String(interner().name(fname)));
+                }
+                Override init_owner(lambda_init_, {g->link_name, 0});
                 g->global = true;
                 g->tls = ds.is_tls;
                 if (is_constinit || ds.is_constinit) constinit_vars_.insert(g);
@@ -3077,9 +3100,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     if (!exchange(named, true)) sd->statics.push_back({fname, g}), mark_member_name(fname);
                 };
                 auto add_static = [&] {
-                    if (parse_setup.native_object && !in_runtime() && !anonymous_namespace(sd->ns)) {
-                        g->external = true;
-                        g->link_name = interner().intern(type_key(st) + "::" + String(interner().name(fname)));
+                    if (g->external) {
                         g->weak = is_inline || ds.is_inline || is_constexpr || ds.is_constexpr || init;
                         g->undefined = !g->weak;
                     }
@@ -4756,7 +4777,7 @@ Var* Parser::object_tag(i32 id) {
     if (id < 0) name += "." + std::to_string(sub_ids_[-id - 2].word);
     g = new_global(name, int_type);
     g->type_tag = true;
-    g->external = g->weak = !c->sd->local_class && !anonymous_namespace(c->sd->ns);
+    g->external = g->weak = shared_class(c->sd);
     return g;
 }
 
@@ -8115,12 +8136,8 @@ Var* Parser::typeinfo_symbol(Type* t, Type* ti, SrcLoc loc) {
     if (sd)
         if (auto it = class_typeids_.find(sd); it != class_typeids_.end()) return it->second;
     String key = type_key(t);
-    bool internal = false;
-    if (Func* lf = sd && sd->local_class ? sd->local_fn : nullptr)
-        internal = !lf->cls && !lf->declared_inline && !lf->tmpl_inst && lf->constexpr_kind < 2 && !lf->runtime;
-    for (u32 ns = sd && !sd->local_class ? sd->ns : 0; ns && !internal; ns = nss_[ns].parent)
-        internal = nss_[ns].sym == 0 || interner().name(nss_[ns].sym).starts_with("(tu");
-    if (internal) key += "#" + std::to_string(reinterpret_cast<uptr>(sd));
+    bool internal = sd && !shared_class(sd);
+    if (internal) append_key_id(key, sd);
     Var*& g = typeids_[key];
     if (!g) {
         g = arena().make<Var>();
@@ -8130,7 +8147,8 @@ Var* Parser::typeinfo_symbol(Type* t, Type* ti, SrcLoc loc) {
         g->name = interner().intern(gn);
         g->ty = ti;
         g->global = true;
-        g->external = g->weak = parse_setup.native_object && !internal;
+        if (parse_setup.native_object && !internal)
+            bind_shared(g, interner().intern("__ftl_typeid<" + key + ">"));
         g->data.assign(ti->size, 0);
         g->has_init = true;
         g->relocs.push_back({0, i32(str_literal(m, loc)->ival)});
@@ -8880,8 +8898,8 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     if (ds.is_constinit) constinit_vars_.insert(g);
     guard->lazy_guard = tls;
     if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
+    bind_static(name, g, guard);
     declare(name, EntryKind::Var, g, 0, loc);
-    fn_statics_.push_back({fn_, name, g, guard});
     usize tm = temps_.size();
     usize rb = ref_bound_.size();
     last_il_array_ = nullptr;

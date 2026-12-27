@@ -261,13 +261,44 @@ Program Parser::run() {
     return std::move(prog_);
 }
 
-// A local type belongs to its enclosing overload. Use the same key here
-// and when emitting the function, including for definitions in headers.
-// The return type may still be under deduction when a lambda is parsed.
+// Class members, addresses and local objects all inherit the linkage of
+// their lexical definition. This must be known while parsing the body:
+// its declarations can already be arguments of another specialization.
+bool Parser::shared_class(const StructDef* sd) const {
+    if (sd->outer && sd->outer->is_struct()) return shared_class(sd->outer->sd);
+    if (sd->local_class) return sd->local_fn && linkage(sd->local_fn) == Linkage::Shared;
+    return !anonymous_namespace(sd->ns);
+}
+
+Parser::Linkage Parser::linkage(const Func* f) const {
+    if (!f || f->dispatcher || f->fp_thunk || f->dispatch_of) return Linkage::Local;
+    if (f->runtime && !f->user_def) return !cxx() || f->c_runtime ? Linkage::External : Linkage::Local;
+    if ((f->attrs & FnAttr::Internal) || anonymous_namespace(f->ns)) return Linkage::Local;
+    if (!cxx() || f == prog_.main || f->extern_c) {
+        if (f->body && !f->c_ext_unit && !f->declared_inline && f != prog_.main && !f->extern_c) return Linkage::Local;
+        return f->declared_inline && !f->c_ext_unit ? Linkage::Shared : Linkage::External;
+    }
+    if (f->implicit || (f->cls ? !shared_class(f->cls->sd) : !f->source_decl && !f->tmpl_inst))
+        return Linkage::Local;
+    return f->in_class || f->friend_of || f->declared_inline || f->defaulted || f->tmpl_inst
+            || f->constexpr_kind >= 2 || (f->cls && f->cls->sd->tmpl) ? Linkage::Shared : Linkage::External;
+}
+
+// The same declaration key identifies a callback argument, an enclosing
+// scope and a linkable definition. Include the bound template arguments
+// and visible overload parameters, excluding the still deduced result.
 String Parser::object_key(const Func* f) {
     if (!f || f == global_init_ || f == tls_lazy_) return private_unit();
+    if (f->runtime && !f->user_def) {
+        if (f->name == hook(HookId::rt_printf)) return "printf";
+        if (f->name == hook(HookId::rt_scanf)) return "scanf";
+        if (!cxx() || f->c_runtime) return String(interner().name(f->name));
+    }
+    if (f->extern_c && !(f->attrs & FnAttr::Internal)) return String(last_name(interner().name(f->name)));
+    if (!cxx() || f == prog_.main) return String(interner().name(f->name));
     String s(interner().name(f->name));
-    if (f->attrs & FnAttr::Internal) s += private_unit();
+    if (f->member_args != UINT32_MAX) s += '<', s += interner().name(f->member_args), s += '>';
+    if (f->attrs & FnAttr::Internal) append_key_id(s, f);
     s += '(';
     for (usize k = f->hidden; k < f->ty->params.size(); ++k) {
         if (k != f->hidden) s += ',';
@@ -281,6 +312,15 @@ String Parser::object_key(const Func* f) {
     return s;
 }
 
+void Parser::bind_static(u32 name, Var* var, Var* guard) {
+    fn_statics_.push_back({fn_, name, var});
+    if (!parse_setup.native_object || !cxx() || var->link_name || linkage(fn_) != Linkage::Shared) return;
+    String s = object_key(fn_);
+    s += "::", s += interner().name(name), s += "." + std::to_string(local_names_[{fn_, name}]++);
+    bind_shared(var, interner().intern(s));
+    if (guard) bind_shared(guard, interner().intern(s + ".guard"));
+}
+
 void Parser::object_symbols() {
     // Emit even if only another object reads this thread local. The
     // linker removes unused entry points with the rest of the dead code.
@@ -292,47 +332,15 @@ void Parser::object_symbols() {
         if (g->tls_dyn) f->body->list().push_back(expr_stmt(tls_init(g->loc), g->loc));
         prog_.roots.push_back(f);
     }
-    // The parser normally resolves identity by pointer. Freeze just the public
-    // portion before discarding scopes. FTLC objects use the template system's
-    // canonical type keys, not an ABI for linking to another C++ compiler.
     for (Func* f : prog_.funcs) {
-        if (f->link || f->dispatcher || f->fp_thunk || f->dispatch_of) continue;
-        if (f->runtime && !f->user_def) {
-            f->external = !cxx() || f->c_runtime;
-            // Keep inline format expansion. Calls that need the variadic
-            // hooks must resolve the same public symbols as function pointers.
-            if (f->name == hook(HookId::rt_printf)) f->link_name = interner().intern("printf");
-            if (f->name == hook(HookId::rt_scanf)) f->link_name = interner().intern("scanf");
-            continue;
-        }
-        if ((f->attrs & FnAttr::Internal) || anonymous_namespace(f->ns)) continue;
-        bool cpp = cxx() && f != prog_.main && !f->extern_c;
-        // Hidden friends are ordinary free declarations. Compiler-generated
-        // helpers also lack a class but must stay local to this unit.
-        if (cpp && (f->implicit || (f->cls ? f->cls->sd->local_class : !f->source_decl && !f->tmpl_inst))) continue;
-        if (!cpp && f->body && !f->c_ext_unit && !f->declared_inline && f != prog_.main && !f->extern_c) continue;
+        if (f->link) continue;
+        Linkage kind = linkage(f);
+        if (kind == Linkage::Local) continue;
         f->external = true;
-        f->mergeable = cpp ? f->in_class || f->friend_of || f->declared_inline || f->defaulted || f->tmpl_inst
-                              || f->constexpr_kind >= 2 || (f->cls && f->cls->sd->tmpl)
-                           : f->declared_inline && !f->c_ext_unit;
-        if (cpp && (f->body || f->referenced)) f->link_name = interner().intern(object_key(f));
-        else if (f->extern_c && f->ns) f->link_name = interner().intern(last_name(interner().name(f->name)));
+        f->mergeable = kind == Linkage::Shared;
+        if (f->body || f->referenced) f->link_name = interner().intern(object_key(f));
+        if (f->runtime && !f->user_def) continue;
         if (f->body && !f->mergeable && f != prog_.main) prog_.roots.push_back(f);
-    }
-    // An inline body may be inlined separately on each side of a call. Its
-    // static objects and their initialization guards still have one identity.
-    if (!cxx()) return;
-    UnorderedMap<Func*, u32> serial;
-    for (auto [f, name, var, guard] : fn_statics_) {
-        if (!f->mergeable || !f->link_name) continue;
-        String s(interner().name(f->link_name));
-        s += "::", s += interner().name(name), s += "." + std::to_string(serial[f]++);
-        var->external = var->weak = true;
-        var->link_name = interner().intern(s);
-        if (guard) {
-            guard->external = guard->weak = true;
-            guard->link_name = interner().intern(s + ".guard");
-        }
     }
 }
 
