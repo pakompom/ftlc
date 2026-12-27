@@ -1559,10 +1559,10 @@ ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only,
             if (src->nullp || ut->mem_of || src->mem_of) return s;
             Type *sb = Types::unqual(src->base), *tb = Types::unqual(ut->base);
             if (tb->kind == TypeKind::Void && sb->is_class()) s.to_void_ptr = true, s.from = sb;
-            else if (sb->is_class() && tb->is_class() && sb->sd != tb->sd) s.derived_to_base = true, s.from = sb, s.to = tb;
+            else if (sb->is_class() && tb->is_struct() && sb->sd != tb->sd) s.derived_to_base = true, s.from = sb, s.to = tb;
             return s;
         }
-        if (!ua->is_class() || !ut->is_class()) return s;
+        if (!ua->is_class() || !ut->is_struct()) return s;
         if (strict && byref && (s.ref_cv & Type::cv_volatile) && !s.rref && s.arg_rvalue) return bad;
         if (strict && byref && (obj_cv & Type::cv_volatile) && !(s.ref_cv & Type::cv_volatile)) return bad;
         if (ua->sd != ut->sd) {
@@ -1874,7 +1874,7 @@ class_ref:
             return conversion_fn();
         }
         if (Type* lb = lib_base_type(at); lb && (b->is_string() || b->is_vector()) && same_type(lb, b))
-            return cxx() && !public_base(lb, at) ? bad : seq(ConvSeq::Standard, ConvSeq::Conversion);
+            return cxx() && !public_base(lb, at) ? bad : seq(ConvSeq::Standard, ConvSeq::Conversion, Object);
         if (b->is_owning() && q->rref && !q->copy_in && same_type(at, b) && !is_rvalue(a)) return bad;
         if (b->is_string()) {
             if (at->is_string()) return seq(ConvSeq::Standard, ConvSeq::Exact);
@@ -2034,6 +2034,11 @@ class_ref:
 }
 
 int Parser::compare_ics(const ConvSeq& x, const ConvSeq& y) {
+    // Both conversions have the same rank. Prefer a target derived from
+    // the other target, including an indirect string or vector base.
+    auto closer_base = [&] {
+        return base_or_lib_base(y.to, x.to) ? 1 : base_or_lib_base(x.to, y.to) ? -1 : 0;
+    };
     auto form = [](const ConvSeq& s) { return s.kind == ConvSeq::Standard ? 0 : s.kind == ConvSeq::Ellipsis ? 2 : 1; };
     int fx = form(x), fy = form(y);
     if (fx != fy) return fx < fy ? 1 : -1;
@@ -2050,7 +2055,7 @@ int Parser::compare_ics(const ConvSeq& x, const ConvSeq& y) {
         if (!same) return 0;
         if (x.second != y.second) return x.second < y.second ? 1 : -1;
         if (x.derived_to_base && y.derived_to_base && x.to && y.to && x.to->sd != y.to->sd)
-            if (int o = is_base_of(y.to, x.to, nullptr) ? 1 : is_base_of(x.to, y.to, nullptr) ? -1 : 0) return o;
+            if (int o = closer_base()) return o;
         if (x.ref && y.ref && x.rref != y.rref && x.func_lvalue && y.func_lvalue) return x.rref ? -1 : 1;
         if (x.ref && y.ref && x.rref != y.rref && (x.rref ? x.arg_rvalue : y.arg_rvalue)) return x.rref ? 1 : -1;
         if (x.ref && y.ref && x.rref == y.rref && x.ref_cv != y.ref_cv && x.derived_to_base == y.derived_to_base
@@ -2080,7 +2085,7 @@ int Parser::compare_ics(const ConvSeq& x, const ConvSeq& y) {
         return x.qual ? -1 : 1;
     if (x.ref && y.ref && x.derived_to_base && y.derived_to_base && !x.mem_ptr && !y.mem_ptr && x.to && y.to
         && x.to->sd != y.to->sd)
-        if (int o = is_base_of(y.to, x.to, nullptr) ? 1 : is_base_of(x.to, y.to, nullptr) ? -1 : 0) return o;
+        if (int o = closer_base()) return o;
     if (x.ref && y.ref && !x.implicit_obj && !y.implicit_obj && x.rref != y.rref) {
         if (x.func_lvalue) return x.rref ? -1 : 1;
         if (x.arg_rvalue) return x.rref ? 1 : -1;
@@ -2115,7 +2120,7 @@ int Parser::compare_ics(const ConvSeq& x, const ConvSeq& y) {
     if (x.to_void_ptr && y.derived_to_base && y.from == x.from) return -1;
     if (y.to_void_ptr && x.derived_to_base && y.from == x.from) return 1;
     if (x.derived_to_base && y.derived_to_base && x.to && y.to && x.to->sd != y.to->sd) {
-        int o = is_base_of(y.to, x.to, nullptr) ? 1 : is_base_of(x.to, y.to, nullptr) ? -1 : 0;
+        int o = closer_base();
         return x.mem_ptr && y.mem_ptr ? -o : o;
     }
     if ((x.derived_to_base || x.to_void_ptr) && (y.derived_to_base || y.to_void_ptr) && !x.mem_ptr && !y.mem_ptr

@@ -811,8 +811,7 @@ class Parser {
     void named_fn(Func* f);
     bool is_base_of(Type* base, Type* derived, u32* offset);
     bool base_or_lib_base(Type* base, Type* derived) {
-        return is_base_of(base, derived, nullptr)
-            || (base->is_owning() && derived->is_class() && derived->sd->lib_base && same_type(derived->sd->lib_base, base));
+        return is_base_of(base, derived, nullptr) || lib_base_of(base, derived);
     }
     bool nv_base_offset(Type* base, Type* derived, u32* offset);
     const VBase* vbase_path(Type* base, Type* derived, u32* off);
