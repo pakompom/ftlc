@@ -67,6 +67,12 @@ int (*read_state)(void) = local;
 """)
     files = ["main.c", "run.c", "state.c"]
     check(work, files, 3, "1.25 1.50 11 13\n")
+    output = work / "test"
+    before = output.stat().st_mtime_ns
+    check(work, files, 0, "1.25 1.50 11 13\n")
+    assert output.stat().st_mtime_ns == before
+    output.unlink()
+    check(work, files, 0, "1.25 1.50 11 13\n")
     check(work, files[::-1], 0, "1.25 1.50 11 13\n")
     state.write_text(state.read_text().replace("= 7", "= 17"))
     check(work, files, 1, "1.25 1.50 21 13\n")
@@ -77,7 +83,7 @@ int (*read_state)(void) = local;
 def shared_runtime(work):
     # Each initializer grows the same allocation. Only one unit changes on
     # the second build, and every initializer must still run exactly once.
-    files = [f"init{i}.c" for i in range(7)]
+    files = [f"init{i}.c" for i in range(8)]
     for i, path in enumerate(files):
         (work / path).write_text(f"""
 #include <stdlib.h>
@@ -99,10 +105,24 @@ int main(void) {
 }
 """)
     files.append("sum.c")
-    check(work, files, 8, "7 21\n")
+    check(work, files, 9, "8 28\n")
     one = work / files[1]
     one.write_text(one.read_text().replace("= 1;", "= 11;"))
-    check(work, files, 1, "7 31\n")
+    check(work, files, 1, "8 38\n")
+    # A changed link set must run even when all remaining objects are current.
+    check(work, files[1:], 0, "7 38\n")
+
+
+def archives(work):
+    # The first member is required only by the second. The third member's
+    # constructor must stay out of the executable.
+    (work / "root.c").write_text("int value(void); int main(void) { return value() != 42; }")
+    (work / "leaf.c").write_text("int base = 41;")
+    (work / "middle.c").write_text("extern int base; int value(void) { return base + 1; }")
+    (work / "unused.c").write_text("extern int base; __attribute__((constructor)) void init(void) { base = 0; }")
+    subprocess.run([compiler, "--separate", "-c", "root.c", "leaf.c", "middle.c", "unused.c"], cwd=work, check=True)
+    subprocess.run(["ar", "rcs", "libtest.a", "leaf.o", "middle.o", "unused.o"], cwd=work, check=True)
+    check(work, ["root.o", "-L.", "-ltest"], 0, "")
 
 
 def virtuals(work):
@@ -205,7 +225,7 @@ int main() { printf("%d\\n", Counter{3}.read()); }
         proc.stdin.close()
         assert proc.wait(timeout=5) == 0
         errors = proc.stderr.read()
-        assert "2 editable bodies" in errors, errors
+        assert "3 editable bodies" in errors, errors
         assert "unknown(n)" in errors and "internal compiler error" not in errors, errors
 
 
@@ -214,6 +234,7 @@ if __name__ == "__main__":
     with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         callbacks(Path(tmp))
         shared_runtime(Path(tmp))
+        archives(Path(tmp))
         virtuals(Path(tmp))
         exceptions(Path(tmp))
         live(Path(tmp))

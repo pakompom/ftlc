@@ -22,8 +22,53 @@ ftlc -MD -MF dep.d main.c   # make dependencies (also -MMD -MT -MP)
 
 `-lm`, `-lpthread`, `-lstdc++` need nothing; any other library: add its sources.
 
-An object file (`-c`) and an archive of them hold the source text, absolute paths and the `-D` definitions:
+By default an object file (`-c`) and an archive of them hold the source text, absolute paths and the `-D` definitions:
 treat them as source; only `ftlc` can link them. To share a program without its source, ship the linked executable.
+
+## Iterating on Apple silicon
+
+For a program made of independent C or C++ files, repeat the same command after each edit.
+
+```sh
+ftlc --separate -O3 -j 10 --time main.cpp physics.cpp sound.c -o app
+```
+
+Each invocation starts a fresh process. The first build writes optimized code and a dependency graph to
+`app.ftlc/`. Later builds check source files, headers, include search results and compilation options.
+One changed file gets all the workers. A change to a shared header rebuilds its users in parallel.
+A source-only command with unchanged inputs and output skips linking too. `--time=json` reports the
+number of files compiled and seconds spent checking inputs, compiling, loading objects and linking.
+
+Choose this mode for edits. Separate units cannot inline through one another, and the first build can
+take longer than the default whole-program build. Use the default mode to regain whole-program optimization.
+The cache is disposable. `--cache=off` forces recompilation.
+
+For an existing build system, use `--separate` for both compilation and linking.
+
+```sh
+ftlc --separate -c -MMD physics.cpp -o physics.o
+ar rcs libphysics.a physics.o
+ftlc --separate main.cpp sound.c -L. -lphysics -o app
+```
+
+For CMake, use a fresh build directory with `"-DCMAKE_C_COMPILER=ftlc;--separate"` and
+`"-DCMAKE_CXX_COMPILER=ftlc;--separate"`. Apple `ar` and `ranlib` can store these objects.
+Only FTLC's separate linker understands their code and relocations. Build all members with the same
+compiler. Ordinary FTLC source objects, Apple linker inputs, assembly, plugins and PGO are unsupported.
+`-g` keeps function and global names without DWARF types or line tables.
+
+For a unity build, an experimental session can keep one completed parse in memory.
+
+```sh
+ftlc -w -O3 --live=physics.cpp unity.cpp -o app
+```
+
+Use the path as seen by the compiler, either the main source or a file it includes. Wait for
+`ftlc: 0` on stdout, save a change and send a newline on stdin. Each response gives the build exit
+status. EOF closes the session. Ordinary function or out-of-class method edits reuse the parser and
+regenerate the edited bodies and affected callers. Changes to other files, declarations or unsupported
+bodies start a fresh build. The session needs one C or C++ input and `-w`, without debug information,
+instrumentation or extra outputs.
 
 ## Speed
 

@@ -6,15 +6,13 @@ namespace Separate {
 using namespace Ftl;
 
 static void check(const Options& o) {
-    if (!o.live.empty() || o.syntax_only || o.preprocess || o.assembly || o.emit_ir || o.link.debug
+    if (!o.live.empty() || o.syntax_only || o.preprocess || o.assembly || o.emit_ir
         || !o.facts.empty() || o.pgo != Options::Pgo::None || !o.pgo_train.empty()
         || o.fix != FixMode::Off || o.plugin_trace || !o.plugin_out.empty() || (o.deps && !o.compile_only))
-        fatal("--separate takes source or object inputs without debug or instrumentation (use -c for dependencies)");
-    for (const auto& [at, name] : o.libs)
-        if (!runtime_library(name)) fatal("--separate: cannot link -l{}", name);
+        fatal("--separate takes source or object inputs without instrumentation (use -c for dependencies)");
     for (usize k = 0; k < o.inputs.size(); ++k) {
         StringView path(o.inputs[k]);
-        if (path == "-" || path.ends_with(".a") || (!is_object_path(path) && input_lang(o, path, k) >= Options::Lang::Asm))
+        if (path == "-" || (!is_object_path(path) && input_lang(o, path, k) >= Options::Lang::Asm))
             fatal("--separate: expected C or C++ source or a separate FTLC object, got '{}'", path);
     }
 }
@@ -25,28 +23,33 @@ static void check(const Options& o) {
 // changed set. The front end still records its actual reads and probes.
 using namespace BuildCache;
 struct Dependencies {
-    static constexpr StringView magic = "FTLC-D1\n";
+    static constexpr StringView magic = "FTLC-D2\n";
     Vec<Track::Entry> inputs;
     UnorderedMap<String, usize> ids;
     UnorderedMap<String, String> uses;
-    String changed;
+    String changed, linked;
 
-    void load(const String& path, Hash128 flags) {
+    void load(const String& path, Hash128 flags, const Vec<String>& paths) {
         String data;
         StringView body;
         if (!read_regular_file(path, data) || !unseal(data, magic, body)) return;
-        Reader r{body};
+        BuildCache::Reader r{body};
         if (r.u() != flags.lo || r.u() != flags.hi) return;
+        StringView output = r.field();
         usize n = r.u();
         for (usize k = 0; r.ok && k < n; ++k) {
             auto kind = Track::Kind(r.u());
             inputs.push_back({kind, String(r.field()), String(r.field())});
         }
+        usize next = 0;
         while (r.ok && !r.in.empty()) {
             String file(r.field());
+            if (next >= paths.size() || paths[next] != file) output = {};
+            ++next;
             uses.emplace(std::move(file), String(r.field()));
         }
         if (!r.ok) return inputs.clear(), uses.clear();
+        if (next == paths.size()) linked = output;
         changed = changed_inputs(inputs);
     }
 
@@ -97,9 +100,10 @@ struct Dependencies {
         }
     }
 
-    void save(const String& path, Hash128 flags, const Vec<String>& paths) {
+    void save(const String& path, Hash128 flags, const Vec<String>& paths, StringView output) {
         String out(magic);
-        put_u64(out, flags.lo), put_u64(out, flags.hi), put_u64(out, inputs.size());
+        put_u64(out, flags.lo), put_u64(out, flags.hi);
+        BuildCache::put_field(out, output), put_u64(out, inputs.size());
         for (auto& e : inputs)
             put_u64(out, e.kind), BuildCache::put_field(out, e.path), BuildCache::put_field(out, e.value);
         for (const auto& file : paths)
@@ -120,6 +124,36 @@ static constexpr StringView runtime[] = {
     "__ftl_vec_set_capacity_slow", "__ftl_vec_alloc_aligned", "__ftl_put_str", "__ftl_fflush_all", "__ftl_put_fmt_f64",
     "memcpy", "memset", "memmove"
 };
+
+static Clock::time_point link(const Options& opt, Vec<String>& paths, Vec<String>& objects) {
+    usize added = 0;
+    for (const auto& [at, name] : opt.libs) {
+        if (runtime_library(name)) continue;
+        String path = find_archive(opt, name);
+        if (path.empty()) fatal("--separate: cannot find -l{}", name);
+        paths.insert(paths.begin() + at + added++, std::move(path));
+    }
+    objects.resize(paths.size());
+    parallel_for(iota_order(paths.size()), paths.size() * 100000, [&](u32 k) {
+        if (objects[k].empty() && !read_regular_file(paths[k], objects[k])) fatal("cannot read '{}'", paths[k]);
+    });
+    Vec<StringView> views, members;
+    Vec<Unique<String>> owned;
+    views.reserve(paths.size());
+    for (usize k = 0; k < paths.size(); ++k) {
+        StringView data = objects[k];
+        if (!paths[k].ends_with(".a")) views.push_back(data);
+        else archive_members(paths[k].c_str(), data, [&](StringView bytes, const String&) {
+            // Regular members borrow the original file. Thin members are read separately.
+            if (data.starts_with("!<thin>\n")) bytes = *owned.emplace_back(std::make_unique<String>(bytes));
+            members.push_back(bytes);
+        });
+    }
+    if (!members.empty()) Backend::select_native_members(views, members);
+    auto loaded = Clock::now();
+    Backend::link_native(opt.output.c_str(), views);
+    return loaded;
+}
 
 // The normal -c format stores source for a whole-program build. Here the
 // driver's graph ends at machine code. The linker never opens a source file.
@@ -146,11 +180,11 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     }
     // Avoid a library build for small programs. Explicit -c objects remain
     // self-contained and never require the cache directory at link time.
-    bool shared = count_if(opt.inputs, [](const char* s) { return !is_object_path(s); }) >= 8;
+    usize sources = count_if(opt.inputs, [](const char* s) { return !is_object_path(s); });
+    bool shared = sources >= 8;
     Hash128 key = flags.add_u64(shared).finish();
     bool reuse = !compiler.empty() && config(cache_flag == 0 ? 0 : 1).enabled && uncached_variable().empty();
     String index = dir + "/deps";
-    if (reuse) inputs.load(index, key);
     for (usize k = 0; k < paths.size(); ++k) {
         const char* in = opt.inputs[k];
         if (is_object_path(in)) {
@@ -159,13 +193,18 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         }
         String& p = paths[k];
         p = dir + "/" + Hasher().field(in).add_u64(u64(input_lang(opt, in, k))).finish().hex() + ".o";
-        if (!inputs.hit(p)) dirty.push_back(k);
     }
+    if (shared) paths.push_back(dir + "/runtime.o");
+    if (reuse) inputs.load(index, key, paths);
+    for (usize k = 0; k < opt.inputs.size(); ++k)
+        if (!is_object_path(opt.inputs[k]) && !inputs.hit(paths[k])) dirty.push_back(k);
     usize compiled = dirty.size();
-    if (shared) {
-        paths.push_back(dir + "/runtime.o");
-        if (!inputs.hit(paths.back())) dirty.insert(dirty.begin(), opt.inputs.size());
-    }
+    if (shared && !inputs.hit(paths.back())) dirty.insert(dirty.begin(), opt.inputs.size());
+    // A pure source invocation owns every link input. Preserve the output
+    // only when its identity, the ordered link and all dependencies match.
+    bool owned_link = reuse && sources == opt.inputs.size() && opt.libs.empty();
+    bool current = owned_link && dirty.empty() && !inputs.linked.empty()
+        && inputs.linked == Track::stat_sig(opt.output.c_str(), false);
     auto scanned = Clock::now();
     if (!dirty.empty() && mkdir(dir.c_str(), 0777) && errno != EEXIST)
         fatal("cannot create '{}': {}", dir, std::strerror(errno));
@@ -208,8 +247,19 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     };
     // Parsing and lowering use per-process arenas and a single interner.
     // Fan out only for a batch. Give the usual single edit every worker.
+    Vec<String> objects(paths.size());
     if (dirty.size() == 1) {
-        if (int rc = one(dirty[0])) return rc;
+        // A large C++ build can have more saved code than input text.
+        // Stream it in during parsing without borrowing optimizer workers.
+        std::thread reader;
+        if (owned_link && shared && jobs() > 1)
+            reader = std::thread([&] {
+                for (usize i = 0; i < paths.size(); ++i)
+                    if (i != dirty[0] && !read_regular_file(paths[i], objects[i])) objects[i].clear();
+            });
+        int rc = one(dirty[0]);
+        if (reader.joinable()) reader.join();
+        if (rc) return rc;
     } else if (!dirty.empty()) {
         usize cap = min(usize(jobs()), dirty.size()), running = 0, next = 0;
         int failed = 0;
@@ -240,19 +290,16 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
             unlink(file.c_str());
         }
     }
-    if (reuse && !dirty.empty()) inputs.save(index, key, paths);
     auto built = Clock::now();
-    Vec<String> objects(paths.size());
-    Vec<StringView> views(paths.size());
-    parallel_for(iota_order(paths.size()), paths.size() * 100000, [&](u32 k) {
-        if (!read_regular_file(paths[k], objects[k])) fatal("cannot read '{}'", paths[k]);
-        views[k] = objects[k];
-    });
-    auto loaded = Clock::now();
-    Backend::link_native(opt.output.c_str(), views);
+    auto loaded = built;
+    if (!current) {
+        loaded = link(opt, paths, objects);
+        if (reuse && (owned_link || !dirty.empty()))
+            inputs.save(index, key, paths, owned_link ? Track::stat_sig(opt.output.c_str(), false) : String{});
+    }
     if (opt.time_phases || opt.time_json) {
         auto ms = [](auto a, auto b) { return std::chrono::duration<f64, std::milli>(b - a).count(); };
-        auto end = Clock::now();
+        auto end = current ? loaded : Clock::now();
         if (opt.time_json)
             std::fprintf(stderr, "{\"compiled\":%zu,\"inputs\":%zu,\"scan\":%.6f,\"compile\":%.6f,"
                                  "\"load\":%.6f,\"link\":%.6f,\"total\":%.6f}\n",

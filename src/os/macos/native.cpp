@@ -10,9 +10,10 @@ namespace Ftl::Backend::Native {
 using namespace IR;
 
 constexpr StringView magic = "FTLC-A01";
+constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
-    Import = 128, Export = 256, Entry = 512, Init = 1024, Tcb = 2048, TypeTag = 4096, Tls = 8192
+    Import = 128, Export = 256, Entry = 512, Init = 1024, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384
 };
 struct Symbol {
     u32 flags, align, name, len, data, size, first, count;
@@ -47,7 +48,9 @@ void write(const char* path, LinkImage& img, Module& m) {
         // The signal-only entry omits the thread trampoline. Its local
         // specialization cannot serve a different unit's pthread_create.
         if (f->is_runtime && f->name == "__ftl_host_entry" && !f->undefined) flags &= ~External;
-        if (f->is_runtime || f->weak_inline || (f->attrs & FnAttr::Weak)) flags |= Weak;
+        // A user definition can reuse a library declaration. It must win
+        // over the default implementation regardless of object order.
+        if ((f->is_runtime && !f->user_body) || f->weak_inline || (f->attrs & FnAttr::Weak)) flags |= Weak;
         if (!m.main && f->name == "__ftl_global_init") flags = Code | Init;
         auto host = m.host_imports.find(f);
         if (host != m.host_imports.end() || (f->undefined && target_host_function(f->name)))
@@ -135,13 +138,25 @@ void write(const char* path, LinkImage& img, Module& m) {
             if (g.data.size() < g.size) bytes.append(g.size - g.data.size(), '\0');
         }
     }
+    // AArch64 emits named functions and globals for -g, without line
+    // records. Carry the request even when the final link omits -g.
+    if (img.debug) symbol(Symbols, {});
     String header(magic);
     put_le(header, u32(syms.size())), put_le(header, u32(edges.size()));
     auto view = [](const auto& v) { return StringView(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0])); };
     if (m.object_bytes) {
         m.object_bytes->reserve(header.size() + view(syms).size() + view(edges).size() + bytes.size());
         for (StringView part : {StringView(header), view(syms), view(edges), StringView(bytes)}) *m.object_bytes += part;
-    } else write_output_file(path, {header, view(syms), view(edges), bytes}, false);
+    } else {
+        // Apple's ar runs ranlib, which discards non-Mach-O members. Give it
+        // a real MH_OBJECT with one private note, without inventing any ld symbols.
+        String note;
+        for (u32 v : {0xfeedfacfu, 0x0100000cu, 0u, 1u, 1u, 40u, 0u, 0u, 0x31u, 40u}) put_le(note, v);
+        note += "FTLC", note.resize(56, '\0');
+        put_le<u64>(note, note_size);
+        put_le<u64>(note, header.size() + view(syms).size() + view(edges).size() + bytes.size());
+        write_output_file(path, {note, header, view(syms), view(edges), bytes}, false);
+    }
 }
 
 struct Unit;
@@ -181,6 +196,8 @@ struct Unit {
     StringView bytes;
     u32 ne;
     void read(StringView in) {
+        if (in.size() >= note_size && get_le<u32>(in, 0) == 0xfeedfacfu && in.substr(40, 4) == "FTLC")
+            in.remove_prefix(note_size);
         if (!in.starts_with(magic) || in.size() < 16) fatal("invalid native unit");
         u32 ns = get_le<u32>(in, 8);
         ne = get_le<u32>(in, 12);
@@ -203,6 +220,7 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
     UnorderedMap<StringView, Node*> defs;
     Vec<Node*> init, exports;
     Node* entry = nullptr;
+    LinkImage img;
     usize total = 0, edge_count = 0, data_count = 0;
     for (usize k = 0; k < units.size(); ++k) {
         Unit& u = objects[k];
@@ -212,6 +230,7 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
         for (u32 i = 0; i < u.nodes.size(); ++i) {
             Symbol s = u.syms[i];
             u32 flags = s.flags;
+            if (flags & Symbols) img.symbols = true;
             data_count += !(flags & Code);
             if (flags & Entry) {
                 if (entry) fatal("multiple definitions of main");
@@ -238,7 +257,6 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
     if (!entry) fatal("no definition of 'main'");
     Vec<Node*> live;
     Module m;
-    LinkImage img;
     img.relocs.reserve(edge_count);
     m.globals.reserve(data_count);
     String text;
@@ -268,7 +286,7 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
             text.append((-text.size()) & (s.align - 1), '\0');
             n->pos = u32(text.size());
             if (s.flags & Export) m.host_exports.push_back({n->function(), String(n->name())});
-            if (debug_env().syms) m.funcs.push_back(n->function());
+            if (img.symbols || debug_env().syms) m.funcs.push_back(n->function());
             text += data;
         } else if (s.flags & Literal) {
             n->index = i32(m.strings.size());
@@ -351,6 +369,41 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
 }
 
 namespace Ftl::Backend {
+// Apple indexes only Mach-O symbols. Index our definitions directly and
+// follow unresolved names transitively, so an unselected member cannot
+// contribute a constructor. Preserve archive order for the selected ones.
+void select_native_members(Vec<StringView>& units, const Vec<StringView>& members) {
+    Native::Unit u;
+    UnorderedMap<StringView, usize> provider;
+    Vec<StringView> wanted = {"main"};
+    Vec<u8> taken(members.size());
+    usize linked = members.size();
+    auto scan = [&](StringView bytes, usize k) {
+        u.read(bytes);
+        for (u32 i = 0; i < u.nodes.size(); ++i) {
+            auto s = u.syms[i];
+            if (!(s.flags & Native::External)) continue;
+            if (usize(s.name) + s.len > u.bytes.size()) fatal("truncated native symbol");
+            StringView name = u.bytes.substr(s.name, s.len);
+            if (s.flags & Native::Undefined) {
+                if (k == linked) wanted.push_back(name);
+            } else if (k == linked) provider[name] = linked;
+            else provider.try_emplace(name, k);
+        }
+    };
+    for (usize k = 0; k < members.size(); ++k) scan(members[k], k);
+    for (StringView bytes : units) scan(bytes, linked);
+    for (usize i = 0; i < wanted.size(); ++i) {
+        auto it = provider.find(wanted[i]);
+        if (it == provider.end() || it->second == linked) continue;
+        usize k = it->second;
+        taken[k] = 1;
+        scan(members[k], linked);
+    }
+    for (usize k = 0; k < members.size(); ++k)
+        if (taken[k]) units.push_back(members[k]);
+}
+
 bool link_native(const char* path, const Vec<StringView>& units, bool try_link) {
     return Native::link(path, units, try_link);
 }

@@ -47,8 +47,12 @@ static void remember(Func* f, const Token& open, const Token& close) {
 }
 
 void Parser::prepare_edits() {
+    // The process entry can import main like any other function. Leave
+    // a synthesized initialization wrapper with the base, since reparsing
+    // the source alone would lose the inserted constructor calls.
+    bool wrapped = global_init_ && !global_init_->body->list().empty();
     erase_if(Edit::bodies, [&](const Edit::Body& b) {
-        return b.loc.line <= lx_.edit_after || b.f == prog_.main || !b.f->body || b.f->link;
+        return b.loc.line <= lx_.edit_after || (wrapped && b.f == prog_.main) || !b.f->body || b.f->link;
     });
     bool supported = lx_.lib_load && lx_.plugins_used.empty() && lx_.collect_uses.empty() && !lx_.plugin_attr_lists
         && !parse_setup.unit_langs

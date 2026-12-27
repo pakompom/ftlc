@@ -184,6 +184,7 @@ inline u64 fp_bits(f64 x, bool single) {
 
 void write_executable(const char* path, LinkImage& img, IR::Module& m);
 #if defined(FTL_OS_MACOS)
+void select_native_members(Vec<StringView>& units, const Vec<StringView>& members);
 bool link_native(const char* path, const Vec<StringView>& units, bool try_link = false);
 #endif
 

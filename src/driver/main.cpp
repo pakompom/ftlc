@@ -2203,6 +2203,48 @@ void select_members(Vec<Unit>& units) {
     units.resize(w);
 }
 
+String find_archive(const Options& opt, const String& name) {
+    for (const String& dir : opt.lib_dirs)
+        if (String p = dir + "/" + (name.starts_with(':') ? name.substr(1) : "lib" + name + ".a"); file_exists(p))
+            return p;
+    return {};
+}
+
+void archive_members(const char* path, StringView d, auto&& one) {
+    bool thin = d.starts_with("!<thin>\n");
+    if (!thin && !d.starts_with("!<arch>\n")) Ftl::fatal("invalid archive '{}'", path);
+    StringView long_names;
+    for (usize at = 8; at + 60 <= d.size();) {
+        StringView name = d.substr(at, 16);
+        usize size = std::strtoull(String(d.substr(at + 48, 10)).c_str(), nullptr, 10);
+        StringView body = d.substr(at + 60, min(size, d.size() - at - 60));
+        bool table = name.starts_with("/ ") || name.starts_with("// ") || name.starts_with("/SYM64/");
+        if (name.starts_with("// ")) long_names = body;
+        usize off = name[0] == '/' && !table ? std::strtoull(String(name.substr(1)).c_str(), nullptr, 10) : ~usize{0};
+        StringView m = off < long_names.size() ? long_names.substr(off) : name;
+        String member(m.substr(0, m.find(off < long_names.size() ? "/\n" : "/")));
+        // Darwin ar embeds the (NUL-padded) member name before the payload.
+        if (name.starts_with("#1/")) {
+            usize n = std::strtoull(String(name.substr(3)).c_str(), nullptr, 10);
+            if (n > body.size()) Ftl::fatal("truncated archive member in '{}'", path);
+            member = body.substr(0, n);
+            if (usize z = member.find('\0'); z != String::npos) member.resize(z);
+            body.remove_prefix(n);
+        }
+        if (member.starts_with("__.SYMDEF")) table = true;
+        if (thin && !table) {
+            StringView dir = StringView(path).substr(0, StringView(path).rfind('/') + 1);
+            String file = member.starts_with('/') ? member : String(dir) + member;
+            one(read_file(file.c_str()), file);
+            at += 60;
+            continue;
+        }
+        if (!table) one(body, String(path) + "(" + member + ")");
+        if (size >= d.size() - at - 60) break;
+        at += 60 + size + (size & 1);
+    }
+}
+
 void read_objects(const char* path, Vec<Unit>& units, bool runtime = false) {
     usize first = units.size();
     String foreign;
@@ -2240,27 +2282,7 @@ void read_objects(const char* path, Vec<Unit>& units, bool runtime = false) {
         units.push_back(std::move(u));
     };
     if (!thin && !d.starts_with("!<arch>\n")) return one(d, path);
-    StringView long_names;
-    for (usize at = 8; at + 60 <= d.size();) {
-        StringView name = d.substr(at, 16);
-        usize size = std::strtoull(String(d.substr(at + 48, 10)).c_str(), nullptr, 10);
-        StringView body = d.substr(at + 60, min(size, d.size() - at - 60));
-        bool table = name.starts_with("/ ") || name.starts_with("// ") || name.starts_with("/SYM64/");
-        if (name.starts_with("// ")) long_names = body;
-        usize off = name[0] == '/' && !table ? std::strtoull(String(name.substr(1)).c_str(), nullptr, 10) : ~usize{0};
-        StringView m = off < long_names.size() ? long_names.substr(off) : name;
-        String member(m.substr(0, m.find(off < long_names.size() ? "/\n" : "/")));
-        if (thin && !table) {
-            StringView dir = StringView(path).substr(0, StringView(path).rfind('/') + 1);
-            String file = member.starts_with('/') ? member : String(dir) + member;
-            one(read_file(file.c_str()), file);
-            at += 60;
-            continue;
-        }
-        if (!table) one(body, String(path) + "(" + member + ")");
-        if (size >= d.size() - at - 60) break;
-        at += 60 + size + (size & 1);
-    }
+    archive_members(path, d, one);
     if (units.size() > first && !foreign.empty())
         Ftl::fatal("'%s' is not an object file produced by ftlc -c for %s (FTLC does not link prebuilt objects or "
                    "libraries: compile their sources with it)", foreign.c_str(), Ftl::target_name().c_str());
@@ -3833,13 +3855,9 @@ int compile_main(Options& opt) {
     bool libs_linked = false;
     for (usize l = 0; l < opt.libs.size() && !opt.assembly; ++l) {
         const String& name = opt.libs[l].second;
-        for (const String& dir : opt.lib_dirs)
-            if (String p = dir + "/" + (name.starts_with(':') ? name.substr(1) : "lib" + name + ".a"); file_exists(p)) {
-                if (!contains(lib_paths.begin(), lib_paths.begin() + l, p))
-                    read_objects(p.c_str(), lib_units[l], runtime_library(name));
-                lib_paths[l] = std::move(p);
-                break;
-            }
+        lib_paths[l] = find_archive(opt, name);
+        if (!lib_paths[l].empty() && !contains(lib_paths.begin(), lib_paths.begin() + l, lib_paths[l]))
+            read_objects(lib_paths[l].c_str(), lib_units[l], runtime_library(name));
         if (lib_paths[l].empty() && !runtime_library(name))
             Ftl::fatal(
                 "-l%s: FTLC does not link prebuilt libraries (it builds a program and its dependencies from source): "

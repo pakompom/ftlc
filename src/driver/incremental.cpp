@@ -24,7 +24,6 @@ static bool active() { return phase == First || phase == Base || phase == Update
 static void partition(Program& p) {
     bool hot = phase != Base;
     if (hot) {
-        p.main = nullptr;
         p.roots.clear();
         // The base owns the host ABI wrapper. It calls the replaceable
         // implementation through its ordinary internal symbol.
@@ -60,6 +59,9 @@ static void partition(Program& p) {
 // just that set back to the other fork, so the optimizer can still inline
 // and discard private code everywhere else.
 static void lowered(const Program& p, IR::Module& m) {
+    // Lowering needs the source identity of main for its implicit return
+    // of zero. Only the base emits a process entry stub that calls it.
+    if (phase != Base) m.main = nullptr;
     if (phase == First) {
         saved->base = p.funcs.size();
         if (saved->base > capacity) fatal("too many functions for live editing");
