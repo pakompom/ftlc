@@ -29,7 +29,9 @@ char* map_aligned_chunks(usize n) {
     uptr at = reinterpret_cast<uptr>(m), aligned = (at + size - 1) & ~(size - 1);
     if (aligned > at) munmap(m, aligned - at);
     munmap(reinterpret_cast<void*>(aligned + len), at + size - aligned);
+#ifdef MADV_HUGEPAGE
     madvise(reinterpret_cast<void*>(aligned), len, MADV_HUGEPAGE);
+#endif
     return reinterpret_cast<char*>(aligned);
 }
 void* map_chunk() {
@@ -285,13 +287,20 @@ void TaskQueue::run(DeferredTask& t) {
     item_done();
     if (failed && outer) longjmp(*outer, 1);
 }
+static void spin_pause() {
+#if defined(__aarch64__) && !defined(__FTLC__)
+    __asm__ volatile("yield");
+#else
+    __builtin_ia32_pause();
+#endif
+}
 void TaskQueue::wait(DeferredTask* t) {
     if (!t || t->state.load(std::memory_order_acquire) == 2) return;
     u8 queued = 0;
     if (t->state.compare_exchange_strong(queued, 1, std::memory_order_acquire)) return run(*t);
     for (int k = 0; k < 2000; ++k) {
         if (t->state.load(std::memory_order_acquire) == 2) return;
-        __builtin_ia32_pause();
+        spin_pause();
     }
     std::unique_lock<Mutex> lock(mu_);
     waiting_.fetch_add(1, std::memory_order_seq_cst);
@@ -329,7 +338,7 @@ void TaskQueue::help() {
                  k < 4000 && next_.load(std::memory_order_acquire) >= published_.load(std::memory_order_acquire)
                  && pending_.load(std::memory_order_acquire) != 0;
                  ++k)
-                __builtin_ia32_pause();
+                spin_pause();
             spinning_.fetch_sub(1, std::memory_order_acq_rel);
             continue;
         }
@@ -383,8 +392,9 @@ int jobs() {
     if (serial_frontend) return 1;
     if (!job_count && job_request) job_count = min(job_request, address_space_jobs());
     if (!job_count) {
-        CpuMask m{};
         int cpus = 0, cores = 0;
+#if defined(__linux__)
+        CpuMask m{};
         if (sched_getaffinity(0, sizeof m, reinterpret_cast<cpu_set_t*>(m.data())) == 0) {
             int first = -1;
             for (usize w = 0; w < m.size(); ++w) {
@@ -402,6 +412,7 @@ int jobs() {
             for (usize w = 0; w < m.size(); ++w) per_core += std::popcount(s[w] & m[w]);
             cores = per_core > 1 ? (cpus + per_core - 1) / per_core : cpus;
         }
+#endif
         if (cpus <= 0) cores = cpus = int(std::thread::hardware_concurrency());
         if (int q = cgroup_cpus(); q > 0 && (cpus <= 0 || q < cpus)) cpus = q, cores = min(cores, q);
         const char* e = std::getenv("FTLC_JOBS");

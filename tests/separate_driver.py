@@ -1,7 +1,17 @@
 import json
+import os
 import subprocess
 
 from separate_support import check
+
+
+def test_run_from_path(compiler, work):
+    # A Clang-built host has no /proc/self/exe. "run" must still find
+    # itself, even when argv[0] contains no directory.
+    (work / "hello.c").write_text('#include <stdio.h>\nint main(void) { puts("ok"); }\n')
+    env = dict(os.environ, PATH=str(compiler.parent) + os.pathsep + os.environ["PATH"])
+    out = subprocess.check_output([compiler.name, "run", "-w", "hello.c"], cwd=work, env=env)
+    assert out == b"ok\n"
 
 
 def test_standalone_language(compiler, work):

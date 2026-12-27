@@ -160,7 +160,7 @@ static Clock::time_point link(const Options& opt, Vec<String>& paths, Vec<String
 
 static Hash128 command_key(const Options& opt, int argc, char** argv, bool shared = false, bool standalone = false) {
     Hasher flags;
-    String compiler = Track::stat_sig("/proc/self/exe", false);
+    String compiler = Track::stat_sig(Ftl::self_exe(), false);
     if (compiler.empty()) compiler = Track::stat_sig(argv[0], false);
     if (compiler.empty() || !uncached_variable().empty()) return {};
     flags.field(current_dir()).field(compiler).field(opt.headers.sdk);

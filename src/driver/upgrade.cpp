@@ -232,10 +232,14 @@ inline int main(int argc, char** argv) {
         if constexpr (host_is_experimental) std::fputs(experimental_host(*s.bold).c_str(), stdout);
         return 0;
     }
+#if defined(__APPLE__) && !defined(__FTLC__)
+    String self = self_exe();
+#else
     char exe[4096];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
     String self(exe, usize(std::max<ssize_t>(n, 0)));
     if (self.ends_with(" (deleted)")) self.clear();
+#endif
     String dir = self.substr(0, self.rfind('/'));
     constexpr const char* reinstall = "  curl -fsSL https://ftlc.sh | bash";
     if (self.empty())

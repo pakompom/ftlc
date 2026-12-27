@@ -5,6 +5,10 @@
 #include <dirent.h>
 #include <mutex>
 #include <sys/stat.h>
+#if defined(__APPLE__) && !defined(__FTLC__)
+#define st_mtim st_mtimespec
+#define st_ctim st_ctimespec
+#endif
 
 #include "support/hash.h"
 

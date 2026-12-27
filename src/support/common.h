@@ -3,6 +3,13 @@
 
 #pragma once
 #include <setjmp.h>
+#if defined(__APPLE__) && !defined(__FTLC__)
+#include <mach-o/dyld.h>
+// Parser checkpoints need only the registers. Darwin setjmp also reads
+// the signal mask from the kernel every time we attempt a speculative parse.
+#define setjmp _setjmp
+#define longjmp _longjmp
+#endif
 
 #include <atomic>
 
@@ -48,6 +55,22 @@ inline String real_path(const char* p) {
     String s(r);
     std::free(r);
     return s;
+}
+
+// Our own runtime implements /proc/self/exe on every native target. A
+// Clang-built Mac host needs the actual path, also when invoked via PATH.
+inline const char* self_exe() {
+#if defined(__APPLE__) && !defined(__FTLC__)
+    static const String path = [] {
+        char raw[4096];
+        u32 size = sizeof raw;
+        if (_NSGetExecutablePath(raw, &size)) return String();
+        return real_path(raw);
+    }();
+    return path.c_str();
+#else
+    return "/proc/self/exe";
+#endif
 }
 
 enum class X87Op : u8 { Add, Sub, Mul, Div, Neg, Cmp, FromI64, FromF64, ToF64, ToI64, FromF32, ToF32, Sqrt, Ln, Log2,
