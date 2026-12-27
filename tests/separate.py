@@ -13,7 +13,8 @@ def check(work, sources, compiled, expected, expected_err=""):
     # never invalidates the incremental link being exercised.
     def run(output, *flags, inputs=sources):
         cmd = [compiler, *flags, "-j4", "-O3", "-w", *inputs, "-o", output]
-        build = subprocess.run(cmd, cwd=work, env=dict(os.environ, FTLC_NOCACHE="0"),
+        env = dict(os.environ, FTLC_NOCACHE="0", FTLC_CACHE_DIR=str(work / "cache"))
+        build = subprocess.run(cmd, cwd=work, env=env,
                                text=True, stderr=subprocess.PIPE)
         assert build.returncode == 0, (cmd, build.stderr)
         result = subprocess.run([work / output], cwd=work, text=True, capture_output=True)
@@ -29,8 +30,26 @@ def check(work, sources, compiled, expected, expected_err=""):
         subprocess.run([compiler, "--separate", "-c", "-O3", "-w", *sources, "-o", "unit.o"],
                        cwd=work, check=True)
         run("linked", "--separate", inputs=["unit.o"])
-    stats = run("test", "--separate", "--time=json")
-    assert json.loads(stats)["compiled"] == compiled, stats
+    stats = json.loads(run("test", "--separate", "--time=json"))
+    assert stats["compiled"] == compiled, stats
+    return stats
+
+
+def standalone_language(work):
+    # Both argv lists contain the same flags in the same order. Only
+    # their position relative to the source determines the language.
+    (work / "dialect.c").write_text(r"""
+#include <stdio.h>
+int main(void) {
+#ifdef __cplusplus
+    puts("C++");
+#else
+    puts("C");
+#endif
+}
+""")
+    check(work, ["-x", "c++", "dialect.c"], 1, "C++\n")
+    check(work, ["dialect.c", "-x", "c++"], 1, "C\n")
 
 
 def libc_replacements(work):
@@ -357,6 +376,12 @@ int main() {
 """)
     sources = ["tick1.cpp", "tick2.cpp"]
     check(work, sources, 2, "")
+    # Seeing the second declaration in a header must preserve that identity.
+    (work / "tick.h").write_text(definitions)
+    second = work / "tick2.cpp"
+    second.write_text(second.read_text().replace(definitions, '#include "tick.h"\n'))
+    check(work, sources, 1, "")
+    check(work, sources[::-1], 0, "")
 
 
 def header_identity(work):
@@ -825,6 +850,7 @@ if __name__ == "__main__":
     compiler = Path(sys.argv[1]).resolve()
     with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         callbacks(Path(tmp))
+        standalone_language(Path(tmp))
         libc_replacements(Path(tmp))
         static_order(Path(tmp))
         startup(Path(tmp))

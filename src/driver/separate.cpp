@@ -191,10 +191,12 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     String index = dir + "/deps";
     for (usize k = 0; k < paths.size(); ++k) {
         const char* in = opt.inputs[k];
-        if (standalone || is_object_path(in)) {
+        if (is_object_path(in)) {
             paths[k] = in;
             continue;
         }
+        // -x applies only to following inputs. The language belongs to
+        // this source's key even if a closed build never writes the .o.
         String& p = paths[k];
         p = dir + "/" + Hasher().field(in).add_u64(u64(input_lang(opt, in, k))).finish().hex() + ".o";
     }
