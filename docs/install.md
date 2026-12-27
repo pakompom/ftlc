@@ -1,4 +1,7 @@
-# Install, upgrade, remove
+# Installing and upgrading upstream FTLC
+
+These commands install upstream releases. To use the Apple silicon features
+in this fork, [build from source](build.md#apple-silicon) and rebuild after updates.
 
 Each release's files are under `https://rysana.com/ftlc/releases/<version>/`. Or [build from source](build.md).
 

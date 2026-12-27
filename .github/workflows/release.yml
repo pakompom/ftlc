@@ -12,6 +12,8 @@ jobs:
   # The version, and whether it is published already (a push without a version bump: nothing to build or publish).
   # A draft does not count: a create that failed midway leaves one, and the release job replaces it.
   check:
+    # This workflow reproduces and publishes the upstream release binaries.
+    if: github.repository == 'rysana-os/ftlc'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

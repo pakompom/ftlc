@@ -1,12 +1,10 @@
 # Start here
 
-## Install
+## Build this fork
 
-```sh
-curl -fsSL https://ftlc.sh | bash
-```
-
-If the script prints an `export PATH=...` line, add it to `~/.bashrc` or `~/.zshrc`.
+On Apple silicon, [build from source](build.md#apple-silicon). Use the resulting
+`build/ftlc` wherever the examples below say `ftlc`. For a multi-file project,
+try [incremental builds](command-line.md#iterating-on-apple-silicon).
 
 ## First compile
 
@@ -33,8 +31,9 @@ This compiles and runs it; an unchanged file is not compiled again. A file whose
 ## Three things to know
 
 - `ftlc` optimizes by default (as `-O3`). Use `-O0` (or `-g` alone) for a debug build.
-- The output is a static executable with FTLC's C and C++ libraries built in. FTLC does not link prebuilt
-  libraries: compile a dependency from its sources on the same command line (`-lm` and `-lpthread` need nothing).
+- The executable includes FTLC's C and C++ libraries. On Apple silicon it can also
+  [link dylibs and frameworks](targets/a64-macos.md). For other dependencies,
+  compile their sources with the program.
 - On x86-64 the programs it builds target Haswell (2013) by default: add `-march=x86-64` to run them on any
   x86-64 CPU.
 

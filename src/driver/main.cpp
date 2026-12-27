@@ -353,7 +353,7 @@ String target_triple() {
 
 void print_version(FILE* to) {
     const char* stamp = std::getenv("FTLC_BUILD_STAMP") && *FTLC_VERSION_FULL ? FTLC_VERSION_FULL : nullptr;
-    std::fprintf(to, "ftlc %s (%s%s)%s%s\n", ftlc_public_version, Ftl::target_name().c_str(),
+    std::fprintf(to, "ftlc %s (%s%s, pakompom fork)%s%s\n", ftlc_public_version, Ftl::target_name().c_str(),
                  !(Ftl::target_is_x64 && Ftl::target_os_linux) ? ", experimental" : "", stamp ? ", build " : "",
                  stamp ? stamp : "");
 }

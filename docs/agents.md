@@ -26,8 +26,9 @@ code can also be the program's own (128 + n for signal n).
 
 ## What breaks generated code
 
-1. No prebuilt libraries: `-lz`, `-lssl` and prebuilt `.o` / `.a` / `.so` are errors. Compile the library's
-   sources with the program.
+1. On Apple silicon this fork accepts [dylibs and frameworks](targets/a64-macos.md)
+   through C interfaces in the default and `--separate` modes. Other compilers'
+   objects and static archives require rebuilding from source.
 2. `error: FTLC does not support <feature>` (`std::wregex`, OpenMP, shared libraries, `-fsanitize=address`):
    change the code, do not retry with flags. Named locales and POSIX `std::regex` grammars compile and throw at
    run time.
@@ -45,5 +46,6 @@ FTLC's own library additions: [library.md](library.md).
 
 ## Reporting a bug
 
-https://rysana.com/ftlc/issues: `ftlc --version`, the command, and the smallest source that shows it.
+Include `ftlc --version`, the command, and the smallest source that shows the problem.
+Check the example with unmodified FTLC before reporting it upstream.
 More: https://rysana.com/ftlc/agents

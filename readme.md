@@ -1,30 +1,45 @@
-# FTLC
+# Incremental C and C++ on Apple silicon
 
-FTLC is a fast C23 and C++23 compiler with its own runtime and library.
+This is **pakompom/ftlc**, an experimental fork of [FTLC](https://github.com/rysana-os/ftlc).
+It adds incremental builds and native library support on arm64 macOS. The default
+command still optimizes the program as a whole.
 
-- Tested against GCC and Clang on tens of millions of programs and real-world projects.
-- Targets x86-64 Linux (best support), arm64 Linux, macOS, Windows and WebAssembly (WASI).
-  This fork supports [native dylibs and frameworks on Apple silicon](docs/targets/a64-macos.md).
-- Optimizes by default and compiles on all cores, direct to machine code.
-- Clear diagnostics with auto-fixes, built-in lints, and JSON form for tools.
-- Make it your own: [plugins](docs/plugins.md) fuse into the compiler and run at native speed.
-  They can read files, check types, generate code, and add syntax and errors of their own.
+## Try it
 
-## Install
+[Build the fork from source](docs/build.md#apple-silicon) with an existing FTLC compiler.
+The upstream installer and `ftlc upgrade` install upstream releases.
+Run this example from the checkout after building.
 
 ```sh
-curl -fsSL https://ftlc.sh | bash
+mkdir -p build/example
+cd build/example
+printf '%s\n' '#include <stdio.h>' 'int value(void);' 'int main(void) { printf("%d\n", value()); }' > main.c
+echo 'int value(void) { return 1; }' > value.c
+../ftlc --separate --time main.c value.c -o app && ./app
+echo 'int value(void) { return 2; }' > value.c
+../ftlc --separate --time main.c value.c -o app && ./app
 ```
 
-This release has binaries for x86-64 (2013+) Linux and, experimental, arm64 Linux, macOS on Apple silicon and x86-64 Windows. On other machines, [build from source](docs/build.md).
+The first build compiles both files and prints `1`. The second compiles only
+`value.c`, relinks, and prints `2`. A third unchanged build can skip the link.
+The cache lives beside the executable in `app.ftlc/`. No daemon is needed.
 
-## More
+## Choosing a build mode
 
-- Docs: [start here](docs/start-here.md)
-- News: [rysana.com/ftlc/news](https://rysana.com/ftlc/news)
-- Issues: [rysana.com/ftlc/issues](https://rysana.com/ftlc/issues)
+- **Default** keeps cross-file inlining. Try it for release builds or after changing a widely used header.
+- **[`--separate`](docs/command-line.md#iterating-on-apple-silicon)** caches machine code per source.
+  Use the flag at both compile and link time with an existing build system.
+- **`--live=<file>`** keeps a parsed unity build in memory for repeated function edits.
+  It cannot link dynamic libraries.
 
-## License
+The default and separate modes can [call dylibs and frameworks through C interfaces](docs/targets/a64-macos.md).
+The compiler still supplies its own runtime and C++ library. It cannot consume
+Clang objects or static archives, or produce dylibs.
+
+See the [regression tests](docs/build.md#regression-tests), [command line](docs/command-line.md),
+[language differences](docs/differences.md) and [upstream target list](docs/targets.md).
+
+## License and attribution
 
 MIT, with a runtime exception: programs you compile with FTLC are yours. A few math routines are from LLVM and
 Arm, under Apache 2.0 with LLVM exceptions ([LICENSE](LICENSE)).

@@ -1,5 +1,55 @@
 # Build from source
 
+## Apple silicon
+
+Use an existing arm64 macOS `ftlc` as the bootstrap compiler. These commands
+work with [upstream 0.4.28](https://github.com/rysana-os/ftlc/releases/tag/0.4.28).
+Run them from the checkout in zsh or Bash. The result is `build/ftlc`, which
+leaves the bootstrap compiler in place.
+
+```sh
+(
+  set -e
+  mkdir -p build/gen
+  flags=(-std=c++23 -O3 -DFTL_ARCH_A64 -DFTL_OS_MACOS -Isrc -Ibuild/gen)
+  ftlc -std=c++23 -O3 src/tools/mkembed.cpp -o build/mkembed
+  build/mkembed src build/gen a64-macos
+  ftlc "${flags[@]}" src/tools/mkimage.cpp -o build/mkimage
+  build/mkimage build/gen/libimage.bin build/gen/libimage_embed.cpp
+  ftlc "${flags[@]}" src/unity.cpp -o build/ftlc
+  build/ftlc --version
+)
+```
+
+The version line should include `pakompom fork`. Rerun the whole block after
+changing the runtime or embedded headers. For a compiler-only edit, the
+existing image can be reused.
+
+```sh
+ftlc -std=c++23 -O3 -DFTL_ARCH_A64 -DFTL_OS_MACOS -Isrc -Ibuild/gen src/unity.cpp -o build/ftlc
+```
+
+## Regression tests
+
+On Apple silicon, use Python 3 and the Xcode command line tools. Clang builds
+independent libraries to exercise the system calling convention. The tests
+compile and run small programs and check their output across edits. Each case
+has a fresh working directory and cache.
+
+```sh
+python3 -B tests/separate.py build/ftlc
+python3 -B tests/separate.py build/ftlc driver templates
+python3 -B tests/separate.py build/ftlc driver.header_search
+```
+
+The groups are `driver`, `memory`, `runtime`, `templates`, `cpp` and `macos`.
+Use the `group.case` name printed on failure to rerun a single case.
+
+## Upstream release build
+
+The instructions below describe the upstream Linux bootstrap and cross builds.
+The release checksums refer to unmodified upstream sources.
+
 With an installed `ftlc`, from the release's top directory:
 
 ```sh
