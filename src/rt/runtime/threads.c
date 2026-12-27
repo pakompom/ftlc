@@ -169,9 +169,8 @@ int __ftl_guard_acquire(long* g) {
     __FTL_XADD4(&__ftl_guard_waiters, -1);
   }
 }
-void __ftl_guard_release(long* g, long* seq) {
-  long s = __FTL_XADD8(seq, 1) + 1;
-  __FTL_XCHG8(g, s);
+void __ftl_guard_release(long* g) {
+  __FTL_XCHG8(g, 1);
   if (__FTL_LOAD4(&__ftl_guard_waiters)) __ftl_futex_wake(g, 0x7fffffff);
 }
 struct __ftl_thread {

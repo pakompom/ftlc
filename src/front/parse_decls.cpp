@@ -7044,34 +7044,16 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
     if (!destroy_runs_code(g->ty)) return c;
     if (in_runtime() && et->is_class() && (derives_from_named(et, "ios_base") || derives_from_named(et, "basic_streambuf")))
         return c;
-    if (g->tls || parse_setup.native_object) {
-        // TLS lifetime is per thread. Register the destructor after successful
-        // construction. Native units use atexit for process statics as well.
-        Func* d = internal_func(interner().intern("__ftl_destroy_static"), void_type, {});
-        {
-            Override in_d(fn_, d);
-            d->body = block_of({destroy_var(g)}, loc);
-        }
-        static_objs_.push_back({g, nullptr});
-        if (g->tls) {
-            Func* push = rt(HookId::rt_thread_atexit);
-            Var* record = new_global("__ftl_tls_record", push->ty->params[0]->base);
-            record->tls = true;
-            return comma(c, call(push, {addr_of(var_ref(record, loc)), func_address(d, loc)}, loc));
-        }
-        return comma(c, rt_call("atexit", {func_address(d, loc)}, loc));
+    Func* d = internal_func(interner().intern("__ftl_destroy_static"), void_type, {});
+    {
+        Override in_d(fn_, d);
+        d->body = block_of({destroy_var(g)}, loc);
     }
-    if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
-    Var* guard = new_global(String(interner().name(g->name)) + ".guard", long_type);
-    c = comma(
-        c,
-        assign(
-            var_ref(static_seq_, loc), binary(ExprKind::Add, var_ref(static_seq_, loc), int_lit(1, long_type), loc)
-        )
-    );
-    c = comma(c, assign(var_ref(guard, loc), var_ref(static_seq_, loc)));
-    static_objs_.push_back({g, guard});
-    return c;
+    static_objs_.push_back(g);
+    Func* push = rt(g->tls ? HookId::rt_thread_atexit : HookId::rt_static_atexit);
+    Var* record = new_global("__ftl_dtor_record", push->ty->params[0]->base);
+    record->tls = g->tls;
+    return comma(c, call(push, {addr_of(var_ref(record, loc)), func_address(d, loc)}, loc));
 }
 
 bool Parser::constant_init(Expr* e) {
@@ -7094,8 +7076,7 @@ void Parser::static_dtor_only(Var* g, usize n_objs, SrcLoc loc, bool lazy, bool 
     if (parse_setup.native_object && g->undefined) return;
     Type* et = g->ty->elem();
     if (!et->is_struct()) return;
-    for (const StaticObj& so : static_objs_)
-        if (so.obj == g) return;
+    if (contains(static_objs_, g)) return;
     if (!destroy_runs_code(g->ty)) return;
     Override saved(fn_, global_init_func());
     push_static_init(g, register_static_dtor(g, cast(int_lit(0, int_type, loc), void_type), loc), loc, lazy, was_ref);

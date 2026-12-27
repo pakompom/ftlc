@@ -183,7 +183,10 @@ void* memmove(void* d, const void* s, unsigned long n) {
     while (n--) a[n] = b[n];
   return d;
 }
-struct __ftl_exit_rec { void (*f)(void); long seq; };
+// User callbacks need dynamic storage. Each remembers the most recently
+// constructed static, so both stacks unwind in reverse registration order.
+struct __ftl_dtor* __ftl_static_top;
+struct __ftl_exit_rec { void (*f)(void); struct __ftl_dtor* after; };
 struct __ftl_exit_rec* __ftl_atexit_recs;
 struct __ftl_exit_rec* __ftl_qexit_recs;
 int __ftl_atexit_n;
@@ -191,7 +194,14 @@ int __ftl_atexit_cap;
 int __ftl_qexit_n;
 int __ftl_qexit_cap;
 static int __ftl_exit_mu;
-static int __ftl_exit_push(struct __ftl_exit_rec** recs, int* n, int* cap, void (*f)(void), long seq) {
+void __ftl_run_atexit(void) {
+  while (__ftl_atexit_n || __ftl_static_top) {
+    if (__ftl_atexit_n && __ftl_atexit_recs[__ftl_atexit_n - 1].after == __ftl_static_top)
+      __ftl_atexit_recs[--__ftl_atexit_n].f();
+    else __ftl_pop_dtor(&__ftl_static_top);
+  }
+}
+static int __ftl_exit_push(struct __ftl_exit_rec** recs, int* n, int* cap, void (*f)(void)) {
   int locked = __builtin_ftl_threads_used() && __ftl_threaded, e = 0;
   if (locked) __ftl_mutex_lock(&__ftl_exit_mu);
   if (*n == *cap) {
@@ -200,28 +210,23 @@ static int __ftl_exit_push(struct __ftl_exit_rec** recs, int* n, int* cap, void 
     if (r) *recs = r, *cap = c;
     else e = -1;
   }
-  if (!e) (*recs)[*n].f = f, (*recs)[(*n)++].seq = seq;
+  if (!e) {
+    (*recs)[*n].f = f;
+    (*recs)[(*n)++].after = __ftl_static_top;
+    if (recs == &__ftl_atexit_recs) __ftl_atexit_hook = __ftl_run_atexit;
+  }
   if (locked) __ftl_mutex_unlock(&__ftl_exit_mu);
   return e;
 }
-__attribute__((noinline)) static int __ftl_run_atexit_from(long k) {
-  long *p = __ftl_static_seq_p, s = p ? *p : 0;
-  do __ftl_atexit_recs[--__ftl_atexit_n].f();
-  while (__ftl_atexit_n > 0 && __ftl_atexit_recs[__ftl_atexit_n - 1].seq >= k && (!p || *p == s));
-  return p && *p != s;
-}
-int __ftl_run_atexit_after(long k) {
-  return __ftl_atexit_n > 0 && __ftl_atexit_recs[__ftl_atexit_n - 1].seq >= k && __ftl_run_atexit_from(k);
-}
-void __ftl_run_atexit(void) { __ftl_run_atexit_after(0); }
-int atexit(void (*f)(void)) {
-  if (__ftl_exit_push(&__ftl_atexit_recs, &__ftl_atexit_n, &__ftl_atexit_cap, f,
-                      __ftl_static_seq_p ? *__ftl_static_seq_p : 0))
-    return -1;
+void __ftl_static_atexit(struct __ftl_dtor* r, void (*destroy)(void)) {
+  int locked = __builtin_ftl_threads_used() && __ftl_threaded;
+  if (locked) __ftl_mutex_lock(&__ftl_exit_mu);
+  __ftl_push_dtor(&__ftl_static_top, r, destroy);
   __ftl_atexit_hook = __ftl_run_atexit;
-  return 0;
+  if (locked) __ftl_mutex_unlock(&__ftl_exit_mu);
 }
-int at_quick_exit(void (*f)(void)) { return __ftl_exit_push(&__ftl_qexit_recs, &__ftl_qexit_n, &__ftl_qexit_cap, f, 0); }
+int atexit(void (*f)(void)) { return __ftl_exit_push(&__ftl_atexit_recs, &__ftl_atexit_n, &__ftl_atexit_cap, f); }
+int at_quick_exit(void (*f)(void)) { return __ftl_exit_push(&__ftl_qexit_recs, &__ftl_qexit_n, &__ftl_qexit_cap, f); }
 void quick_exit(int code) {
   while (__ftl_qexit_n > 0) __ftl_qexit_recs[--__ftl_qexit_n].f();
   __builtin_syscall(__FTL_NR_exit_group, code);

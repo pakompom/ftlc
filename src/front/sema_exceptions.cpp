@@ -589,7 +589,7 @@ void Parser::finish_exceptions() {
     if (!exc_active_) return;
     for (usize k = 0, a = 0; k < static_objs_.size() || a < exc_types_.size();) {
         if (k < static_objs_.size()) {
-            if (Func* d = full_dtor(static_objs_[k++].obj->ty->elem())) use(d);
+            if (Func* d = full_dtor(static_objs_[k++]->ty->elem())) use(d);
         } else if (Type* t = exc_types_[a++]; t->is_owning() || (t->is_struct() && full_dtor(t))) {
             Override in_free(fn_, exc_free_);
             Override no_check(no_exc_check_, true);

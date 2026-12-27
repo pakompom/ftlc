@@ -101,6 +101,35 @@ int scanf(const char *s, ...) { return 5; }
     check(work, formats, 2, "")
 
 
+def static_order(work):
+    # A callback between objects runs between their destructors, even if a
+    # destructor registers a new object and callback while unwinding.
+    (work / "during.cpp").write_text(r"""
+#include <cstdio>
+#include <cstdlib>
+int between();
+struct Item {
+    int id;
+    Item(int n) : id(n) { printf("+%d ", n); }
+    ~Item() {
+        printf("-%d ", id);
+        if (id == 2) {
+            static Item late(3);
+            atexit([] { printf("late "); });
+        }
+    }
+};
+Item first(1), second(between());
+int main() { atexit([] { printf("top "); }); }
+""")
+    (work / "between.cpp").write_text(r"""
+#include <cstdio>
+#include <cstdlib>
+int between() { atexit([] { printf("between "); }); return 2; }
+""")
+    check(work, ["during.cpp", "between.cpp"], 2, "+1 +2 top -2 +3 late -3 between -1 ")
+
+
 def startup(work):
     # Interleave priorities across objects. Only the non-main constructor
     # asks for the program name, and it needs it before main starts.
@@ -797,6 +826,7 @@ if __name__ == "__main__":
     with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         callbacks(Path(tmp))
         libc_replacements(Path(tmp))
+        static_order(Path(tmp))
         startup(Path(tmp))
         thread_declarations(Path(tmp))
         thread_stack(Path(tmp))

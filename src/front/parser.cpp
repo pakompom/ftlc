@@ -159,7 +159,6 @@ Program Parser::run() {
         if (!ls.var->referenced) ls.fn->body->list()[ls.index] = mk_stmt(StmtKind::Empty, ls.var->loc);
     for (auto [g, c] : constinit_later_)
         if (g->referenced) constinit_dynamic(g, c, g->loc);
-    wrap_main_for_statics();
     if (Func* f = runtime_func(HookId::rt_tls_init); f && !f->body)
         f->body = mk_stmt(StmtKind::Block, {});
     if (tls_lazy_ && tls_lazy_->body->list().size() == 1
@@ -214,8 +213,7 @@ Program Parser::run() {
         if (prog_.native_object) prog_.startup.push_back({init_order(default_priority), global_init_});
         else if (Func* m = prog_.main) {
             Stmt* init = expr_stmt(call(global_init_, {}, m->loc), m->loc);
-            if (statics_main_) m->body->list().insert(m->body->list().begin() + 1, init);
-            else m->body = block_of({init, m->body}, m->loc);
+            m->body = block_of({init, m->body}, m->loc);
         } else if (target_has_host_names) prog_.roots.push_back(global_init_);
     }
     for (Func* f : prog_.funcs)
@@ -1591,7 +1589,7 @@ void Parser::end_translation_unit() {
         more = false;
         usize queued = lazy_queue_.size();
         for (; statics_unit_start_ < static_objs_.size(); ++statics_unit_start_)
-            if (Func* d = full_dtor(static_objs_[statics_unit_start_].obj->ty->elem())) use(d);
+            if (Func* d = full_dtor(static_objs_[statics_unit_start_]->ty->elem())) use(d);
         more = lazy_queue_.size() > queued;
         for (usize k = fid_unit_start_; k < func_by_id_.size(); ++k)
             if (Func* f = func_by_id_[k]; !f->body && !f->queued && f->lazy && !f->runtime)

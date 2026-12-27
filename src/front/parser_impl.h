@@ -2324,14 +2324,8 @@ class Parser {
     void note_member_vtmpl(const TemplateDef* td);
     bool vtmpl_constexpr(const TemplateDef* td, usize limit) const;
     UnorderedMap<usize, usize> discarded_end_;
-    struct StaticObj {
-        Var* obj;
-        Var* seq; // Null if the runtime owns destruction.
-    };
-    Vec<StaticObj> static_objs_;
+    Vec<Var*> static_objs_;
     usize statics_unit_start_ = 0;
-    Func* statics_main_ = nullptr;
-    Var* static_seq_ = nullptr;
     bool static_needs_runtime_init(Type* ty) {
         if (ty->is_struct() || ty->needs_zero_init() || is_ctad_placeholder(ty)) return true;
         if (ty->kind == TypeKind::Array && ty->elem()->is_struct()) return true;
@@ -2423,7 +2417,6 @@ class Parser {
     Expr* elementwise_init(Expr* dst, Expr* src, SrcLoc loc);
     void to_static(Var* v, Func* f, const String& prefix);
     Expr* static_ref_temps(usize rb, usize tm, Func* f, SrcLoc loc);
-    void wrap_main_for_statics();
     static bool is_ctad_placeholder(Type* t) { return t->kind == TypeKind::Dep && t->count == Type::ctad_count; }
     Type* dep_type() {
         Type* t = arena().make<Type>();

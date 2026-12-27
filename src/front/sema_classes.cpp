@@ -8898,7 +8898,6 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     note_section(g, ds.from, pos_);
     if (ds.is_constinit) constinit_vars_.insert(g);
     guard->lazy_guard = tls;
-    if (!tls && !static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
     bind_static(name, g, guard);
     declare(name, EntryKind::Var, g, 0, loc);
     usize tm = temps_.size();
@@ -9068,10 +9067,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     }
     if (Expr* e = static_ref_temps(rb, tm, fn_, loc)) c = comma(c, e);
     if (Expr* t = flush_temps(tm)) c = comma(c, t);
-    if ((tls || parse_setup.native_object) && observable_dtor) {
-        c = register_static_dtor(g, c, loc);
-        observable_dtor = false;
-    }
+    if (observable_dtor) c = register_static_dtor(g, c, loc);
     Stmt* s = mk_stmt(StmtKind::If, loc);
     Expr* seen = var_ref(guard, loc);
     if (arch_info.arch == Arch::A64 && !tls)
@@ -9084,78 +9080,12 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     } else {
         Stmt* claim = mk_stmt(StmtKind::If, loc);
         claim->expr = rt_call(HookId::rt_guard_acquire, {addr_of(var_ref(guard, loc))}, loc);
-        Expr* done = rt_call(
-            "__ftl_guard_release", {addr_of(var_ref(guard, loc)), addr_of(var_ref(static_seq_, loc))}, loc
-        );
+        Expr* done = rt_call("__ftl_guard_release", {addr_of(var_ref(guard, loc))}, loc);
         claim->body = expr_stmt(comma(c, done), loc);
         s->body = claim;
     }
     s->body->likely = -1;
-    if (observable_dtor) static_objs_.push_back({g, guard});
     return s;
-}
-
-void Parser::wrap_main_for_statics() {
-    if (!prog_.main || parse_setup.native_object || none_of(static_objs_, [](const StaticObj& so) { return so.seq; })) return;
-    for (usize i = 0; i < static_objs_.size(); ++i)
-        if (Func* d = full_dtor(static_objs_[i].obj->ty->elem()); d && !d->body) use(d), drain_lazy();
-    Func* user = prog_.main;
-    user->name = interner().intern("main.user");
-    Func* w = arena().make<Func>();
-    w->name = interner().intern("main");
-    w->ty = user->ty;
-    w->loc = user->loc;
-    prog_.funcs.push_back(w);
-    SrcLoc loc = user->loc;
-    Func* sf = internal_func(interner().intern("main.statics"), void_type, {});
-    sf->loc = loc;
-    Override in_sf(fn_, sf);
-    Var* k = new_temp(long_type, loc);
-    Stmt* sb = mk_stmt(StmtKind::Block, loc);
-    Stmt* loop = mk_stmt(StmtKind::For, loc);
-    loop->init = expr_stmt(assign(var_ref(k, loc), var_ref(static_seq_, loc)), loc);
-    loop->expr = binary(ExprKind::Gt, var_ref(k, loc), int_lit(0, long_type), loc);
-    loop->step = assign(var_ref(k, loc), var_ref(static_seq_, loc));
-    Expr* down = binary(ExprKind::Sub, var_ref(k, loc), int_lit(1, long_type), loc);
-    Stmt* objs = mk_stmt(StmtKind::Block, loc);
-    objs->list().push_back(expr_stmt(assign(var_ref(static_seq_, loc), down), loc));
-    Stmt** at = nullptr;
-    for (usize i = 0; i < static_objs_.size(); ++i)
-        if (StaticObj so = static_objs_[i]; so.seq) {
-            Stmt* d = mk_stmt(StmtKind::If, loc);
-            d->expr = bin(ExprKind::Eq, int_type, var_ref(so.seq, loc), var_ref(k, loc));
-            Stmt* done = expr_stmt(assign(var_ref(so.seq, loc), int_lit(INT64_MAX, long_type)), loc);
-            d->body = block_of({destroy_var(so.obj), done}, loc);
-            if (at) *at = d;
-            else objs->list().push_back(d);
-            at = &d->els;
-        }
-    auto run_handlers = [&](Expr* from) { return rt_call(HookId::rt_run_atexit_after, {from}, loc); };
-    Stmt* after = mk_stmt(StmtKind::If, loc);
-    after->expr = bin(ExprKind::Eq, int_type, run_handlers(var_ref(k, loc)), int_lit(0, int_type));
-    after->body = objs;
-    loop->body = after;
-    Stmt* again = mk_stmt(StmtKind::DoWhile, loc);
-    again->body = loop;
-    again->expr = run_handlers(int_lit(0, long_type));
-    sb->list().push_back(again);
-    sf->body = sb;
-    fn_ = w;
-    Expr* call_main = mk(ExprKind::Call, int_type, loc);
-    call_main->fn = user;
-    for (Var* p : user->params) {
-        Var* v = new_var(p->name, p->ty);
-        v->loc = loc;
-        w->params.push_back(v);
-        w->locals.push_back(v);
-        call_main->args().push_back(var_ref(v, loc));
-    }
-    use(user);
-    use(sf);
-    w->body = block_of({expr_stmt(
-        rt_call(HookId::rt_statics_register, {addr_of(var_ref(static_seq_, loc)), func_address(sf, loc)}, loc), loc
-    ), return_of(call_main, loc)}, loc);
-    prog_.main = statics_main_ = w;
 }
 
 bool Parser::converted_to_defaulted_cmp(Expr*& l, Expr*& r, SrcLoc loc, u8 need) {

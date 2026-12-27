@@ -31,9 +31,9 @@ namespace Ftl {
     X(rt_exit) X(rt_fmt_capture_begin) X(rt_fmt_end) X(rt_fmt_str) X(rt_fpclassifyf) X(rt_guard_acquire)               \
     X(rt_isinf_sign) X(rt_isnormalf) X(rt_issubnormalf)                                                                 \
     X(rt_mb_cur_max) X(rt_ovf) X(rt_printf) X(rt_put_char) X(rt_put_fmt_cstr) X(rt_put_i64) X(rt_put_str)              \
-    X(rt_put_u64) X(rt_reverse) X(rt_run_atexit_after) X(rt_scan_begin) X(rt_scan_end) X(rt_scan_lit) X(rt_scan_ws)    \
+    X(rt_put_u64) X(rt_reverse) X(rt_scan_begin) X(rt_scan_end) X(rt_scan_lit) X(rt_scan_ws)    \
     X(rt_scanf) X(rt_sincos2) X(rt_sincosf2)                                                                            \
-    X(rt_statics_register) X(rt_stdc) X(rt_str_append_raw) X(rt_str_capacity) X(rt_str_cmp) X(rt_str_lt) X(rt_str_cmp_cstr)         \
+    X(rt_static_atexit) X(rt_stdc) X(rt_str_append_raw) X(rt_str_capacity) X(rt_str_cmp) X(rt_str_lt) X(rt_str_cmp_cstr)         \
     X(rt_str_cmp_raw) X(rt_str_cmp_lit) X(rt_str_cstr) X(rt_str_eq) X(rt_str_eq_raw) X(rt_str_fill) X(rt_str_find_char)                  \
     X(rt_str_find_cstr) X(rt_str_find_raw) X(rt_str_free) X(rt_str_from_f64) X(rt_str_from_i64) X(rt_str_from_u64)     \
     X(rt_str_push) X(rt_str_set) X(rt_str_copy) X(rt_str_set_char) X(rt_str_set_cstr) X(rt_str_append)     \

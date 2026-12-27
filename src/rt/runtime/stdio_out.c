@@ -115,28 +115,26 @@ int __ftl_endl_lazy(void) {
 }
 void (*__ftl_atexit_hook)(void);
 int (*__ftl_fflush_hook)(void);
-void (*__ftl_statics_hook)(void);
-// The compiler supplies one TLS record per nontrivial object and links
-// it only after successful construction. Pop before calling destroy so
-// another object initialized by the destructor runs next.
-struct __ftl_tls_record { struct __ftl_tls_record* prev; void (*destroy)(void); };
-__thread struct __ftl_tls_record* __ftl_tls_top;
-void __ftl_thread_atexit(struct __ftl_tls_record* r, void (*destroy)(void)) {
-  r->prev = __ftl_tls_top;
+// Each nontrivial object supplies a record with matching storage duration.
+// Link after construction and pop before destruction so a destructor can
+// register another object without disturbing the rest of the stack.
+struct __ftl_dtor { struct __ftl_dtor* prev; void (*destroy)(void); };
+static void __ftl_push_dtor(struct __ftl_dtor** top, struct __ftl_dtor* r, void (*destroy)(void)) {
+  r->prev = *top;
   r->destroy = destroy;
-  __ftl_tls_top = r;
+  *top = r;
+}
+static void __ftl_pop_dtor(struct __ftl_dtor** top) {
+  struct __ftl_dtor* r = *top;
+  *top = r->prev;
+  r->destroy();
+}
+__thread struct __ftl_dtor* __ftl_tls_top;
+void __ftl_thread_atexit(struct __ftl_dtor* r, void (*destroy)(void)) {
+  __ftl_push_dtor(&__ftl_tls_top, r, destroy);
 }
 void __ftl_run_thread_dtors(void) {
-  while (__ftl_tls_top) {
-    struct __ftl_tls_record* r = __ftl_tls_top;
-    __ftl_tls_top = r->prev;
-    r->destroy();
-  }
-}
-long* __ftl_static_seq_p;
-void __ftl_statics_register(long* seq, void (*fn)(void)) {
-  __ftl_static_seq_p = seq;
-  __ftl_statics_hook = fn;
+  while (__ftl_tls_top) __ftl_pop_dtor(&__ftl_tls_top);
 }
 unsigned long* __ftl_prof_live;
 int __ftl_prof_lock;
@@ -188,10 +186,6 @@ void __ftl_prof_write(const char* desc, long d, unsigned long* total, long n, co
 }
 void __ftl_exit(int code) {
   if (__builtin_ftl_written(__ftl_tls_top)) __ftl_run_thread_dtors();
-  if (__ftl_statics_hook) {
-    __ftl_statics_hook();
-    __ftl_statics_hook = 0;
-  }
   if (__ftl_atexit_hook) __ftl_atexit_hook();
   if (__ftl_fflush_hook) __ftl_fflush_hook();
   __ftl_flush();
