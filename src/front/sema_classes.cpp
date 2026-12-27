@@ -4428,6 +4428,11 @@ Func* Parser::first_pure(Type* t) {
     return ps.empty() ? nullptr : ps[0];
 }
 
+static bool covariant_result(Type* from, Type* to) {
+    return from->kind == to->kind && (from->kind == TypeKind::Ptr || from->kind == TypeKind::Ref)
+        && from->base != to->base && from->base->is_struct() && to->base->is_struct() && from->base->sd != to->base->sd;
+}
+
 void Parser::finish_class(Type* st) {
     StructDef* sd = st->sd;
     if (sd->polymorphic) {
@@ -4436,7 +4441,11 @@ void Parser::finish_class(Type* st) {
         const BaseSpec* pb = nullptr;
         for (const BaseSpec& b : sd->bases)
             if (!pb && b.ty->sd->polymorphic && !b.is_virtual) pb = &b;
-        if (pb) sd->vtable = pb->ty->sd->vtable;
+        DispatchLayout layout;
+        if (pb) {
+            sd->vtable = pb->ty->sd->vtable;
+            if (auto it = dispatch_layouts_.find(pb->ty->sd); it != dispatch_layouts_.end()) layout = it->second;
+        }
         bool base_virtual_dtor = false;
         for (const BaseSpec& b : sd->bases)
             if (b.ty->sd->polymorphic)
@@ -4529,8 +4538,16 @@ void Parser::finish_class(Type* st) {
             for (usize i = 0; i < sd->vtable.size(); ++i)
                 if (overrides(m, sd->vtable[i])) {
                     check_override(m, sd->vtable[i]);
-                    sd->vtable[i] = m;
                     m->vslot = i32(i);
+                    // vslot names an override family. Preserve the primary
+                    // base's calling convention at the old slot and give
+                    // callers of the covariant declaration their own slot.
+                    if (covariant_result(m->ty->base, sd->vtable[i]->ty->base)) {
+                        if (layout.slots.empty())
+                            for (Func* v : sd->vtable) layout.append(v);
+                        layout.append(m);
+                    }
+                    sd->vtable[i] = m;
                     m->is_virtual = true;
                     found = true;
                     if (auto* c = contracts_of(m)) [[unlikely]]
@@ -4548,8 +4565,10 @@ void Parser::finish_class(Type* st) {
             if (!found && m->is_virtual) {
                 m->vslot = i32(sd->vtable.size());
                 sd->vtable.push_back(m);
+                if (!layout.slots.empty()) layout.append(m);
             }
         }
+        if (!layout.slots.empty()) dispatch_layouts_[sd] = std::move(layout);
         if (!sd->vbases.empty() && cxx() && !in_runtime() && !(sd->tmpl && sd->tmpl->runtime))
             for (const VBase& vb : sd->vbases)
                 for (Func* f : vb.ty->sd->vtable) {
@@ -4701,6 +4720,18 @@ Func* Parser::subobject_overrider(Type* c, u32 s, Func* f, u32* at) {
     return best ? best : f;
 }
 
+// Select the final overrider and the two subobjects on either side of the
+// 'this' adjustment. Repeated bases require the caller's particular view.
+Func* Parser::virtual_target(Type* c, Func* f, u32& at, u32& io) {
+    if (c->sd->poly_repeat) return subobject_overrider(c, at, f, &io);
+    Func* impl = final_overrider(c, f);
+    if (impl == f || impl->is_pure) return io = at, impl;
+    io = 0;
+    if (c->sd != f->cls->sd) is_base_of(f->cls, c, &at);
+    if (c->sd != impl->cls->sd) is_base_of(impl->cls, c, &io);
+    return impl;
+}
+
 bool Parser::subobject_downcast(Type* c, Type* from, u32 s, Type* target, u32* at) {
     if (!target) return *at = 0, true;
     Vec<Pair<Type*, u32>> subs = poly_subobjects(c);
@@ -4729,6 +4760,28 @@ Var* Parser::object_tag(i32 id) {
     return g;
 }
 
+Func* Parser::virtual_entry(Func* slot, Func* impl) {
+    if (impl->is_pure) return rt("__ftl_pure_virtual");
+    if (!covariant_result(impl->ty->base, slot->ty->base)) return impl;
+    // The table already adjusts 'this'. Materialize the same call and
+    // result conversion the closed dispatcher would emit for this view.
+    u32 name = interner().intern("__ftl_covariant." + std::to_string(prog_.funcs.size()));
+    Func* d = internal_func(name, slot->ty->base, impl->ty->params);
+    d->attrs |= FnAttr::Internal;
+    d->loc = impl->loc;
+    d->hidden = impl->hidden;
+    d->ty->variadic = impl->ty->variadic;
+    if (packs_varargs(impl)) {
+        d->va = new_var(0, ptr(char_type));
+        d->params.push_back(d->va);
+        d->locals.push_back(d->va);
+    }
+    Override in_d(fn_, d);
+    Var* self = d->params[d->hidden - 1];
+    d->body = block_of({forward_virtual(d, impl, var_node(self, self->ty, d->loc))}, d->loc);
+    return d;
+}
+
 // A unit containing a virtual call need not see the derived class. Install
 // its dispatch table in the existing eight-byte class slot at construction.
 // Each secondary base has a separate view. Deltas are relative to the slot,
@@ -4741,7 +4794,8 @@ Var* Parser::object_vtable(Type* c, u32 word) {
     if (word != c->sd->cid_offset)
         for (auto [t, at] : views)
             if (at + t->sd->cid_offset == word) { view = t; break; }
-    const auto& slots = view->sd->vtable;
+    auto layout = dispatch_layouts_.find(view->sd);
+    const auto& slots = layout == dispatch_layouts_.end() ? view->sd->vtable : layout->second.slots;
     usize types = 4 + 2 * slots.size();
     Var* tag = object_tag(word_class_id(c, word));
     Var* tab = new_global(String(interner().name(tag->name)) + ".vtable." + std::to_string(word),
@@ -4755,10 +4809,12 @@ Var* Parser::object_vtable(Type* c, u32 word) {
     value(1, -i64(word));
     value(2, c->size);
     for (usize k = 0; k < slots.size(); ++k) {
-        Func* f = slots[k];
+        // The primary table already names each family's final overrider.
+        // A secondary view retains its own slots but dispatches into c.
+        Func* f = view->sd->vtable[slots[k]->vslot];
         u32 at = word - f->cls->sd->cid_offset, io = at;
-        Func* impl = view == c ? f : subobject_overrider(c, at, f, &io);
-        address(4 + 2 * k, function_symbol(impl->is_pure ? rt("__ftl_pure_virtual") : impl));
+        Func* impl = view == c ? f : virtual_target(c, f, at, io);
+        address(4 + 2 * k, function_symbol(virtual_entry(slots[k], impl)));
         value(5 + 2 * k, i64(io) - word);
     }
     // The trailing list starts with the dynamic type itself, followed by
@@ -7800,9 +7856,7 @@ Func* Parser::dispatcher_of(Func* f) {
 
 Expr* Parser::covariant_return(Expr* c, Type* rt, SrcLoc loc) {
     Type* ct = c->ty;
-    if (rt->kind != ct->kind || (rt->kind != TypeKind::Ptr && rt->kind != TypeKind::Ref) || ct->base == rt->base
-        || !ct->base->is_struct() || !rt->base->is_struct() || ct->base->sd == rt->base->sd)
-        return c;
+    if (!covariant_result(ct, rt)) return c;
     u32 off = 0;
     if (!is_base_of(rt->base, ct->base, &off)) return c;
     if (rt->kind == TypeKind::Ref)
@@ -7812,6 +7866,23 @@ Expr* Parser::covariant_return(Expr* c, Type* rt, SrcLoc loc) {
         bin(ExprKind::Ne, int_type, cast(assign(var_ref(t, loc), c), long_type), int_lit(0, long_type)),
         upcast(var_ref(t, loc), rt->base), int_lit(0, rt, loc)}, loc);
     return e;
+}
+
+// Forward the lowered parameters unchanged, including hidden results,
+// by-value copies and packed variadics. Only the receiver and return value
+// can require conversions between virtual declarations.
+Stmt* Parser::forward_virtual(Func* d, Func* impl, Expr* self, Expr* target) {
+    SrcLoc loc = d->loc;
+    Type* rt = d->ty->base;
+    Expr* c = mk(ExprKind::Call, rt->is_aggregate() ? void_type : impl->ty->base, loc);
+    c->fn = impl;
+    if (!target) use(impl);
+    Var* receiver = d->params[d->hidden - 1];
+    for (Var* p : d->params)
+        c->args().push_back(p == receiver ? self : var_node(p, p->ty, loc));
+    if (target) c->args().insert(c->args().begin() + impl->fp_id, target);
+    if (c->ty->kind == TypeKind::Void) return block_of({expr_stmt(c, loc), return_of(nullptr, loc)}, loc);
+    return return_of(covariant_return(c, rt, loc), loc);
 }
 
 Expr* Parser::rebase(Type* c, Type* from, Var* p, u32 at, u32 io, SrcLoc loc) {
@@ -7842,85 +7913,50 @@ void Parser::build_dispatcher(Func* f, Func* d) {
     Expr* self_e = var_node(self, self->ty, loc);
     Type* base = f->cls;
     if (parse_setup.native_object && f->vslot >= 0) {
-        // Forward the already-lowered parameter list. In particular, do not
-        // make another copy of a by-value class or drop its hidden result.
         bool sret = f->ty->base->is_aggregate();
         Vec<Type*> ps(f->ty->params.begin() + sret, f->ty->params.end());
         Func* indirect = dispatcher_for(func(f->ty->base, ps, f->ty->variadic), false);
-        Expr* c = mk(ExprKind::Call, sret ? void_type : f->ty->base, loc);
-        c->fn = indirect;
-        u32 slot = 4 + 2 * u32(f->vslot);
+        u32 k = u32(f->vslot);
+        if (auto it = dispatch_layouts_.find(base->sd); it != dispatch_layouts_.end()) k = it->second.for_method[k];
+        u32 slot = 4 + 2 * k;
         Expr* delta = vtable_word(base, self_e, slot + 1, long_type);
         Expr* word = bin(ExprKind::Add, long_type, cast(self_e, long_type), int_lit(base->sd->cid_offset, long_type));
-        for (Var* p : d->params)
-            c->args().push_back(p == self ? cast(bin(ExprKind::Add, long_type, word, delta), self->ty)
-                                         : var_node(p, p->ty, loc));
-        c->args().insert(c->args().begin() + indirect->fp_id, vtable_word(base, self_e, slot, long_type));
-        d->body = c->ty->kind == TypeKind::Void ? block_of({expr_stmt(c, loc), return_of(nullptr, loc)}, loc)
-                                                : block_of({return_of(c, loc)}, loc);
+        Expr* adj = cast(bin(ExprKind::Add, long_type, word, delta), self->ty);
+        d->body = block_of({forward_virtual(d, indirect, adj, vtable_word(base, self_e, slot, long_type))}, loc);
         return;
     }
     Stmt* sw = mk_stmt(StmtKind::Switch, loc);
     sw->expr = member(un(ExprKind::Deref, base, self_e), base->sd->cid_offset, int_type);
     Stmt* body = mk_stmt(StmtKind::Block, loc);
-    bool sret = f->ty->base->is_aggregate();
     auto adjust = [&](Func* impl, Type* c, u32 at, u32 io) -> Expr* {
         if (Expr* a = rebase(c, base, self, at, io, loc)) return cast(a, ptr(impl->cls));
         Expr* p = var_node(self, self->ty, loc);
         i64 delta = i64(io) - i64(at);
         return delta ? bin(ExprKind::Add, ptr(impl->cls), p, int_lit(delta, long_type)) : un(ExprKind::Cast, ptr(impl->cls), p);
     };
-    auto call_adj = [&](Func* impl, Expr* adj) -> Stmt* {
-        Expr* c = mk(ExprKind::Call, sret ? void_type : impl->ty->base, loc);
-        c->fn = impl;
-        use(impl);
-        for (usize i = 0; i < d->params.size(); ++i) {
-            if (d->params[i] == self) {
-                c->args().push_back(adj);
-                continue;
-            }
-            Expr* v = var_node(d->params[i], d->params[i]->ty, loc);
-            c->args().push_back(v);
-        }
-        if (sret || f->ty->base->kind == TypeKind::Void) return block_of({expr_stmt(c, loc), return_of(nullptr, loc)}, loc);
-        return return_of(covariant_return(c, f->ty->base, loc), loc);
-    };
-    auto call_to = [&](Func* impl, Type* cls) -> Stmt* {
-        u32 off_f = 0, off_i = 0;
-        if (cls->sd != base->sd) is_base_of(base, cls, &off_f);
-        if (cls->sd != impl->cls->sd) is_base_of(impl->cls, cls, &off_i);
-        return call_adj(impl, adjust(impl, cls, off_f, off_i));
+    auto add_case = [&](Type* c, i32 id, u32 at) {
+        u32 io = 0;
+        Func* impl = virtual_target(c, f, at, io);
+        // An inherited implementation needs no adjustment of 'this' and
+        // already runs after the switch. Repeated bases have their own views.
+        if (impl->is_pure || (impl == f && !c->sd->poly_repeat)) return;
+        Stmt* cs = mk_stmt(StmtKind::Case, loc);
+        cs->case_value = id;
+        sw->list().push_back(cs);
+        body->list().push_back(cs);
+        body->list().push_back(forward_virtual(d, impl, adjust(impl, c, at, io)));
     };
     for (Type* c : poly_family(base)) {
         if (!c->sd->has_objects && !view_on_) continue;
         if (c->sd->poly_repeat) [[unlikely]] {
             Vec<Pair<i32, u32>> views;
             class_views(c, base, views);
-            for (auto& [id, at] : views) {
-                u32 io = 0;
-                Func* impl = subobject_overrider(c, at, f, &io);
-                if (impl->is_pure) continue;
-                Stmt* cs = mk_stmt(StmtKind::Case, loc);
-                cs->case_value = id;
-                sw->list().push_back(cs);
-                body->list().push_back(cs);
-                body->list().push_back(call_adj(impl, adjust(impl, c, at, io)));
-            }
-            continue;
-        }
-        Func* impl = final_overrider(c, f);
-        // An inherited implementation needs no adjustment of 'this' and
-        // already runs after the switch. Repeated bases are handled above.
-        if (impl->is_pure || impl == f) continue;
-        Stmt* cs = mk_stmt(StmtKind::Case, loc);
-        cs->case_value = c->sd->class_id;
-        sw->list().push_back(cs);
-        body->list().push_back(cs);
-        body->list().push_back(call_to(impl, c));
+            for (auto& [id, at] : views) add_case(c, id, at);
+        } else add_case(c, c->sd->class_id, 0);
     }
     sw->body = body;
     Stmt* outer = block_of({sw}, loc);
-    if (!f->is_pure) outer->list().push_back(call_to(f, base));
+    if (!f->is_pure) outer->list().push_back(forward_virtual(d, f, adjust(f, base, 0, 0)));
     else
         outer->list().push_back(expr_stmt(call(rt("__ftl_pure_virtual"), {}, loc), loc));
     d->body = outer;

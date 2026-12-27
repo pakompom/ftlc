@@ -466,6 +466,48 @@ def archives(work):
     check(work, ["root.o", "-L.", "-ltest"], 0, "")
 
 
+def covariant(work):
+    # A virtual call through either base needs an adjusted result. Calls
+    # through Maker preserve D*, and the next virtual slot must stay valid.
+    (work / "view.h").write_text(r"""
+struct R { int right; };
+struct Factory { virtual R* get(bool) = 0; virtual R& ref() = 0; };
+struct Other { virtual R* get(bool) = 0; };
+bool check(Factory*, Other*, R*);
+""")
+    (work / "view.cpp").write_text(r"""
+#include "view.h"
+bool check(Factory* f, Other* o, R* p) {
+    return f->get(true) == p && !f->get(false) && &f->ref() == p && o->get(true) == p;
+}
+""")
+    (work / "maker.cpp").write_text(r"""
+#include "view.h"
+struct L { int left; };
+struct D : L, R {};
+struct Maker : Factory, Other {
+    D d;
+    int calls = 0;
+    D* get(bool ok) override { ++calls; return ok ? &d : nullptr; }
+    D& ref() override { return d; }
+    virtual int count() { return calls; }
+};
+__attribute__((noinline)) bool direct(Maker* m) {
+    return m->get(true) == &m->d && &m->ref() == &m->d && m->count() == 4;
+}
+int main() {
+    Maker m;
+    if (!check(&m, &m, &m.d)) return 1;
+    return !direct(&m);
+}
+""")
+    for level in ("-O0", "-O3"):
+        check(work, [level, "view.cpp", "maker.cpp"], 2, "")
+    maker = work / "maker.cpp"
+    maker.write_text(maker.read_text().replace("calls = 0", "calls = 3").replace("== 4", "== 7"))
+    check(work, ["-O3", "view.cpp", "maker.cpp"], 1, "")
+
+
 def virtuals(work):
     (work / "base.hpp").write_text("""
 struct Base { virtual int get() = 0; virtual ~Base() {} };
@@ -635,6 +677,7 @@ if __name__ == "__main__":
         member_templates(Path(tmp))
         shared_runtime(Path(tmp))
         archives(Path(tmp))
+        covariant(Path(tmp))
         virtuals(Path(tmp))
         exceptions(Path(tmp))
         function_values(Path(tmp))

@@ -1495,6 +1495,18 @@ class Parser {
     Expr* store_class_id(Type* cls, Expr* obj);
     UnorderedMap<i32, Var*> object_tags_;
     UnorderedMap<u64, Var*> object_vtables_;
+    // Only needed when a primary override changes the promised result.
+    struct DispatchLayout {
+        Vec<Func*> slots;
+        Vec<u32> for_method;
+        void append(Func* f) {
+            if (usize(f->vslot) == for_method.size()) for_method.push_back(0);
+            for_method[f->vslot] = u32(slots.size());
+            slots.push_back(f);
+        }
+    };
+    UnorderedMap<StructDef*, DispatchLayout> dispatch_layouts_;
+    Func* virtual_entry(Func* slot, Func* impl);
     Var* object_tag(i32 id);
     Var* object_vtable(Type* c, u32 word);
     Expr* vtable_word(Type* base, Expr* p, u32 index, Type* ty);
@@ -1509,6 +1521,7 @@ class Parser {
     void assign_sub_ids(Type* c);
     i32 word_class_id(Type* cls, u32 word);
     void class_views(Type* c, Type* t, Vec<Pair<i32, u32>>& out);
+    Func* virtual_target(Type* c, Func* f, u32& at, u32& io);
     Func* subobject_overrider(Type* c, u32 s, Func* f, u32* at);
     bool subobject_downcast(Type* c, Type* from, u32 s, Type* target, u32* at);
     Expr* rebase(Type* c, Type* from, Var* p, u32 at, u32 io, SrcLoc loc);
@@ -1575,6 +1588,7 @@ class Parser {
     void flex_storage(Var* g, Type* ty, Expr* init);
     static Type* base_named(Type* b, u32 name);
     Expr* conversion_call(Func* f, Expr* obj, SrcLoc loc);
+    Stmt* forward_virtual(Func* d, Func* impl, Expr* self, Expr* target = nullptr);
     void build_dispatcher(Func* f, Func* d);
     void finish_polymorphism();
     Expr* dynamic_cast_to(Expr* v, Type* to, SrcLoc loc);
