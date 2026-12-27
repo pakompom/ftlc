@@ -333,14 +333,17 @@ const String& all_intrinsic_macros() {
     static String r = [] {
         if constexpr (Ftl::arch_info.arch == Ftl::Arch::A64) {
             // Lane and shift immediates must be folded at the call site.
-            // The final block of arm_neon.h contains only these macros.
+            // mkembed preserves //@ markers when stripping comments.
             StringView pre(Ftl::prelude_source);
-            usize at = pre.find("#define __FTLN_IMM(");
+            usize at = pre.find("//@intrinsics arm_neon.h");
+            usize end = pre.find("//@end-intrinsics", at);
+            if (at == StringView::npos || end == StringView::npos)
+                Ftl::fatal("internal: missing arm_neon.h intrinsic macro block");
             // MacroTable::add_text expects exactly one #define per line,
             // with no comments or blank lines between definitions.
             String defs;
             bool more = false;
-            for (StringView line : Ftl::split(pre.substr(at, pre.find("#endif", at) - at), '\n')) {
+            for (StringView line : Ftl::split(pre.substr(at, end - at), '\n')) {
                 if (!more && !line.starts_with("#define ")) continue;
                 more = line.ends_with("\\");
                 if (more) line.remove_suffix(1);

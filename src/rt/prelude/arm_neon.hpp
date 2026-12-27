@@ -24,8 +24,7 @@ typedef double float64_t;
   typedef struct V { _Alignas(16) T __ftl_v[N]; } V; \
   inline V vld1q_##S(const T* p) { V r; __builtin_ftl_vmov(&r, p); return r; } \
   inline void vst1q_##S(T* p, V a) { __builtin_ftl_vmov(p, &a); } \
-  inline V vdupq_n_##S(T x) { V r; SPLAT(N, &r, x); return r; } \
-  inline T vgetq_lane_##S(V a, int lane) { return a.__ftl_v[lane]; }
+  inline V vdupq_n_##S(T x) { V r; SPLAT(N, &r, x); return r; }
 __FTLN_TYPE(u8, uint8x16_t, uint8_t, 16, __builtin_ftl_vsplat)
 __FTLN_TYPE(s8, int8x16_t, int8_t, 16, __builtin_ftl_vsplat)
 __FTLN_TYPE(u16, uint16x8_t, uint16_t, 8, __builtin_ftl_vsplat)
@@ -184,7 +183,6 @@ __FTLN_BIN(vpaddq_f64, float64x2_t, float64x2_t, 0x6E60D400L)
   typedef struct D { _Alignas(8) T __ftl_v[N]; } D; \
   inline D vld1_##S(const T* p) { D d; __builtin_ftl_vmovd(&d, p); return d; } \
   inline void vst1_##S(T* p, D d) { __builtin_ftl_vmovd(p, &d); } \
-  inline T vget_lane_##S(D d, int lane) { return d.__ftl_v[lane]; } \
   __FTLN_UN(vget_low_##S, D, Q, 0x5E080400L | __FTLN_OUT64) \
   __FTLN_UN(vget_high_##S, D, Q, 0x5E180400L | __FTLN_OUT64) \
   __FTLN_BIN(vcombine_##S, Q, D, 0x4EC03800L | __FTLN_IN64)
@@ -258,10 +256,11 @@ __FTLN_CASTS(f64, float64x2_t)
 #undef __FTLN_CASTS
 #undef __FTLN_CAST
 
-// The driver injects this final macro block into user code. The lane or
+// The driver injects this marked macro block into user code. The lane or
 // shift count is part of the opcode, so check it before encoding and keep
 // each non-constant operand in a distinct temporary for single evaluation.
 // The enum folds the entire encoding before IR generation, even at -O0.
+//@intrinsics arm_neon.h
 #define __FTLN_IMM(n, lo, hi, enc) \
     _Static_assert((n) >= (lo) && (n) <= (hi), "invalid NEON immediate"); enum { __ftln_op = (enc) }
 #define __FTLN_SHIFT(V, a, n, bits, op, rev) ({ \
@@ -320,6 +319,31 @@ __FTLN_CASTS(f64, float64x2_t)
 #define vgetq_lane_f32(a, n) __FTLN_GET(float32x4_t, a, n, 4, __builtin_ftl_vnredf)
 #define vgetq_lane_f64(a, n) __FTLN_GET(float64x2_t, a, n, 8, __builtin_ftl_vnredd)
 
+// Keep the signedness and access width of the declared lane. In
+// particular, the Q-register reduction builtins would overread a D value.
+#define __FTLN_READ(V, a, n) ({ \
+    V __ftln_a = (a); \
+    __FTLN_IMM(n, 0, sizeof(V) / sizeof(__ftln_a.__ftl_v[0]) - 1, (n)); \
+    __ftln_a.__ftl_v[__ftln_op]; })
+#define vgetq_lane_u8(a, n)  __FTLN_READ(uint8x16_t, a, n)
+#define vgetq_lane_s8(a, n)  __FTLN_READ(int8x16_t, a, n)
+#define vgetq_lane_u16(a, n) __FTLN_READ(uint16x8_t, a, n)
+#define vgetq_lane_s16(a, n) __FTLN_READ(int16x8_t, a, n)
+#define vgetq_lane_u32(a, n) __FTLN_READ(uint32x4_t, a, n)
+#define vgetq_lane_s32(a, n) __FTLN_READ(int32x4_t, a, n)
+#define vgetq_lane_u64(a, n) __FTLN_READ(uint64x2_t, a, n)
+#define vgetq_lane_s64(a, n) __FTLN_READ(int64x2_t, a, n)
+#define vget_lane_u8(a, n)  __FTLN_READ(uint8x8_t, a, n)
+#define vget_lane_s8(a, n)  __FTLN_READ(int8x8_t, a, n)
+#define vget_lane_u16(a, n) __FTLN_READ(uint16x4_t, a, n)
+#define vget_lane_s16(a, n) __FTLN_READ(int16x4_t, a, n)
+#define vget_lane_u32(a, n) __FTLN_READ(uint32x2_t, a, n)
+#define vget_lane_s32(a, n) __FTLN_READ(int32x2_t, a, n)
+#define vget_lane_u64(a, n) __FTLN_READ(uint64x1_t, a, n)
+#define vget_lane_s64(a, n) __FTLN_READ(int64x1_t, a, n)
+#define vget_lane_f32(a, n) __FTLN_READ(float32x2_t, a, n)
+#define vget_lane_f64(a, n) __FTLN_READ(float64x1_t, a, n)
+
 // FMLA by element splits the .4S lane index over bits 21 and 11.
 // For .2D only bit 11 is used.
 #define __FTLN_FMA(V, a, b, c, n, lanes, op) ({ \
@@ -331,4 +355,5 @@ __FTLN_CASTS(f64, float64x2_t)
 #define vfmaq_laneq_f64(a, b, c, n) __FTLN_FMA(float64x2_t, a, b, c, n, 2, 0x4FC01000L | ((n) << 11))
 #define vfmsq_laneq_f32(a, b, c, n) __FTLN_FMA(float32x4_t, a, b, c, n, 4, 0x4F805000L | __FTLN_F32_INDEX(n))
 #define vfmsq_laneq_f64(a, b, c, n) __FTLN_FMA(float64x2_t, a, b, c, n, 2, 0x4FC05000L | ((n) << 11))
+//@end-intrinsics
 #endif

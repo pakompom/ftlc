@@ -6,6 +6,12 @@ float weighted_sum(const float *p);
 #ifndef LANE
 #define LANE (1 + 2)
 #endif
+#ifndef BYTE_LANE
+#define BYTE_LANE 15
+#endif
+#ifndef HALF_LANE
+#define HALF_LANE 3
+#endif
 
 int main(int argc, char **argv) {
     // Comparison masks must preserve all bits, including the sign of zero.
@@ -52,6 +58,10 @@ int main(int argc, char **argv) {
     uint8_t idx[16] = {15, 16, 255};
     uint8x16_t t = vqtbl1q_u8(sat, vld1q_u8(idx));
     if (vaddlvq_u8(vqsubq_u8(t, vdupq_n_u8(254))) != 14) return 15;
+    idx[15] = 201;
+    if (vgetq_lane_u8(vld1q_u8(idx), BYTE_LANE) != 201) return 18;
+    int16_t small[4] = {1, 2, 3, -argc};
+    if (vget_lane_s16(vld1_s16(small), HALF_LANE) != -1) return 19;
     printf("%d", (int)weighted_sum(p));
     return 0;
 }

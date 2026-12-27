@@ -34,7 +34,7 @@ def test_neon_ops(compiler, work):
     ir = subprocess.check_output([compiler, "-O3", "--emit-ir", *sources], cwd=work, text=True)
     body = ir.split("func weighted_sum(", 1)[1].split("\n}", 1)[0]
     assert "Alloca" not in body and "Call " not in body, body
-    for lane in ("4", "argc"):
-        result = subprocess.run([compiler, "-fsyntax-only", f"-DLANE={lane}", "ops.c"],
+    for lane in ("LANE=4", "LANE=argc", "BYTE_LANE=16", "HALF_LANE=4", "HALF_LANE=argc"):
+        result = subprocess.run([compiler, "-fsyntax-only", f"-D{lane}", "ops.c"],
                                 cwd=work, text=True, capture_output=True)
         assert result.returncode and "static assertion" in result.stderr, result.stderr
