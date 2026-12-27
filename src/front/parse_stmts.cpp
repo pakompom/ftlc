@@ -2958,7 +2958,7 @@ bool Parser::starts_decl() {
             return false;
         if (cxx() && cur_class_ && k == 0) {
             u32 off;
-            if (find_field(cur_class_, peek(k).sym, &off)) return false;
+            if (find_field(cur_class_, peek(k).sym, &off) && !block_type_in_method(lookup(peek(k).sym))) return false;
         }
         ++k;
         if (peek(k).kind == Tok::Lt) {

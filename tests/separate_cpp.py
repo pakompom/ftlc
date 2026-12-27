@@ -288,3 +288,29 @@ int run(Callback* p) { return p->run(18,22); }
 int main() { auto p = std::make_unique<Owner>(); return run(&p->handlers[1]) != 42; }
 """)
     check(compiler, work, ["table.cpp"], 1, "")
+
+
+def test_block_type_hides_member(compiler, work):
+    # With a second base, class lookup used to turn the cast into a call.
+    # Leaving the block must expose the actual members again.
+    (work / "shadow.cpp").write_text(r"""
+struct Data { using Number = int; };
+struct Base { int Key(int n) { return n+1; } int Other = 3; };
+struct Extra {};
+struct View : Base, Extra {
+    int read() {
+        int n;
+        {
+            using Key = int;
+            using Other = Data;
+            Key(x);
+            x = Key(3);
+            Other::Number y = 2;
+            n = x+y;
+        }
+        return n + Key(1) + Other;
+    }
+};
+int main() { return View().read() != 10; }
+""")
+    check(compiler, work, ["shadow.cpp"], 1, "")

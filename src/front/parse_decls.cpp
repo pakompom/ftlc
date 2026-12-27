@@ -94,6 +94,7 @@ bool Parser::only_in_dependent_base(Type* cls, u32 sym) const {
 
 bool Parser::member_hides_base_type(const Entry* e, u32 sym) const {
     if (!e || !cur_class_ || (e->kind != EntryKind::Type && e->kind != EntryKind::Template)) return false;
+    if (block_type_in_method(e)) return false;
     const Type* t = e->kind == EntryKind::Type ? static_cast<const Type*>(e->p) : nullptr;
     const StructDef* outer = t && t->is_struct() && t->sd->outer ? t->sd->outer->sd : nullptr;
     auto nesting = [&](auto& self, const Type* c) -> const StructDef* {
@@ -226,7 +227,7 @@ bool Parser::is_type_start(usize k) const {
             if (member_hides_outer_name(e, t.sym)) return false;
             if (member_hides_base_type(e, t.sym)) return false;
             if (e && (e->kind == EntryKind::Type || e->kind == EntryKind::Template) && cxx() && cur_class_
-                && peek(k + 1).kind == Tok::LParen && method_hides_types(cur_class_, t.sym))
+                && peek(k + 1).kind == Tok::LParen && !block_type_in_method(e) && method_hides_types(cur_class_, t.sym))
                 return false;
             if (e && e->kind == EntryKind::Type && cxx() && peek(k + 1).kind == Tok::ColonColon
                 && peek(k + 2).kind == Tok::Ident && class_member_named(static_cast<Type*>(e->p), peek(k + 2).sym)) {
