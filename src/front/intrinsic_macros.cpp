@@ -331,6 +331,24 @@ String intrinsic_defs() {
 }
 const String& all_intrinsic_macros() {
     static String r = [] {
+        if constexpr (Ftl::arch_info.arch == Ftl::Arch::A64) {
+            // Lane and shift immediates must be folded at the call site.
+            // The final block of arm_neon.h contains only these macros.
+            StringView pre(Ftl::prelude_source);
+            usize at = pre.find("#define __FTLN_IMM(");
+            // MacroTable::add_text expects exactly one #define per line,
+            // with no comments or blank lines between definitions.
+            String defs;
+            bool more = false;
+            for (StringView line : Ftl::split(pre.substr(at, pre.find("#endif", at) - at), '\n')) {
+                if (!more && !line.starts_with("#define ")) continue;
+                more = line.ends_with("\\");
+                if (more) line.remove_suffix(1);
+                defs += line;
+                if (!more) defs += '\n';
+            }
+            return defs;
+        }
         String s = intrinsic_defs() + intrinsic_macros;
         return s;
     }();

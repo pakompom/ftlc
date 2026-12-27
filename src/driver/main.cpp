@@ -1498,15 +1498,19 @@ TextScan scan_text(StringView src, bool plugins = true) {
 Vec<usize> include_offsets(StringView src) { return scan_text(src, false).includes; }
 
 bool includes_intrinsics(StringView src, const Vec<usize>& offsets) {
-    if constexpr (!Ftl::target_has_x86_vector_ops) return false;
+    if constexpr (!Ftl::target_has_x86_vector_ops && Ftl::arch_info.arch != Ftl::Arch::A64) return false;
     static const char* const headers[] = {"immintrin.h", "x86intrin.h", "emmintrin.h", "xmmintrin.h", "pmmintrin.h",
         "tmmintrin.h", "smmintrin.h", "nmmintrin.h", "wmmintrin.h", "cpuid.h", "x86gprintrin.h", "mmintrin.h"};
     for (usize i : offsets) {
         usize a = src.find_first_of("<\"\n", i + 8);
         if (a == StringView::npos || src[a] == '\n') continue;
         StringView h = src.substr(a + 1, src.find(src[a] == '<' ? '>' : '"', a + 1) - a - 1);
-        for (const char* x : headers)
-            if (h == x) return true;
+        if constexpr (Ftl::arch_info.arch == Ftl::Arch::A64) {
+            if (h == "arm_neon.h") return true;
+        } else {
+            for (const char* x : headers)
+                if (h == x) return true;
+        }
     }
     return false;
 }

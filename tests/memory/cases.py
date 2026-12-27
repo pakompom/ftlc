@@ -75,13 +75,3 @@ def test_vector_alignment(compiler, work):
     # power-of-two stride does not imply the same alignment requirement.
     check(compiler, work, ["vectors.cpp", "storage.cpp"], 2, "")
     check(compiler, work, ["storage.cpp", "vectors.cpp"], 0, "")
-
-
-def test_neon(compiler, work):
-    # Exercise high bytes, unaligned data, wrapping versus widening sums,
-    # and a vector that must remain live past the first store.
-    (work / "lanes.cpp").write_text((work / "lanes.c").read_text())
-    for name in ("lanes.c", "lanes.cpp"):
-        check(compiler, work, [name], 1, "")
-        subprocess.run([compiler, "-O0", "-w", name, "-o", "debug"], cwd=work, check=True)
-        subprocess.run([work / "debug"], cwd=work, check=True)

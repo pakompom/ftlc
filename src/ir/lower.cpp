@@ -2276,22 +2276,41 @@ class Lowerer {
         if constexpr (arch_info.arch == Arch::A64) {
             // Neon instructions use the normal V128 load/store path so
             // inlining and promotion can eliminate the wrapper objects.
-            bool reduce = n == "__builtin_ftl_vnred" && e->cargs().size() == 2;
-            if (reduce || (n == "__builtin_ftl_vnop1" && e->cargs().size() == 3)
-                || (n == "__builtin_ftl_vnop2" && e->cargs().size() == 4)) {
-                i64 enc = constant(e->cargs()[0]);
-                Inst* d = reduce ? nullptr : value(e->cargs()[1]);
-                Inst* x = vload(value(e->cargs()[reduce ? 1 : 2]));
-                Inst* r = e->cargs().size() == 4
-                    ? emit(Op::VOp, Ty::V128, {x, vload(value(e->cargs()[3]))})
-                    : emit(Op::VOp, Ty::V128, {x});
+            const auto& a = e->cargs();
+            if (a.size() == 2 && (n == "__builtin_ftl_vnred" || n == "__builtin_ftl_vnredf"
+                                  || n == "__builtin_ftl_vnredd")) {
+                i64 enc = constant(a[0]);
+                // A scalar FP result already occupies the right register.
+                // Integer reductions clear the rest of the vector register.
+                Ty t = e->ty->is_float() ? abi_ty(e->ty) : Ty::V128;
+                Inst* r = emit(Op::VOp, t, {vload(value(a[1]))});
                 r->imm = enc;
-                if (reduce) {
-                    // Scalar reductions clear the rest of the register.
-                    Inst* low = emit(Op::VToInt, Ty::I64, {r});
-                    low->imm = i64(VToIntKind::Low64);
-                    return low;
-                }
+                if (t == Ty::F32) return emit(Op::FExt, Ty::F64, {r});
+                if (t == Ty::F64) return r;
+                Inst* low = emit(Op::VToInt, Ty::I64, {r});
+                low->imm = i64(VToIntKind::Low64);
+                return low;
+            }
+            if (n == "__builtin_ftl_vmovd" && a.size() == 2) {
+                Inst* d = value(a[0]);
+                vstore(d, vload_t(value(a[1]), Ty::F64));
+                return d;
+            }
+            if ((n == "__builtin_ftl_vnop1" && a.size() == 3) || (n == "__builtin_ftl_vnop2" && a.size() == 4)
+                || (n == "__builtin_ftl_vnop3" && a.size() == 5)) {
+                i64 enc = constant(a[0]);
+                Inst* d = value(a[1]);
+                // Bits 32 and 33 select 64-bit D registers. F64 is only
+                // the register and memory width here, never a conversion.
+                Ty src = enc & (i64{1} << 32) ? Ty::F64 : Ty::V128;
+                Ty dst = enc & (i64{1} << 33) ? Ty::F64 : Ty::V128;
+                Inst* x = vload_t(value(a[2]), src);
+                Inst* y = a.size() >= 4 ? vload_t(value(a[3]), src) : nullptr;
+                Inst* z = a.size() == 5 ? vload_t(value(a[4]), src) : nullptr;
+                Inst* r = z ? emit(Op::VOp, dst, {x, y, z})
+                    : y     ? emit(Op::VOp, dst, {x, y})
+                            : emit(Op::VOp, dst, {x});
+                r->imm = u32(enc);
                 vstore(d, r);
                 return d;
             }

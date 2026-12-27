@@ -1,0 +1,33 @@
+import subprocess
+
+from separate_support import Program, check
+
+test_neon_pressure = Program("pressure.c")
+test_neon_halves = Program("halves.c")
+
+
+def test_neon(compiler, work):
+    # Exercise high bytes, unaligned data, wrapping versus widening sums,
+    # and a vector that must remain live past the first store.
+    (work / "lanes.cpp").write_text((work / "lanes.c").read_text())
+    for name in ("lanes.c", "lanes.cpp"):
+        check(compiler, work, [name], 1, "")
+        subprocess.run([compiler, "-O0", "-w", name, "-o", "debug"], cwd=work, check=True)
+        subprocess.run([work / "debug"], cwd=work, check=True)
+
+
+def test_neon_ops(compiler, work):
+    sources = ["ops.c", "lane.cpp"]
+    check(compiler, work, sources, 2, "365")
+    # The templated lane index is part of the FMLA instruction. A header
+    # edit must change it without rebuilding the other NEON user.
+    header = work / "lane.hpp"
+    header.write_text(header.read_text().replace("lane = 3", "lane = 2"))
+    check(compiler, work, sources, 1, "218")
+    ir = subprocess.check_output([compiler, "-O3", "--emit-ir", *sources], cwd=work, text=True)
+    body = ir.split("func weighted_sum(", 1)[1].split("\n}", 1)[0]
+    assert "Alloca" not in body and "Call " not in body, body
+    for lane in ("4", "argc"):
+        result = subprocess.run([compiler, "-fsyntax-only", f"-DLANE={lane}", "ops.c"],
+                                cwd=work, text=True, capture_output=True)
+        assert result.returncode and "static assertion" in result.stderr, result.stderr

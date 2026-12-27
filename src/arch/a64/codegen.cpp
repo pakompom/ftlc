@@ -207,9 +207,28 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return zero >= halves - 1 || ones >= halves - 1 || bitmask_imm(v, sf) >= 0;
     }
     bool takes_imm(const Inst* u, const Inst* c) const { return !opt_ || imm_use(u, c); }
+    static constexpr u32 neon_bsl = 0x6E601C00;
+    // INS (element) encodes both lane indices in the instruction. Like
+    // three-input NEON operations it reads the old destination as input 0.
+    static bool neon_ins(const Inst* i) {
+        return i->op == Op::VOp && i->ops.size() == 2 && (i->imm & 0xFFE08400) == 0x6E000400;
+    }
+    static bool neon_tied(const Inst* i) {
+        return (i->op == Op::VOp && i->ops.size() == 3) || neon_ins(i);
+    }
     void def_hints(Inst* i, LiveInterval& iv, Block*, usize) {
         if ((i->op == Op::Copy || i->op == Op::Trunc || i->op == Op::ZExt) && !folded(i->ops[0]->id))
             iv.add_hint(i->ops[0]->id);
+        if (neon_tied(i)) {
+            iv.add_hint(i->ops[0]->id);
+            if (i->imm == neon_bsl) {
+                iv.add_hint(i->ops[1]->id);
+                iv.add_hint(i->ops[2]->id);
+            } else {
+                if (!folded(i->ops[1]->id)) iv.avoid = i->ops[1]->id;
+                if (i->ops.size() == 3) iv.avoid2 = i->ops[2]->id;
+            }
+        }
         if (calls(i)) iv.fixed_hint = i8(is_fp(i->ty) ? V : 0);
         if (i->op == Op::CallHi) iv.fixed_hint = i8(result_reg(i->ops[0], i));
     }
@@ -667,6 +686,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
                            return is_fcompare(u->op) && u->ops[1] == i && u->ops[0] != i;
                        })))
                     skip_[i->id] = Fold::Remat;
+                else if (i->op == Op::Splat && is_fp(i->mem) && users.size() == 1 && users[0]->block == b
+                         && neon_ins(users[0]) && users[0]->ops[1] == i && (users[0]->imm & 0x7800) == 0)
+                    // Inserting lane zero can read the original scalar in place.
+                    fold_reader(i, Fold::Operand);
                 else if (is_compare(i->op) && !users.empty() && std::ranges::all_of(users, [&](Inst* u) {
                              return u->block == b
                                  && (cond_reader(u, i)
@@ -1850,7 +1873,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
 
     void inst(Inst* i) {
         if (i == paired_ || post_[i->id]) return;
-        if (is_vec_ty(i->ty) && i->op != Op::Load && i->op != Op::Phi) {
+        if (i->op == Op::VOp || (is_vec_ty(i->ty) && i->op != Op::Load && i->op != Op::Phi)) {
             if (live(i)) vector(i);
             return;
         }
@@ -1930,6 +1953,26 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
         fatal("internal: a64: cannot generate code for '{}' (in {})", op_name(i->op), codegen_fn);
     }
+    void neon_update(Inst* i, u32 d) {
+        u32 enc = u32(i->imm);
+        Inst* src = i->ops[1];
+        u32 n = F(skip_[src->id] == Fold::Operand ? src->ops[0] : src, FS1);
+        bool three = i->ops.size() == 3;
+        u32 m = three ? F(i->ops[2], FS2) : 0;
+        // The allocator may reuse a dying input as Rd. Do not copy the
+        // accumulator over it. FS0 is also the slot for a spilled result.
+        bool overlap = d == n || (three && d == m);
+        u32 acc = F(i->ops[0], overlap ? FS0 : d);
+        if (overlap && d != acc && enc == neon_bsl) {
+            // BSL mask, yes, no can update either data input with BIF/BIT.
+            if (d == n) return a_.ins(0x6EE01C00 | acc << 16 | m << 5 | d);
+            return a_.ins(0x6EA01C00 | acc << 16 | n << 5 | d);
+        }
+        u32 rd = overlap && d != acc ? FS0 : d;
+        if (rd != acc) a_.ins(vmov(rd, acc));
+        a_.ins(enc | m << 16 | n << 5 | rd);
+        if (rd != d) a_.ins(vmov(d, rd));
+    }
     void vector(Inst* i) {
         static constexpr VOp3 ops[] = {VOp3::FAdd, VOp3::FSub, VOp3::FMul, VOp3::FDiv};
         bool f32 = i->ty == Ty::V128 && i->mem == Ty::F32, lanes = f32 || i->ty == Ty::V2F64;
@@ -1949,6 +1992,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 out_.data.push_back({u32(a_.pos()), i32(i->imm), 0, false, RelocKind::A64Lo12});
                 a_.ins(ldst_uimm(4, 1, true, d, S0, 0));
             }
+        } else if (neon_tied(i)) {
+            neon_update(i, d);
         } else if (i->op == Op::VOp) {
             // The prelude supplies the lane type and opcode. Resolve
             // spilled operands into distinct scratch registers before Rd.
