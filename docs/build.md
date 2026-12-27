@@ -29,6 +29,36 @@ existing image can be reused.
 ftlc -std=c++23 -O3 -DFTL_ARCH_A64 -DFTL_OS_MACOS -Isrc -Ibuild/gen src/unity.cpp -o build/ftlc
 ```
 
+### Optional native Clang build
+
+On Apple silicon, build from source without an existing FTLC binary using
+Homebrew LLVM (`brew install llvm`). Set `LLVM` to a different LLVM prefix
+if it contains Clang, llvm-profdata and the static libc++ and libc++abi
+libraries. The script tunes the compiler for the current CPU. It writes
+`ftlc` in the directory you specify and leaves the self-hosted build alone.
+
+```sh
+src/tools/macos_clang.sh build/clang
+```
+
+The native build embeds precompiled C runtime functions for `-O0`, `-Odev`
+and `-O3` in both whole-program and native object mode. A hit skips the
+function's local optimization and code generation. Its calls and data
+references still bind to the current program. Debug builds skip this table.
+It is independent of the edit cache and needs no running process.
+
+To also profile the compiler and order its functions by first use, run
+
+```sh
+src/tools/macos_clang.sh --pgo build/native
+```
+
+The training set consists of ten C and C++ examples from `src/tools/train`
+as whole programs at `-O3` and individual objects at `-Odev`, plus one
+`-O3` self-build. The small builds have weight 12 and the self-build has
+weight 1. This profile optimizes FTLC itself. It has no effect on the
+default optimization flags of programs compiled with it.
+
 ## Regression tests
 
 On Apple silicon, use Python 3 and the Xcode command line tools. Clang builds
