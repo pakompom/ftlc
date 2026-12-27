@@ -39,19 +39,21 @@ bool Type::empty_class() const {
     return std::ranges::all_of(sd->bases, [](const BaseSpec& b) { return b.ty->empty_class(); });
 }
 
-bool Type::is_short_vector() const {
-    if constexpr (arch_info.arch != Arch::A64) return false;
-    if (!is_struct() || (size != 8 && size != 16) || !sd || sd->fields.size() != 1) return false;
-    StringView n = interner().name(sd->fields[0].name);
-    return n == "__ftl_v" || n == "__ftl_vlanes" || n == "__ftl_vg";
+const Type* Type::a64_vector_lanes() const {
+    if constexpr (arch_info.arch != Arch::A64) return nullptr;
+    if (!is_struct() || !sd || sd->fields.size() != 1) return nullptr;
+    const Field& f = sd->fields[0];
+    if (f.ty->kind != TypeKind::Array) return nullptr;
+    StringView n = interner().name(f.name);
+    return n == "__ftl_v" || n == "__ftl_vlanes" || n == "__ftl_vg" ? f.ty : nullptr;
 }
 
 // An HFA or HVA uses one SIMD register per member, including members of
-// nested arrays and records. Stop at a short vector before visiting its
-// backing array. Vectors of equal width share an ABI class, but a D vector
-// and a scalar double are distinct even though both occupy eight bytes.
+// nested arrays and records. All vectors are leaves, but only D and Q
+// vectors can form an HVA. A wider vector of doubles is never an HFA.
 static bool darwin_homogeneous(const Type* t, const Type*& lane) {
-    if (t->is_float() || t->is_short_vector()) {
+    if (t->is_float() || t->a64_vector_lanes()) {
+        if (t->is_struct() && t->size != 8 && t->size != 16) return false;
         if (!lane) lane = t;
         return lane->kind == t->kind && lane->size == t->size;
     }

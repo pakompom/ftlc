@@ -29,5 +29,13 @@ int main(void) {
         float *p = result + i * 4;
         if (p[0] != data[i] || p[1] != data[i ^ 2] + 1 || p[2] != values[i] + 2 || p[3] != 8) return 3;
     }
+    // Darwin takes a one-float vector in w0 but returns it in s0.
+    Single one = {2.5f};
+    if (shift(one, 3)[0] != 5.5f) return 4;
+    // Four doubles in a vector travel by address, unlike a four-double HFA.
+    Block block = {1, {10, 20, 30, 40}};
+    Wide input = {1, 2, 3, 4};
+    Wide output = update(input, &block);
+    if (input[1] != 2 || output[0] != 1 || output[1] != 32 || output[2] != 3 || output[3] != 4) return 5;
     return 0;
 }

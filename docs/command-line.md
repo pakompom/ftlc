@@ -85,10 +85,11 @@ compiler. Ordinary FTLC source objects, Apple object files and static archives, 
 available in whole-program builds.
 
 After upgrading the compiler, rebuild separately managed `.o` files and archives. The driver
-invalidates its own cache automatically. The current `FTLC-A07` objects pass 64-bit and
-128-bit vectors and their homogeneous aggregates in SIMD registers on Darwin arm64. The linker rejects older
-versions to avoid mixing calling conventions. Archive members are selected by symbol
-references. Pass a constructor-only object directly if it must always participate in startup.
+invalidates its own cache automatically. The current `FTLC-A08` objects use the corrected
+[Darwin vector calling convention](targets/a64-macos.md#neon-intrinsics) and 16-byte alignment
+for wide vectors. The linker rejects older versions to avoid mixing calling conventions.
+Archive members are selected by symbol references. Pass a constructor-only object directly
+if it must always participate in startup.
 
 Project definitions of public C functions such as `getopt_long` and `strnlen` take precedence over
 the bundled runtime. This applies to ordinary calls, including dynamic `printf` and `scanf` formats.

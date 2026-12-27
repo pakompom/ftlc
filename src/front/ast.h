@@ -79,7 +79,8 @@ struct Type {
         return t;
     }
     inline bool is_vector() const;
-    bool is_short_vector() const; // AArch64 SIMD value occupying one D or Q register.
+    const Type* a64_vector_lanes() const; // Backing array of a SIMD vector, regardless of width.
+    bool is_short_vector() const { return (size == 8 || size == 16) && a64_vector_lanes(); }
     bool is_struct() const { return kind == TypeKind::Struct; }
     [[gnu::always_inline]] inline bool is_class() const;
     bool has_own_nested() const { return is_class(); }

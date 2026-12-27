@@ -270,7 +270,12 @@ bool reg_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out, u32 limit) {
     return true;
 }
 
-DarwinArg darwin_aggregate(Type* t) {
+DarwinArg darwin_aggregate(Type* t, bool result = false) {
+    // A four-byte vector argument occupies one W register or one 4-byte
+    // stack slot. A standalone single-lane result comes back in s0.
+    if (t->size == 4)
+        if (const Type* lanes = t->a64_vector_lanes())
+            return {4, 4, 1, false, result && lanes->count == 1 ? Ty::F32 : Ty::I32, 4};
     const Type* member = darwin_record_lane(t);
     if (!member) return {};
     Ty lane = member->is_struct() ? short_vector_ty(member) : mem_ty(member);
@@ -297,7 +302,7 @@ void darwin_signature(const Func& src, Function& f) {
     auto& d = *(f.darwin = arena().make<DarwinABI>());
     d.variadic = va;
     if (result) {
-        d.result = darwin_aggregate(src.ty->base);
+        d.result = darwin_aggregate(src.ty->base, true);
         d.sret = !d.result.count;
         d.expand = !d.sret;
     }

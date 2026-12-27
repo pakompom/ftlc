@@ -1061,9 +1061,8 @@ Type* Parser::gnu_vector(Type* elem, i64 bytes, SrcLoc loc, i64 ext_lanes) {
     t = arena().make<Type>();
     t->kind = TypeKind::Struct;
     t->size = u32(bytes);
-    // AArch64 caps extended-vector alignment at one SIMD register.
-    t->align = ext_lanes ? u32(arch_info.arch == Arch::A64 ? min<i64>(bytes, 16) : bytes)
-                         : u32(min<i64>(bytes, 64));
+    // Both vector_size and ext_vector_type cap alignment at one AArch64 SIMD register.
+    t->align = u32(arch_info.arch == Arch::A64 ? min<i64>(bytes, 16) : ext_lanes ? bytes : min<i64>(bytes, 64));
     t->base = elem;
     t->count = ext_lanes ? ext_lanes : bytes / elem->size;
     t->sd = arena().make<StructDef>();

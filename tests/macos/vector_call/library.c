@@ -7,6 +7,13 @@ Vec roundtrip(Transform fn, float32x4_t v, float32x2_t u, float a, float b, floa
 
 float32x2_t upper(Vec v) { return v.zw; }
 
+Single shift(Single x, int n) { return x + (float)n; }
+
+Wide update(Wide x, const Block *p) {
+    x[p->tag] += p->data[2];
+    return x;
+}
+
 float32x4x4_t rows(Row r, Halves h, float64x2x2_t d, float32x4x4_t x, float tail) {
     x.val[0] += r.v;
     x.val[1] += vcombine_f32(h.b, h.a);

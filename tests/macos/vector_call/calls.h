@@ -17,6 +17,12 @@ typedef struct { float32x2_t a, b; } Halves;
 // Five registers are occupied before the last tuple. All four of its
 // vectors must spill together, and all four results travel in q0..q3.
 float32x4x4_t rows(Row, Halves, float64x2x2_t, float32x4x4_t, float);
+
+typedef float Single __attribute__((vector_size(4)));
+typedef double Wide __attribute__((vector_size(32)));
+typedef struct { int tag; Wide data; } Block;
+Single shift(Single, int);
+Wide update(Wide, const Block *);
 #ifdef __cplusplus
 }
 #endif

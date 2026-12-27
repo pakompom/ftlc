@@ -68,3 +68,6 @@ that need the full intrinsic set keep their portable path. Plain 64-bit and
 callbacks. Homogeneous aggregates of up to four same-width vectors, including
 NEON tuples, use one SIMD register per vector. If the argument does not fit
 in the remaining registers, the whole group goes on the stack.
+Wider vectors travel by address and have 16-byte alignment. A single-float
+vector argument uses a 32-bit integer register or stack slot and returns in
+`s0`. These rules apply to both GNU and Clang vector declarations.
