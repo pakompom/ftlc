@@ -1312,7 +1312,9 @@ Expr* Parser::list_ref_elem(Type* p, Expr* a) {
 ConvSeq Parser::conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only, bool strict) {
     static constexpr ConvSeq bad{};
     bool lone = f && !strict;
-    strict = strict && f;
+    // Probing the standard conversion into a converting constructor
+    // has no outer callee. Its parameter still has to bind the argument.
+    strict = strict && (f || std_only);
     ConvSeq s;
     s.kind = ConvSeq::Standard;
     if (decltype_depth_ && !std_only && a->ty->is_struct() && a->ty->sd->lazy && unref(p)->sd != a->ty->sd)

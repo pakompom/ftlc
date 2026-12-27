@@ -1,6 +1,29 @@
 from separate_support import check
 
 
+def test_constructor_reference_binding(compiler, work):
+    (work / "binding.cpp").write_text("""
+template<class T> struct Field {
+    T& value;
+    Field(T& x) : value(x) {}
+};
+int pick(const Field<int>& b) { return ++b.value; }
+int pick(const Field<float>& b) { return int(b.value); }
+int pick(...) { return -1; }
+struct ReadOnly { ReadOnly(const int&) {} };
+int read(ReadOnly) { return 1; }
+int read(...) { return 0; }
+int main() {
+    int i = 3;
+    float x = 5;
+    // Conversion to int creates a temporary. Only the const reference
+    // may bind it, even when the constructor is one step inside a call.
+    return pick(i) != 4 || i != 4 || pick(x) != 5 || pick(1.0) != -1 || !read(x);
+}
+""")
+    check(compiler, work, ["binding.cpp"], 1, "")
+
+
 def test_member_specialization(compiler, work):
     # A caller must neither instantiate the primary's inline body nor
     # require the defining file to contain a call of its own.
