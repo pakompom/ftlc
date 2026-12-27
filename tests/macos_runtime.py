@@ -140,3 +140,16 @@ int main() {
     subprocess.run(["clang", "-dynamiclib", "retry.c", "-o", "libretry.dylib"], cwd=work, check=True)
     subprocess.run([compiler, "--separate", "client.cpp", "-L.", "-lretry", "-o", "test"], cwd=work, check=True)
     subprocess.run(["./test"], cwd=work, check=True, timeout=5)
+
+
+def test_local_address(compiler, work):
+    # No -l option or dlsym call to select native addresses for us.
+    (work / "app.c").write_text("""
+#include <dlfcn.h>
+int main(void) {
+    Dl_info info;
+    return !dladdr((void *)&main, &info) || !info.dli_fname;
+}
+""")
+    subprocess.run([compiler, "app.c", "-o", "app"], cwd=work, check=True)
+    subprocess.run(["./app"], cwd=work, check=True)

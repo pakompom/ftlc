@@ -848,7 +848,7 @@ bool takes_value(StringView a) {
         || a == "--color" || a == "--colour" || a == "-Xlinker" || a == "-Xassembler" || a == "--param"
         || a == "--pgo-train" || a == "--embed-directory"
         || (Ftl::target_os_macos && (a == "-arch" || a == "-isysroot" || a == "-F" || a == "-framework"
-                                   || a == "-rpath" || a == "--sysroot"));
+                                   || a == "-iframework" || a == "-rpath" || a == "--sysroot"));
 }
 
 int asm_extension(StringView path) {
@@ -973,6 +973,7 @@ Options parse_args(int argc, char** argv) {
         else if (a == "-framework" && i + 1 < argc)
             o.libs.push_back({o.inputs.size(), argv[++i], LinkLibrary::Framework});
         else if (a == "-rpath" && i + 1 < argc) add_rpath(o, argv[++i]);
+        else if (a == "-iframework" && i + 1 < argc) o.headers.header_frameworks.push_back(argv[++i]);
         else if (a.starts_with("-F") && (a.size() > 2 || i + 1 < argc))
             o.headers.frameworks.push_back(a.size() == 2 ? String(argv[++i]) : a.substr(2));
         else if (a == "-Xlinker" && i + 1 < argc) darwin_link_option(o, pending_link_option, argv[++i]);
@@ -3287,14 +3288,20 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     // A standalone --separate source already contains the complete link.
     bool native_object = opt.separate && object;
 #if defined(FTL_OS_MACOS)
-    // dlsym supplies a code address even in a one-file program. Select
-    // address-based dispatch before parsing any function pointer constants.
+    // dlsym returns real code addresses and dladdr consumes them, even
+    // without a -l flag. Select the representation before parsing &f.
     bool native_link = false;
-    if (!object && !opt.assembly && opt.live.empty()) {
-        u32 lookup = interner().intern("dlsym");
-        native_link = !opt.dylibs.empty() || !opt.rpaths.empty()
-            || std::any_of(lx.tokens.begin() + user_start, lx.tokens.end(),
-                           [&](const Token& t) { return t.kind == Tok::Ident && t.sym == lookup; });
+    if (!object && !opt.assembly) {
+        auto mentions = [&](StringView name) {
+            i64 id = interner().find(name);
+            // The library filter already collected identifiers. In the
+            // common case there is no need to walk a large unit again.
+            if (id < 0 || (usize(id) < load.need.size() && !(load.need[id] & 1))) return false;
+            return std::any_of(lx.tokens.begin() + user_start, lx.tokens.end(),
+                               [&](const Token& t) { return t.kind == Tok::Ident && t.sym == id; });
+        };
+        native_link = !opt.dylibs.empty() || !opt.rpaths.empty() || mentions("dlsym") || mentions("dladdr");
+        if (native_link && !opt.live.empty()) fatal("--live does not support dynamic linking");
         native_object |= native_link;
     }
 #endif

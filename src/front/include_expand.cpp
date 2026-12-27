@@ -149,7 +149,7 @@ bool file_exists(const String& path) { return !file_id(path).empty(); }
 // directory would shadow that library with incompatible system types.
 struct DarwinHeaders {
     String sdk;
-    Vec<String> frameworks;
+    Vec<String> frameworks, header_frameworks;
     static bool sdk_header(StringView name) {
         // FTLC's sys/ catch-all also matches the SDK's private type
         // fragments. Framework declarations need the SDK's definitions
@@ -189,6 +189,8 @@ struct IncludeFiles {
             if (usize slash = n.find('/'); slash != String::npos) {
                 String suffix = "/" + n.substr(0, slash) + ".framework/Headers" + n.substr(slash);
                 for (const String& d : darwin->frameworks)
+                    if (String path = d + suffix; exists(path)) return path;
+                for (const String& d : darwin->header_frameworks)
                     if (String path = d + suffix; exists(path)) return path;
             }
             if (!darwin->sdk.empty()) {

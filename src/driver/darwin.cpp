@@ -89,10 +89,15 @@ static void darwin_libraries(Options& opt) {
         if (String path = search(opt.headers.sdk + "/usr/lib"); !path.empty()) return path;
         Ftl::fatal("cannot find -l{}", name);
     };
+    struct stat output{};
+    bool existing = stat(opt.output.c_str(), &output) == 0;
     for (auto& lib : opt.libs) {
         String path = resolve(lib);
         if (path.empty() || path.ends_with(".a")) archives.push_back(std::move(lib));
         else if (!contains(opt.dylibs, path)) {
+            if (struct stat input{}; existing && !stat(path.c_str(), &input)
+                && input.st_dev == output.st_dev && input.st_ino == output.st_ino)
+                Ftl::fatal("input library '{}' is the same as output file", path);
             if (Ftl::Track::on())
                 Ftl::Track::add(Ftl::Track::Read, path, "@" + Ftl::Track::stat_sig(path.c_str(), false));
             opt.dylibs.push_back(std::move(path));

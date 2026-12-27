@@ -34,6 +34,9 @@ int main(void) {
         (work / "next.dylib").replace(work / "libprobe.dylib")
 
     install(2)
+    conflict = subprocess.run([compiler, "client.c", "-L.", "-lprobe", "-o", "libprobe.2.dylib"],
+                              cwd=work, stderr=subprocess.PIPE)
+    assert conflict.returncode and b"same as output" in conflict.stderr, conflict.stderr
     run(compiler, "--separate", "-O3", "-c", "client.c")
     for args in (["client.c", "-O0", "-L.", "-lprobe"], ["--separate", "client.o", "libprobe.dylib"]):
         run(compiler, *args, "-Wl,-rpath,@loader_path", "-o", "client")
@@ -78,7 +81,8 @@ int main() {
     return !query || point(7) != 42 || crc32(0, (const Bytef*)"123456789", 9) != 0xcbf43926UL;
 }
 """)
-    for mode in ([], ["--separate"]):
-        run(compiler, *mode, "-w", "-FFrameworks", "app.cpp", "-framework", "Point",
+    for mode in (["-FFrameworks", "-framework", "Point"],
+                 ["--separate", "-iframework", "Frameworks", root / "Point"]):
+        run(compiler, *mode, "-w", "app.cpp",
             "-Wl,-framework,OpenGL", "-lz", "-Wl,-rpath,@loader_path/Frameworks", "-o", "app")
         run("./app")
