@@ -524,6 +524,13 @@ bool lower_mem_builtins(Function& f) {
     return any;
 }
 
+Function* builtin_fd_write(const Module& m) {
+    Function* found = nullptr;
+    for (Function* g : m.funcs)
+        if (g->is_runtime && g->name == "__ftl_fd_write" && g->params.size() == 3) found = g;
+    return found;
+}
+
 bool lower_builtin_calls(const Module& m, Function& f) {
     bool any = false;
     Vec<Inst*> memcmps, strcmps, tested;
@@ -609,9 +616,7 @@ bool lower_builtin_calls(const Module& m, Function& f) {
             if (i->ty == Ty::I32 && n == "fprintf" && i->ops.size() == 3) {
                 i64 len = literal_length_at(m, i->ops[1]);
                 bool plain = len > 0 && no_percent(m, i->ops[1], len);
-                if (plain && !fd_write)
-                    for (Function* g : m.funcs)
-                        if (g->is_runtime && g->name == "__ftl_fd_write" && g->params.size() == 3) fd_write = g;
+                if (plain && !fd_write) fd_write = builtin_fd_write(m);
                 if (plain && fd_write) {
                     IRBuilder ib = IRBuilder(f).at(b, k);
                     Inst* w = ib.make(Op::Call, Ty::I64, {i->ops[0], i->ops[1], ib.constant(Ty::I64, len)});

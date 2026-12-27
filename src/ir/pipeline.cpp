@@ -1089,7 +1089,13 @@ void optimize(Module& m, int level, FunctionSink* sink) {
                 if (f->name == "memset") memset_fn = f;
                 if (f->name == "memmove") memmove_fn = f;
             }
-    if (sink) sink->begin(m);
+    // Include implicit inputs to the local passes at the reuse boundary.
+    if (sink) {
+        if (sink->memo_all)
+            sink->memo_inputs = {new_noreturn, {sincos[0], sincos[1], memset_fn, memmove_fn,
+                                                level >= 2 ? builtin_fd_write(m) : nullptr}};
+        sink->begin(m);
+    }
     memo_lookup(m, sink, level);
     Vec<i32> rep_of = sink && sink->copies && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
     bool verify = verify_memos();

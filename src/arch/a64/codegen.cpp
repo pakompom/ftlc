@@ -4,6 +4,7 @@
 #include "backend/backend.h"
 
 #include "arch/a64/a64_asm.h"
+#include "backend/code_key.h"
 #include "backend/funcalloc.h"
 #include "ir/cfg.h"
 #include "ir/passes.h"
@@ -49,6 +50,7 @@ struct FuncCode {
     A64Asm a;
     Vec<DataFix> data;
     Vec<CallFix> calls;
+    FuncCodeCache::Code cached;
 };
 
 bool is_fp(Ty t) { return t == Ty::F64 || t == Ty::F32; }
@@ -83,6 +85,11 @@ enum class Fold : u8 { None, Remat, Fused, Address, Index, Operand, Page, Low };
 bool reads_operands(Fold k) { return k != Fold::None && k != Fold::Remat; }
 
 bool add_imm_ok(i64 v) { return (v >= 0 && v < 4096) || (v >= 0 && v < (1 << 24) && (v & 0xFFF) == 0); }
+
+static i32 tls_slot_index(const Module& m) {
+    auto slot = find(m.globals, "__ftl_tls_slot", &Global::name);
+    return slot == m.globals.end() ? -1 : i32(slot - m.globals.begin());
+}
 
 class FuncGen : public FuncAlloc<FuncGen> {
     friend class FuncAlloc<FuncGen>;
@@ -875,10 +882,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     void data_addr(u32 r, i32 index, bool is_string) { mov_addr(a_, out_.data, r, index, is_string, false); }
     void thread_ptr(u32 r, u32 t) {
-        auto slot = find(mod_.globals, "__ftl_tls_slot", &Global::name);
-        if (slot == mod_.globals.end())
-            fatal("internal: a64: a thread-local object without __ftl_tls_slot in {}", codegen_fn);
-        i32 g = i32(slot - mod_.globals.begin());
+        i32 g = tls_slot_index(mod_);
+        if (g < 0) fatal("internal: a64: a thread-local object without __ftl_tls_slot in {}", codegen_fn);
         a_.ins(mrs_tpidrro(r));
         a_.ins(logic_imm(Logic::And, 1, r, r, u32(bitmask_imm(~u64{7}, 1)))
         );
@@ -2520,6 +2525,8 @@ struct ExecutableState {
     FuncCode entry;
     i32 tcb = -1;
     u32 startup_at = 0;
+    MemoContext memo_context;
+    i32 tls_slot = -1;
 };
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__FTLC__)
 #pragma GCC diagnostic pop
@@ -2533,16 +2540,18 @@ void Executable::begin(IR::Module& m) {
     A64Asm& a = s_->entry.a;
     Function* exit_fn = find_function(m, "__ftl_exit");
     s_->tcb = add_tcb_global(m);
-    if (m.native_object && !m.main) {
-        // The main object's startup code owns the Darwin pthread key. A TU
-        // with TLS references need not have loaded the startup prelude.
-        if (target_os_macos && any_of(m.globals, &Global::tls)
-            && none_of(m.globals, [](const Global& g) { return g.name == "__ftl_tls_slot"; })) {
-            Global& slot = m.globals.emplace_back();
-            slot.name = "__ftl_tls_slot", slot.size = 8, slot.external = slot.undefined = true;
-        }
-        return;
+    // The main object's startup code owns the Darwin pthread key. A TU
+    // with TLS references need not have loaded the startup prelude.
+    bool no_entry = m.native_object && !m.main;
+    if (no_entry && target_os_macos && any_of(m.globals, &Global::tls) && tls_slot_index(m) < 0) {
+        Global& slot = m.globals.emplace_back();
+        slot.name = "__ftl_tls_slot", slot.size = 8, slot.external = slot.undefined = true;
     }
+    if (memo_on) {
+        s_->memo_context = memo_context(m, memo_inputs);
+        if (target_os_macos) s_->tls_slot = tls_slot_index(m);
+    }
+    if (no_entry) return;
     // The runtime is loaded on demand. Its only use of the environment
     // may live in another object, but only this entry stub receives envp.
     if (m.native_object)
@@ -2593,12 +2602,145 @@ void Executable::begin(IR::Module& m) {
 
 FuncMemo* func_memo = nullptr;
 void FuncMemo::init() {}
-bool Executable::memo(IR::Function&, int) { return false; }
+
+namespace {
+
+struct MemoPending {
+    CodeRefs refs;
+    String key;
+    StringView verify;
+};
+
+// No addresses or module indices survive. A negative index names a function's
+// own constant, later interned by resolve_local_constants on hits and misses.
+static String encode_code(const FuncCode& fc, const CodeRefs& refs, const Function& f) {
+    if (f.asm_impossible_at) return {};
+    String out;
+    out.reserve(32 + fc.a.code.size() + 24 * fc.data.size() + 8 * fc.calls.size());
+    auto bytes = [&](const Vec<u8>& v) {
+        code_put(out, v.size());
+        if (!v.empty()) out.append(reinterpret_cast<const char*>(v.data()), v.size());
+    };
+    bytes(fc.a.code);
+    code_put(out, f.local_consts.size());
+    for (const auto& c : f.local_consts) bytes(c);
+    code_put(out, fc.data.size());
+    for (const DataFix& r : fc.data) {
+        i32 index = r.index;
+        if (index >= 0) {
+            index = (r.is_string ? refs.strings : refs.globals).find(index);
+            if (index < 0) return {};
+        }
+        code_put(out, u64(r.at) | u64(u32(index)) << 32);
+        code_put(out, u64(r.addend));
+        code_put(out, u64(r.kind) | u64(r.is_string) << 8);
+    }
+    code_put(out, fc.calls.size());
+    for (const CallFix& c : fc.calls) {
+        i32 k = refs.callees.find(c.target);
+        if (k < 0) return {};
+        code_put(out, u64(c.at) | u64(k) << 32);
+    }
+    return out;
+}
+
+static bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc, Vec<Vec<u8>>& constants) {
+    auto get = [&](u64& v) {
+        if (in.size() < 8) return false;
+        std::memcpy(&v, in.data(), 8);
+        in.remove_prefix(8);
+        return true;
+    };
+    auto bytes = [&](Vec<u8>& v) {
+        u64 size;
+        if (!get(size) || size > in.size()) return false;
+        v.resize(size);
+        if (size) std::memcpy(v.data(), in.data(), size);
+        in.remove_prefix(size);
+        return true;
+    };
+    u64 n;
+    if (!bytes(fc.a.code) || fc.a.code.size() % 4 || !get(n) || n > in.size() / 8) return false;
+    constants.reserve(n);
+    for (u64 k = 0; k < n; ++k)
+        if (!bytes(constants.emplace_back())) return false;
+    if (!get(n) || n > in.size() / 24) return false;
+    fc.data.reserve(n);
+    auto valid = [&](u32 at, u32 size) { return !(at % 4) && u64(at) + size <= fc.a.code.size(); };
+    for (u64 k = 0; k < n; ++k) {
+        u64 fix, addend, bits;
+        if (!get(fix) || !get(addend) || !get(bits) || bits >> 9) return false;
+        RelocKind kind = RelocKind(bits & 255);
+        if (kind < RelocKind::A64MovAbs32 || kind > RelocKind::A64Lo12
+            || !valid(u32(fix), kind <= RelocKind::A64MovTpOff32 ? 8 : 4)) return false;
+        bool str = (bits & 256) != 0;
+        i32 index = i32(fix >> 32);
+        if (index < 0) {
+            if (str || usize(-1 - index) >= constants.size()) return false;
+        } else {
+            const auto& v = str ? refs.strings.list : refs.globals.list;
+            if (usize(index) >= v.size()) return false;
+            index = v[index];
+        }
+        fc.data.push_back({u32(fix), index, i64(addend), str, kind});
+    }
+    if (!get(n) || n > in.size() / 8) return false;
+    fc.calls.reserve(n);
+    for (u64 k = 0; k < n; ++k) {
+        u64 fix;
+        if (!get(fix) || !valid(u32(fix), 4) || (fix >> 32) >= refs.callees.size()) return false;
+        fc.calls.push_back({u32(fix), refs.callees.list[fix >> 32]});
+    }
+    return in.empty();
+}
+
+}
+
+bool Executable::memo(IR::Function& f, int level) {
+    FuncCodeCache* cache = func_code_cache;
+    // Handwritten runtime routines and assembly can refer to symbols
+    // absent from the incoming IR. Leave those to the normal generator.
+    if (!cache || f.is_runtime || f.profiled || f.naked_asm || !f.local_consts.empty()
+        || (m_->asm_fixes && m_->asm_fixes->contains(&f))) return false;
+    auto* p = new MemoPending;
+    Hash128 key;
+    if (!function_memo_key(key, p->refs, f, *m_, opts_, s_->memo_context, level)) return delete p, false;
+    // Darwin TLS accesses also materialize the key used by thread_ptr.
+    if (s_->tls_slot >= 0) p->refs.globals.ordinal(s_->tls_slot);
+    p->key = function_pack_key(key, cache->salt);
+    if (auto it = cache->old.find(p->key); it != cache->old.end()) {
+        auto* code = new FuncCode;
+        Vec<Vec<u8>> constants;
+        if (decode_code(it->second, p->refs, *code, constants)) {
+            ++cache->hits;
+            if (!cache->verify) {
+                code->cached = {std::move(p->key), {}, it->second};
+                f.code = code;
+                f.local_consts = std::move(constants);
+                delete p;
+                return true;
+            }
+            p->verify = it->second;
+        }
+        delete code;
+    }
+    f.memo = p;
+    return false;
+}
 
 void Executable::take(IR::Function& f) {
     auto* code = new FuncCode;
     f.code = code;
     generate(&f, *m_, *code, opts_.optimize);
+    if (auto* p = static_cast<MemoPending*>(f.memo)) {
+        String now = encode_code(*code, p->refs, f);
+        if (!p->verify.empty() && now != p->verify)
+            fatal("FTLC_CACHE_VERIFY: the cached code of '{}' differs from its code generated now", f.name);
+        if (p->verify.empty()) ++func_code_cache->misses;
+        code->cached = {std::move(p->key), std::move(now), {}};
+        delete p;
+        f.memo = nullptr;
+    }
 }
 
 Executable::CodeFacts Executable::code_facts(const IR::Function& f) {
@@ -2640,6 +2782,7 @@ void Executable::write(const char* path) {
         Unique<FuncCode> owned(static_cast<FuncCode*>(m.funcs[k]->code));
         m.funcs[k]->code = nullptr;
         FuncCode& fc = *owned;
+        if (!fc.cached.key.empty()) func_code_cache->fresh.push_back(std::move(fc.cached));
         if (fc.a.code.empty()) continue;
         u32 al = max<u32>(16, m.funcs[k]->align);
         link.code_align = max(link.code_align, al);

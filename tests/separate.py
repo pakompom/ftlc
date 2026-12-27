@@ -586,6 +586,39 @@ int (*read_state)(void) = local;
     check(work, files, 2, "1.25 1.50 23 14\n")
 
 
+def large_source(work):
+    # Reach the large-file policy without generating thousands of test
+    # functions. Reorder definitions so surviving code has to bind its
+    # global, TLS and call references in the new module.
+    padding = "/*" + " " * (4 << 20) + "*/\n"
+    unit = work / "generated.c"
+    steady = """
+extern int adjust(int);
+_Thread_local int serial = 10;
+int stable(int n) { return adjust(n) + serial++; }
+"""
+    folded = """
+static const int rate = 3;
+static const int *const ptr = &rate;
+int price(int n) { return n * *ptr; }
+"""
+    (work / "client.c").write_text(r"""
+#include <stdio.h>
+int adjust(int x) { return x + 1; }
+int price(int), stable(int);
+int main(void) {
+    int a = stable(1), b = stable(4);
+    printf("%d %d %d\n", a, b, price(5));
+}
+""")
+    files = ["generated.c", "client.c"]
+    unit.write_text(padding + steady + folded)
+    check(work, files, 2, "12 16 15\n")
+    unit.write_text(padding + folded.replace("= 3", "= 7") + steady)
+    stats = check(work, files, 1, "12 16 35\n")
+    assert stats["functions_reused"] and stats["functions_generated"], stats
+
+
 def shared_runtime(work):
     # Each initializer grows the same allocation. Only one unit changes on
     # the second build, and every initializer must still run exactly once.
@@ -865,6 +898,7 @@ if __name__ == "__main__":
         declaration_owners(Path(tmp))
         template_identity(Path(tmp))
         member_templates(Path(tmp))
+        large_source(Path(tmp))
         shared_runtime(Path(tmp))
         archives(Path(tmp))
         covariant(Path(tmp))

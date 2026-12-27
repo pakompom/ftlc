@@ -187,7 +187,8 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     // Plugin emitters can produce additional outputs outside this index.
     bool standalone = sources == 1 && opt.inputs.size() == 1 && opt.libs.empty() && Plugin::all().empty();
     Hash128 key = flags.add_u64(shared).add_u64(standalone).finish();
-    bool reuse = !compiler.empty() && config(cache_flag == 0 ? 0 : 1).enabled && uncached_variable().empty();
+    Config cfg = config(cache_flag == 0 ? 0 : 1);
+    bool reuse = !compiler.empty() && cfg.enabled && uncached_variable().empty();
     String index = dir + "/deps";
     for (usize k = 0; k < paths.size(); ++k) {
         const char* in = opt.inputs[k];
@@ -215,6 +216,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     auto scanned = Clock::now();
     if (!dirty.empty() && (!standalone || reuse) && mkdir(dir.c_str(), 0777) && errno != EEXIST)
         fatal("cannot create '{}': {}", dir, std::strerror(errno));
+    usize reused = 0, generated = 0;
     auto one = [&](usize k) {
         Options o = opt;
         Vec<Unit> lib;
@@ -232,12 +234,25 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         o.inputs = {o.input};
         o.time_phases &= dirty.size() == 1, o.time_json = false;
         catch_crashes(o.inputs);
+        // For multi-megabyte generated files a one-line edit can still leave
+        // thousands of functions unchanged after inlining. Smaller units
+        // only need their object. Keep one pack per source across edits.
+        FunctionPack pack;
+        struct stat st;
+        if (reuse && o.opt_level >= 2 && !o.link.debug && k < opt.inputs.size()
+            && !stat(o.input, &st) && st.st_size >= (4 << 20)) {
+            Hash128 file = Hasher().field("ftlc separate pack 1").field(current_dir()).field(o.input)
+                               .add_u64(u64(input_lang(opt, o.input, k))).finish();
+            pack.load(cfg, file, key.hex());
+        }
         Track::Recorder rec;
         if (reuse) Track::recorder = &rec;
         const String& p = paths[k];
         if (reuse && dirty.size() == 1) inputs.prefetch(p, rec);
         int rc = compile(o, lib.empty() ? nullptr : &lib, standalone ? nullptr : p.c_str());
         Track::recorder = nullptr;
+        pack.finish(!rc && !rec.uncacheable, &cfg, opt.time_json || opt.time_phases);
+        if (dirty.size() == 1) reused = pack.funcs.hits.load(), generated = pack.funcs.misses.load();
         if (!rc && reuse) {
             // Publish after the atomic object rename. Tie the manifest to
             // that inode so a missing or replaced object forces a rebuild.
@@ -323,14 +338,20 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     if (opt.time_phases || opt.time_json) {
         auto ms = [](auto a, auto b) { return std::chrono::duration<f64, std::milli>(b - a).count(); };
         auto end = current ? loaded : Clock::now();
-        if (opt.time_json)
+        if (opt.time_json) {
             std::fprintf(stderr, "{\"compiled\":%zu,\"inputs\":%zu,\"scan\":%.6f,\"compile\":%.6f,"
-                                 "\"load\":%.6f,\"link\":%.6f,\"total\":%.6f}\n",
+                                 "\"load\":%.6f,\"link\":%.6f,\"total\":%.6f",
                          compiled, opt.inputs.size(), ms(start, scanned) / 1000, ms(scanned, built) / 1000,
                          ms(built, loaded) / 1000, ms(loaded, end) / 1000, ms(start, end) / 1000);
-        else
+            if (reused || generated)
+                std::fprintf(stderr, ",\"functions_reused\":%zu,\"functions_generated\":%zu", reused, generated);
+            std::fputs("}\n", stderr);
+        } else {
             std::fprintf(stderr, "ftlc: %zu/%zu compiled, scan %.2f ms, compile %.2f ms, load %.2f ms, link %.2f ms\n",
                          compiled, opt.inputs.size(), ms(start, scanned), ms(scanned, built), ms(built, loaded), ms(loaded, end));
+            if (reused || generated)
+                std::fprintf(stderr, "ftlc: function code cache: %zu reused, %zu generated\n", reused, generated);
+        }
     }
     return 0;
 }

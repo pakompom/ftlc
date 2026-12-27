@@ -2799,9 +2799,45 @@ namespace Ftl::Backend {
 FuncCodeCache* func_code_cache = nullptr;
 }
 
-struct CacheSession {
+struct FunctionPack {
     Ftl::Backend::FuncCodeCache funcs;
-    String pack;
+    String path, bytes;
+
+    void load(const Ftl::BuildCache::Config& cfg, Ftl::Hash128 key, String salt) {
+        using namespace Ftl;
+        path = BuildCache::entry_path(cfg, 'p', key);
+        if (read_regular_file(path, bytes) && !BuildCache::decode_pack(bytes, funcs.old)) {
+            funcs.old.clear();
+            unlink(path.c_str());
+        } else if (!bytes.empty()) BuildCache::touch(path);
+        funcs.salt = std::move(salt);
+        const char* verify = std::getenv("FTLC_CACHE_VERIFY");
+        funcs.verify = verify && *verify && std::strcmp(verify, "0") != 0;
+        Backend::func_code_cache = &funcs;
+    }
+
+    void finish(bool success, const Ftl::BuildCache::Config* limit = nullptr, bool quiet = false) {
+        using namespace Ftl;
+        Backend::func_code_cache = nullptr;
+        if (!success || funcs.fresh.empty()) return;
+        if (funcs.misses.load() || funcs.old.empty()) {
+            String next = BuildCache::encode_pack(funcs.fresh);
+            // Separate builds don't store a whole build result, so apply
+            // the cache's space budget here when adding a pack.
+            if (!limit) BuildCache::put_atomic(path, next);
+            else if (next.size() <= BuildCache::pack_cap(*limit)) {
+                BuildCache::mark(*limit);
+                if (BuildCache::put_atomic(path, next) && funcs.old.empty()) BuildCache::evict(*limit);
+            }
+        }
+        if (funcs.verify && !quiet)
+            std::fprintf(stderr, "function code cache: %zu reused (verified), %zu generated\n",
+                         funcs.hits.load(), funcs.misses.load());
+    }
+};
+
+struct CacheSession {
+    FunctionPack pack;
     Ftl::Hash128 key;
     Ftl::Track::Recorder rec;
     Ftl::BuildCache::Result result;
@@ -3352,7 +3388,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (inline_notes) IR::collect_inline_notes(true);
     bool facts = !opt.facts.empty() && !opt.emit_ir;
     static Backend::FuncMemo memo;
-    if (Ftl::target_is_x64 && !opt.emit_ir && !inline_notes && !facts && opt.pgo == Options::Pgo::None && !co.debug
+    bool can_memo = Ftl::target_is_x64 || (opt.separate && !opt.compile_only && Backend::func_code_cache);
+    if (can_memo && !opt.emit_ir && !inline_notes && !facts && opt.pgo == Options::Pgo::None && !co.debug
         && !co.symbols && !debug_env().syms) {
 #if defined(FTL_ARCH_X64)
         exe.copies = true;
@@ -3713,31 +3750,13 @@ int main_on_large_stack(int argc, char** argv) {
             return replay(hit);
         }
         cache_session = &session;
-        String pack_path = BuildCache::entry_path(cache_cfg, 'p', pack_key);
-        if (Ftl::read_regular_file(pack_path, session.pack)
-            && !BuildCache::decode_pack(session.pack, session.funcs.old)) {
-            session.funcs.old.clear();
-            unlink(pack_path.c_str());
-        } else if (!session.pack.empty()) {
-            BuildCache::touch(pack_path);
-        }
-        session.funcs.salt = BuildCache::build_id(cache_cfg);
-        const char* verify = std::getenv("FTLC_CACHE_VERIFY");
-        session.funcs.verify = verify && *verify && std::strcmp(verify, "0") != 0;
-        Backend::func_code_cache = &session.funcs;
+        session.pack.load(cache_cfg, pack_key, BuildCache::build_id(cache_cfg));
         Track::recorder = &session.rec;
         diag_capture(&session.result.err);
         int status = compile_main(opt);
         diag_capture(nullptr);
         Track::recorder = nullptr;
-        Backend::func_code_cache = nullptr;
-        if (status == 0 && !session.funcs.fresh.empty()) {
-            if (session.funcs.misses.load() || session.funcs.old.empty())
-                BuildCache::put_atomic(pack_path, BuildCache::encode_pack(session.funcs.fresh));
-            if (session.funcs.verify)
-                std::fprintf(stderr, "function code cache: %zu reused (verified), %zu generated\n",
-                             session.funcs.hits.load(), session.funcs.misses.load());
-        }
+        session.pack.finish(status == 0);
         if (status == 0 && session.storable && !session.rec.uncacheable) {
             BuildCache::store(cache_cfg, session.key, std::move(session.rec.entries), session.result);
             BuildCache::count_outcome(cache_cfg, 1);
