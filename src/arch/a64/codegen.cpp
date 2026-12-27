@@ -68,11 +68,10 @@ struct ArgLocation {
     u32 offset = 0, width = 8;
     bool sign = false;
 };
-struct ArgLayout {
+struct ArgLayout : A64ArgCursor {
     const DarwinABI* abi;
     bool darwin;
     i32 indirect;
-    u32 next[2] = {}, stack = 0;
 
     ArgLayout(const Function& f, bool native)
         : abi(f.darwin), darwin(target_os_macos && native),
@@ -86,15 +85,11 @@ struct ArgLayout {
         if (abi && abi->sret && !k) return {i32(X8)};
         bool fp = is_fp(t);
         const DarwinArg* a = abi && k < abi->args.size() ? &abi->args[k] : nullptr;
-        if (a && next[fp] + a->count > 8) next[fp] = 8;
-        if (next[fp] < 8) return {(fp ? V : 0) + i32(next[fp]++)};
+        if (i32 reg = take_reg(fp, a ? a->count : 1); reg >= 0) return {(fp ? V : 0) + reg};
         u32 width = darwin ? ty_size(t) : 8, align = width;
-        if (a && a->count) width = a->bytes / a->count, align = a->align;
-        u32 off = (stack + align - 1) & -align;
-        stack = off + width;
-        return {-1, off, width, a && a->sign};
+        if (a && a->count) width = a->bytes / a->count, align = a->stack_align();
+        return {-1, spill(width, align), width, a && a->sign};
     }
-    u32 varargs_at() const { return (stack + 7) & ~7u; }
 };
 
 const RegisterFile& a64_register_file() {
@@ -348,16 +343,21 @@ class FuncGen : public FuncAlloc<FuncGen> {
     // The parser already packs promoted varargs into consecutive words.
     // Keep that representation through inlining. Only a surviving call
     // across a native boundary needs to move them to the outgoing stack.
-    static u32 vararg_bytes(const Inst* pack) {
-        if (pack->op == Op::Alloca) return u32(pack->imm);
-        if (pack->is_const(0)) return 0;
+    struct VarargPack { i32 id; u32 offset, bytes; };
+    static VarargPack vararg_pack(const Inst* pack) {
+        if (pack->is_const(0)) return {};
+        // A 16-aligned pack can start one word into its allocation when
+        // fixed arguments end at 8 mod 16 on the outgoing stack.
+        u32 offset = 0;
+        if (pack->op == Op::Add && pack->ops[1]->is_const(8)) offset = 8, pack = pack->ops[0];
+        if (pack->op == Op::Alloca) return {pack->id, offset, u32(pack->imm) - offset};
         fatal("cannot determine size of variadic arguments in '{}'", codegen_fn);
     }
     u32 outgoing(const Inst* c) const {
         ArgLayout layout(*c->callee, mod_.native_object);
         for (usize k = 0; k + layout.variadic() < c->ops.size(); ++k)
             layout.take(k, c->ops[k]->ty);
-        return layout.variadic() ? layout.varargs_at() + vararg_bytes(c->ops.back()) : layout.stack;
+        return layout.variadic() ? layout.varargs_at() + vararg_pack(c->ops.back()).bytes : layout.stack;
     }
     bool tail_call(const Inst* c) const {
         if (c->op != Op::Call || !may_tail_ || !c->block) return false;
@@ -1675,10 +1675,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
             mem_access(std::countr_zero(a.width), 0, l >= V, l >= V ? u32(l - V) : R(o, S0), SP, a.offset);
         }
         if (layout.variadic()) {
-            Inst* pack = i->ops.back();
-            u32 bytes = vararg_bytes(pack);
-            for (u32 off = 0; off < bytes; off += 8) {
-                mem_access(3, 1, false, S0, SP, alloca_off_[pack->id] + off);
+            VarargPack pack = vararg_pack(i->ops.back());
+            for (u32 off = 0; off < pack.bytes; off += 8) {
+                mem_access(3, 1, false, S0, SP, alloca_off_[pack.id] + pack.offset + off);
                 mem_access(3, 0, false, S0, SP, layout.varargs_at() + off);
             }
         }

@@ -269,6 +269,13 @@ DarwinArg darwin_aggregate(Type* t) {
     return {u8(n * width), u8(max(width, min(16u, t->align))), u8(n), false, lane, u8(t->size)};
 }
 
+DarwinArg darwin_param(Type* p) {
+    if (p->kind == TypeKind::Ref && p->copy_in)
+        if (DarwinArg a = darwin_aggregate(p->base); a.count) return a;
+    u8 size = u8(ty_size(mem_ty(p)));
+    return {size, size, 1, p->is_integer() && !p->is_unsigned()};
+}
+
 void darwin_signature(const Func& src, Function& f) {
     const auto& ps = src.ty->params;
     bool result = src.ty->base->is_aggregate() && !ps.empty() && ps[0]->is_ptr();
@@ -285,17 +292,10 @@ void darwin_signature(const Func& src, Function& f) {
     }
     d.args.reserve(ps.size() + va);
     for (usize k = d.result.count != 0; k < ps.size(); ++k) {
-        Type* p = ps[k];
-        if (p->kind == TypeKind::Ref && p->copy_in) {
-            if (DarwinArg g = darwin_aggregate(p->base); g.count) {
-                d.expand = true;
-                d.args.push_back(g);
-                for (u32 j = 1; j < g.count; ++j) d.args.emplace_back();
-                continue;
-            }
-        }
-        u8 size = u8(ty_size(mem_ty(p)));
-        d.args.push_back({size, size, 1, p->is_integer() && !p->is_unsigned()});
+        DarwinArg a = darwin_param(ps[k]);
+        d.expand |= a.payload != 0;
+        d.args.push_back(a);
+        for (u32 j = 1; j < a.count; ++j) d.args.emplace_back();
     }
     if (va) {
         // A declaration lacks the synthetic va local created when parsing
@@ -3472,6 +3472,20 @@ class Lowerer {
 }
 
 Module lower(Program& prog, const LowerOptions& opts) { return Lowerer::run(prog, opts); }
+
+u32 darwin_vararg_base(const Func& src) {
+    A64ArgCursor cursor;
+    // Both the x8 return buffer and the dispatcher address bypass the
+    // argument registers. A register result has no physical buffer.
+    const auto& ps = src.ty->params;
+    for (usize k = src.ty->base->is_aggregate(); k < ps.size(); ++k) {
+        if (src.dispatcher && k == src.fp_id) continue;
+        DarwinArg a = darwin_param(ps[k]);
+        bool fp = ps[k]->is_float() || a.hfa();
+        if (cursor.take_reg(fp, a.count, a.count) < 0) cursor.spill(a.bytes, a.stack_align());
+    }
+    return cursor.varargs_at();
+}
 
 void report_undefined(Program& prog, const Vec<UndefinedUse>& undefined, const Vec<String>* units) {
     for (const UndefinedUse& u : undefined) Lowerer::report_one_undefined(prog, u.fn, u.user, units);

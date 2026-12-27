@@ -413,12 +413,37 @@ struct DarwinArg {
     bool sign = false;
     Ty lane = Ty::None;
     u8 payload = 0;
+    bool hfa() const { return lane == Ty::F32 || lane == Ty::F64; }
+    // Darwin places named HFAs as consecutive floating-point lanes even
+    // when the source record has stronger alignment in memory.
+    u32 stack_align() const { return hfa() ? ty_size(lane) : align; }
 };
 struct DarwinABI {
     Vec<DarwinArg> args;
     bool sret = false, variadic = false;
     bool expand = false;
     DarwinArg result;
+};
+
+// The front end needs the first stack slot only for over-aligned
+// variadic packs. Count whole arguments there and individual lanes
+// during emission, with the same register exhaustion and spill rules.
+struct A64ArgCursor {
+    u32 next[2] = {}, stack = 0;
+    i32 take_reg(bool fp, u32 group, u32 lanes = 1) {
+        u32& n = next[fp];
+        if (n + group > 8) n = 8;
+        if (n == 8) return -1;
+        i32 start = i32(n);
+        n += lanes;
+        return start;
+    }
+    u32 spill(u32 width, u32 align) {
+        u32 off = (stack + align - 1) & -align;
+        stack = off + width;
+        return off;
+    }
+    u32 varargs_at() const { return (stack + 7) & ~7u; }
 };
 
 struct Function {

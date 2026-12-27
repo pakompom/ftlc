@@ -11,12 +11,13 @@ typedef struct { int a, b, c; } Triple;
 typedef struct { unsigned char v[13]; } Odd;
 typedef struct { long a, b, c; } Large;
 typedef struct { float x, y; } Point;
-typedef struct { Point low, high; } Area;
+typedef struct __attribute__((aligned(16))) { Point low, high; } Area;
 typedef struct { double v[3]; } Position;
 typedef struct { int k; float factor; double value; } Mixed;
+typedef struct __attribute__((aligned(16))) { long lo, hi; } Aligned;
 typedef Area (*Transform)(int,Area);
 typedef Large (*Builder)(int,Large);
-typedef long (*Sum)(Large*,...);
+typedef long (*Sum)(long,long,long,long,long,long,long,long,Large*,...);
 long rescale(long, Ratio, Ratio);
 Area run(Transform, Area);
 Area bounds(int) __attribute__((pure));
@@ -27,18 +28,22 @@ Large build(int, Large);
 Builder builder(void);
 long spill_i(int,int,int,int,int,int,int,Triple,int);
 float spill_f(float,float,float,float,float,float,float,Point,float);
+float spill_area(float,float,float,float,float,float,float,float,float,Area,float);
 Sum reader(void);
 long invoke(Sum);
-static long unpack(Large *source, ...) {
+static long unpack(long a,long b,long c,long d,long e,long f,long g,long h,Large *source, ...) {
     va_list ap;
     va_start(ap,source);
     source->b=80; // The indirect argument must already be a copy.
+    // The ninth named parameter occupies one stack word, so the first
+    // unnamed argument needs a full word of padding before it.
+    Aligned pair=va_arg(ap,Aligned);
     Triple t=va_arg(ap,Triple);
     Large l=va_arg(ap,Large);
     Position p=va_arg(ap,Position);
     int last=va_arg(ap,int);
     va_end(ap);
-    return t.c + l.b + (long)p.v[2] + last;
+    return pair.lo + pair.hi + t.c + l.b + (long)p.v[2] + last;
 }
 #ifdef __cplusplus
 }
@@ -61,12 +66,16 @@ long spill_i(int a,int b,int c,int d,int e,int f,int g,Triple v,int j) {
 float spill_f(float a,float b,float c,float d,float e,float f,float g,Point v,float j) {
     return a+b+c+d+e+f+g+v.x+2*v.y+4*j;
 }
+float spill_area(float a,float b,float c,float d,float e,float f,float g,float h,float i,Area v,float j) {
+    return i+v.low.x+v.high.y+j;
+}
 Sum reader(void) { return unpack; }
 long invoke(Sum f) {
+    Aligned pair={100,200};
     Triple t={1,2,3};
     Large l={11,12,13};
     Position p={{21,22,23}};
-    return f(&l,t,l,p,34);
+    return f(1,2,3,4,5,6,7,8,&l,pair,t,l,p,34);
 }
 """
 
@@ -100,8 +109,9 @@ int main(int argc, char **argv) {
     if (v.a!=10 || v.b!=-1 || v.c!=18) return 8;
     // Both 24-byte values cross the variadic boundary. Large travels by
     // address while Position is a homogeneous floating-point aggregate.
-    if (reader()(&v,tri,v,p,40)!=52 || v.b!=80) return 9;
-    if (invoke(unpack)!=72) return 10;
+    Aligned pair={300,400};
+    if (reader()(1,2,3,4,5,6,7,8,&v,pair,tri,v,p,40)!=752 || v.b!=80) return 9;
+    if (invoke(unpack)!=372) return 10;
     // Hoisting a pure call must not strand its other result registers.
     float total=0;
     for (int i=0; i<argc+3; ++i) {
@@ -113,6 +123,8 @@ int main(int argc, char **argv) {
     Mixed m={1,2.5,3.5};
     m=adjust(m,2);
     if (m.k!=3 || m.factor!=0.5 || m.value!=7) return 12;
+    // Named HFAs use their lane alignment on the stack.
+    if (spill_area(1,2,3,4,5,6,7,8,9,box,10)!=49) return 13;
 }
 """
 

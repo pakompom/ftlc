@@ -275,7 +275,7 @@ Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
                 }
         args[i] = i < ps.size() ? convert_arg(args[i], ps[i]) : promote_vararg(args[i]);
     }
-    if (packs_varargs(f) && !unevaluated()) args = pack_varargs(std::move(args), ps.size(), loc);
+    if (packs_varargs(f) && !unevaluated()) args = pack_varargs(std::move(args), *f, loc);
     if (e->b && !temps_.empty()) {
         note_exc_first();
         usize outer = 0, from = 0;
@@ -385,25 +385,39 @@ Expr* Parser::immediate_call(Expr* e) {
     return e;
 }
 
-Vec<Expr*> Parser::pack_varargs(Vec<Expr*> args, usize fixed, SrcLoc loc) {
+Vec<Expr*> Parser::pack_varargs(Vec<Expr*> args, const Func& f, SrcLoc loc) {
+    usize fixed = f.ty->params.size();
     usize extra = args.size() > fixed ? args.size() - fixed : 0;
-    usize nslots = extra;
+    usize nslots = 0, bias = 0;
+    bool aligned = false;
     for (usize j = 0; j < extra; ++j) {
         Type* t = args[fixed + j]->ty;
+        if (aligned_vararg(t)) {
+            // The local pack and the outgoing stack must have the same
+            // address modulo 16, including when fixed arguments spilled.
+            if (!aligned) {
+                bias = (IR::darwin_vararg_base(f) & 8) / 8;
+                nslots += bias;
+                aligned = true;
+            }
+            nslots += nslots & 1;
+        }
         bool two = (is_sf(t) && t->size == 16) || is_i128(t);
-        nslots += two;
+        nslots += 1 + two;
         if (t->is_struct() && t->size > 8 && !two && !is_sf(t) && !indirect_vararg(t))
             nslots += (t->size + 7) / 8 - 1;
         if (is_ld(t) || ((t->kind == TypeKind::Ptr || t->kind == TypeKind::Array) && t->base && is_ld(t->base)))
             ld_used_ = true;
     }
     Var* slots = new_temp(array(long_type, i64(nslots ? nslots : 1)), loc);
+    if (aligned) slots->align = 16;
     bool effects = false;
     for (usize j = 0; j < extra; ++j) effects |= !is_pure(args[fixed + j]);
     bool reversed = target_args_right_to_left && effects && !in_runtime();
     Expr* all = nullptr;
-    for (usize j = 0, at = 0; j < extra; ++j, ++at) {
+    for (usize j = 0, at = bias; j < extra; ++j, ++at) {
         Expr *x = args[fixed + j], *seq = nullptr;
+        if (aligned && aligned_vararg(x->ty)) at += at & 1;
         Expr* slot = pun(index(var_ref(slots, loc), int_lit(i64(at), long_type), loc));
         if ((is_sf(x->ty) && x->ty->size == 16) || is_i128(x->ty)) {
             Expr* obj = materialize(rvalue(x));
@@ -443,6 +457,7 @@ Vec<Expr*> Parser::pack_varargs(Vec<Expr*> args, usize fixed, SrcLoc loc) {
     }
     args.resize(fixed);
     Expr* p = cast(decay(var_ref(slots, loc)), ptr(char_type));
+    if (bias) p = binary(ExprKind::Add, p, int_lit(8, long_type), loc);
     args.push_back(comma(all, p));
     return args;
 }

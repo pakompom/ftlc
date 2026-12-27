@@ -4211,7 +4211,17 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         i64 step = two ? 16 : 8;
         bool indirect = !two && t->is_struct() && indirect_vararg(t);
         if (!two && !indirect && t->is_struct() && t->size > 8) step = (t->size + 7) / 8 * 8;
-        Expr* bumped = compound_assign(ExprKind::Add, ap, int_lit(step, long_type), loc);
+        Expr* align = nullptr;
+        if (aligned_vararg(t)) {
+            // Stabilize the va_list lvalue before reading and updating it.
+            Var* ref = new_temp(ptr(ap->ty), loc);
+            align = assign(var_ref(ref, loc), addr_of(ap));
+            ap = deref(var_ref(ref, loc), loc);
+            Expr* x = binary(ExprKind::Add, cast(ap, long_type), int_lit(15, long_type), loc);
+            x = binary(ExprKind::BitAnd, x, int_lit(-16, long_type), loc);
+            align = comma(align, assign(ap, cast(x, ap->ty)));
+        }
+        Expr* bumped = comma(align, compound_assign(ExprKind::Add, ap, int_lit(step, long_type), loc));
         Expr* p = binary(ExprKind::Sub, bumped, int_lit(step, long_type), loc);
         if (t->is_float() && t->size == 4) return cast(pun(deref(cast(p, ptr(double_type)), loc)), t);
         if (two) {

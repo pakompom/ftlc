@@ -4127,7 +4127,10 @@ class Parser {
         if (target_os_macos && parse_setup.native_object) return darwin_record_lane(t) == TypeKind::Void;
         return cxx() && t->size > 8;
     }
-    Vec<Expr*> pack_varargs(Vec<Expr*> args, usize fixed, SrcLoc loc);
+    bool aligned_vararg(Type* t) const {
+        return target_os_macos && t->align > 8 && parse_setup.native_object && t->is_struct() && !indirect_vararg(t);
+    }
+    Vec<Expr*> pack_varargs(Vec<Expr*> args, const Func& f, SrcLoc loc);
     Expr* rt_call(StringView name, Vec<Expr*> args, SrcLoc loc) { return call(rt(name), std::move(args), loc); }
     Expr* rt_call(HookId h, Vec<Expr*> args, SrcLoc loc) { return call(rt(h), std::move(args), loc); }
     Expr* ref_bind_addr(Expr* e, Type* rt = nullptr);
