@@ -4211,7 +4211,7 @@ struct Preprocessor {
         TokenSpan s = file_span(file);
         Vec<u8> braces;
         usize inside = 0, parens = 0;
-        bool is_static = false, is_const = false, call = false, ns = false, in_static = false, first = true, init = false;
+        bool is_static = false, is_const = false, call = false, ns = false, first = true, init = false;
         auto fresh = [&] { is_static = is_const = call = ns = init = false, parens = 0, first = true; };
         for (usize k = 0; k < s.size(); ++k) {
             Tok t = s[k].kind;
@@ -4229,10 +4229,11 @@ struct Preprocessor {
             first = false;
             if (t == Tok::Assign && parens == 0) init = true;
             bool ends = t == Tok::Semi || (parens == 0 && (t == Tok::Assign || t == Tok::LBrace));
-            if (ends && is_static && !is_const && !(call && t == Tok::LBrace) && (!inside || in_static)) file_state[id] = 2;
+            // Even a stateless static function has a distinct address
+            // in each input. It can be a non-type template argument.
+            if (ends && !inside && is_static && (!is_const || (call && t == Tok::LBrace))) return file_state[id] = 2;
             if (t == Tok::LBrace) {
                 bool open = !inside && ns && !call;
-                if (!inside && !open) in_static = is_static && call;
                 braces.push_back(!open), inside += !open;
                 fresh();
             } else if (t == Tok::RBrace) {

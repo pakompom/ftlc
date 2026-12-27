@@ -109,6 +109,42 @@ int main() {
     check(work, ["-std=c++20", "events.cpp", "worker.cpp"], 2, trace)
 
 
+def header_callback(work):
+    # An otherwise stateless header function can be used as an identity.
+    (work / "callback.h").write_text("""#pragma once
+static int get() { return 0; }
+template<auto F> int call() { static int n; return F() + ++n; }
+""")
+    (work / "cb1.cpp").write_text('#include "callback.h"\nint first() { return call<get>(); }')
+    (work / "cb2.cpp").write_text("""
+#include "callback.h"
+int first();
+int main() { return first() != 1 || call<get>() != 1; }
+""")
+    sources = ["cb1.cpp", "cb2.cpp"]
+    whole(work, sources)
+    check(work, sources, 2, "")
+
+
+def header_static_template(work):
+    (work / "counters.h").write_text("""#pragma once
+template<class T> static int local(T) { static int n; return ++n; }
+template<class T> int shared(T) { static int n; return ++n; }
+""")
+    (work / "counter1.cpp").write_text("""
+#include "counters.h"
+bool first() { return local(1) == 1 && local(1) == 2 && shared(1) == 1; }
+""")
+    (work / "counter2.cpp").write_text("""
+#include "counters.h"
+bool first();
+int main() { return !first() || local(1) != 1 || shared(1) != 2; }
+""")
+    sources = ["counter1.cpp", "counter2.cpp"]
+    whole(work, sources)
+    check(work, sources, 2, "")
+
+
 def repeated_template(work):
     # The declarations are hidden between source files, but a matching
     # external specialization has one address and one local static.
@@ -487,6 +523,8 @@ if __name__ == "__main__":
         callbacks(Path(tmp))
         libc_replacements(Path(tmp))
         thread_lifetime(Path(tmp))
+        header_callback(Path(tmp))
+        header_static_template(Path(tmp))
         repeated_template(Path(tmp))
         header_identity(Path(tmp))
         template_identity(Path(tmp))

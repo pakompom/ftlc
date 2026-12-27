@@ -2435,6 +2435,7 @@ void Parser::template_decl(TemplateDef* pre) {
             continue;
         }
         const Token& t = toks_[k];
+        if (t.kind == Tok::KwStatic) td->is_static = true;
         bool less = t.kind == Tok::Lt && k > pos_ && (angles > 0 || toks_[k - 1].kind == Tok::Ident)
             && lt_compares(k, td);
         if (!less && t.kind == Tok::Lt && !paren_angles.empty() && k > pos_ && toks_[k - 1].kind == Tok::Ident) {
@@ -6203,9 +6204,13 @@ bool Parser::names_incomplete(const Vec<TArg>& args) {
 
 Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     if (args.size() > td->params.size()) return nullptr;
+    // A header may provide a shared declaration of a file-static
+    // template. Both the fast hit and the full map must respect linkage.
+    bool local = td->is_static && !td->owner && !td->runtime && tu_main_lines_;
     InstHit& hit = inst_hit(func_hits_, inst_hash(td, args));
-    if (hit.td == td && same_targs(hit.args, args)) return hit.f;
+    if (!local && hit.td == td && same_targs(hit.args, args)) return hit.f;
     StringView kv = targ_key_view(args);
+    if (local) key_buf_ += "@tu" + std::to_string(tu_count_), kv = key_buf_;
     auto it = td->func_inst.find(kv);
     if (it != td->func_inst.end()) {
         if (it->second) hit.td = td, hit.args = args, hit.f = it->second;
