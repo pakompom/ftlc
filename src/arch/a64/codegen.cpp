@@ -697,12 +697,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
                                 return u->block == b && u->op >= Op::FAdd && u->op <= Op::FCopySign;
                             }))
                     fold_reader(i, Fold::Low);
-                else if (i->op == Op::Splat && is_fp(i->mem) && users.size() == 1 && users[0]->block == b
-                         && neon_ins(users[0]) && users[0]->ops[1] == i && (users[0]->imm & 0x7800) == 0
-                         && Neon::lane_size(u32(users[0]->imm)) == ty_size(i->mem))
-                    // A half-vector insert may read two copies of a float.
-                    // Only elide DUP when INS reads the scalar itself.
-                    fold_reader(i, Fold::Operand);
                 else if (is_compare(i->op) && !users.empty() && std::ranges::all_of(users, [&](Inst* u) {
                              return u->block == b
                                  && (cond_reader(u, i)
@@ -2006,8 +2000,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     void neon_update(Inst* i, u32 d) {
         u32 enc = u32(i->imm);
-        Inst* src = i->ops[1];
-        u32 n = F(skip_[src->id] == Fold::Operand ? src->ops[0] : src, FS1);
+        u32 n = F(i->ops[1], FS1);
         bool three = i->ops.size() == 3;
         u32 m = three ? F(i->ops[2], FS2) : 0;
         // The allocator may reuse a dying input as Rd. Do not copy the

@@ -5,6 +5,7 @@
 
 #include <cstring>
 
+#include "ir/a64_vops.h"
 #include "ir/alias.h"
 #include "ir/cfg.h"
 #include "ir/util.h"
@@ -105,9 +106,45 @@ bool vector_shift_immediates(const Module& m, Function& f) {
     });
 }
 
+// A scalar broadcast and a DUP of an existing lane can both be consumed
+// directly by the by-element forms. Match after inlining so the same rule
+// handles a vector expression, an intrinsic and a user-defined wrapper.
+static bool neon_by_element(Inst* i) {
+    if (i->ops.size() < 2) return false;
+    Inst* v = i->ops.back();
+    u32 width, offset = 0, op = u32(i->imm);
+    if (v->op == Op::Splat && (v->mem == Ty::F32 || v->mem == Ty::F64) && !v->imm) {
+        width = ty_size(v->mem);
+    } else if (v->op == Op::VOp && (v->imm & 0xFFE0FFFF) == 0x4E000400) {
+        width = Neon::lane_size(u32(v->imm));
+        offset = Neon::lane_offset(u32(v->imm));
+    } else return false;
+    if (Neon::is_insert(op)) {
+        // A 64-bit insert may need two copies of a broadcast float.
+        if (Neon::lane_size(op) != width) return false;
+        op = (op & ~0x7800u) | offset << 11;
+    } else {
+        // Keep constant splats eligible for vector immediates and literal
+        // loads. Materializing a general FP constant in a scalar can cost
+        // multiple integer instructions and a register transfer.
+        if ((width != 4 && width != 8) || v->ops[0]->op == Op::FConst) return false;
+        u32 precision = width == 8 ? 1u << 22 : 0;
+        switch (op ^ precision) {
+            case 0x6E20DC00: op = 0x4F809000; break; // FMUL
+            case 0x4E20CC00: op = 0x4F801000; break; // FMLA
+            case 0x4EA0CC00: op = 0x4F805000; break; // FMLS
+            default: return false;
+        }
+        op |= precision | (offset & 4) << 19 | (offset & 8) << 8;
+    }
+    set_imm(i, op);
+    set_operand(i, i->ops.size() - 1, v->ops[0]);
+    return true;
+}
+
 bool fold_vector_constants(const Module& m, Function& f) {
     usize n = usize(f.next_id);
-    bool shifts = false;
+    bool simplified = false;
     Vec<i32> known(n, -1);
     Vec<u8> bytes;
     Vec<Inst*> found;
@@ -154,7 +191,9 @@ bool fold_vector_constants(const Module& m, Function& f) {
                 i->imm = count < 0 ? 0x4F000400 | (i->imm & 0x20000000) | ((2 * bits + count) << 16)
                                    : 0x4F005400 | ((bits + count) << 16);
                 truncate_operands(i, 1);
-                shifts = true;
+                simplified = true;
+            } else if (arch_info.arch == Arch::A64 && i->op == Op::VOp) {
+                simplified |= neon_by_element(i);
             } else if (target_has_x86_vector_ops && i->op == Op::VOp && !i->ops.empty()) {
                 in.clear();
                 ok = true;
@@ -175,12 +214,12 @@ bool fold_vector_constants(const Module& m, Function& f) {
             bytes.insert(bytes.end(), out, out + size);
             found.push_back(i);
         }
-    if constexpr (target_has_x86_vector_ops) shifts = shift_count_immediates(f, [&](const Inst* c, u64& count) {
+    if constexpr (target_has_x86_vector_ops) simplified = shift_count_immediates(f, [&](const Inst* c, u64& count) {
         if (usize(c->id) >= n || known[c->id] < 0) return false;
         std::memcpy(&count, bytes.data() + known[c->id], 8);
         return true;
     });
-    if (found.empty()) return shifts;
+    if (found.empty()) return simplified;
     bool to_int = false;
     for (Block* b : f.blocks)
         for (Inst* i : b->insts) {
@@ -223,7 +262,7 @@ bool fold_vector_constants(const Module& m, Function& f) {
         truncate_operands(i, 0);
         changed = true;
     }
-    return changed || shifts || to_int;
+    return changed || simplified || to_int;
 }
 
 static i64 init_value(const Global& gl, u64 off, u32 w, bool sign) {

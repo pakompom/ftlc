@@ -7,7 +7,7 @@ def test_assembly(compiler, work):
                                       cwd=work, text=True)
     assert "_send:" in listing and "_consume$stub" in listing, listing
     mix = listing.split("_mix:", 1)[1].split("\n\n", 1)[0]
-    assert "fmla" in mix and "sp" not in mix, mix
+    assert "fmla" in mix and "dup" not in mix and "sp" not in mix, mix
     subprocess.run([compiler, "-S", "-Odev", "kernel.c"], cwd=work, check=True)
     assert "-Odev" in (work / "kernel.s").read_text()
 

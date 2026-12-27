@@ -14,6 +14,7 @@ constexpr u32 lane_size(u32 op) {
     u32 field = op >> 16 & 31;
     return field & -field;
 }
+constexpr u32 lane_offset(u32 op) { return ((op >> 16 & 31) - lane_size(op)) / 2; }
 constexpr u32 extract(u32 size, u32 offset) { return 0x5E000400 | lane(size, offset); }
 constexpr u32 insert(u32 size, u32 dst, u32 src) { return 0x6E000400 | lane(size, dst) | src << 11; }
 constexpr bool is_insert(u32 op) { return (op & 0xFFE08400) == 0x6E000400; }
