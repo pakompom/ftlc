@@ -73,7 +73,7 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
             vec_local_kind[i->ops[0]] = 2, any_wide = true;
         else if ((i->op == Op::Load || i->op == Op::Store) && i->mem == Ty::V512 && i->ops[0]->op == Op::Alloca)
             vec_local_kind[i->ops[0]] = 3, any_wide = true;
-        else if (i->op == Op::MemCopy && i->align() == 16 && i->imm == 16)
+        else if (arch_info.arch != Arch::A64 && i->op == Op::MemCopy && i->align() == 16 && i->imm == 16)
             for (Inst* o : i->ops)
                 if (o->op == Op::Alloca) vec_local_kind[o] = 1, any_v128 = true;
     }
@@ -271,10 +271,12 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
             Vec<Inst*> seq;
             Vec<Pair<i64, Inst*>> vals;
             auto sb = IRBuilder(f).collect(b, seq);
-            // Splitting the copies around an inlined NEON intrinsic into
-            // two integers hides the vector from alloca promotion.
-            bool vec = (target_has_x86_vector_ops || (arch_info.arch == Arch::A64 && m->align() == 16))
-                && m->align() >= 16 && m->imm % m->align() == 0;
+            bool vec = target_has_x86_vector_ops && m->align() >= 16 && m->imm % m->align() == 0;
+            // Copies on the path to a NEON load/store must stay whole. An
+            // aligned GNU vector can also be accessed entirely by lane, in
+            // which case a Q-register copy defeats scalar promotion.
+            if constexpr (arch_info.arch == Arch::A64)
+                vec = m->imm == 16 && m->align() == 16 && (vec_local_kind[dst] == 1 || vec_local_kind[src] == 1);
             Ty vt = m->align() == 64 ? Ty::V512 : m->align() == 32 ? Ty::V256 : Ty::V128;
             bool fl = !vec && m->imm % 4 == 0 && m->imm <= 16
                 && ((dst->op == Op::Alloca && floats[dst->id] == OnlyFloatAccess)
