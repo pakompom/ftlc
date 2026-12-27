@@ -14,8 +14,11 @@ float __builtin_ftl_vnredf(long, const void*);
 double __builtin_ftl_vnredd(long, const void*);
 unsigned long __builtin_ftl_vnred(long, const void*);
 
+// In C++ share the prelude's <stdfloat> aliases with <cmath>.
+#ifndef __cplusplus
 typedef float float32_t;
 typedef double float64_t;
+#endif
 
 #define __FTLN_TYPE(S, V, T, N, SPLAT) \
   typedef struct V { _Alignas(16) T __ftl_v[N]; } V; \
