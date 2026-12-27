@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "front/parser_impl.h"
+#include "ir/a64_vops.h"
 
 namespace Ftl {
 namespace {
@@ -609,7 +610,7 @@ Expr* Parser::vector_cond(Expr* c, Expr* a, Expr* b) {
             if (!vec_masks_.contains(c))
                 seq = comma(seq, neon_op(0x4E20A800 | std::countr_zero(width) << 22, mask, mask, nullptr, loc));
             auto ref = [&](Var* v) { return addr_of(var_ref(v, loc)); };
-            Expr* op = rt_call("__builtin_ftl_vnop3", {int_lit(0x6E601C00, long_type, loc), ref(out),
+            Expr* op = rt_call("__builtin_ftl_vnop3", {int_lit(IR::Neon::bsl, long_type, loc), ref(out),
                                                        ref(mask), ref(yes), ref(no)}, loc);
             return comma(comma(seq, op), var_ref(out, loc));
         }
@@ -2331,6 +2332,30 @@ Expr* Parser::write_swizzle(Expr* l, Expr* r, ExprKind op, SrcLoc loc) {
         if (seen & (1u << k)) fatal(loc, "duplicate vector component in swizzle assignment");
         seen |= 1u << k;
     }
+    // A swizzle-to-swizzle assignment can be one permutation of two
+    // complete registers. Keep untouched lanes from the old value, and
+    // return just the selected lanes of the saved source.
+    Type* vt = unqual(sw.base->ty);
+    if (op == ExprKind::Assign && vt->count * vt->base->size == 16 && is_pure(sw.base)) {
+        auto src = swizzles_.find(r);
+        if (src != swizzles_.end() && unqual(src->second.base->ty) == vt
+            && src->second.lanes.size() == sw.lanes.size()) {
+            Expr* from = src->second.base;
+            bool self = from->kind == ExprKind::Var && sw.base->kind == ExprKind::Var && from->var == sw.base->var;
+            Var* x = new_temp(vt, loc);
+            Expr* seq = assign(var_ref(x, loc), from);
+            Var* y = x;
+            if (!self && i64(sw.lanes.size()) < vt->count) {
+                y = new_temp(vt, loc);
+                seq = comma(seq, assign(var_ref(y, loc), sw.base));
+            }
+            Vec<i64> idx(vt->count);
+            for (i64 i = 0; i < vt->count; ++i) idx[i] = (self ? 0 : vt->count) + i;
+            for (usize i = 0; i < sw.lanes.size(); ++i) idx[sw.lanes[i]] = src->second.lanes[i];
+            if (Expr* v = vec_shuffle_op(x, y, idx, vt->base, loc))
+                return comma(comma(seq, assign(sw.base, v)), read_swizzle(var_ref(x, loc), src->second.lanes, loc));
+        }
+    }
     // Save the entire RHS before writing any lanes (v.xy = v.yx), and
     // evaluate the address once even for a compound assignment to *p++.
     Var* saved = new_temp(l->ty, loc);
@@ -2339,6 +2364,12 @@ Expr* Parser::write_swizzle(Expr* l, Expr* r, ExprKind op, SrcLoc loc) {
     if (op != ExprKind::Assign) {
         Expr* v = vec_binary(op, read_swizzle(dst, sw.lanes, loc), var_ref(saved, loc), loc);
         seq = comma(seq, assign(var_ref(saved, loc), v));
+    }
+    if (i64(sw.lanes.size()) == vt->count) {
+        Vec<i64> order(vt->count);
+        for (usize i = 0; i < sw.lanes.size(); ++i) order[sw.lanes[i]] = i;
+        Expr* value = read_swizzle(var_ref(saved, loc), order, loc);
+        return comma(comma(seq, assign(dst, value)), var_ref(saved, loc));
     }
     for (usize i = 0; i < sw.lanes.size(); ++i) {
         Expr* lane = index(vec_lanes(dst), int_lit(sw.lanes[i], long_type), loc);

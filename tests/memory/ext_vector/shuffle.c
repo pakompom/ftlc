@@ -11,6 +11,12 @@ void shuffle(float4 *out, const float4 *input, float scale) {
     out[2].hi = t.xy;
     out[2].yx.x = 7;
 
+    // Both lanes must be present when the pair is inserted as one 64-bit lane.
+    float4 pair = scale + 1;
+    float4 copy = *input;
+    copy.zw = pair.xy;
+    out[3] = copy;
+
 #ifdef INVALID_WRITE
     out[0].xx = input->xy;
 #endif

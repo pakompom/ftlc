@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "front/parser_impl.h"
+#include "ir/a64_vops.h"
 #include "ir/x86_vops.h"
 
 namespace Ftl {
@@ -1165,6 +1166,9 @@ Expr* Parser::vec_shuffle_op(Var* x, Var* y, const Vec<i64>& idx, Type* elem, Sr
         return nullptr;
     if constexpr (neon) {
         if (idx.size() != usize(n) || y->ty->size != 16) return nullptr;
+        // The builtin materializes both arguments even when no selector
+        // uses the second. Reuse the first register for cyclic rotations.
+        if (!two) y = x;
         // A broadcast or consecutive slice needs no byte permutation table.
         bool dup = idx[0] >= 0, ext = dup && idx[0] < n;
         for (i64 k = 0; k < n; ++k) {
@@ -1174,9 +1178,66 @@ Expr* Parser::vec_shuffle_op(Var* x, Var* y, const Vec<i64>& idx, Type* elem, Sr
         if (dup || ext) {
             if (ext && idx[0] == 0) return var_ref(x, loc);
             Var* out = new_temp(x->ty, loc);
-            u32 enc = dup ? 0x4E000400 | u32((idx[0] % n * 2 + 1) * es) << 16
+            u32 enc = dup ? 0x4E000400 | Neon::lane(u32(es), u32(idx[0] % n * es))
                           : 0x6E000000 | u32(idx[0] * es) << 11;
             return comma(neon_op(enc, out, idx[0] < n ? x : y, dup ? nullptr : y, loc), var_ref(out, loc));
+        }
+        // Recognize interleaves at their natural width. The second stage
+        // of a 4x4 float transpose interleaves adjacent pairs as 64-bit lanes.
+        for (i64 group = 1; group * es <= 8; group *= 2) {
+            i64 parts = n / group;
+            auto matches = [&](auto pick) {
+                for (i64 k = 0; k < n; ++k) {
+                    i64 lane = pick(k / group) * group + k % group;
+                    if (idx[k] != (x == y ? lane % n : lane)) return false;
+                }
+                return true;
+            };
+            u32 size = std::countr_zero(u32(group * es)) << 22;
+            for (i64 hi = 0; hi <= 1; ++hi) {
+                u32 op;
+                if (matches([&](i64 k) { return (k % 2) * parts + k / 2 + hi * parts / 2; })) op = 0x4E003800; // ZIP
+                else if (matches([&](i64 k) { return (k % 2) * parts + (k & ~1) + hi; })) op = 0x4E002800; // TRN
+                else if (matches([&](i64 k) { return 2 * k + hi; })) op = 0x4E001800; // UZP
+                else continue;
+                Var* out = new_temp(x->ty, loc);
+                return comma(neon_op(op | size | u32(hi) << 14, out, x, y, loc), var_ref(out, loc));
+            }
+            // A partial write such as v.xy = w.xy replaces one 64-bit
+            // lane. INS keeps its other lanes in the destination register.
+            for (i64 base : {i64{0}, parts}) {
+                i64 dst = 0;
+                while (dst < parts && idx[dst * group] == (dst + base) * group) ++dst;
+                if (dst == parts || idx[dst * group] < 0) continue;
+                i64 src = idx[dst * group] / group;
+                if (!matches([&](i64 k) { return k == dst ? src : base + k; })) continue;
+                u32 bytes = u32(group * es);
+                u32 op = Neon::insert(bytes, u32(dst) * bytes, u32(src % parts) * bytes);
+                Var* out = new_temp(x->ty, loc);
+                return comma(neon_op(op, out, base ? y : x, src >= parts ? y : x, loc), var_ref(out, loc));
+            }
+        }
+        // REV64 reverses within each half. Rotate the halves for a full reverse.
+        if (!two && es < 8) {
+            bool rev = true, full = true, low = true, high = true;
+            for (i64 k = 0; k < n; ++k) {
+                i64 flipped = k ^ (n / 2 - 1);
+                rev &= idx[k] == flipped;
+                full &= idx[k] == n - 1 - k;
+                low &= idx[k] == (k < n / 2 ? flipped : k);
+                high &= idx[k] == (k < n / 2 ? k : flipped);
+            }
+            if (rev || full || low || high) {
+                Var* out = new_temp(x->ty, loc);
+                Expr* op = neon_op(0x4E200800 | std::countr_zero(u32(es)) << 22, out, x, nullptr, loc);
+                if (full) op = comma(op, neon_op(0x6E004000, out, out, out, loc));
+                // Restore an unchanged half after e.g. v.xy = v.yx.
+                if (low || high) {
+                    u32 keep = low ? 8 : 0;
+                    op = comma(op, neon_op(Neon::insert(8, keep, keep), out, out, x, loc));
+                }
+                return comma(op, var_ref(out, loc));
+            }
         }
     }
     i64 len = s == 64 ? vop_evex | vop_l512 | vop_d512 | vop_x512 | vop_y512

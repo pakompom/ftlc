@@ -10,7 +10,7 @@ static float4 plus_one(float4 v) { return v + 1; }
 
 int main(int argc, char **) {
     float4 v = {1, 2, 3, 4};
-    float4 out[3];
+    float4 out[4];
     shuffle(out, &v, 2.0f * argc);
     if (out[0].x != 7 || out[0].y != 8 || out[0].z != 9 || out[0].w != 2) return 1;
     if (out[1].r != 1 || out[1].g != 2 || out[1].b != 5 || out[1].a != 5) return 2;
@@ -35,4 +35,21 @@ int main(int argc, char **) {
     float4 init(3.0f);
     float4 braces{3.0f};
     if (init.w != 3 || braces.w != 0 || plus_one(2.0f).w != 3) return 8;
+
+    // Combine rows at single-lane and then double-lane granularity.
+    float4 w = v + 4;
+    float4 xy = __builtin_shufflevector(v, w, 0, 4, 1, 5);
+    float4 zw = __builtin_shufflevector(v, w, 2, 6, 3, 7);
+    float4 xz = __builtin_shufflevector(xy, zw, 0, 1, 4, 5);
+    float4 yw = __builtin_shufflevector(v, w, 1, 5, 3, 7);
+    float4 row = __builtin_shufflevector(xz, yw, 0, 2, 4, 6);
+    if (row.x != 1 || row.y != 3 || row.z != 2 || row.w != 4) return 9;
+
+    float2 result = (v.xy = v.yx);
+    v.zw = v.wz;
+    if (result.x != 2 || result.y != 1 || v.z != 4 || v.w != 3) return 10;
+    v.xy = w.zw;
+    v.wzyx = v + 1;
+    if (v.x != 4 || v.y != 5 || v.z != 9 || v.w != 8) return 11;
+    if (out[3].x != 1 || out[3].y != 2 || out[3].z != 3 || out[3].w != 3) return 12;
 }
