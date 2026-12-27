@@ -3487,6 +3487,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             error(SrcLoc{u32(at >> 24), u32(at & 0xffffff)}, "{}", asm_invalid_message(at));
     if (diag_errors()) diag_finish();
     if (!undefined_uses.empty()) {
+        // Give unresolved calls a named branch target in the temporary
+        // Mach-O. Otherwise an unpatched BL looks like a call to itself.
+        if (target_os_macos && opt.assembly)
+            for (const IR::UndefinedUse& u : undefined_uses) mod.host_imports[u.irf] = {"env", u.irf->name};
         erase_if(undefined_uses, [](const IR::UndefinedUse& u) { return !u.irf->undefined_called; });
         if (!undefined_uses.empty() && !opt.assembly && !native_object) {
             link_again(prog, undefined_uses);
@@ -3502,8 +3506,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         return 0;
     }
     if (opt.assembly) {
-        if constexpr (Ftl::arch_info.elf_machine == 0
-                      || Ftl::target_os_windows)
+        if constexpr ((Ftl::arch_info.elf_machine == 0 && !Ftl::target_os_macos) || Ftl::target_os_windows)
             fatal(
                 "-S: no listing for target {} yet ({})", Ftl::target_name(),
                 Ftl::target_os_unix ? "objdump -d shows an executable's code; -g adds a symbol table"
@@ -3521,7 +3524,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                 append_shown_name(n, f->name);
                 names.insert(n);
             }
-        String header = "# " + String(opt.input) + ": FTLC " + String(ftlc_public_version) + (opt.opt_level == 2 ? " -Os" : opt.opt_level ? " -O3" : " -O0")
+        String header = "# " + String(opt.input) + ": FTLC " + String(ftlc_public_version)
+            + (opt.opt_level == 1 ? " -Odev" : opt.opt_level == 2 ? " -Os" : opt.opt_level ? " -O3" : " -O0")
             + ", the machine code of the program's functions (decoded by objdump; not meant to be re-assembled)\n";
         String error, listing = AsmListing().make(tmpl, names, header, error);
         unlink(tmpl);

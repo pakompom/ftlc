@@ -67,11 +67,15 @@ struct AsmListing {
         return quoted(name) + b;
     }
 
-    static constexpr const char* objdump_program = Ftl::target_is_x64 ? "objdump" : "aarch64-linux-gnu-objdump";
+    static constexpr const char* objdump_program =
+        target_is_x64 || target_os_macos ? "objdump" : "aarch64-linux-gnu-objdump";
     static String objdump(const String& exe, String& out, u64 start = 0, u64 stop = 0) {
         int fd = Run::temp_fd(temp_root());
         if (fd < 0) return "no temporary file";
-        Vec<String> av{objdump_program, "-t", "-d", "-w", "--no-show-raw-insn"};
+        Vec<String> av;
+        if constexpr (target_os_macos)
+            av = {objdump_program, "-d", "--no-show-raw-insn", "--no-leading-addr", "--symbolize-operands"};
+        else av = {objdump_program, "-t", "-d", "-w", "--no-show-raw-insn"};
         if constexpr (Ftl::target_is_x64) av.push_back("-M"), av.push_back("att,suffix");
         av.push_back(exe);
         if (stop) av[1] = "--start-address=" + std::to_string(start), av.push_back("--stop-address=" + std::to_string(stop));
@@ -157,13 +161,42 @@ struct AsmListing {
         }
     }
 
+    // Apple's LLVM objdump labels branches directly. Keep its local labels
+    // inside user functions, without trying to interpret Mach-O as ELF.
+    static String mach_listing(StringView dump, const StringSet& names, StringView header) {
+        String out(header);
+        out += "\t.text\n";
+        UnorderedMap<String, u32> seen;
+        auto trim = [&] { while (out.ends_with("\tnop\n")) out.resize(out.size() - 5); };
+        bool keep = false;
+        for (StringView line : Ftl::split(dump, '\n')) {
+            if (line.starts_with("<") && line.ends_with(">:")) {
+                String label(line.substr(1, line.size() - 3));
+                if (label.starts_with("_")) {
+                    keep = names.contains(label.substr(1));
+                    if (!keep) continue;
+                    trim();
+                    out += '\n';
+                    if (u32 k = ++seen[label]; k > 1) label += "." + std::to_string(k);
+                }
+                if (keep) out += label, out += ":\n";
+            } else if (keep && line.contains('\t')) {
+                usize at = line.find_first_not_of(" \t");
+                if (at != StringView::npos) out += '\t', out += line.substr(at), out += '\n';
+            }
+        }
+        trim();
+        return out;
+    }
+
     String make(const String& exe, const StringSet& names, StringView header, String& error) {
         String dump;
         if (String why = objdump(exe, dump); !why.empty()) {
-            error = String("-S: '") + objdump_program + "' (GNU binutils) could not be run (" + why
+            error = String("-S: '") + objdump_program + "' could not be run (" + why
                 + "): it decodes the machine code";
             return {};
         }
+        if constexpr (target_os_macos) return mach_listing(dump, names, header);
         Vec<Listed> funcs;
         bool fns_named = false;
         bool keep = false;

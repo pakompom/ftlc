@@ -2,6 +2,16 @@ import json
 import subprocess
 
 
+def test_assembly(compiler, work):
+    listing = subprocess.check_output([compiler, "-S", "-O3", "kernel.c", "-o", "-"],
+                                      cwd=work, text=True)
+    assert "_send:" in listing and "_consume$stub" in listing, listing
+    mix = listing.split("_mix:", 1)[1].split("\n\n", 1)[0]
+    assert "fmla" in mix and "sp" not in mix, mix
+    subprocess.run([compiler, "-S", "-Odev", "kernel.c"], cwd=work, check=True)
+    assert "-Odev" in (work / "kernel.s").read_text()
+
+
 def test_debug_lines(compiler, work):
     helper = work / "helper.c"
 

@@ -454,10 +454,13 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         append_shown_name(shown, name);
         symbol(shown, 0x0e, section, 0, addr), ++n_local;
     };
-    enum : u8 { InText = 1, InTextConst = 3, InDataConst = 4, InData = 5, InBss = 6 };
+    enum : u8 { InText = 1, InStubs = 2, InTextConst = 3, InDataConst = 4, InData = 5, InBss = 6 };
     if (img.debug || img.symbols || debug_env().syms)
         for (const Function* f : m.funcs)
             if (f->text_pos >= 0) local(f->name, InText, text_addr + u64(f->text_pos));
+    if (img.symbols)
+        for (usize k = 0; k < calls; ++k)
+            symbol(imports[k].symbol + "$stub", 0x0e, InStubs, 0, stubs + k * stub_size), ++n_local;
     if (img.debug || img.symbols)
         for (usize i = 0; i < m.globals.size(); ++i) {
             const Global& g = m.globals[i];
