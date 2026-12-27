@@ -1,6 +1,13 @@
 // MIT License, see LICENSE
 // Copyright (c) 2026 Rysana, Inc.
 
+// GNU and Clang vector expressions use these even without <arm_neon.h>.
+void __builtin_ftl_vnop1(long, void*, const void*);
+void __builtin_ftl_vnop2(long, void*, const void*, const void*);
+void __builtin_ftl_vnop3(long, void*, const void*, const void*, const void*);
+void __builtin_ftl_vsplat(long, void*, long);
+void __builtin_ftl_vsplatf(long, void*, double);
+
 #define __FTL_FENV(op, p) __builtin_ftl_asm(22 | (op) << 8, 0, (p))
 int fegetround(void) {
   unsigned c;

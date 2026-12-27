@@ -107,6 +107,7 @@ bool vector_shift_immediates(const Module& m, Function& f) {
 
 bool fold_vector_constants(const Module& m, Function& f) {
     usize n = usize(f.next_id);
+    bool shifts = false;
     Vec<i32> known(n, -1);
     Vec<u8> bytes;
     Vec<Inst*> found;
@@ -120,14 +121,14 @@ bool fold_vector_constants(const Module& m, Function& f) {
             if (i->op == Op::VConst) {
                 std::memcpy(out, vconst_bytes(m, f, i), size);
                 ok = true;
-            } else if (i->op == Op::Splat && (i->mem == Ty::I32 || i->mem == Ty::I64)
+            } else if (i->op == Op::Splat && is_int_ty(i->mem)
                        && (i->ops[0]->is_const()
                            || ((i->ops[0]->op == Op::ZExt || i->ops[0]->op == Op::SExt || i->ops[0]->op == Op::Trunc)
                                && i->ops[0]->ops[0]->is_const()))) {
                 const Inst* x = i->ops[0];
                 u64 v = u64(x->is_const() ? x->imm : x->ops[0]->imm);
                 if (x->op == Op::ZExt) v = u32(v);
-                u32 w = i->mem == Ty::I64 ? 8 : 4;
+                u32 w = ty_size(i->mem);
                 for (u32 k = 0; k < size; ++k) out[k] = i->imm && k >= w ? u8{0} : u8(v >> (8 * (k % w)));
                 ok = true;
             } else if (i->op == Op::Splat && (i->mem == Ty::F32 || i->mem == Ty::F64) && i->ops[0]->op == Op::FConst) {
@@ -136,6 +137,24 @@ bool fold_vector_constants(const Module& m, Function& f) {
                 u64 v = w == 8 ? std::bit_cast<u64>(c) : std::bit_cast<u32>(f32_value(c));
                 for (u32 k = 0; k < size; ++k) out[k] = i->imm && k >= w ? u8{0} : u8(v >> (8 * (k % w)));
                 ok = true;
+            } else if (arch_info.arch == Arch::A64 && i->op == Op::VOp && (i->imm & 0xDF3FFFFF) == 0x4E204400) {
+                // SSHL/USHL take a signed byte count in each lane. A scalar
+                // shift by a constant needs neither the splat nor the NEG
+                // used to request right shifts. This also sees inlined C++.
+                u32 lane = 1u << (i->imm >> 22 & 3);
+                Inst* c = i->ops[1];
+                bool neg = c->op == Op::VOp && c->imm == (0x6E20B800 | (i->imm & 0xC00000));
+                if (neg) c = c->ops[0];
+                if (known[c->id] < 0) continue;
+                const u8* p = bytes.data() + known[c->id];
+                bool uniform = true;
+                for (u32 k = lane; k < size; k += lane) uniform &= p[k] == p[0];
+                i32 bits = i32(lane * 8), count = neg ? -i32(i8(*p)) : i32(i8(*p));
+                if (!uniform || count < -bits || count >= bits) continue;
+                i->imm = count < 0 ? 0x4F000400 | (i->imm & 0x20000000) | ((2 * bits + count) << 16)
+                                   : 0x4F005400 | ((bits + count) << 16);
+                truncate_operands(i, 1);
+                shifts = true;
             } else if (target_has_x86_vector_ops && i->op == Op::VOp && !i->ops.empty()) {
                 in.clear();
                 ok = true;
@@ -156,7 +175,7 @@ bool fold_vector_constants(const Module& m, Function& f) {
             bytes.insert(bytes.end(), out, out + size);
             found.push_back(i);
         }
-    bool shifts = target_has_x86_vector_ops && shift_count_immediates(f, [&](const Inst* c, u64& count) {
+    if constexpr (target_has_x86_vector_ops) shifts = shift_count_immediates(f, [&](const Inst* c, u64& count) {
         if (usize(c->id) >= n || known[c->id] < 0) return false;
         std::memcpy(&count, bytes.data() + known[c->id], 8);
         return true;

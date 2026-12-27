@@ -1940,10 +1940,15 @@ class FuncGen : public FuncAlloc<FuncGen> {
         } else if (i->op == Op::VConst && ty_size(i->ty) == 16) {
             u64 half[2];
             std::memcpy(half, vconst_bytes(mod_, f_, i), 16);
-            a_.mov_imm(1, S0, half[0]);
-            a_.mov_imm(1, S1, half[1]);
-            a_.ins(fmov_from_gpr(1, d, S0));
-            a_.ins(vins_d1(d, S1));
+            if (u32 w = vector_imm(half[0], half[1], d)) a_.ins(w);
+            else {
+                // The constant pool already owns a 16-byte aligned copy.
+                // Load it directly instead of constructing both halves in GPRs.
+                out_.data.push_back({u32(a_.pos()), i32(i->imm), 0, false, RelocKind::A64AdrPage21});
+                a_.ins(0x90000000u | S0);
+                out_.data.push_back({u32(a_.pos()), i32(i->imm), 0, false, RelocKind::A64Lo12});
+                a_.ins(ldst_uimm(4, 1, true, d, S0, 0));
+            }
         } else if (i->op == Op::VOp) {
             // The prelude supplies the lane type and opcode. Resolve
             // spilled operands into distinct scratch registers before Rd.

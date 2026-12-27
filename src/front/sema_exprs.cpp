@@ -1141,14 +1141,31 @@ Expr* Parser::vec_shuffle_op(Var* x, Var* y, const Vec<i64>& idx, Type* elem, Sr
     i64 s = x->ty->size, es = elem->size, n = s / es;
     u64 isa = vec_isa();
     bool z = (isa & Avx512) && es >= 2 && (s == 64 || (s == 32 && es == 2)), two = false;
-    bool b16 = s == 16 && (isa & Ssse3), d32 = !z && s == 32 && es >= 4 && (isa & Avx2);
+    constexpr bool neon = arch_info.arch == Arch::A64;
+    bool b16 = s == 16 && (neon || (isa & Ssse3)), d32 = !z && s == 32 && es >= 4 && (isa & Avx2);
     bool p32 = !z && !d32 && s == 32 && es >= 4 && elem->is_float() && (isa & Avx);
     for (usize k = 0; p32 && k < idx.size(); ++k)
         p32 = idx[k] < 0 || idx[k] % n * es / 16 == i64(k) * es / 16;
     for (i64 i : idx) two |= i >= n;
-    if (!target_has_x86_vector_ops || !is_vec(x->ty) || (!z && !b16 && !d32 && !p32)
-        || !runtime_func("__builtin_ftl_vop"))
+    if ((!target_has_x86_vector_ops && !neon) || !is_vec(x->ty) || (!z && !b16 && !d32 && !p32)
+        || !runtime_func(neon ? "__builtin_ftl_vnop2" : "__builtin_ftl_vop"))
         return nullptr;
+    if constexpr (neon) {
+        if (idx.size() != usize(n) || y->ty->size != 16) return nullptr;
+        // A broadcast or consecutive slice needs no byte permutation table.
+        bool dup = idx[0] >= 0, ext = dup && idx[0] < n;
+        for (i64 k = 0; k < n; ++k) {
+            dup &= idx[k] == idx[0];
+            ext &= idx[k] == (x == y ? (idx[0] + k) % n : idx[0] + k);
+        }
+        if (dup || ext) {
+            if (ext && idx[0] == 0) return var_ref(x, loc);
+            Var* out = new_temp(x->ty, loc);
+            u32 enc = dup ? 0x4E000400 | u32((idx[0] % n * 2 + 1) * es) << 16
+                          : 0x6E000000 | u32(idx[0] * es) << 11;
+            return comma(neon_op(enc, out, idx[0] < n ? x : y, dup ? nullptr : y, loc), var_ref(out, loc));
+        }
+    }
     i64 len = s == 64 ? vop_evex | vop_l512 | vop_d512 | vop_x512 | vop_y512
         : s == 32     ? vop_l256 | vop_d256 | vop_x256 | vop_y256 | (z ? vop_evex : 0)
                       : 0;
@@ -1165,6 +1182,10 @@ Expr* Parser::vec_shuffle_op(Var* x, Var* y, const Vec<i64>& idx, Type* elem, Sr
         return g;
     };
     auto op = [&](i64 enc, Var* d, Var* a, Var* b) {
+        if constexpr (neon) {
+            seq = comma(seq, neon_op(u32(enc), d, a, b, loc));
+            return;
+        }
         seq = comma(seq, rt_call("__builtin_ftl_vop", {int_lit(enc | len, long_type, loc), addr_of(var_ref(d, loc)),
                                                        addr_of(var_ref(a, loc)), addr_of(var_ref(b, loc))}, loc));
     };
@@ -1176,7 +1197,10 @@ Expr* Parser::vec_shuffle_op(Var* x, Var* y, const Vec<i64>& idx, Type* elem, Sr
             return at(k / per) % n * per + k % per;
         });
     };
-    i64 perm = b16             ? 1 << vop_map_shift
+    // Both TBL and PSHUFB zero bytes selected by 0x80. Two-source
+    // permutations can therefore share the same disjoint byte masks.
+    i64 perm = neon            ? 0x4E000000
+        : b16                  ? 1 << vop_map_shift
         : p32                  ? 0x0C | 1 << vop_map_shift | vop_vex
         : z && es == 2         ? 0x8D | 1 << vop_map_shift | vop_w
                                : 0x36 | 1 << vop_map_shift | (z ? (es == 8 ? vop_w : 0) : vop_vex);
@@ -1187,7 +1211,7 @@ Expr* Parser::vec_shuffle_op(Var* x, Var* y, const Vec<i64>& idx, Type* elem, Sr
         Var* hi = new_temp(x->ty, loc);
         permute(hi, y, pick(true));
         if (b16) {
-            op(0xEB, out, out, hi);
+            op(neon ? 0x4EA01C00 : 0xEB, out, out, hi);
         } else if (!z) {
             i64 mask = 0;
             for (i64 k = 0; k < 8; ++k) mask |= i64{from_y(k)} << k;
@@ -1223,6 +1247,16 @@ Expr* Parser::vec_convert_op(Var* x, Var* out, Type* fl, Type* tl, SrcLoc loc) {
     i64 s = x->ty->size, r = out->ty->size, fs = fl->size, ts = tl->size, lo = min(s, r), w = max(s, r);
     u64 isa = vec_isa();
     bool ffp = fl->is_float(), tfp = tl->is_float();
+    if constexpr (arch_info.arch == Arch::A64) {
+        if (s != 16 || r != 16 || fs != ts || (fs != 4 && fs != 8) || ffp == tfp
+            || !runtime_func("__builtin_ftl_vnop1"))
+            return nullptr;
+        // FCVTZS/U truncate toward zero, as required by a cast.
+        u32 enc = ffp ? 0x4EA1B800 : 0x4E21D800;
+        if ((ffp ? tl : fl)->is_unsigned()) enc |= 1u << 29;
+        if (fs == 8) enc |= 1u << 22;
+        return neon_op(enc, out, x, nullptr, loc);
+    }
     auto fits = [&](i64 bytes, bool fp) {
         return bytes == 16 || (bytes == 32 && (isa & (fp ? Avx : Avx2))) || (bytes == 64 && (isa & Avx512));
     };
@@ -1293,11 +1327,16 @@ Expr* Parser::vec_binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         : et->size == 4        ? int_type
                                      : long_type;
     Type* rt = cmp ? (is_cxx_gvec(vt) ? cxx_gvec(mask, vt->size, loc) : gnu_vector(mask, vt->size, loc)) : vt;
-    if (!checked)
-        if (Expr* v = vec_sse(op, vt, rt, a, b, seq, loc)) {
+    if (!checked) {
+        Expr* v = nullptr;
+        if constexpr (arch_info.arch == Arch::A64) {
+            if (vn * et->size == 16) v = vec_neon(op, vt, rt, et, a, b, seq, loc);
+        } else v = vec_sse(op, vt, rt, a, b, seq, loc);
+        if (v) {
             if (cmp) vec_masks_.insert(v);
             return v;
         }
+    }
     Var* out = new_temp(rt, loc);
     for (i64 i = 0; i < vn; ++i) {
         Expr* x = is_vec(a->ty) ? vec_lane(a, i, loc) : var_ref(a, loc);
@@ -1315,6 +1354,72 @@ Expr* Parser::vec_binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     Expr* res = comma(seq, var_ref(out, loc));
     if (cmp) vec_masks_.insert(res);
     return res;
+}
+
+// Use the same IR path as the intrinsic header. Keeping each intermediate
+// in one V128 value lets lane-wise expressions and explicit intrinsics mix
+// without relying on the optimizer to rediscover parallelism after lowering.
+Expr* Parser::neon_op(u32 enc, Var* dst, Var* a, Var* b, SrcLoc loc) {
+    auto ref = [&](Var* v) { return addr_of(var_ref(v, loc)); };
+    Expr* code = int_lit(enc, long_type, loc);
+    if (!b) return rt_call("__builtin_ftl_vnop1", {code, ref(dst), ref(a)}, loc);
+    return rt_call("__builtin_ftl_vnop2", {code, ref(dst), ref(a), ref(b)}, loc);
+}
+
+Expr* Parser::neon_splat(Var* out, Expr* x, Type* elem, SrcLoc loc) {
+    bool fp = elem->is_float();
+    return rt_call(fp ? "__builtin_ftl_vsplatf" : "__builtin_ftl_vsplat",
+                   {int_lit(16 / elem->size, long_type, loc), addr_of(var_ref(out, loc)),
+                    cast(x, fp ? double_type : long_type)}, loc);
+}
+
+Expr* Parser::vec_neon(ExprKind op, Type* vt, Type* rt, Type* e, Var* a, Var* b, Expr*& seq, SrcLoc loc) {
+    if (e->size > 8 || e->kind == TypeKind::Bool || !runtime_func("__builtin_ftl_vnop2")) return nullptr;
+    bool fp = e->is_float();
+    u32 size = (fp ? e->size == 8 : std::countr_zero(e->size)) << 22;
+    u32 uns = e->is_unsigned() ? 1u << 29 : 0;
+    u32 enc;
+    switch (op) {
+        case ExprKind::Add: enc = fp ? 0x4E20D400 : 0x4E208400; break;
+        case ExprKind::Sub: enc = fp ? 0x4EA0D400 : 0x6E208400; break;
+        case ExprKind::Mul:
+            if (!fp && e->size == 8) return nullptr;
+            enc = fp ? 0x6E20DC00 : 0x4E209C00;
+            break;
+        case ExprKind::Div:
+            if (!fp) return nullptr;
+            enc = 0x6E20FC00;
+            break;
+        case ExprKind::Eq: case ExprKind::Ne: enc = fp ? 0x4E20E400 : 0x6E208C00; break;
+        case ExprKind::Lt: case ExprKind::Gt: enc = fp ? 0x6EA0E400 : 0x4E203400 | uns; break;
+        case ExprKind::Le: case ExprKind::Ge: enc = fp ? 0x6E20E400 : 0x4E203C00 | uns; break;
+        case ExprKind::Shl: case ExprKind::Shr:
+            if (fp) return nullptr;
+            enc = 0x4E204400 | uns;
+            break;
+        case ExprKind::BitAnd: case ExprKind::BitOr: case ExprKind::BitXor:
+            if (fp) return nullptr;
+            size = 0;
+            enc = op == ExprKind::BitAnd ? 0x4E201C00 : op == ExprKind::BitOr ? 0x4EA01C00 : 0x6E201C00;
+            break;
+        default: return nullptr;
+    }
+    auto splat = [&](Var* v) {
+        if (is_vec(v->ty)) return v;
+        Var* t = new_temp(vt, loc);
+        seq = comma(seq, neon_splat(t, var_ref(v, loc), e, loc));
+        return t;
+    };
+    a = splat(a);
+    b = splat(b);
+    // Signed shift counts select direction. Compare by swapping the inputs,
+    // not inverting an ordered comparison, so unordered floats stay false.
+    if (op == ExprKind::Shr) seq = comma(seq, neon_op(0x6E20B800 | size, b, b, nullptr, loc));
+    if (op == ExprKind::Lt || op == ExprKind::Le) std::swap(a, b);
+    Var* out = new_temp(rt, loc);
+    seq = comma(seq, neon_op(enc | size, out, a, b, loc));
+    if (op == ExprKind::Ne) seq = comma(seq, neon_op(0x6E205800, out, out, nullptr, loc));
+    return comma(seq, var_ref(out, loc));
 }
 
 Expr* Parser::vec_sse(ExprKind op, Type* vt, Type* rt, Var* a, Var* b, Expr*& seq, SrcLoc loc) {

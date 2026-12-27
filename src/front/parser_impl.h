@@ -4405,6 +4405,9 @@ class Parser {
     Expr* vec_lane(Var* v, i64 i, SrcLoc loc) { return index(vec_lanes(var_ref(v, loc)), int_lit(i, long_type), loc); }
     Expr* vec_binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc);
     Expr* vec_sse(ExprKind op, Type* vt, Type* rt, Var* a, Var* b, Expr*& seq, SrcLoc loc);
+    Expr* vec_neon(ExprKind op, Type* vt, Type* rt, Type* elem, Var* a, Var* b, Expr*& seq, SrcLoc loc);
+    Expr* neon_op(u32 enc, Var* dst, Var* a, Var* b, SrcLoc loc);
+    Expr* neon_splat(Var* out, Expr* x, Type* elem, SrcLoc loc);
     Expr* vec_convert_op(Var* x, Var* out, Type* fl, Type* tl, SrcLoc loc);
     Expr* vec_gvop(const Vec<Expr*>& a, SrcLoc loc);
     Expr* vec_shuffle_op(Var* x, Var* y, const Vec<i64>& idx, Type* elem, SrcLoc loc);

@@ -1,0 +1,44 @@
+typedef float f4 __attribute__((vector_size(16)));
+typedef double d2 __attribute__((vector_size(16)));
+typedef int i4 __attribute__((vector_size(16)));
+typedef unsigned u4 __attribute__((vector_size(16)));
+typedef unsigned long u2 __attribute__((vector_size(16)));
+
+// No NEON include. The same operations should work through the C frontend
+// and the C++ operator overloads. Exercise masks across type changes.
+__attribute__((noinline)) void pixels(u4 *dst, const f4 *p, const f4 *q, float scale) {
+    f4 x = *p, y = *q;
+    i4 mask = x * x + y * y <= 4.0f;
+    f4 v = __builtin_shufflevector(y, y, 3, 2, 1, 0);
+    u4 color = __builtin_convertvector((v * v + 0.125f) * scale, u4);
+    *dst = (u4)mask & ((color << 8) | (color >> 2));
+}
+
+int main(int argc, char **argv) {
+    f4 x = {1, 2, -1, -2}, y = {-1, 2, 0.5f, -0.5f};
+    u4 out;
+    pixels(&out, &x, &y, argc * 8.0f);
+    if (out[0] != 3 * 256 || out[1] || out[2] != 33 * 256 + 8 || out[3]) return 1;
+
+    f4 r = __builtin_shufflevector(x, y, 0, 5, 6, 3);
+    f4 s = __builtin_shufflevector(y, x, 2, 3, 4, 5);
+    f4 t = __builtin_shufflevector(s, r, 6, 6, 6, 6);
+    if (r[0] != 1 || r[1] != 2 || r[2] != 0.5f || r[3] != -2 || s[0] != 0.5f || s[2] != 1 || t[3] != 0.5f) return 2;
+
+    u4 a = {0x80000000u, 32, 63, 12}, b = {31, 2, 3, 0};
+    u4 large = (u4)(a > 32u);
+    u4 shift = a >> b;
+    i4 signed_shift = (i4)a >> 3;
+    if (!large[0] || large[1] || !large[2] || large[3] || signed_shift[0] != -268435456) return 3;
+    if (shift[0] != 1 || shift[1] != 8 || shift[2] != 7 || shift[3] != 12) return 4;
+
+    d2 z = {1.5, (double)argc};
+    d2 w = 3.0 / z + z;
+    u2 wide = {1ul << 63, 10};
+    u2 back = __builtin_convertvector(__builtin_convertvector(wide, d2) + w, u2);
+    if (back[0] != wide[0] || back[1] != 14 || w[0] != 3.5) return 5;
+
+    x[1] = __builtin_nanf("");
+    i4 ne = x != y, lt = x < y, ge = x >= y;
+    return ne[1] != -1 || lt[1] || ge[1] || lt[2] != -1 || ge[0] != -1;
+}

@@ -234,7 +234,22 @@ inline u32 vmov(u32 rd, u32 rn) { return vop3(VOp3::Orr, 0, rd, rn, rn); }
 inline u32 vdup_lane0(u32 dbl, u32 rd, u32 rn) { return (dbl ? 0x4E080400u : 0x4E040400u) | rn << 5 | rd; }
 inline u32 vdup_byte(u32 rd, u32 rn) { return 0x4E010C00u | rn << 5 | rd; }
 inline u32 vmovi_zero(u32 rd) { return 0x6F00E400u | rd; }
-inline u32 vins_d1(u32 rd, u32 rn) { return 0x4E181C00u | rn << 5 | rd; }
+// MOVI and vector FMOV split their eight immediate bits around cmode.
+// Match the complete bit pattern so e.g. -0.0 keeps its sign bit.
+inline u32 vector_imm(u64 lo, u64 hi, u32 rd) {
+    if (lo != hi) return 0;
+    auto encode = [&](u32 mode, u32 imm) {
+        return mode | (imm >> 5) << 16 | (imm & 31) << 5 | rd;
+    };
+    if (lo == u8(lo) * 0x0101010101010101ull) return encode(0x4F00E400, u8(lo));
+    if (i32 k = fp_imm8(lo, true); k >= 0) return encode(0x6F00F400, u32(k));
+    u32 w = u32(lo);
+    if (w != lo >> 32) return 0;
+    if (i32 k = fp_imm8(w, false); k >= 0) return encode(0x4F00F400, u32(k));
+    u32 byte = std::countr_zero(w) / 8;
+    if (u32 v = w >> (8 * byte); v < 256) return encode(0x4F000400 | byte << 13, v);
+    return 0;
+}
 inline u32 cnt8b(u32 vd, u32 vn) { return 0x0E205800u | vn << 5 | vd; }
 inline u32 addv8b(u32 vd, u32 vn) { return 0x0E31B800u | vn << 5 | vd; }
 
