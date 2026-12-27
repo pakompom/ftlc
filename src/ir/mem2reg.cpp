@@ -166,13 +166,26 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     auto promo_of = [&](const Inst* a) { return slot_of[a->id] < 0 ? -1 : sl[slot_of[a->id]].promo; };
     Block* entry = f.blocks[0];
     {
+        Inst* zero = nullptr;
         for (usize k = 0; k < allocas.size(); ++k)
             if (sl[k].promo >= 0) {
-                Inst* c = f.new_inst(Op::Const, sl[k].val);
+                // A first lane store reads the previous vector even when
+                // the other lanes are still undefined. Use a real vector
+                // zero as its seed so partial writes can stay in SSA.
+                bool vec = is_ivec_ty(sl[k].val);
+                Inst* c = f.new_inst(vec ? Op::Splat : Op::Const, sl[k].val);
+                if (vec) {
+                    if (!zero) zero = f.new_inst(Op::Const, Ty::I64), zero->block = entry;
+                    c->mem = Ty::I64;
+                    c->ops = {zero};
+                }
                 c->block = entry;
                 undef[sl[k].promo] = c;
             }
-        entry->edit_insts([&](Vec<Inst*>& v) { v.insert(v.begin(), undef.begin(), undef.end()); });
+        entry->edit_insts([&](Vec<Inst*>& v) {
+            v.insert(v.begin(), undef.begin(), undef.end());
+            if (zero) v.insert(v.begin(), zero);
+        });
     }
     Vec<Inst*> cur = undef;
     Vec<Pair<Inst*, Inst*>> inserts;

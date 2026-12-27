@@ -14,6 +14,13 @@ __attribute__((noinline)) void pixels(u4 *dst, const f4 *p, const f4 *q, float s
     *dst = (u4)mask & ((color << 8) | (color >> 2));
 }
 
+__attribute__((noinline)) float project(const f4 *x, const f4 *y, float depth) {
+    f4 a = *x * *y;
+    a[2] = depth;
+    f4 p = a + *x;
+    return (p[0] + p[1]) + (p[2] + p[3]);
+}
+
 int main(int argc, char **argv) {
     f4 x = {1, 2, -1, -2}, y = {-1, 2, 0.5f, -0.5f};
     u4 out;
@@ -37,6 +44,10 @@ int main(int argc, char **argv) {
     u2 wide = {1ul << 63, 10};
     u2 back = __builtin_convertvector(__builtin_convertvector(wide, d2) + w, u2);
     if (back[0] != wide[0] || back[1] != 14 || w[0] != 3.5) return 5;
+
+    if (project(&x, &y, argc * 2.0f) != 6) return 6;
+    f4 cancellation = {0x1p60f, 1, -0x1p60f, 1}, zero = {0};
+    if (project(&cancellation, &zero, 0) != 0) return 7;
 
     x[1] = __builtin_nanf("");
     i4 ne = x != y, lt = x < y, ge = x >= y;

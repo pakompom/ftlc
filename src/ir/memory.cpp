@@ -3,6 +3,7 @@
 
 #include "ir/passes.h"
 
+#include "ir/a64_vops.h"
 #include "ir/alias.h"
 #include "ir/builder.h"
 #include "ir/cfg.h"
@@ -2075,11 +2076,14 @@ static constexpr i64 lane_blend(bool ymm) {
 }
 
 bool vector_lane_accesses(const Module& m, Function& f) {
-    if constexpr (!target_has_x86_vector_ops) return false;
+    constexpr bool neon = arch_info.arch == Arch::A64;
+    if constexpr (!target_has_x86_vector_ops && !neon) return false;
     if (!m.gnu_vectors || f.is_runtime) return false;
     u64 isa = f.low_isa ? f.low_isa : isa_of(m.isa, f);
-    auto cand = [](const Inst* i) { return i->op == Op::Alloca && (i->imm == 16 || i->imm == 32 || i->imm == 64); };
-    if (!(isa & Sse41) || !any_of(f.blocks[0]->insts, cand)) return false;
+    auto cand = [](const Inst* i) {
+        return i->op == Op::Alloca && (i->imm == 16 || (!neon && (i->imm == 32 || i->imm == 64)));
+    };
+    if ((!neon && !(isa & Sse41)) || !any_of(f.blocks[0]->insts, cand)) return false;
     bool vec = false;
     for (const Inst* i : insts_of(f)) {
         if (i->op == Op::Syscall) return false;
@@ -2119,6 +2123,12 @@ bool vector_lane_accesses(const Module& m, Function& f) {
         } else if (x.i->mem == Ty::None || is_vec_ty(x.i->mem) || x.at % s || x.at + s > x.a->imm) {
             w = -1;
         } else {
+            if constexpr (neon) {
+                Ty t = x.i->op == Op::Load ? x.i->ty : x.i->ops[1]->ty;
+                if (x.at < 0 || (x.i->mem != Ty::F32 && x.i->mem != Ty::F64)
+                    || (t != x.i->mem && !(t == Ty::F64 && x.i->mem == Ty::F32)))
+                    w = -1;
+            }
             scalar[x.a->id] = 1;
         }
     }
@@ -2141,7 +2151,22 @@ bool vector_lane_accesses(const Module& m, Function& f) {
         Inst* v = b.load(vt, vt, p);
         bool fp = i->mem == Ty::F32 || i->mem == Ty::F64;
         Ty it = s == 8 ? Ty::I64 : Ty::I32;
-        if (i->op == Op::Load) {
+        if constexpr (neon) {
+            // Handle the memory access only. Keep the original scalar
+            // arithmetic and its rounding order, even in reductions.
+            if (i->op == Op::Load) {
+                Inst* e = b.make(Op::VOp, i->mem, {v});
+                e->imm = Neon::extract(u32(s), u32(r));
+                if (i->ty != i->mem) e = b.make(Op::FExt, i->ty, {e});
+                rep.set(i, e);
+            } else {
+                Inst* t = i->ops[1];
+                if (t->ty != i->mem) t = b.make(Op::FTrunc, Ty::F32, {t});
+                Inst* z = b.make(Op::VOp, vt, {v, t});
+                z->imm = Neon::insert(u32(s), u32(r), 0);
+                b.store(vt, p, z);
+            }
+        } else if (i->op == Op::Load) {
             Inst* c = v;
             if (w > 16) {
                 i64 q = r / 16;

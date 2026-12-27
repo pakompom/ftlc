@@ -684,6 +684,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
                            return is_fcompare(u->op) && u->ops[1] == i && u->ops[0] != i;
                        })))
                     skip_[i->id] = Fold::Remat;
+                // Scalar arithmetic can read the low element directly.
+                // Keep the vector live until the last such reader.
+                else if (i->op == Op::VOp && is_fp(i->ty) && i->imm == Neon::extract(ty_size(i->ty), 0)
+                         && !users.empty() && std::ranges::all_of(users, [&](Inst* u) {
+                                return u->block == b && u->op >= Op::FAdd && u->op <= Op::FCopySign;
+                            }))
+                    fold_reader(i, Fold::Low);
                 else if (i->op == Op::Splat && is_fp(i->mem) && users.size() == 1 && users[0]->block == b
                          && neon_ins(users[0]) && users[0]->ops[1] == i && (users[0]->imm & 0x7800) == 0
                          && Neon::lane_size(u32(users[0]->imm)) == ty_size(i->mem))
@@ -1022,6 +1029,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return scratch;
     }
     u32 F(const Inst* v, u32 scratch) {
+        if (skip_[v->id] == Fold::Low) v = v->ops[0];
         i32 l = loc_of(v);
         if (l >= V) return u32(l - V);
         if (is_slot(l)) {
