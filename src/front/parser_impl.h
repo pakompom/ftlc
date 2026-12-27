@@ -552,6 +552,7 @@ class Parser {
     Vec<Pair<Func*, LazyBody*>> decl_only_insts_;
     Vec<Func*> decl_only_members_;
     void define_decl_only_instances();
+    u32 last_function_named(u32 name);
     bool link_earlier_unit_instance(Func* f);
     Vec<u32> last_named_, earlier_named_;
     Vec<NsInfo> nss_{NsInfo{0, 0, false, {}}};

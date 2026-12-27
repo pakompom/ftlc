@@ -103,6 +103,29 @@ int main() {
     check(work, ["-std=c++20", "events.cpp", "worker.cpp"], 2, trace)
 
 
+def repeated_template(work):
+    # The declarations are hidden between source files, but a matching
+    # external specialization has one address and one local static.
+    definitions = """
+template<int N> int tick() { static int n; return ++n; }
+template<int N> static int private_tick() { static int n; return ++n; }
+using Fn = int (*)();
+"""
+    (work / "tick1.cpp").write_text(definitions + """
+Fn first() { return private_tick<1>() == 1 ? &tick<1> : nullptr; }
+""")
+    (work / "tick2.cpp").write_text(definitions + """
+Fn first();
+int main() {
+    Fn p = first();
+    return p != &tick<1> || p() != 1 || tick<1>() != 2 || private_tick<1>() != 1;
+}
+""")
+    sources = ["tick1.cpp", "tick2.cpp"]
+    whole(work, sources)
+    check(work, sources, 2, "")
+
+
 def header_identity(work):
     # The entire include chain can be replayed. A private type is fresh
     # per unit even then, while the public specialization stays shared.
@@ -458,6 +481,7 @@ if __name__ == "__main__":
         callbacks(Path(tmp))
         libc_replacements(Path(tmp))
         thread_lifetime(Path(tmp))
+        repeated_template(Path(tmp))
         header_identity(Path(tmp))
         template_identity(Path(tmp))
         member_templates(Path(tmp))

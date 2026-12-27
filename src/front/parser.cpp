@@ -1963,26 +1963,31 @@ Program parse(LexResult& lx, usize user_start, bool cxx) {
     return prog;
 }
 
-bool Parser::link_earlier_unit_instance(Func* f) {
-    auto key = [](Func* x) {
-        for (const auto& [k, i] : x->inst_of->func_inst)
-            if (i == x) return String(k);
-        return String("?");
-    };
+u32 Parser::last_function_named(u32 name) {
     for (u32 i = u32(earlier_named_.size()); i < prog_.funcs.size(); ++i) {
         u32 n = prog_.funcs[i]->name;
         if (n >= last_named_.size()) last_named_.resize(max<usize>(n + 1, last_named_.size() * 2), UINT32_MAX);
         earlier_named_.push_back(exchange(last_named_[n], i));
     }
+    return name < last_named_.size() ? last_named_[name] : UINT32_MAX;
+}
+
+bool Parser::link_earlier_unit_instance(Func* f) {
+    if (f->attrs & FnAttr::Internal) return false;
+    auto key = [](Func* x) {
+        for (const auto& [k, i] : x->inst_of->func_inst)
+            if (i == x) return String(k);
+        return String("?");
+    };
     Vec<Func*> named;
-    for (u32 i = f->name < last_named_.size() ? last_named_[f->name] : UINT32_MAX; i != UINT32_MAX; i = earlier_named_[i])
+    for (u32 i = last_function_named(f->name); i != UINT32_MAX; i = earlier_named_[i])
         named.push_back(prog_.funcs[i]);
     if (named.empty()) return false;
     reverse(named);
     String sig = Types::signature(f), fk = key(f);
     for (Func* g : named)
         if (g != f && g->name == f->name && g->inst_of && g->inst_of != f->inst_of && g->body && !g->runtime
-            && same_type(g->ty, f->ty) && Types::signature(g) == sig && key(g) == fk) {
+            && !(g->attrs & FnAttr::Internal) && same_type(g->ty, f->ty) && Types::signature(g) == sig && key(g) == fk) {
             f->link = g;
             f->lazy = nullptr;
             use(g);

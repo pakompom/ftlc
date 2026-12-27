@@ -6442,13 +6442,30 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     deduced_return(ds, ty);
     trailing_ret_ = false;
     add_sret_param(ty, params);
-    Func* f = arena().make<Func>();
-    f->pack_syms = packs_of(ty);
     thread_local String iname;
     iname.clear();
     ns_prefix_to(td->ns, iname);
     iname += interner().name(td->name), iname += '<', iname += key, iname += '>';
-    f->name = interner().intern(iname);
+    u32 instance_name = interner().intern(iname);
+    // A main-file declaration leaves scope at the end of its unit, but
+    // its external specialization still owns one address and one set of
+    // statics. Match before returning a function pointer to the caller.
+    if (tu_count_ && !ds.is_static && !td->fwd_decl && in_tu_main(loc) && !anonymous_namespace(td->ns)) {
+        for (u32 i = last_function_named(instance_name); i != UINT32_MAX; i = earlier_named_[i]) {
+            Func* g = prog_.funcs[i];
+            TemplateDef* prev = g->inst_of;
+            if (!prev || prev->pos >= tu_start_ || prev->runtime || prev->owner || (g->attrs & FnAttr::Internal)
+                || prev->sig_shape != td->sig_shape || !same_type(g->ty, ty)
+                || tu_first_difference(prev->pos, td->pos, true) != SIZE_MAX) continue;
+            td->func_inst.emplace(std::move(key), g), ++td->func_epoch;
+            pop_scope();
+            restore(s);
+            return g;
+        }
+    }
+    Func* f = arena().make<Func>();
+    f->pack_syms = packs_of(ty);
+    f->name = instance_name;
     f->ns = td->ns;
     f->ty = ty;
     f->loc = loc;
@@ -6464,7 +6481,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     f->strict_noexcept = sig_strict;
     f->noexcept_false = sig_nx_false;
     f->declared_inline = ds.is_inline;
-    if (parse_setup.native_object && ds.is_static) f->attrs |= FnAttr::Internal;
+    if (ds.is_static) f->attrs |= FnAttr::Internal;
     declaration_attrs(f, decl_from);
     if (td->def) declaration_attrs(f, def_from, SIZE_MAX);
     f->tmpl_inst = true;
