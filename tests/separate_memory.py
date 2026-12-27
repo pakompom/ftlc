@@ -52,6 +52,28 @@ int main(int argc, char **) {
     check(compiler, work, ["copy.cpp"], 1, "")
 
 
+def test_vector_pairs(compiler, work):
+    # Unrolling exposes adjacent 128-bit reads and repeated stores.
+    (work / "pairs.c").write_text("""
+__attribute__((noinline)) void sum(float *restrict d, const float *restrict s) {
+    for (int i = 0; i < 32; ++i) d[i] = s[i] + s[i+4];
+}
+__attribute__((noinline)) void fill(float *restrict d, const float *restrict s) {
+    for (int i = 0; i < 32; ++i) d[i] = s[2];
+}
+int main(int argc, char **argv) {
+    float a[36], b[32];
+    for (int i = 0; i < 36; ++i) a[i] = i + argc;
+    sum(b, a);
+    for (int i = 0; i < 32; ++i) if (b[i] != 2*i + 6) return 1;
+    fill(b, a);
+    for (int i = 0; i < 32; ++i) if (b[i] != 3) return 2;
+    return 0;
+}
+""")
+    check(compiler, work, ["pairs.c"], 1, "")
+
+
 def test_libc_replacements(compiler, work):
     # The caller can be cached before a replacement exists. Inlining
     # strnlen or inferring that it has no side effects would lose this call.

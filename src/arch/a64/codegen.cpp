@@ -1543,6 +1543,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         auto width = [&](const Inst* a, const Inst* v) -> i64 {
             Ty mem = a->mem == Ty::None ? v->ty : a->mem;
             if (mem != v->ty || (load && !live(a))) return 0;
+            if (is_vec_ty(mem) && ty_size(mem) == 16) return 16;
             return mem == Ty::I64 || mem == Ty::F64 ? 8 : mem == Ty::I32 || mem == Ty::F32 ? 4 : 0;
         };
         i64 w = width(i, vi);
@@ -1565,8 +1566,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
         auto reg = [&](i32 r, bool zero) { return zero ? ZR : u32(r >= V ? r - V : r); };
         u32 first = reg(ri, zi), second = reg(rj, zj);
         if (down) swap(first, second);
-        a_.ins(w == 8 ? ldstp(load, fp, 2, first, second, base, i32(off))
-                      : ldstp_w(load, fp, first, second, base, i32(off)));
+        a_.ins(w == 16 ? ldstp_q(load, 2, first, second, base, i32(off))
+             : w == 8  ? ldstp(load, fp, 2, first, second, base, i32(off))
+                       : ldstp_w(load, fp, first, second, base, i32(off)));
         paired_ = j;
         return true;
     }
