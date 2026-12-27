@@ -906,14 +906,9 @@ static Vec<i32> identical_functions(const Module& m) {
 
 static void memo_lookup(Module& m, FunctionSink* sink, int level) {
     if (!sink || !sink->memo_on || Facts::on) return;
-    if (sink->memo_all) {
-        for_each_function(m, m.funcs, [&](Function& f) {
-            if (!f.blocks.empty()) sink->memo(f, level);
-        });
-        return;
-    }
-    for (Function* f : m.funcs)
-        if (f->c_runtime) sink->memo(*f, level);
+    for_each_function(m, m.funcs, [&](Function& f) {
+        if ((sink->memo_all || f.c_runtime) && !f.blocks.empty()) sink->memo(f, level);
+    });
 }
 
 void optimize(Module& m, int level, FunctionSink* sink) {
@@ -1096,7 +1091,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
             }
     // Include implicit inputs to the local passes at the reuse boundary.
     if (sink) {
-        if (sink->memo_all)
+        if (sink->memo_on)
             sink->memo_inputs = {new_noreturn, {sincos[0], sincos[1], memset_fn, memmove_fn,
                                                 level >= 2 ? builtin_fd_write(m) : nullptr}};
         sink->begin(m);

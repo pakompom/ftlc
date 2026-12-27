@@ -3460,7 +3460,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (inline_notes) IR::collect_inline_notes(true);
     bool facts = !opt.facts.empty() && !opt.emit_ir;
     static Backend::FuncMemo memo;
-    bool can_memo = Ftl::target_is_x64 || (opt.separate && Backend::func_code_cache);
+    bool can_memo = Ftl::target_is_x64 || Ftl::arch_info.arch == Ftl::Arch::A64;
     if (can_memo && !opt.emit_ir && !inline_notes && !facts && opt.pgo == Options::Pgo::None && !co.debug
         && !co.symbols && !debug_env().syms) {
 #if defined(FTL_ARCH_X64)
@@ -3468,7 +3468,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
 #endif
         memo.init();
         Backend::func_memo = &memo;
-        bool pack = Backend::func_code_cache && opt.opt_level > 0;
+        bool pack = Backend::func_code_cache && opt.opt_level > 0 && (Ftl::target_is_x64 || opt.separate);
         exe.memo_on = memo.image || !memo.record.empty() || !memo.disk.empty() || pack;
         exe.memo_all = !memo.disk.empty() || pack;
     }

@@ -176,3 +176,20 @@ int main() {
 """)
     trace = "+1 +2 +3 -3 -2 -1 joined " * 2 + "+4 -4 static\n"
     check(compiler, work, ["-std=c++20", "events.cpp", "worker.cpp"], 2, trace)
+
+
+def test_runtime_bindings(compiler, work):
+    # Reusing printf's runtime helpers must still bind their calls and
+    # constants to this program, including the Darwin write import.
+    (work / "print.c").write_text(r"""
+#include <stdio.h>
+extern int value(void);
+int main(void) {
+    char text[32];
+    int n = snprintf(text, sizeof text, "item %04d", value());
+    return n != 9 || printf("%s (%d)\n", text, n) < 0;
+}
+""")
+    for x, compiled in ((17, 2), (23, 1)):
+        (work / "item.c").write_text(f"int value(void) {{ return {x}; }}\n")
+        check(compiler, work, ["print.c", "item.c"], compiled, f"item {x:04d} (9)\n")

@@ -5,6 +5,7 @@
 
 #include "arch/x64/x64_asm.h"
 #include "backend/code_key.h"
+#include "backend/rtmemo.h"
 #include "backend/funcalloc.h"
 #include "ir/alias.h"
 #include "ir/cfg.h"
@@ -8302,42 +8303,6 @@ bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc) {
 
 }
 
-namespace {
-struct RtMemoEntry {
-    u64 lo, hi;
-    u32 at, size;
-};
-#ifdef FTLC_RTMEMO_IMAGE
-#define FTLC_RTMEMO_INC "rtmemo.inc"
-#include FTLC_RTMEMO_INC
-#else
-constexpr char rtmemo_digest[] = "";
-constexpr RtMemoEntry rtmemo_entries[1] = {};
-constexpr usize rtmemo_count = 0;
-constexpr char rtmemo_bytes[] = "";
-constexpr u64 rtmemo_names[1] = {};
-constexpr usize rtmemo_name_count = 0;
-#endif
-#include "ftlc_src_digest.h"
-}
-
-FuncMemo* func_memo = nullptr;
-
-void FuncMemo::init() {
-    record.clear(), image = verify = false;
-    disk.clear();
-    if (const char* d = std::getenv("FTLC_OPTMEMO"); d && *d) disk = String(d) + "/" + String(FTLC_SRC_DIGEST).substr(0, 16) + "/";
-    if (const char* r = std::getenv("FTLC_RTMEMO_RECORD"); r && *r) {
-        record = r;
-        write_file_atomically(record + "/digest", FTLC_SRC_DIGEST, true);
-    }
-    const char* v = std::getenv("FTLC_RTMEMO_VERIFY");
-    verify = v && *v && std::strcmp(v, "0") != 0;
-    image = rtmemo_count && std::strcmp(rtmemo_digest, FTLC_SRC_DIGEST) == 0;
-}
-
-static u64 memo_name(const Function& f, int level) { return Hasher().add(f.name).add_u64(u64(level)).finish().lo; }
-
 struct MemoPending {
     u64 name;
     Hash128 key, key_mem;
@@ -8438,12 +8403,7 @@ bool Executable::memo(IR::Function& f, int level) {
     };
     if (!make_key(!f.c_runtime)) return delete p, false;
     for (Hash128 k : {p->key, p->key_mem}) {
-        const RtMemoEntry* end = rtmemo_entries + rtmemo_count;
-        const RtMemoEntry* e = std::lower_bound(rtmemo_entries, end, k, [](const RtMemoEntry& x, Hash128 k) {
-            return x.hi != k.hi ? x.hi < k.hi : x.lo < k.lo;
-        });
-        if (fm->image && e != end && e->lo == k.lo && e->hi == k.hi) {
-            StringView bytes(rtmemo_bytes + e->at, e->size);
+        if (StringView bytes = fm->image ? runtime_code(k) : StringView{}; !bytes.empty()) {
             auto* out = new FuncCode;
             CodeRefs mem = k == p->key_mem && !p->mem.empty() ? memo_refs_mem(*p) : CodeRefs();
             if (!decode_code(bytes, k == p->key_mem && !p->mem.empty() ? mem : p->refs, *out)) {
@@ -8523,8 +8483,7 @@ static void memo_done(const Function& f, MemoPending& p, const FuncCode& out) {
     }
     if (!fm->disk.empty()) write_file_atomically(fm->disk + p.key.hex(), now, true);
     if (!fm->record.empty())
-        write_file_atomically(fm->record + "/" + key.hex() + "." + hash128(now).hex(), now, true),
-            write_file_atomically(fm->record + "/name-" + Hash128{p.name, 0}.hex().substr(16), key.hex(), true);
+        record_runtime_code(fm->record, p.name, key, now);
 }
 
 static void code_of(Function& f, const Module& m, const CodegenOptions& opts, FuncCode& out) {

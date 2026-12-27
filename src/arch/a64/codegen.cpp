@@ -5,6 +5,7 @@
 
 #include "arch/a64/a64_asm.h"
 #include "backend/code_key.h"
+#include "backend/rtmemo.h"
 #include "backend/funcalloc.h"
 #include "ir/cfg.h"
 #include "ir/passes.h"
@@ -50,6 +51,7 @@ struct FuncCode {
     A64Asm a;
     Vec<DataFix> data;
     Vec<CallFix> calls;
+    bool handwritten = false;
     FuncCodeCache::Code cached;
 };
 
@@ -2574,7 +2576,7 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
 
 void generate(Function* f, const Module& m, FuncCode& out, bool optimized) {
     codegen_fn = f->name.c_str();
-    if (emit_handwritten(f, m, out)) return;
+    if ((out.handwritten = emit_handwritten(f, m, out))) return;
     if (f->naked_asm)
         for (const Inst* i : insts_of(*f))
             if (is_asm(i, AsmOp::NakedBlob)) {
@@ -2673,14 +2675,13 @@ void Executable::begin(IR::Module& m) {
     a.ins(brk0());
 }
 
-FuncMemo* func_memo = nullptr;
-void FuncMemo::init() {}
-
 namespace {
 
 struct MemoPending {
     CodeRefs refs;
-    String key;
+    Hash128 key;
+    u64 name;
+    String pack_key;
     StringView verify;
 };
 
@@ -2770,33 +2771,51 @@ static bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc, Vec<V
 }
 
 bool Executable::memo(IR::Function& f, int level) {
+    if (f.profiled || f.naked_asm || !f.local_consts.empty() || (m_->asm_fixes && m_->asm_fixes->contains(&f)))
+        return false;
+    // The embedded table owns C runtime bodies. The per-input pack owns
+    // user code. Both use the same post-IPA key and relocation ordinals.
     FuncCodeCache* cache = func_code_cache;
-    // Handwritten runtime routines and assembly can refer to symbols
-    // absent from the incoming IR. Leave those to the normal generator.
-    if (!cache || f.is_runtime || f.profiled || f.naked_asm || !f.local_consts.empty()
-        || (m_->asm_fixes && m_->asm_fixes->contains(&f))) return false;
+    if (f.c_runtime) {
+        if (func_memo->record.empty()) {
+            if (!func_memo->image) return false;
+            if (!std::binary_search(rtmemo_names, rtmemo_names + rtmemo_name_count, memo_name(f, level))) return false;
+        }
+    } else if (!cache || f.is_runtime || level <= 0) return false;
     auto* p = new MemoPending;
-    Hash128 key;
-    if (!function_memo_key(key, p->refs, f, *m_, opts_, s_->memo_context, level)) return delete p, false;
+    if (!function_memo_key(p->key, p->refs, f, *m_, opts_, s_->memo_context, level)) return delete p, false;
     // Darwin TLS accesses also materialize the key used by thread_ptr.
     if (s_->tls_slot >= 0) p->refs.globals.ordinal(s_->tls_slot);
-    p->key = function_pack_key(key, cache->salt);
-    if (auto it = cache->old.find(p->key); it != cache->old.end()) {
+    StringView bytes;
+    if (f.c_runtime) {
+        if (func_memo->record.empty()) bytes = runtime_code(p->key);
+        else p->name = memo_name(f, level);
+    } else {
+        p->pack_key = function_pack_key(p->key, cache->salt);
+        if (auto it = cache->old.find(p->pack_key); it != cache->old.end()) bytes = it->second;
+    }
+    if (!bytes.empty()) {
         auto* code = new FuncCode;
         Vec<Vec<u8>> constants;
-        if (decode_code(it->second, p->refs, *code, constants)) {
-            ++cache->hits;
-            if (!cache->verify) {
-                code->cached = {std::move(p->key), {}, it->second};
+        if (decode_code(bytes, p->refs, *code, constants)) {
+            if (f.c_runtime) ++func_memo->hits;
+            else ++cache->hits;
+            if (!(f.c_runtime ? func_memo->verify : cache->verify)) {
+                if (!f.c_runtime) code->cached = {std::move(p->pack_key), {}, bytes};
+                // This hit bypasses note_undefined_calls in the optimizer.
+                for (const CallFix& call : code->calls)
+                    if (call.target->undefined)
+                        std::atomic_ref<bool>(call.target->undefined_called).store(true, std::memory_order_relaxed);
                 f.code = code;
                 f.local_consts = std::move(constants);
                 delete p;
                 return true;
             }
-            p->verify = it->second;
+            p->verify = bytes;
         }
         delete code;
     }
+    if (f.c_runtime && func_memo->record.empty() && p->verify.empty()) return delete p, false;
     f.memo = p;
     return false;
 }
@@ -2808,9 +2827,15 @@ void Executable::take(IR::Function& f) {
     if (auto* p = static_cast<MemoPending*>(f.memo)) {
         String now = encode_code(*code, p->refs, f);
         if (!p->verify.empty() && now != p->verify)
-            fatal("FTLC_CACHE_VERIFY: the cached code of '{}' differs from its code generated now", f.name);
-        if (p->verify.empty()) ++func_code_cache->misses;
-        code->cached = {std::move(p->key), std::move(now), {}};
+            fatal("{}: cached code of '{}' differs from its code generated now",
+                  f.c_runtime ? "FTLC_RTMEMO_VERIFY" : "FTLC_CACHE_VERIFY", f.name);
+        if (!f.c_runtime) {
+            if (p->verify.empty()) ++func_code_cache->misses;
+            code->cached = {std::move(p->pack_key), std::move(now), {}};
+        } else if (!func_memo->record.empty() && !code->handwritten && !now.empty()) {
+            // Handwritten routines may depend on symbols outside their IR.
+            record_runtime_code(func_memo->record, p->name, p->key, now);
+        }
         delete p;
         f.memo = nullptr;
     }

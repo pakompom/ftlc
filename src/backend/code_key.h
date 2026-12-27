@@ -299,9 +299,10 @@ static bool function_memo_key(Hash128& key, CodeRefs& refs, const Function& f, c
     key_callee_facts(h, f);
     h.add_u64(refs.callees.size());
     for (const Function* c : refs.callees.list) {
-        // A hit skips note_undefined_calls. Only a native object defers
-        // undefined references to the linker via its relocations.
-        if (c->undefined && !m.native_object) return false;
+        // AArch64 replays the call edges to host imports on a hit.
+        // Leave unresolved user calls to the normal diagnostic path.
+        if (c->undefined && !m.native_object &&
+            !(arch_info.arch == Arch::A64 && f.c_runtime && target_host_function(c->name))) return false;
         key_callee_facts(h, *c);
     }
     // Folding a pointer load can expose other initializers, including cycles.
