@@ -220,21 +220,22 @@ int main() {
 
 
 def header_identity(work):
-    # The entire include chain can be replayed. A private type is fresh
-    # per unit even then, while the public specialization stays shared.
+    # The first outer.h skips tag.h behind its guard. The second outer.h
+    # must still supply a fresh private type and variable.
     (work / "tag.h").write_text("""#pragma once
-namespace { struct Tag {}; }
+namespace { struct Tag {}; int local; }
 template<class T> int tick() { static int n; return ++n; }
 """)
     (work / "outer.h").write_text('#pragma once\n#include "tag.h"\n')
     (work / "first.cpp").write_text("""
+#include "tag.h"
 #include "outer.h"
-bool first() { return tick<Tag>() == 1 && tick<int>() == 1; }
+bool first() { return ++local == 1 && tick<Tag>() == 1 && tick<int>() == 1; }
 """)
     (work / "second.cpp").write_text("""
 #include "outer.h"
 bool first();
-int main() { return !first() || tick<Tag>() != 1 || tick<int>() != 2; }
+int main() { return !first() || ++local != 1 || tick<Tag>() != 1 || tick<int>() != 2; }
 """)
     sources = ["first.cpp", "second.cpp"]
     whole(work, sources)

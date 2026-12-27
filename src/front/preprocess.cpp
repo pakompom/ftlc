@@ -4087,6 +4087,10 @@ struct Preprocessor {
     UnorderedMap<u32, Vec<Dep>> read_deps;
     UnorderedMap<u32, Vec<u32>> read_nested, reads_inside;
     Vec<u32> read_guard_sym{0};
+    Vec<u8> read_local{0};
+    void require_local_read() {
+        for (const OpenRead& r : open_reads) read_local[r.n] = 1;
+    }
     struct Use {
         String value;
         u32 sym;
@@ -4189,8 +4193,15 @@ struct Preprocessor {
         auto it = used_inside.find(n);
         if (it == used_inside.end()) return true;
         for (u32 m : it->second) {
-            if (!has_read(m, read_guard_sym[m])) continue;
-            for (const Use& u : used_from.find(m)->second) {
+            // A guard may have skipped this child when the parent was
+            // recorded. Replaying macros cannot recreate its private
+            // declarations. Require a real read in this unit first.
+            bool seen = has_read(m, read_guard_sym[m]);
+            if (read_local[m] && (!seen || !unit_files.contains(read_file[m]))) return false;
+            if (!seen) continue;
+            auto from = used_from.find(m);
+            if (from == used_from.end()) continue;
+            for (const Use& u : from->second) {
                 if (u.sym < def_read.size() && (def_read[u.sym] & ~text_bit) == m) continue;
                 if (u.value == "\x02") {
                     if (!is_defined(u.sym)) return false;
@@ -4311,7 +4322,7 @@ struct Preprocessor {
             // unit. Check expanded tokens so a macro can introduce one too.
             // A cached parent include would skip this declaration as well.
             if (t.kind == Tok::KwNamespace && plain_from + 1 < dst->size() && (*dst)[plain_from + 1].kind == Tok::LBrace)
-                for (OpenRead& r : open_reads) r.kept = false;
+                require_local_read();
             if (t.kind != Tok::Ident) continue;
             if (t.sym >= plain_seen.size()) plain_seen.resize(t.sym + 1 + t.sym / 2, 0);
             if (exchange(plain_seen[t.sym], n) != n && !macros.contains(t.sym)) plain_in[t.sym].push_back(n);
@@ -4454,13 +4465,13 @@ struct Preprocessor {
         read_file.push_back(program_files->id[file]),
             read_parent.push_back(open_reads.empty() ? 0 : open_reads.back().n),
             read_guard_sym.push_back(g ? g : po || !bg ? ~0u : bg);
+        read_local.push_back(0);
         u32 id = program_files->id[file];
         unit_reads.insert(n);
         if (!open_reads.empty()) read_log.push_back({read_guard_sym[n], n, 3, {}});
         if (!open_reads.empty() && c == 0) read_nested[open_reads.back().n].push_back(n);
         open_reads.push_back({{}, {}, {}, {}, {}, n, u32(read_log.size()), frames.size() + 1, c, include_ctx, true, next_counter});
-        if (file_state_of(file) == 2)
-            for (OpenRead& r : open_reads) r.kept = false;
+        if (file_state_of(file) == 2) require_local_read();
         u32 guard = g ? g : po ? 0 : bg;
         if (guard)
             for (OpenRead& r : open_reads) r.defined.insert(guard);
@@ -4478,14 +4489,14 @@ struct Preprocessor {
         Vec<u32> inside;
         if (auto it = reads_inside.find(r.n); it != reads_inside.end())
             for (u32 c : it->second) {
-                if (used_from.contains(c)) inside.push_back(c);
+                if (read_local[c] || used_from.contains(c)) inside.push_back(c);
                 if (auto s = used_inside.find(c); s != used_inside.end()) inside.insert(inside.end(), s->second.begin(), s->second.end());
             }
         sort(inside);
         inside.erase(std::unique(inside.begin(), inside.end()), inside.end());
         if (!inside.empty()) used_inside[r.n] = std::move(inside);
         Vec<FileRead>& fr = file_reads[read_file[r.n]];
-        if (fr.size() < 32 && r.kept) fr.push_back({std::move(r.ctx), std::move(r.deps), r.n});
+        if (fr.size() < 32 && r.kept && !read_local[r.n]) fr.push_back({std::move(r.ctx), std::move(r.deps), r.n});
     }
     bool sharing() const { return share && (!unit_langs || (*unit_langs)[unit]); }
     void end_sharing() {
