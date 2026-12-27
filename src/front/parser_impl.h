@@ -3288,6 +3288,9 @@ class Parser {
     u32 operator_name_at(usize k);
     Expr* use_var(Var* v, SrcLoc loc);
     Func* tls_lazy_ = nullptr;
+    UnorderedMap<Var*, Func*> tls_entries_;
+    Func* tls_entry(Var* v);
+    Expr* tls_init(SrcLoc loc);
     Var* tls_flag_ = nullptr;
     Func* tls_lazy_func(SrcLoc loc);
     Expr* captured_ref(Var* v, usize level, SrcLoc loc);

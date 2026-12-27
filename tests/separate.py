@@ -60,6 +60,49 @@ size_t strnlen(const char *s, size_t n) { optind = 7; return 23; }
     check(work, ["options.o", "liboptions.a"], 0, "")
 
 
+def thread_lifetime(work):
+    # Each worker must initialize the defining unit before its first read,
+    # then destroy exactly one of each object before join returns.
+    (work / "events.h").write_text(r"""
+#include <cstdio>
+struct Event {
+    int n;
+    Event(int id) : n(id) { printf("+%d ", n); }
+    ~Event() { printf("-%d ", n); }
+};
+inline thread_local Event shared(1);
+extern thread_local Event outside;
+int read_local();
+""")
+    (work / "events.cpp").write_text(r"""
+#include "events.h"
+thread_local Event outside(2);
+int read_local() {
+    thread_local Event local(3);
+    return local.n + shared.n;
+}
+""")
+    (work / "worker.cpp").write_text(r"""
+#include "events.h"
+#include <thread>
+void work() {
+    if (outside.n != 2 || shared.n != 1 || read_local() != 4 || read_local() != 4) puts("bad read");
+}
+struct Last { ~Last() { puts("static"); } } last;
+int main() {
+    for (int i = 0; i < 2; ++i) {
+        std::thread t(work);
+        t.join();
+        printf("joined ");
+    }
+    thread_local Event local(4);
+    return local.n != 4;
+}
+""")
+    trace = "+1 +2 +3 -3 -2 -1 joined " * 2 + "+4 -4 static\n"
+    check(work, ["-std=c++20", "events.cpp", "worker.cpp"], 2, trace)
+
+
 def member_templates(work):
     # Both files instantiate their first callback with the same type but
     # different targets. Only the two plus specializations share a counter.
@@ -345,6 +388,7 @@ if __name__ == "__main__":
     with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         callbacks(Path(tmp))
         libc_replacements(Path(tmp))
+        thread_lifetime(Path(tmp))
         member_templates(Path(tmp))
         shared_runtime(Path(tmp))
         archives(Path(tmp))

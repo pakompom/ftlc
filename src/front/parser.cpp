@@ -273,6 +273,16 @@ Program Parser::run() {
 }
 
 void Parser::object_symbols() {
+    // Emit even if only another object reads this thread local. The
+    // linker removes unused entry points with the rest of the dead code.
+    for (Var* g : prog_.globals) {
+        if (!g || !g->tls || !g->external || g->undefined || g->runtime || g->lazy_guard) continue;
+        Func* f = tls_entry(g);
+        f->mergeable = g->weak;
+        f->body = mk_stmt(StmtKind::Block, g->loc);
+        if (g->tls_dyn) f->body->list().push_back(expr_stmt(tls_init(g->loc), g->loc));
+        prog_.roots.push_back(f);
+    }
     // The parser normally resolves identity by pointer. Freeze just the public
     // portion before discarding scopes. FTLC objects use the template system's
     // canonical type keys, not an ABI for linking to another C++ compiler.

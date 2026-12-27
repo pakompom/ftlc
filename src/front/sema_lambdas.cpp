@@ -41,6 +41,26 @@ Func* Parser::tls_lazy_func(SrcLoc loc) {
     return tls_lazy_ = f;
 }
 
+// An extern declaration cannot tell whether the definition needs a
+// constructor. Its entry point checks the defining unit's guard, just
+// like a local read, or is empty for a constant initializer.
+Func* Parser::tls_entry(Var* v) {
+    Func*& f = tls_entries_[v];
+    if (!f) {
+        String name = "__ftl_tls.init.";
+        name += interner().name(v->link_name ? v->link_name : v->name);
+        f = internal_func(interner().intern(name), void_type, {});
+        f->external = true;
+    }
+    return f;
+}
+
+Expr* Parser::tls_init(SrcLoc loc) {
+    Func* lazy = tls_lazy_func(loc);
+    Expr* first = bin(ExprKind::Eq, int_type, var_ref(tls_flag_, loc), int_lit(0, int_type, loc));
+    return when(first, call(lazy, {}, loc), loc);
+}
+
 void Parser::outer_auto_use(Var* v, SrcLoc loc) {
     Func* g = fn_;
     while (g && !owns_var(g, v) && !(v->bf_obj && owns_var(g, v->bf_obj)))
@@ -56,9 +76,8 @@ Expr* Parser::use_var(Var* v, SrcLoc loc) {
         fatal(loc, "file-scope asm: label '{}' marks the end of the data before it: not supported by FTLC yet",
               String(interner().name(v->name)));
     if (v->tls_dyn || v->tls_undef) {
-        Func* lazy = tls_lazy_func(loc);
-        Expr* first = bin(ExprKind::Eq, int_type, var_ref(tls_flag_, loc), int_lit(0, int_type, loc));
-        Expr* e = comma(when(first, call(lazy, {}, loc), loc), var_ref(v, loc));
+        Expr* init = parse_setup.native_object && v->undefined ? call(tls_entry(v), {}, loc) : tls_init(loc);
+        Expr* e = comma(init, var_ref(v, loc));
         e->lv_comma = true;
         return e;
     }

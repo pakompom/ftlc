@@ -7023,6 +7023,12 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
             d->body = block_of({destroy_var(g)}, loc);
         }
         static_objs_.push_back({g, nullptr});
+        if (g->tls) {
+            Func* push = rt("__ftl_thread_atexit");
+            Var* record = new_global("__ftl_tls_record", push->ty->params[0]->base);
+            record->tls = true;
+            return comma(c, call(push, {addr_of(var_ref(record, loc)), func_address(d, loc)}, loc));
+        }
         return comma(c, rt_call("atexit", {func_address(d, loc)}, loc));
     }
     if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
@@ -7135,6 +7141,7 @@ void Parser::global_var(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     if (exchange(init_abandoned_, false)) temps_.resize(tm);
     global_temps(tm, loc);
     if (!ds.is_extern) static_dtor_only(global_named(name), n_objs, loc);
+    if (parse_setup.native_object && ds.is_inline) guard_shared_init(global_named(name), before, loc);
     if (ti->body->list().size() > before)
         if (const Entry* e = lookup(name); e && e->kind == EntryKind::Var) static_cast<Var*>(e->p)->tls_dyn = true;
 }

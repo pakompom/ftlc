@@ -9007,7 +9007,11 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     if (arch_info.arch == Arch::A64 && !tls)
         seen = asm_expr(AsmOp::AtomicLoad, 8, {int_lit(0, long_type), cast(addr_of(seen), long_type)}, loc);
     s->expr = bin(tls ? ExprKind::Eq : ExprKind::Le, int_type, seen, int_lit(0, long_type));
-    if (tls) {
+    if (tls && parse_setup.native_object) {
+        // The thread's destructor stack already records order. The guard
+        // is thread-local, so no shared sequence counter is needed.
+        s->body = expr_stmt(comma(c, assign(var_ref(guard, loc), int_lit(1, long_type))), loc);
+    } else if (tls) {
         Expr* seq = comma(
             c,
             assign(

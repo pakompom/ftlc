@@ -116,6 +116,23 @@ int __ftl_endl_lazy(void) {
 void (*__ftl_atexit_hook)(void);
 int (*__ftl_fflush_hook)(void);
 void (*__ftl_statics_hook)(void);
+// Independently compiled files cannot enumerate each other's thread
+// locals. The compiler supplies one TLS record per nontrivial object.
+// Link it only after construction, without allocating or taking a lock.
+struct __ftl_tls_record { struct __ftl_tls_record* prev; void (*destroy)(void); };
+__thread struct __ftl_tls_record* __ftl_tls_top;
+void __ftl_thread_atexit(struct __ftl_tls_record* r, void (*destroy)(void)) {
+  r->prev = __ftl_tls_top;
+  r->destroy = destroy;
+  __ftl_tls_top = r;
+}
+void __ftl_run_thread_dtors(void) {
+  while (__ftl_tls_top) {
+    struct __ftl_tls_record* r = __ftl_tls_top;
+    __ftl_tls_top = r->prev;
+    r->destroy();
+  }
+}
 long* __ftl_static_seq_p;
 void __ftl_statics_register(long* seq, void (*fn)(void)) {
   __ftl_static_seq_p = seq;
@@ -170,6 +187,7 @@ void __ftl_prof_write(const char* desc, long d, unsigned long* total, long n, co
     __builtin_syscall(__FTL_NR_unlinkat, -100, tmp, 0);
 }
 void __ftl_exit(int code) {
+  if (__builtin_ftl_written(__ftl_tls_top)) __ftl_run_thread_dtors();
   if (__ftl_statics_hook) {
     __ftl_statics_hook();
     __ftl_statics_hook = 0;
