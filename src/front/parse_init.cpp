@@ -424,6 +424,9 @@ bool Parser::ctor_slot(Type* st) {
 
 bool Parser::elides(Type* st, Expr* e) {
     return is_c_aggregate(st) && !is_rt_scalar(st) && (e->kind != ExprKind::InitList || wide_constant(e))
+        // A scalar initializes the whole extended vector. Only explicit
+        // braces around the vector itself introduce a list of lanes.
+        && !(e->ty->is_arith() && is_ext_vector(st))
         && !(e->kind == ExprKind::Str && st->kind == TypeKind::Array && st->base->is_integer())
         && !(
             e->ty->is_class() && st->is_class()

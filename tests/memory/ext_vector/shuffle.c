@@ -2,8 +2,8 @@
 
 void shuffle(float4 *out, const float4 *input, float scale) {
     static float4 fill = 7.0f;
-    float4 v = scale;
-    out[0] = input->wzyx + input->yzwx * v - input->xxxx;
+    struct { float4 factors; int step; } row = {scale, 1};
+    out[0] = input->wzyx + input->yzwx * row.factors - input->xxxx;
     out[1] = input->s1032;
     out[1].xy = out[1].yx;
     out[1].zw += out[1].xy;
@@ -13,7 +13,7 @@ void shuffle(float4 *out, const float4 *input, float scale) {
     out[2].yx.x = fill.w;
 
     // Both lanes must be present when the pair is inserted as one 64-bit lane.
-    float4 pair = scale + 1;
+    float4 pair = scale + row.step;
     float4 copy = *input;
     copy.zw = pair.xy;
     out[3] = copy;

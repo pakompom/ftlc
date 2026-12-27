@@ -70,4 +70,9 @@ int main(int argc, char **) {
     float4 zip = __builtin_shufflevector(v, w, 0, 4, 1, -1);
     float4 second = __builtin_shufflevector(v, w, 4, 5, 6, 7);
     if (tail.x != 6 || tail.z != 8 || zip.x != 4 || zip.y != 5 || zip.z != 5 || second.w != 8) return 16;
+
+    // Each scalar consumes one vector slot, even when inferring the array bound.
+    float4 columns[] = {++i, 4.0f};
+    static_assert(sizeof(columns) == 2 * sizeof(float4));
+    if (i != 3 || columns[0].w != 3 || columns[1].y != 4) return 17;
 }
