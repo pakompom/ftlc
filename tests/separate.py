@@ -149,6 +149,53 @@ int main() {{ return lib::read() != 17; }}
         check(work, ["use.cpp", "definition.cpp"], 2 if decl else 1, "")
 
 
+def thread_stack(work):
+    # A failed initializer can be retried. A destructor can initialize
+    # another thread local, which must be popped before older objects.
+    (work / "tls_stack.cpp").write_text(r"""
+#include <cstdio>
+#include <thread>
+struct Last {
+    Last() { printf("+3 "); }
+    ~Last() { printf("-3 "); }
+};
+struct Item {
+    int id;
+    Item(int n) : id(n) {
+        if (n < 0) throw n;
+        printf("+%d ", n);
+    }
+    ~Item() {
+        printf("-%d ", id);
+        if (id == 2) { thread_local Last late; }
+    }
+};
+void use(int n) {
+    if (!n) return;
+    thread_local Item first(1);
+    thread_local Item second(n);
+}
+void work() {
+    try { use(-2); } catch (int) { printf("retry "); }
+    use(2);
+    use(2);
+}
+int exercise() {
+    std::thread skipped(use, 0);
+    skipped.join();
+    printf("empty ");
+    std::thread t(work);
+    t.join();
+    printf("joined ");
+    work();
+    return 0;
+}
+""")
+    trace = "+1 retry +2 -2 +3 -3 -1 "
+    (work / "worker_main.cpp").write_text("int exercise(); int main() { return exercise(); }")
+    check(work, ["-std=c++20", "tls_stack.cpp", "worker_main.cpp"], 2, "empty " + trace + "joined " + trace)
+
+
 def thread_lifetime(work):
     # Each worker must initialize the defining unit before its first read,
     # then destroy exactly one of each object before join returns.
@@ -722,6 +769,7 @@ if __name__ == "__main__":
         libc_replacements(Path(tmp))
         startup(Path(tmp))
         thread_declarations(Path(tmp))
+        thread_stack(Path(tmp))
         thread_lifetime(Path(tmp))
         header_callback(Path(tmp))
         header_static_template(Path(tmp))

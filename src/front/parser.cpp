@@ -171,34 +171,6 @@ Program Parser::run() {
         tls_flag_->has_init = tls_flag_->is_const = tls_flag_->const_init = tls_flag_->ro_image = true;
         tls_flag_->const_value = 1;
     }
-    if (Func* f = runtime_func(HookId::rt_tls_fini); f && !f->body) {
-        Override in_fini(fn_, f);
-        SrcLoc loc = tls_objs_.empty() ? SrcLoc{} : tls_objs_[0].obj->loc;
-        Var* n = new_temp(long_type, loc);
-        Var* best = new_temp(long_type, loc);
-        Var* which = new_temp(long_type, loc);
-        auto lit = [&](usize v) { return int_lit(i64(v), long_type, loc); };
-        Stmt* body = block_of({expr_stmt(comma(assign(var_ref(best, loc), lit(0)), assign(var_ref(which, loc), lit(0))), loc)}, loc);
-        for (usize k = 0; k < tls_objs_.size(); ++k) {
-            Stmt* s = mk_stmt(StmtKind::If, loc);
-            s->expr = bin(ExprKind::Gt, int_type, var_ref(tls_objs_[k].seq, loc), var_ref(best, loc));
-            s->body = expr_stmt(comma(assign(var_ref(best, loc), var_ref(tls_objs_[k].seq, loc)), assign(var_ref(which, loc), lit(k + 1))), loc);
-            body->list().push_back(s);
-        }
-        for (usize k = 0; k < tls_objs_.size(); ++k) {
-            Stmt* s = mk_stmt(StmtKind::If, loc);
-            s->expr = bin(ExprKind::Eq, int_type, var_ref(which, loc), lit(k + 1));
-            s->body = block_of({expr_stmt(assign(var_ref(tls_objs_[k].seq, loc), lit(0)), loc),
-                                destroy_var(tls_objs_[k].obj)}, loc);
-            body->list().push_back(s);
-        }
-        Stmt* l = mk_stmt(StmtKind::For, loc);
-        l->init = expr_stmt(assign(var_ref(n, loc), lit(tls_objs_.size())), loc);
-        l->expr = binary(ExprKind::Gt, var_ref(n, loc), lit(0), loc);
-        l->step = incdec(var_ref(n, loc), false, false, loc);
-        l->body = body;
-        f->body = block_of({l}, loc);
-    }
     for (auto [f, dtor, prio] : init_fns_) {
         while (f->link) f = f->link;
         if (!f->body && !f->lazy) continue;

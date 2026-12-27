@@ -4782,7 +4782,7 @@ void Parser::discarded_statement(bool in_init) {
     Override no_odr_use(no_odr_use_fn_, fn_);
     Func saved = *fn_;
     usize q = lazy_queue_.size(), kept = q, nl = body_labels_.size(), nu = body_label_uses_.size();
-    usize no = object_classes_.size(), ns = static_objs_.size(), nt = tls_objs_.size();
+    usize no = object_classes_.size(), ns = static_objs_.size();
     Stmt* sw = switches_.empty() ? nullptr : switches_.back();
     usize nc = sw ? sw->list().size() : 0;
     in_init ? cond_body() : scoped_statement();
@@ -4790,7 +4790,7 @@ void Parser::discarded_statement(bool in_init) {
         fatal(sw->list()[nc]->loc, "jump to case label enters a discarded 'if constexpr' statement");
     *fn_ = saved;
     body_labels_.resize(nl), body_label_uses_.resize(nu);
-    static_objs_.resize(ns), tls_objs_.resize(nt);
+    static_objs_.resize(ns);
     for (usize i = max(no, objects_listed_); i < object_classes_.size(); ++i) object_classes_[i]->has_objects = false;
     object_classes_.resize(max(no, objects_listed_));
     for (usize i = q; i < lazy_queue_.size(); ++i)

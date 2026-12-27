@@ -190,7 +190,6 @@ void __ftl_thread_exit(void* r) {
   struct __ftl_thread* t = __ftl_self_thread;
   __FTL_HANDLE(t)->result = r;
   if (__builtin_ftl_written(__ftl_tls_top)) __ftl_run_thread_dtors();
-  __ftl_tls_fini();
   __ftl_tls_dtors();
   if (__ftl_exit_notes_run) __ftl_exit_notes_run();
   __ftl_free_later(0);

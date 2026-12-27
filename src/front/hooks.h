@@ -38,7 +38,7 @@ namespace Ftl {
     X(rt_str_find_cstr) X(rt_str_find_raw) X(rt_str_free) X(rt_str_from_f64) X(rt_str_from_i64) X(rt_str_from_u64)     \
     X(rt_str_push) X(rt_str_set) X(rt_str_copy) X(rt_str_set_char) X(rt_str_set_cstr) X(rt_str_append)     \
     X(rt_str_append_cstr) X(rt_str_cat) X(rt_str_append_sub) X(rt_str_cmp_sub) X(rt_str_from_ld) X(rt_str_reserve) X(rt_str_setlen) X(rt_str_shrink) X(rt_str_splice) X(rt_str_substr)               \
-    X(rt_tls_fini) X(rt_tls_init) X(rt_vec_copy) X(rt_vec_fill_copy)           \
+    X(rt_thread_atexit) X(rt_tls_init) X(rt_vec_copy) X(rt_vec_fill_copy)      \
     X(rt_vec_free) X(rt_vec_grow) X(rt_vec_regrow) X(rt_vec_reserve) X(rt_vec_resize)           \
     X(rt_vec_resize_uninit) X(rt_vecx_finish) X(rt_vecx_slot)                                                          \
     X(rt_x87_fabsl) X(rt_x87_isinf_sign) X(rt_x87_sqrtl) X(lib_sv_eq)                                \

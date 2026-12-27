@@ -7044,9 +7044,9 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
     if (!destroy_runs_code(g->ty)) return c;
     if (in_runtime() && et->is_class() && (derives_from_named(et, "ios_base") || derives_from_named(et, "basic_streambuf")))
         return c;
-    if (parse_setup.native_object) {
-        // No unit can synthesize main's whole-program destructor list. The
-        // runtime's shared atexit stack already preserves construction order.
+    if (g->tls || parse_setup.native_object) {
+        // TLS lifetime is per thread. Register the destructor after successful
+        // construction. Native units use atexit for process statics as well.
         Func* d = internal_func(interner().intern("__ftl_destroy_static"), void_type, {});
         {
             Override in_d(fn_, d);
@@ -7054,7 +7054,7 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
         }
         static_objs_.push_back({g, nullptr});
         if (g->tls) {
-            Func* push = rt("__ftl_thread_atexit");
+            Func* push = rt(HookId::rt_thread_atexit);
             Var* record = new_global("__ftl_tls_record", push->ty->params[0]->base);
             record->tls = true;
             return comma(c, call(push, {addr_of(var_ref(record, loc)), func_address(d, loc)}, loc));
@@ -7071,10 +7071,6 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
     );
     c = comma(c, assign(var_ref(guard, loc), var_ref(static_seq_, loc)));
     static_objs_.push_back({g, guard});
-    if (g->tls) {
-        guard->tls = true;
-        tls_objs_.push_back({g, guard});
-    }
     return c;
 }
 

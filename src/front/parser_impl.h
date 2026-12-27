@@ -2325,12 +2325,11 @@ class Parser {
     UnorderedMap<usize, usize> discarded_end_;
     struct StaticObj {
         Var* obj;
-        Var* seq;
+        Var* seq; // Null if the runtime owns destruction.
     };
     Vec<StaticObj> static_objs_;
     usize statics_unit_start_ = 0;
     Func* statics_main_ = nullptr;
-    Vec<StaticObj> tls_objs_;
     Var* static_seq_ = nullptr;
     bool static_needs_runtime_init(Type* ty) {
         if (ty->is_struct() || ty->needs_zero_init() || is_ctad_placeholder(ty)) return true;

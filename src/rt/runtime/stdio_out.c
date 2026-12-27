@@ -116,9 +116,9 @@ int __ftl_endl_lazy(void) {
 void (*__ftl_atexit_hook)(void);
 int (*__ftl_fflush_hook)(void);
 void (*__ftl_statics_hook)(void);
-// Independently compiled files cannot enumerate each other's thread
-// locals. The compiler supplies one TLS record per nontrivial object.
-// Link it only after construction, without allocating or taking a lock.
+// The compiler supplies one TLS record per nontrivial object and links
+// it only after successful construction. Pop before calling destroy so
+// another object initialized by the destructor runs next.
 struct __ftl_tls_record { struct __ftl_tls_record* prev; void (*destroy)(void); };
 __thread struct __ftl_tls_record* __ftl_tls_top;
 void __ftl_thread_atexit(struct __ftl_tls_record* r, void (*destroy)(void)) {

@@ -8897,7 +8897,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     note_section(g, ds.from, pos_);
     if (ds.is_constinit) constinit_vars_.insert(g);
     guard->lazy_guard = tls;
-    if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
+    if (!tls && !static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
     bind_static(name, g, guard);
     declare(name, EntryKind::Var, g, 0, loc);
     usize tm = temps_.size();
@@ -9067,7 +9067,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     }
     if (Expr* e = static_ref_temps(rb, tm, fn_, loc)) c = comma(c, e);
     if (Expr* t = flush_temps(tm)) c = comma(c, t);
-    if (parse_setup.native_object && observable_dtor) {
+    if ((tls || parse_setup.native_object) && observable_dtor) {
         c = register_static_dtor(g, c, loc);
         observable_dtor = false;
     }
@@ -9076,18 +9076,10 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     if (arch_info.arch == Arch::A64 && !tls)
         seen = asm_expr(AsmOp::AtomicLoad, 8, {int_lit(0, long_type), cast(addr_of(seen), long_type)}, loc);
     s->expr = bin(tls ? ExprKind::Eq : ExprKind::Le, int_type, seen, int_lit(0, long_type));
-    if (tls && parse_setup.native_object) {
-        // The thread's destructor stack already records order. The guard
-        // is thread-local, so no shared sequence counter is needed.
+    if (tls) {
+        // A per-thread guard is 0 until construction and registration have
+        // both succeeded. The runtime stack records destruction order.
         s->body = expr_stmt(comma(c, assign(var_ref(guard, loc), int_lit(1, long_type))), loc);
-    } else if (tls) {
-        Expr* seq = comma(
-            c,
-            assign(
-                var_ref(static_seq_, loc), binary(ExprKind::Add, var_ref(static_seq_, loc), int_lit(1, long_type), loc)
-            )
-        );
-        s->body = expr_stmt(comma(seq, assign(var_ref(guard, loc), var_ref(static_seq_, loc))), loc);
     } else {
         Stmt* claim = mk_stmt(StmtKind::If, loc);
         claim->expr = rt_call(HookId::rt_guard_acquire, {addr_of(var_ref(guard, loc))}, loc);
@@ -9098,15 +9090,12 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
         s->body = claim;
     }
     s->body->likely = -1;
-    if (observable_dtor) {
-        static_objs_.push_back({g, guard});
-        if (tls) tls_objs_.push_back({g, guard});
-    }
+    if (observable_dtor) static_objs_.push_back({g, guard});
     return s;
 }
 
 void Parser::wrap_main_for_statics() {
-    if (static_objs_.empty() || !prog_.main || parse_setup.native_object) return;
+    if (!prog_.main || parse_setup.native_object || none_of(static_objs_, [](const StaticObj& so) { return so.seq; })) return;
     for (usize i = 0; i < static_objs_.size(); ++i)
         if (Func* d = full_dtor(static_objs_[i].obj->ty->elem()); d && !d->body) use(d), drain_lazy();
     Func* user = prog_.main;
@@ -9121,57 +9110,24 @@ void Parser::wrap_main_for_statics() {
     sf->loc = loc;
     Override in_sf(fn_, sf);
     Var* k = new_temp(long_type, loc);
-    auto count_down = [&] {
-        Stmt* l = mk_stmt(StmtKind::For, loc);
-        l->init = expr_stmt(assign(var_ref(k, loc), var_ref(static_seq_, loc)), loc);
-        l->expr = binary(ExprKind::Gt, var_ref(k, loc), int_lit(0, long_type), loc);
-        l->step = incdec(var_ref(k, loc), false, false, loc);
-        return l;
-    };
-    auto destroy_at_k = [&](const auto& so) {
-        Stmt* s = mk_stmt(StmtKind::If, loc);
-        s->expr = bin(ExprKind::Eq, int_type, var_ref(so.seq, loc), var_ref(k, loc));
-        s->body = destroy_var(so.obj);
-        return s;
-    };
-    auto chain = [](Stmt* block, Stmt**& at, Stmt* d) {
-        if (at) *at = d;
-        else block->list().push_back(d);
-        at = &d->els;
-    };
     Stmt* sb = mk_stmt(StmtKind::Block, loc);
-    if (any_of(static_objs_, [](const auto& so) { return so.obj->tls; })) {
-        Var* top = new_temp(long_type, loc);
-        auto set_top = [&] { return assign(var_ref(top, loc), var_ref(static_seq_, loc)); };
-        Stmt* tl = count_down();
-        tl->init = expr_stmt(comma(set_top(), assign(var_ref(k, loc), var_ref(top, loc))), loc);
-        Stmt* tb = mk_stmt(StmtKind::Block, loc);
-        Stmt** tls_at = nullptr;
-        for (auto& so : static_objs_)
-            if (so.obj->tls) {
-                Stmt* s = destroy_at_k(so);
-                Stmt* clear = expr_stmt(assign(var_ref(so.seq, loc), int_lit(-1, long_type, loc)), loc);
-                Stmt* again = mk_stmt(StmtKind::If, loc);
-                again->expr = binary(ExprKind::Ne, var_ref(static_seq_, loc), var_ref(top, loc), loc);
-                Expr* next_k = binary(ExprKind::Add, var_ref(top, loc), int_lit(1, long_type, loc), loc);
-                again->body = expr_stmt(comma(set_top(), assign(var_ref(k, loc), next_k)), loc);
-                s->body = block_of({clear, s->body, again}, loc);
-                chain(tb, tls_at, s);
-            }
-        tl->body = tb;
-        sb->list().push_back(tl);
-    }
-    Stmt* loop = count_down();
+    Stmt* loop = mk_stmt(StmtKind::For, loc);
+    loop->init = expr_stmt(assign(var_ref(k, loc), var_ref(static_seq_, loc)), loc);
+    loop->expr = binary(ExprKind::Gt, var_ref(k, loc), int_lit(0, long_type), loc);
     loop->step = assign(var_ref(k, loc), var_ref(static_seq_, loc));
     Expr* down = binary(ExprKind::Sub, var_ref(k, loc), int_lit(1, long_type), loc);
     Stmt* objs = mk_stmt(StmtKind::Block, loc);
     objs->list().push_back(expr_stmt(assign(var_ref(static_seq_, loc), down), loc));
     Stmt** at = nullptr;
     for (usize i = 0; i < static_objs_.size(); ++i)
-        if (StaticObj so = static_objs_[i]; !so.obj->tls) {
-            Stmt* d = destroy_at_k(so);
-            d->body = block_of({d->body, expr_stmt(assign(var_ref(so.seq, loc), int_lit(INT64_MAX, long_type)), loc)}, loc);
-            chain(objs, at, d);
+        if (StaticObj so = static_objs_[i]; so.seq) {
+            Stmt* d = mk_stmt(StmtKind::If, loc);
+            d->expr = bin(ExprKind::Eq, int_type, var_ref(so.seq, loc), var_ref(k, loc));
+            Stmt* done = expr_stmt(assign(var_ref(so.seq, loc), int_lit(INT64_MAX, long_type)), loc);
+            d->body = block_of({destroy_var(so.obj), done}, loc);
+            if (at) *at = d;
+            else objs->list().push_back(d);
+            at = &d->els;
         }
     auto run_handlers = [&](Expr* from) { return rt_call(HookId::rt_run_atexit_after, {from}, loc); };
     Stmt* after = mk_stmt(StmtKind::If, loc);

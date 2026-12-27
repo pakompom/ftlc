@@ -190,7 +190,6 @@ struct __ftl_thread __ftl_main_thread = {-1};
 #define __FTL_HANDLE(t) ((t) ? (t) : &__ftl_main_thread)
 __thread int __ftl_tid;
 void __ftl_thread_main(struct __ftl_thread* t);
-void __ftl_tls_fini(void);
 void __ftl_thread_exit(void* r);
 void __ftl_tls_init(void);
 long __ftl_thread_stack = 8388608;

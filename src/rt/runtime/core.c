@@ -32,7 +32,7 @@
              rt_str_append_sub = __ftl_str_append_sub, rt_str_cmp_sub = __ftl_str_cmp_sub,
              rt_str_from_ld = __ftl_str_from_ld, rt_str_reserve = __ftl_str_reserve,
              rt_str_setlen = __ftl_str_resize_zeroed, rt_str_shrink = __ftl_str_shrink,
-             rt_str_splice = __ftl_str_splice, rt_str_substr = __ftl_str_substr, rt_tls_fini = __ftl_tls_fini,
+             rt_str_splice = __ftl_str_splice, rt_str_substr = __ftl_str_substr, rt_thread_atexit = __ftl_thread_atexit,
              rt_tls_init = __ftl_tls_init, rt_vec_copy = __ftl_vec_copy, rt_vec_fill_copy = __ftl_vec_fill_copy,
              rt_vec_free = __ftl_vec_free, rt_vec_grow = __ftl_vec_push_slot,
              rt_vec_regrow = __ftl_vec_set_capacity, rt_vec_reserve = __ftl_vec_reserve,
