@@ -4836,7 +4836,12 @@ Var* Parser::object_vtable(Type* c, u32 word) {
         Func* f = view->sd->vtable[slots[k]->vslot];
         u32 at = word - f->cls->sd->cid_offset, io = at;
         Func* impl = view == c ? f : virtual_target(c, f, at, io);
-        address(4 + 2 * k, function_symbol(virtual_entry(slots[k], impl)));
+        // A constructor probe can be the first to build this table. It
+        // survives the probe, so its function bodies must survive rollback
+        // of speculative calls too. Later constructors reuse the table.
+        Func* entry = virtual_entry(slots[k], impl);
+        entry->body_use = true;
+        address(4 + 2 * k, function_symbol(entry));
         value(5 + 2 * k, i64(io) - word);
     }
     // The trailing list starts with the dynamic type itself, followed by
