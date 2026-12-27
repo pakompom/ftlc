@@ -59,20 +59,6 @@ String make_quote(StringView s) {
     }
     return r;
 }
-String (*plan_find)(void*, u32, StringView, bool) = nullptr;
-Vec<String> embed_deps;
-Vec<String> embed_dirs;
-String find_noting_embeds(void* plan, u32 file, StringView name, bool angled) {
-    String path = plan_find(plan, file, name, angled);
-    if (path.empty() && !name.starts_with("/"))
-        for (const String& d : embed_dirs)
-            if (struct stat st; stat((d + "/" + String(name)).c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) {
-                path = d + "/" + String(name);
-                break;
-            }
-    if (!path.empty()) embed_deps.push_back(path);
-    return path;
-}
 
 void dep_list(String& d, const Vec<String>& includes, const Vec<String>& loads, String* phony) {
     UnorderedSet<StringView> seen;
@@ -229,7 +215,7 @@ struct Options {
     Vec<Pair<usize, String>> libs;
     String dep_file, dep_target;
     String output = Ftl::target_os_windows ? "a.exe" : "a.out";
-    Vec<String> include_dirs;
+    Vec<String> include_dirs, embed_dirs;
     Vec<String> quote_dirs, system_dirs, after_dirs;
     String predefs;
     Vec<Pair<String, String>> macro_prefix_map;
@@ -1101,7 +1087,7 @@ Options parse_args(int argc, char** argv) {
         else if (a.starts_with("--embed-dir=") || a.starts_with("--embed-directory=")
                  || (a == "--embed-directory" && i + 1 < argc)) {
             String d = a.find('=') != String::npos ? a.substr(a.find('=') + 1) : String(argv[++i]);
-            if (!d.empty() && !contains(embed_dirs, canonical_path(d))) embed_dirs.push_back(canonical_path(d));
+            if (!d.empty() && !contains(o.embed_dirs, d)) o.embed_dirs.push_back(std::move(d));
         } else if (a.starts_with("-D") || a.starts_with("-U")) {
             String d = a.size() > 2 ? a.substr(2) : (i + 1 < argc ? argv[++i] : "");
             if (d.empty()) option_error("'%s': missing macro name", a.c_str());
@@ -1841,7 +1827,7 @@ struct Unit {
     String src;
     String target = Ftl::target_name();
     String predefs;
-    Vec<String> include_dirs;
+    Vec<String> include_dirs, embed_dirs;
     u64 isa = 0;
     i64 c_stdc_version = 202311;
     Vec<Pair<String, String>> macro_prefix_map;
@@ -2051,6 +2037,7 @@ Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* d
     if (dirs) u.include_dirs = *dirs;
     else
         for (const String& d : opt.include_dirs) u.include_dirs.push_back(canonical_path(d));
+    for (const String& d : opt.embed_dirs) u.embed_dirs.push_back(canonical_path(d));
     u.quote_count = opt.quote_count;
     Options::Lang lang = input_lang(opt, in, k);
     u.cxx = lang == Options::Lang::Cxx;
@@ -2092,7 +2079,7 @@ String serialize_unit(const Unit& u) {
         put_field(out, "san", std::to_string(Ftl::sanitize.checks) + " " + std::to_string(Ftl::sanitize.abort) + " "
                                   + (Ftl::sanitize.trap ? "1" : "0") + (Ftl::sanitize.cxx20_shift ? "1" : "0"));
     for (const String& d : u.include_dirs) put_field(out, "incdir", d);
-    for (const String& d : embed_dirs) put_field(out, "embeddir", d);
+    for (const String& d : u.embed_dirs) put_field(out, "embeddir", d);
     put_field(out, "mode", std::to_string(u.c_stdc_version) + " " + (u.c_before_c23 ? "1" : "0") + (u.gnu89_inline ? "1" : "0")
                                + std::to_string(u.x87_long_double) + (u.zmm ? "1" : "0"));
     for (const auto& [from, to] : u.macro_prefix_map) put_field(out, "pmfrom", from), put_field(out, "pmto", to);
@@ -2135,9 +2122,7 @@ bool deserialize_unit(StringView in, Unit& u) {
             if (*end == ' ' && end[1]) Ftl::sanitize.trap |= end[1] == '1', Ftl::sanitize.cxx20_shift |= end[2] == '1';
         }
         else if (key == "incdir") u.include_dirs.push_back(std::move(v));
-        else if (key == "embeddir") {
-            if (!contains(embed_dirs, v)) embed_dirs.push_back(std::move(v));
-        }
+        else if (key == "embeddir") u.embed_dirs.push_back(std::move(v));
         else if (key == "mode") {
             char* end = nullptr;
             u.c_stdc_version = std::strtoll(v.c_str(), &end, 10);
@@ -2353,11 +2338,11 @@ bool pull_units(const Vec<Unit>& units, IncludePlan& plan, Vec<u8>& main_lines) 
     for (usize k = 0; k < units.size(); ++k) {
         const Unit& u = units[k];
         own[k] = u.predefs;
-        Pair<Vec<String>, usize> search{u.include_dirs, u.quote_count};
+        IncludePlan::Search search{{u.include_dirs, u.quote_count}, u.embed_dirs, u.cxx};
         usize s = 0;
-        while (s < plan.searches.size() && (plan.searches[s] != search || plan.search_cxx[s] != u.cxx)) ++s;
+        while (s < plan.searches.size() && plan.searches[s] != search) ++s;
         unit_search.push_back(u32(s));
-        if (s == plan.searches.size()) plan.searches.push_back(std::move(search)), plan.search_cxx.push_back(u.cxx);
+        if (s == plan.searches.size()) plan.searches.push_back(std::move(search));
         String forced = take_forced_includes(own[k]);
         IncludeFiles inc{u.include_dirs, u.quote_count};
         resolve_forced(forced, inc, u.cxx);
@@ -3030,7 +3015,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         resolve_forced(forced, inc, cxx);
         if (!opt.predefs.empty() || !opt.include_dirs.empty() || has_quoted_include(src, offsets)
             || !forced.empty()) {
-            plan.search_cxx = {cxx};
+            plan.searches.push_back({{}, opt.embed_dirs, cxx});
             every_header = !plan.build(opt.input, opt.predefs + forced, src);
             String out = hygiene ? plan.text : std::move(plan.text);
             Vec<LineMapEntry>* map = &plan.map;
@@ -3115,7 +3100,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         Vec<Pair<const char*, const char*>> c_ranges;
         for (usize f = 0; f < plan.begin.size(); ++f) {
             usize end = f + 1 < plan.begin.size() ? plan.begin[f + 1] : src.size();
-            if (!plan.search_cxx[plan.search_of[f]]) c_ranges.push_back({src.data() + plan.begin[f], src.data() + end});
+            if (!plan.context(f).cxx) c_ranges.push_back({src.data() + plan.begin[f], src.data() + end});
         }
         lex_options.unit_langs = &unit_langs;
         lex_options.c_ranges = std::move(c_ranges);
@@ -3144,8 +3129,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
     lex_options.files = !plan.first_line.empty() ? &plan : nullptr;
     lex_options.defer_macros = deferred ? StringView(all_intrinsic_macros()) : StringView();
-    if ((opt.deps || object || !embed_dirs.empty()) && lex_options.files)
-        plan_find = exchange(plan.find, &find_noting_embeds);
+    if (opt.deps || object) plan.embed_deps = &deps;
     if (lex_options.files) diag_set_end_lines(&plan.end_lines);
     struct LineMarks {
         explicit LineMarks(const Vec<Ftl::LineMark>* m) { Ftl::diag_set_line_marks(m); }
@@ -3164,7 +3148,6 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                 deps.push_back(plan.paths[f]);
                 if (opt.user_deps && plan.system[f]) system_deps.insert(plan.paths[f]);
             }
-            deps.insert(deps.end(), embed_deps.begin(), embed_deps.end());
         }
         diag_set_line_order(&plan.order);
     }

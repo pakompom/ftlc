@@ -59,6 +59,43 @@ int main(void) {
     assert (work / "test").stat().st_mtime_ns == before.st_mtime_ns
 
 
+def embedded_files(work):
+    # Neither a missing resource nor a failed probe before the selected
+    # directory appears in a make depfile. Both affect a cached build.
+    for folder in ("first", "second"):
+        (work / folder).mkdir()
+    (work / "pixel.h").write_text("""#pragma once
+#if __has_embed("pixel.bin")
+static unsigned char pixel[] = {
+#embed "pixel.bin"
+};
+#else
+static unsigned char pixel[] = {0};
+#endif
+""")
+    (work / "read.cpp").write_text('#include "pixel.h"\nint read_pixel() { return pixel[0]; }')
+    (work / "show.cpp").write_text('#include <cstdio>\nint read_pixel(); int main() { printf("%d", read_pixel()); }')
+    args = ["--embed-directory", "first", "--embed-dir=second", "read.cpp", "show.cpp"]
+    check(work, args, 2, "0")
+    (work / "second/pixel.bin").write_bytes(b"B")
+    check(work, args, 1, "66")
+    (work / "first/pixel.bin").write_bytes(b"A")
+    check(work, args, 1, "65")
+    check(work, args, 0, "65")
+
+    # Ordinary -c stores source. Each object must replay the header with
+    # its own search paths, just as a native object does at compile time.
+    (work / "other.cpp").write_text('#include "pixel.h"\nint other() { return pixel[0]; }')
+    (work / "pair.cpp").write_text('int read_pixel(), other(); int main() { return read_pixel()!=65 || other()!=66; }')
+    for flags in ([], ["--separate"]):
+        for name, folder in (("read", "first"), ("other", "second")):
+            subprocess.run([compiler, *flags, "-c", "-MMD", "--embed-directory", folder, name + ".cpp"],
+                           cwd=work, check=True)
+            assert folder + "/pixel.bin" in (work / (name + ".d")).read_text()
+        subprocess.run([compiler, *flags, "other.o", "read.o", "pair.cpp", "-o", "pair"], cwd=work, check=True)
+        subprocess.run([work / "pair"], cwd=work, check=True)
+
+
 def libc_replacements(work):
     # The caller can be cached before a replacement exists. Inlining
     # strnlen or inferring that it has no side effects would lose this call.
@@ -912,6 +949,7 @@ if __name__ == "__main__":
     with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         callbacks(Path(tmp))
         standalone_language(Path(tmp))
+        embedded_files(Path(tmp))
         libc_replacements(Path(tmp))
         static_order(Path(tmp))
         startup(Path(tmp))

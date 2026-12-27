@@ -479,13 +479,22 @@ struct IncludePlan : Ftl::ProgramFiles {
     UnorderedMap<String, u32> ids, canon_ids;
     Vec<Unique<String>> late_owned;
     Vec<u32> head_lines;
-    Vec<Pair<Vec<String>, usize>> searches;
-    Vec<u8> search_cxx;
+    // A source object carries its own search order. Two reads of the same
+    // header can embed different files, even when their -I paths agree.
+    struct Search {
+        Pair<Vec<String>, usize> include;
+        Vec<String> embed;
+        bool cxx;
+        bool operator==(const Search&) const = default;
+    };
+    Vec<Search> searches;
+    Vec<String>* embed_deps = nullptr;
     Vec<u32> search_of;
+    const Search& context(u32 f) const { return searches[search_of[f]]; }
     u32 search_now = 0;
     IncludeFiles& search(u32 f) {
         if (searches.size() > 1 && search_of[f] != search_now)
-            search_now = search_of[f], std::tie(files->dirs, files->quote_dirs) = searches[search_now];
+            search_now = search_of[f], std::tie(files->dirs, files->quote_dirs) = searches[search_now].include;
         return *files;
     }
     String key(const String& found, u32 s) const { return searches.size() > 1 ? found + '\n' + std::to_string(s) : found; }
@@ -521,7 +530,18 @@ struct IncludePlan : Ftl::ProgramFiles {
     }
     static String find_in(void* self, u32 f, StringView name, bool angle) {
         auto* p = static_cast<IncludePlan*>(self);
-        return p->search(f).resolve_include(name, angle, p->dir(f));
+        auto& files = p->search(f);
+        String path = files.resolve_include(name, angle, p->dir(f));
+        // #embed and __has_embed use the normal include search first. Record
+        // misses too, since an earlier directory can shadow today's winner.
+        if (path.empty() && !name.starts_with("/"))
+            for (const String& d : p->context(f).embed)
+                if (String candidate = d + "/" + String(name); files.exists(candidate)) {
+                    path = std::move(candidate);
+                    break;
+                }
+        if (p->embed_deps && !path.empty()) p->embed_deps->push_back(path);
+        return path;
     }
     Pair<u32, bool> file_of(const String& found, int dir_at, u32 s = 0, bool in_system = false) {
         auto [it, fresh] = ids.try_emplace(key(found, s), u32(paths.size()));
@@ -530,7 +550,7 @@ struct IncludePlan : Ftl::ProgramFiles {
         if (fresh) {
             paths.push_back(found), found_in.push_back(dir_at), search_of.push_back(s);
             system.push_back(in_system || (dir_at >= 0 && usize(dir_at) >= system_from));
-            auto [c, first] = canon_ids.try_emplace(files->identity(found), u32(id_file.size()));
+            auto [c, first] = canon_ids.try_emplace(key(files->identity(found), s), u32(id_file.size()));
             if (first) id_file.push_back(it->second);
             id.push_back(c->second);
         }
@@ -540,7 +560,7 @@ struct IncludePlan : Ftl::ProgramFiles {
         *found = !closed || name.empty() ? String() : search(f).resolve_include(name, angle, dir(f), next_from(f, next), dir_at);
         if (!found->empty()) return 0;
         if (name.empty() && !angle && closed) return EmptyName;
-        if (Ftl::builtin_header(name, search_cxx[search_of[f]], angle)) return Builtin;
+        if (Ftl::builtin_header(name, context(f).cxx, angle)) return Builtin;
         missing.emplace_back(name);
         return -2 - i32(missing.size());
     }
@@ -634,7 +654,7 @@ struct IncludePlan : Ftl::ProgramFiles {
     }
     bool build_units(const Vec<String>& targets, const Vec<Ftl::ProgramFiles::UnitFiles>& us,
                      const Vec<Pair<StringView, StringView>>& roots, const Vec<u32>& unit_search) {
-        std::tie(files->dirs, files->quote_dirs) = searches[0];
+        std::tie(files->dirs, files->quote_dirs) = searches[0].include;
         for (const String& t : targets) own_file("<command line>", 0), add(t, {}), head_lines.push_back(0);
         for (usize k = 0; k < us.size(); ++k) {
             if (!us[k].home.empty()) homes[u32(paths.size())] = us[k].home;
@@ -750,7 +770,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                 for (const Directive& r : dirs[f]) blanked.erase(r.line);
                 continue;
             }
-            if (!search_cxx[search_of[f]]) continue;
+            if (!context(f).cxx) continue;
             for (auto [a, z] : dead) blank(a, z);
         }
         Vec<u8> reached(begin.size(), 0);
@@ -770,7 +790,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                 if (!blanked.contains(it->first) && !exchange(reached[it->second], u8{1})) work.push_back(it->second);
         }
         for (usize f = roots; f < begin.size(); ++f)
-            if (!reached[f] && id_file[id[f]] == f && search_cxx[search_of[f]]) blank(begin[f], file_end(f));
+            if (!reached[f] && id_file[id[f]] == f && context(f).cxx) blank(begin[f], file_end(f));
     }
     struct MacroIndex {
         Vec<usize> pending;
@@ -814,7 +834,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                     i32 t = target_of(c.file, name, angle, c.next, true, &dir_at, &found);
                     if (t == Builtin) builtins += "#include <" + name + ">\n";
                     late_defs |= t != Builtin;
-                    if (found.empty() || canon_ids.contains(files->identity(found))) continue;
+                    if (found.empty() || canon_ids.contains(key(files->identity(found), search_of[c.file]))) continue;
                     file_of(found, dir_at, search_of[c.file], system[c.file]);
                     String owned;
                     add(read_included(found.c_str(), owned), {});
@@ -931,10 +951,11 @@ struct IncludePlan : Ftl::ProgramFiles {
                 int dir_at = -1;
                 String found;
                 i32 target = target_of(f, name, angle, next, c != StringView::npos, &dir_at, &found);
-                if (!found.empty() && !ids.contains(key(found, search_of[f])) && canon_ids.contains(files->identity(found))) {
-                    if (share) other_reads.push_back({line, id_file[canon_ids.find(files->identity(found))->second]});
-                    continue;
-                }
+                if (!found.empty() && !ids.contains(key(found, search_of[f])))
+                    if (auto same = canon_ids.find(key(files->identity(found), search_of[f])); same != canon_ids.end()) {
+                        if (share) other_reads.push_back({line, id_file[same->second]});
+                        continue;
+                    }
                 if (!found.empty()) {
                     auto [file, fresh] = file_of(found, dir_at, search_of[f], system[f]);
                     if (fresh) {
