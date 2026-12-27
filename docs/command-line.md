@@ -25,6 +25,11 @@ ftlc -MD -MF dep.d main.c   # make dependencies (also -MMD -MT -MP)
 By default an object file (`-c`) and an archive of them hold the source text, absolute paths and the `-D` definitions:
 treat them as source; only `ftlc` can link them. To share a program without its source, ship the linked executable.
 
+For `#embed` and `__has_embed`, add resource directories with `--embed-directory assets`.
+FTLC searches these in command-line order after the normal include paths. Each source object
+retains its own search order. The compiler cache tracks missing candidates too, so adding a
+file in an earlier directory can invalidate a result. A make depfile only lists files found.
+
 ## Iterating on Apple silicon
 
 For a program made of independent C or C++ files, repeat the same command after each edit.
@@ -81,6 +86,10 @@ Project definitions of public C functions such as `getopt_long` and `strnlen` ta
 the bundled runtime. This applies to ordinary calls, including dynamic `printf` and `scanf` formats.
 FTLC can expand literal formats directly into operations with no public function call. Replacing
 `printf` therefore cannot intercept every formatted write.
+
+Global C++ allocation and deallocation replacements can live in another source or archive.
+The native linker resolves them even for callers that only saw the implicit declarations.
+Rebuild pre-upgrade callers to pick up this behavior.
 
 For a unity build, an experimental session can keep one completed parse in memory.
 

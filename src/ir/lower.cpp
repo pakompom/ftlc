@@ -786,11 +786,12 @@ class Lowerer {
         u32 index = u32(sh_.node.size());
         sh_.node.push_back({f, irf, nullptr});
         refs_.nodes.push_back(index);
-        // Public libc bodies in native objects are weak fallbacks. Keep
+        // Public runtime bodies in native objects are weak fallbacks. Keep
         // the definition for emission, but give callers a declaration:
         // even a noinline body would leak its effects to the optimizer.
         Function* symbol = irf;
-        if (prog_.native_object && f->external && f->c_runtime && !f->user_def && !f->imported && !(f->attrs & FnAttr::Internal)
+        if (prog_.native_object && f->external && (f->c_runtime || f->replaceable)
+            && !f->user_def && !f->imported && !(f->attrs & FnAttr::Internal)
             && !irf->name.starts_with("__") && irf->name != "setjmp" && irf->name != "sigsetjmp") {
             if (f->body) {
                 irf->addressed = true;

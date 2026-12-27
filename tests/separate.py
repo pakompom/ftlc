@@ -191,6 +191,69 @@ int scanf(const char *s, ...) { return 5; }
     check(work, formats, 2, "")
 
 
+def allocation_replacements(work):
+    # No declarations of the replacements are visible in the caller.
+    # The array default must delegate to the replaceable scalar operator.
+    (work / "allocate.cpp").write_text("""
+#include <cstdio>
+int calls, drops;
+int* volatile saved;
+int main() {
+    int* p = new int(42);
+    saved = p;
+    delete p;
+    saved = new int[2]{3, 5};
+    int n = saved[1];
+    delete[] saved;
+    std::printf("%d %d %d", calls, drops, n);
+}
+""")
+    (work / "operators.cpp").write_text("""
+#include <cstdlib>
+extern int calls, drops;
+void* operator new(unsigned long n) { ++calls; return std::malloc(n); }
+void operator delete(void* p) noexcept { ++drops; std::free(p); }
+""")
+    sources = ["allocate.cpp", "operators.cpp"]
+    check(work, sources, 2, "2 2 5")
+    check(work, sources[::-1], 0, "2 2 5")
+    subprocess.run([compiler, "--separate", "-O3", "-c", *sources], cwd=work, check=True)
+    subprocess.run(["ar", "rcs", "libops.a", "operators.o"], cwd=work, check=True)
+    check(work, ["allocate.o"], 0, "0 0 5")
+    check(work, ["allocate.o", "libops.a"], 0, "2 2 5")
+
+    # A constructor may throw even when allocation uses std::nothrow.
+    # Cleanup must use the matching tagged delete in the other unit.
+    (work / "allocate.cpp").write_text("""
+#include <new>
+#include <cstdio>
+int calls, drops;
+struct Throws { Throws() { throw 7; } };
+struct alignas(64) Aligned { Aligned() { throw 9; } };
+int main() {
+    try { (void)new(std::nothrow) Throws; }
+    catch (int n) { std::printf("%d %d %d", calls, drops, n); }
+    try { (void)new(std::nothrow) Aligned; }
+    catch (int n) { std::printf(" %d %d %d", calls, drops, n); }
+    volatile long count = 1L << 62;
+    if (new(std::nothrow) int[count]) return 1;
+}
+""")
+    (work / "operators.cpp").write_text("""
+#include <new>
+#include <cstdlib>
+extern int calls, drops;
+void* operator new(unsigned long n, const std::nothrow_t&) noexcept { ++calls; return std::malloc(n); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { ++drops; std::free(p); }
+void* operator new(unsigned long n, std::align_val_t a, const std::nothrow_t&) noexcept {
+    calls += 2;
+    return std::aligned_alloc((unsigned long)a, n);
+}
+void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { drops += 2; std::free(p); }
+""")
+    check(work, sources, 2, "1 1 7 3 3 9")
+
+
 def container_deallocation(work):
     # A pointer to a private node still associates the user's namespace
     # through its template arguments. Only the explicit call should use ADL.
@@ -1011,6 +1074,7 @@ if __name__ == "__main__":
         embedded_files(Path(tmp))
         assembler_names(Path(tmp))
         libc_replacements(Path(tmp))
+        allocation_replacements(Path(tmp))
         container_deallocation(Path(tmp))
         static_order(Path(tmp))
         startup(Path(tmp))

@@ -8650,11 +8650,62 @@ Expr* Parser::nothrow_via(Expr* call, Expr* size, SrcLoc loc) {
     return lib_call("__ftl_new_nothrow_via", {func_address(f, loc), size}, loc);
 }
 
+// On construction failure the matching delete takes the same tag and
+// alignment as new. Do not select one half from the visible overloads
+// and the other from the eventual link.
+Expr* Parser::tagged_alloc(Type* t, const char* op, Expr* first, Expr* tag, SrcLoc loc) {
+    if (t->align > 16)
+        if (const Entry* e = lookup_q(-2, interner().intern("align_val_t")); e && e->kind == EntryKind::Type) {
+            Type* a = static_cast<Type*>(e->p);
+            return call_func(implicit_alloc(op, false, a, tag->ty),
+                             {first, cast(int_lit(t->align, ulong_type, loc), a), tag}, loc);
+        }
+    return call_func(implicit_alloc(op, false, nullptr, tag->ty), {first, tag}, loc);
+}
+
+// Another unit may replace even an implicitly declared allocation function.
+// Give its default body the same external key as a user definition. Each
+// forwarding step is itself a replaceable call, including array to scalar.
+Func* Parser::implicit_alloc(const char* op, bool sized, Type* align, Type* tag) {
+    bool alloc = op[9] == 'n';
+    Vec<Type*> ps{alloc ? ulong_type : ptr(void_type)};
+    if (sized) ps.push_back(ulong_type);
+    if (align) ps.push_back(align);
+    if (tag) ps.push_back(ref(Types::qual(tag, Type::cv_const)));
+    String key = String(op) + (sized ? ".sized" : "") + (align ? ".aligned" : "") + (tag ? ".nothrow" : "");
+    HelperFn h(*this, key, alloc ? ptr(void_type) : void_type, ps, {});
+    if (!h.made) return h.f;
+    Func* f = h.f;
+    f->name = interner().intern(op);
+    f->runtime = f->external = f->replaceable = true;
+    f->link_name = interner().intern(object_key(f));
+    f->may_throw = alloc && !tag;
+    f->strict_noexcept = f->is_noexcept = f->ty->nx = !f->may_throw;
+    Expr* first = var_ref(h[0], {});
+    Expr* a = align ? var_ref(h[1 + sized], {}) : nullptr;
+    Expr* body;
+    if (tag) {
+        Func* plain = implicit_alloc(op, false, align);
+        Vec<Expr*> args{first};
+        if (a) args.push_back(a);
+        if (alloc) args.insert(args.begin(), func_address(plain, {}));
+        body = alloc ? lib_call("__ftl_new_nothrow_via", std::move(args), {}) : call(plain, std::move(args), {});
+    } else if (sized || StringView(op).ends_with("[]")) {
+        Func* next = implicit_alloc(sized ? op : alloc ? "operator new" : "operator delete", false, align);
+        body = call(next, a ? Vec<Expr*>{first, a} : Vec<Expr*>{first}, {});
+    } else if (alloc) {
+        body = a ? lib_call("__ftl_new_handled", {first, cast(a, ulong_type), int_lit(0, bool_type)}, {})
+                 : lib_call("__ftl_new_or_throw", {first}, {});
+    } else body = rt_call("free", {first}, {});
+    f->body = block_of({alloc ? return_of(body, {}) : expr_stmt(body, {})}, {});
+    return f;
+}
+
 Expr* Parser::user_alloc(Type* t, const char* op, Vec<Expr*> args, SrcLoc loc, bool global) {
-    if (!alloc_ops_) return nullptr;
+    if (!alloc_lookup()) return nullptr;
     u32 sym = interner().intern(op);
     Vec<Func*> cands;
-    if (!global && t && t->is_struct() && t->sd) {
+    if (alloc_ops_ && !global && t && t->is_struct() && t->sd) {
         collect_methods(t, sym, cands);
         add_member_templates(t, sym, args, cands, false);
         if (cands.empty() && !deleted_fns_.empty())
@@ -8664,7 +8715,8 @@ Expr* Parser::user_alloc(Type* t, const char* op, Vec<Expr*> args, SrcLoc loc, b
                         && d->ty->params.size() - d->hidden == args.size())
                         deleted_call(d, loc);
     }
-    if (cands.empty() && !(t && t->align > 16 && !aligned_alloc_lookup_)) global_cands(sym, cands);
+    bool use_global = cands.empty() && !(t && t->align > 16 && !aligned_alloc_lookup_);
+    if (use_global && alloc_ops_) global_cands(sym, cands);
     erase_if(cands, [&](Func* f) {
         usize skip = f->cls ? f->hidden : 0, np = f->ty->params.size() - skip, n = args.size();
         if (np < n || (np > n && !(n < f->defaults.size() && f->defaults[n]))) return true;
@@ -8673,8 +8725,17 @@ Expr* Parser::user_alloc(Type* t, const char* op, Vec<Expr*> args, SrcLoc loc, b
                 return true;
         return false;
     });
-    if (cands.empty()) return nullptr;
-    Func* f = pick_overload(cands, args, loc, nullptr, sym);
+    Func* f = cands.empty() ? nullptr : pick_overload(cands, args, loc, nullptr, sym);
+    if (!f && use_global && parse_setup.native_object) {
+        usize n = args.size();
+        Type* tag = n > 1 && class_named(args.back()->ty, "nothrow_t") ? args[--n]->ty : nullptr;
+        Type* a = nullptr;
+        if (n > 1 && args[n - 1]->ty->is_enum)
+            if (const Entry* e = lookup_q(-2, interner().intern("align_val_t")); e && e->kind == EntryKind::Type
+                && same_type(unqual(args[n - 1]->ty), static_cast<Type*>(e->p))) a = static_cast<Type*>(e->p), --n;
+        if (n == 1 || (!tag && op[9] == 'd' && n == 2 && args[1]->ty->is_integer() && !args[1]->ty->is_enum))
+            f = implicit_alloc(op, n == 2, a, tag);
+    }
     if (f) last_user_alloc_ = f;
     if (f && op[9] == 'n') check_func_access(t, f, loc);
     return f ? call_func(f, std::move(args), loc) : nullptr;
@@ -8727,7 +8788,7 @@ void Parser::predeclare_alloc_ops() {
 }
 
 Expr* Parser::user_alloc_aligned(Type* t, const char* op, Vec<Expr*> args, SrcLoc loc, bool global) {
-    if (!alloc_ops_ || t->align <= 16) return nullptr;
+    if (t->align <= 16 || !alloc_lookup()) return nullptr;
     const Entry* e = lookup_q(-2, interner().intern("align_val_t"));
     if (!e || e->kind != EntryKind::Type) return nullptr;
     args.push_back(cast(int_lit(t->align, ulong_type, loc), static_cast<Type*>(e->p)));
@@ -8785,7 +8846,10 @@ Func* Parser::placement_delete(Type* t, bool global, Func* alloc, const char* op
 Expr* Parser::new_unwind_release(Type* t, Expr* mem, Expr* size, const char* op, bool global, SrcLoc loc,
                                  bool nothrow, bool sized_first) {
     mem = cast(mem, ptr(void_type));
-    if (!alloc_ops_) return rt_call("free", {mem}, loc);
+    if (!alloc_lookup()) return rt_call("free", {mem}, loc);
+    if (nothrow && parse_setup.native_object)
+        if (const Entry* e = lookup_q(-2, interner().intern("nothrow_t")); e && e->kind == EntryKind::Type)
+            return tagged_alloc(t, op, mem, var_ref(new_temp(static_cast<Type*>(e->p), loc), loc), loc);
     if (t->align > 16) {
         for (const char* aop : {op, "operator delete"}) {
             if (Expr* u = user_alloc_aligned(t, aop, {mem}, loc, global)) return u;
@@ -8794,7 +8858,9 @@ Expr* Parser::new_unwind_release(Type* t, Expr* mem, Expr* size, const char* op,
         return rt_call("free", {mem}, loc);
     }
     Vec<Func*> cands;
-    dealloc_cands(t, global, op, cands);
+    if (alloc_ops_) dealloc_cands(t, global, op, cands);
+    if (cands.empty() && parse_setup.native_object)
+        return call(implicit_alloc(op, sized_first), sized_first ? Vec<Expr*>{mem, size} : Vec<Expr*>{mem}, loc);
     if (cands.empty() && op[15] == '[')
         sized_first = false, dealloc_cands(t, true, "operator delete", cands);
     if (nothrow) {
@@ -9148,10 +9214,10 @@ Expr* Parser::new_expr(SrcLoc loc) {
                 Var* count = new_temp(long_type, loc);
                 Expr* made;
                 {
-                    Override nothrow_arr(nothrow_new_, true);
+                    Override nothrow_arr(nothrow_new_, nothrow_tag);
                     made = array_new(flat, array_bytes(var_ref(count, loc), per, 0, loc), loc, nullptr, true, global);
                 }
-                if (last_user_alloc_ || flat->align > 16)
+                if (!parse_setup.native_object && (last_user_alloc_ || flat->align > 16))
                     made = or_null(array_bytes(var_ref(count, loc), per, 0, loc), flat->size ? flat->size : 1, made);
                 return cast(comma(assign(var_ref(count, loc), n), made), ptr(t));
             }
@@ -9208,11 +9274,11 @@ Expr* Parser::new_expr(SrcLoc loc) {
             auto cnt = [&] { return count ? var_ref(count, loc) : n; };
             Expr* made;
             {
-                Override nothrow_arr(nothrow_new_, true);
+                Override nothrow_arr(nothrow_new_, nothrow_tag);
                 made = array_new(t, cnt(), loc, list, value_init || list || !uninit_elems, global, new_align);
             }
             Expr* set = count ? assign(var_ref(count, loc), n) : nullptr;
-            if (!last_user_alloc_ && t->align <= 16) return comma(set, made);
+            if (parse_setup.native_object || (!last_user_alloc_ && t->align <= 16)) return comma(set, made);
             return comma(set, or_null(cnt(), t->size ? t->size : 1, made));
         }
         if (list && !list->args().empty()) {
@@ -9262,14 +9328,18 @@ Expr* Parser::new_expr(SrcLoc loc) {
     auto allocate = [&] {
         last_user_alloc_ = nullptr;
         bool given = place;
+        if (!place && nothrow && parse_setup.native_object) {
+            place = tagged_alloc(t, "operator new", int_lit(t->size ? t->size : 1, ulong_type, loc), nothrow_tag, loc);
+            via = true;
+        }
         if (!place) place = user_alloc_aligned(t, "operator new", {int_lit(t->size ? t->size : 1, ulong_type, loc)}, loc, global);
         if (!place) place = user_alloc(t, "operator new", {int_lit(t->size ? t->size : 1, ulong_type, loc)}, loc, global);
         if (!given && place) alloc_mark(place, 1);
         if (Vec<Func*> own; !place && alloc_ops_ && !global && !in_runtime() && t->is_struct() && t->sd
             && (collect_methods(t, interner().intern("operator new"), own), !own.empty()))
             fatal(loc, "no matching function for call to '{}::operator new'", Types::display(t));
-        null_ok = !placed && place && last_user_alloc_ && last_user_alloc_->is_noexcept;
-        if (Expr* v = nothrow && !placed ? nothrow_via(place, int_lit(t->size ? t->size : 1, ulong_type, loc), loc) : nullptr)
+        null_ok = via || (!placed && place && last_user_alloc_ && last_user_alloc_->is_noexcept);
+        if (Expr* v = nothrow && !placed && !via ? nothrow_via(place, int_lit(t->size ? t->size : 1, ulong_type, loc), loc) : nullptr)
             place = v, null_ok = via = true;
         if (!place && t->align > 16)
             place = alloc_mark(rt_call("aligned_alloc", {int_lit(t->align, ulong_type, loc), int_lit(t->size ? t->size : 1, ulong_type, loc)}, loc), 1);
@@ -9501,17 +9571,26 @@ Expr* Parser::array_new(Type* t, Expr* n, SrcLoc loc, Expr* list, bool zero, boo
         : rt_call(nothrow_new_ ? "aligned_alloc" : "__ftl_alloc_aligned", {al, cast(bytes, ulong_type)}, loc);
     if (over) alloc_mark(over, 2);
     last_user_alloc_ = nullptr;
-    Expr* u = align ? nullptr : user_alloc_aligned(t, "operator new[]", {cast(bytes, ulong_type)}, loc, global);
+    // Validate the element count before conversion to bytes. A product
+    // that wraps to zero would otherwise reach a replacement as new[](0).
+    auto valid_count = [&] {
+        return binary(ExprKind::Le, cast(var_ref(cnt, loc), ulong_type),
+                      int_lit(i64((0x7fffffffffffffffULL - cookie - 1) / sz), ulong_type, loc), loc);
+    };
+    bool tagged = nothrow_new_ && parse_setup.native_object && !align;
+    Expr* u = tagged ? tagged_alloc(t, "operator new[]", cast(bytes, ulong_type), nothrow_new_, loc) : nullptr;
+    if (!u && !align) u = user_alloc_aligned(t, "operator new[]", {cast(bytes, ulong_type)}, loc, global);
     if (!u && !align) u = user_alloc_aligned(t, "operator new", {cast(bytes, ulong_type)}, loc, global);
     if (!u && !align) u = user_alloc(t, "operator new[]", {cast(bytes, ulong_type)}, loc, global);
     if (!u && !align) u = user_alloc(t, "operator new", {cast(bytes, ulong_type)}, loc, true);
     if (u) alloc_mark(u, 2);
-    if (u && throws)
+    if (tagged) u = null_or(valid_count(), u, loc);
+    else if (u && throws)
         u = comma(lib_call("__ftl_new_array_length",
                            {var_ref(cnt, loc), int_lit(sz, ulong_type, loc), int_lit(cookie, ulong_type, loc)}, loc),
                   u);
-    bool null_ok = u && last_user_alloc_ && last_user_alloc_->is_noexcept;
-    if (nothrow_new_ && u)
+    bool null_ok = tagged || (u && last_user_alloc_ && last_user_alloc_->is_noexcept);
+    if (nothrow_new_ && u && !tagged)
         if (Expr* v = nothrow_via(u, cast(bytes, ulong_type), loc)) u = v, null_ok = true, last_user_alloc_ = nullptr;
     Expr* head = nullptr;
     Var* m = nullptr;
@@ -9527,10 +9606,8 @@ Expr* Parser::array_new(Type* t, Expr* n, SrcLoc loc, Expr* list, bool zero, boo
         raw = zero ? comma(got, rt_call("memset", {var_ref(m, loc), int_lit(0, int_type), bytes}, loc)) : got;
     } else if (nothrow_new_) {
         m = new_temp(ptr(void_type), loc);
-        Expr* ok = binary(ExprKind::Le, cast(var_ref(cnt, loc), ulong_type),
-                          int_lit(i64((0x7fffffffffffffffULL - cookie - 1) / sz), ulong_type, loc), loc);
         Expr* size = cast(binary(ExprKind::Add, bytes, int_lit(1, long_type, loc), loc), ulong_type);
-        Expr* a = cond_of({ptr(void_type), ok,
+        Expr* a = cond_of({ptr(void_type), valid_count(),
             zero ? rt_call("calloc", {int_lit(1, ulong_type, loc), size}, loc) : rt_call("malloc", {size}, loc),
             cast(int_lit(0, long_type, loc), ptr(void_type))}, loc);
         head = comma(seq, assign(var_ref(m, loc), a)), seq = nullptr;
@@ -9554,7 +9631,7 @@ Expr* Parser::array_new(Type* t, Expr* n, SrcLoc loc, Expr* list, bool zero, boo
     }
     usize rel_mark = live_.size();
     if (exc_active_ && fn_ && (cls || list)) {
-        push_release({.t = t, .p = p, .del = nullptr, .args = {}, .op = "operator delete[]", .raw = h, .cnt = cnt, .loc = loc, .elem = sz, .header = cookie, .global = global, .nothrow = nothrow_new_});
+        push_release({.t = t, .p = p, .del = nullptr, .args = {}, .op = "operator delete[]", .raw = h, .cnt = cnt, .loc = loc, .elem = sz, .header = cookie, .global = global, .nothrow = nothrow_new_ != nullptr});
     }
     auto elem = [&](usize k) {
         return un(ExprKind::Deref, t, binary(ExprKind::Add, var_ref(p, loc), int_lit(i64(k), long_type), loc));
@@ -9696,7 +9773,7 @@ Expr* Parser::delete_expr(SrcLoc loc) {
     bool owning = !destroying && !is_array && t->is_owning();
     u32 cookie = is_array && !destroying ? array_cookie(t) : 0;
     if (!destroying && !owning && !cookie && !elem_needs_dtor(t)) {
-        if (!alloc_ops_) return cast(release(p), void_type);
+        if (!alloc_lookup()) return cast(release(p), void_type);
         Var* nv = new_temp(p->ty, loc);
         Expr* c = cond_of({void_type, binary(ExprKind::Ne, var_ref(nv, loc), int_lit(0, ptr(void_type)), loc),
             cast(release(var_ref(nv, loc)), void_type), cast(int_lit(0, int_type, loc), void_type)}, loc);
@@ -9721,7 +9798,7 @@ Expr* Parser::delete_expr(SrcLoc loc) {
             body = comma(body, call(array_helper(t, true), {var_ref(pv, loc), count}, loc));
             if (track) live_.pop_back();
         }
-        if (alloc_ops_ && t->is_class())
+        if (alloc_lookup() && t->is_class())
             dyn_size = binary(ExprKind::Add, binary(ExprKind::Mul, cast(count, ulong_type), int_lit(t->size, ulong_type, loc), loc),
                               int_lit(cookie, ulong_type, loc), loc);
         body = comma(body, release(var_ref(hv, loc)));
@@ -9730,7 +9807,7 @@ Expr* Parser::delete_expr(SrcLoc loc) {
     } else if (vdtor) {
         Var* cid = new_temp(int_type, loc);
         Expr* get = assign(var_ref(cid, loc), runtime_cid(t, var_ref(pv, loc)));
-        if (alloc_ops_ && parse_setup.native_object) {
+        if (parse_setup.native_object) {
             // Destruction installs base tables. Capture the complete object's
             // size now, while the derived table is still present.
             Var* sz = new_temp(ulong_type, loc);

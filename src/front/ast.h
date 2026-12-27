@@ -659,6 +659,9 @@ struct Func {
     bool source_decl : 1 = false;
     bool external : 1 = false;
     bool mergeable : 1 = false;
+    // A user definition in another object may override this runtime body.
+    // Most synthesized helpers, including live edit stubs, are private.
+    bool replaceable : 1 = false;
     // A live build can see the definition for lookup while its machine
     // code is supplied by another unit. Keep the AST available to sema.
     bool imported : 1 = false;

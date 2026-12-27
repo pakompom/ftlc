@@ -603,7 +603,7 @@ class Parser {
     bool catch_all_ = false;
     bool no_exc_check_ = false;
     bool fn_try_rethrow_ = false;
-    bool nothrow_new_ = false;
+    Expr* nothrow_new_ = nullptr;
     bool dtor_members_in_try_ = false;
     bool ce_no_ptr_int_ = false;
     bool last_noexcept_ = false;
@@ -5814,6 +5814,9 @@ class Parser {
     }
     void check_abstract_class(Type* t, u32 name, SrcLoc loc, Type* owner, bool cast);
     bool pure_seen_ = false;
+    bool alloc_lookup() const { return alloc_ops_ || (parse_setup.native_object && cxx()); }
+    Func* implicit_alloc(const char* op, bool sized = false, Type* align = nullptr, Type* tag = nullptr);
+    Expr* tagged_alloc(Type* t, const char* op, Expr* first, Expr* tag, SrcLoc loc);
     Expr* user_alloc(Type* t, const char* op, Vec<Expr*> args, SrcLoc loc, bool global = false);
     Expr* user_alloc_aligned(Type* t, const char* op, Vec<Expr*> args, SrcLoc loc, bool global = false);
     bool global_alloc_ = false;

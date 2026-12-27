@@ -1779,7 +1779,8 @@ Expr* Parser::unary_full() {
                 && (is_ident(S_new, 1) || is_ident(S_delete, 1))) {
                 bool is_new = is_ident(S_new, 1);
                 pos_ += 2;
-                Func* f = rt(is_new ? "__ftl_operator_new" : "__ftl_operator_delete");
+                Func* f = parse_setup.native_object ? implicit_alloc(is_new ? "operator new" : "operator delete")
+                                                    : rt(is_new ? "__ftl_operator_new" : "__ftl_operator_delete");
                 if (!is_new) f->is_noexcept = f->ty->nx = true;
                 return postfix(fn_ref(f, loc));
             }
@@ -2104,7 +2105,7 @@ Expr* Parser::finish_alloc_call(Vec<Expr*> args, const AllocCallSyntax& syntax) 
     if (args.empty()) fatal(loc, "no matching function for call to '{}()'", op);
     if (args.size() >= 2 && args.back()->ty->is_enum && args.back()->ty->size == 8)
         if (Expr* u = user_alloc(nullptr, op, args, loc)) return u;
-    if (alloc_ops_) {
+    if (alloc_lookup()) {
         Type* cls = !global_q && fn_ && fn_->cls && fn_->cls->is_struct() ? fn_->cls : nullptr;
         Expr* u = user_alloc(cls, op, args, loc, !cls);
         if (!u && arr_op) u = user_alloc(nullptr, is_new ? "operator new" : "operator delete", args, loc, true);

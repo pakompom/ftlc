@@ -607,9 +607,10 @@ inline void* __ftl_new_handled(unsigned long n, unsigned long a, bool nothrow) {
     else if (!__ftl_new_handler_nothrow()) return nullptr;
   }
 }
-inline void* __ftl_new_nothrow_via(void* (*f)(unsigned long), unsigned long n) noexcept {
+template<class F, class... Args>
+inline void* __ftl_new_nothrow_via(F f, unsigned long n, Args... args) noexcept {
   try {
-    return f(n);
+    return f(n, args...);
   } catch (const bad_alloc&) {
     return nullptr;
   }
