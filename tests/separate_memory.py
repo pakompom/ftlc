@@ -3,6 +3,27 @@ import subprocess
 from separate_support import check
 
 
+def test_shared_indices(compiler, work):
+    # A shift shared by several word addresses can fold into all of them.
+    # A byte load sharing the same shift needs the actual byte offset.
+    (work / "index.c").write_text("""
+__attribute__((noinline)) int words(int *a, int *b, int *c, unsigned i) {
+    c[i] = a[i] + b[i];
+    return c[i] + c[0];
+}
+__attribute__((noinline)) int mixed(int *a, int *b, char *bytes, unsigned i) {
+    return a[i] + b[i] + bytes[4L*i];
+}
+int main(int argc, char **argv) {
+    int a[] = {7, 11}, b[] = {13, 17}, c[] = {3, 0};
+    char bytes[] = "12345";
+    unsigned i = argc & 1;
+    return words(a, b, c, i) != 31 || c[1] != 28 || mixed(a, b, bytes, i) != 28 + '5';
+}
+""")
+    check(compiler, work, ["index.c"], 1, "")
+
+
 def test_libc_replacements(compiler, work):
     # The caller can be cached before a replacement exists. Inlining
     # strnlen or inferring that it has no side effects would lose this call.

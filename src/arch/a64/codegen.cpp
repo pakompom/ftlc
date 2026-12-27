@@ -641,10 +641,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 return u->op == Op::Add && u->ty == Ty::I64 && u->ops[0] == a && u->ops[1] != a && u->ops[1]->op != Op::Const;
             });
         };
-        auto made_in_place = [&](const Inst* i) {
-            return (i->op == Op::Alloca && !indexed(i)) || !i->block
-                || (!optimized_ && (i->op == Op::Const || i->op == Op::FConst || i->op == Op::GlobalAddr || i->op == Op::StrAddr));
-        };
         auto fold_reader = [&](Inst* i, Fold k) {
             skip_[i->id] = k;
             for (const Inst* o : i->ops)
@@ -657,9 +653,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 if ((i->op == Op::Call || i->op == Op::Ret) && any_of(i->ops, [](const Inst* o) { return is_vec_ty(o->ty); }))
                     fatal("{}: vector arguments and results are not supported on arm64", codegen_fn);
                 auto users = uses_[i->id];
+                // Only blockless values lack a definition to visit. In particular,
+                // scan a stack object's address uses once, not once per field.
                 for (Inst* o : i->ops)
-                    if (made_in_place(o)) skip_[o->id] = Fold::Remat;
-                if (made_in_place(i)
+                    if (!o->block) skip_[o->id] = Fold::Remat;
+                if ((i->op == Op::Alloca && !indexed(i)) || !i->block
+                    || (!optimized_ && (i->op == Op::Const || i->op == Op::FConst || i->op == Op::GlobalAddr || i->op == Op::StrAddr))
                     || (i->op == Op::Const && std::ranges::all_of(users, [&](Inst* u) { return imm_use(u, i); }))
                     || (i->op == Op::FConst && i->fimm == 0 && std::ranges::all_of(users, [&](Inst* u) {
                            return is_fcompare(u->op) && u->ops[1] == i && u->ops[0] != i;
@@ -707,20 +706,26 @@ class FuncGen : public FuncAlloc<FuncGen> {
                         fold_reader(i, Fold::Address);
                     continue;
                 }
-                auto scales = [&](const Inst* s) {
-                    return s->op == Op::Shl && s->ops[1]->op == Op::Const && s->ops[0] != s && std::ranges::all_of(uses_[s->id], [&](const Inst* a) {
-                        return a->op == Op::Add && a->ty == Ty::I64 && a->ops[1] == s && a->ops[0] != s && !uses_[a->id].empty()
+                if (skip_[base->id] != Fold::None) continue;
+                // UseLists is in block/instruction order. The first use checks
+                // the entire shift group. Later addresses share its decision,
+                // including a failed match (the shift stays in a register).
+                if (skip_[x->id] != Fold::None) {
+                    if (skip_[x->id] == Fold::Index && x->op == Op::Shl) fold_reader(i, Fold::Address);
+                    continue;
+                }
+                bool scaled = x->op == Op::Shl && uses_[x->id][0] == i && (anywhere || sole_use(x, b))
+                    && x->ops[1]->op == Op::Const && x->ops[0] != x
+                    && std::ranges::all_of(uses_[x->id], [&](const Inst* a) {
+                        return a->op == Op::Add && a->ty == Ty::I64 && a->ops[1] == x && a->ops[0] != x && !uses_[a->id].empty()
                             && skip_[a->ops[0]->id] == Fold::None
-                            && std::ranges::all_of(uses_[a->id], [&](Inst* u) { return mem_user(u, a) && i64(access_log2(u)) == s->ops[1]->imm; });
+                            && std::ranges::all_of(uses_[a->id], [&](Inst* u) { return mem_user(u, a) && i64(access_log2(u)) == x->ops[1]->imm; });
                     });
-                };
-                if ((skip_[x->id] != Fold::None && !(skip_[x->id] == Fold::Index && scales(x))) || (base->op == Op::Alloca && skip_[base->id] != Fold::None)) continue;
-                Inst* scaled = scales(x) && (anywhere || sole_use(x, b)) ? x : nullptr;
                 Inst* index = scaled ? x->ops[0] : x;
                 bool extended = (index->op == Op::SExt || index->op == Op::ZExt) && uses_[index->id].size() == 1
                     && skip_[index->id] == Fold::None && (anywhere || index->block == b);
                 fold_reader(i, Fold::Address);
-                if (scaled) fold_reader(scaled, Fold::Index);
+                if (scaled) fold_reader(x, Fold::Index);
                 if (extended) fold_reader(index, Fold::Index);
             }
         for (Block* b : f_.blocks)
