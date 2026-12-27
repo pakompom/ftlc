@@ -120,6 +120,7 @@ struct Dependencies {
 // linker reachability drops any unused part of the library.
 static constexpr StringView runtime[] = {
     "__ftl_malloc_slow", "free", "realloc", "atexit", "__ftl_static_atexit", "abort", "__ftl_terminate_msg", "__ftl_out_of_memory",
+    "__ftl_alloc", "__ftl_alloc_exc", "__ftl_node_take", "__ftl_node_alloc", "__ftl_node_free", "__ftl_vec_set_capacity",
     "__ftl_str_set_slow", "__ftl_str_copy_slow", "__ftl_str_append_slow", "__ftl_str_cat_slow", "__ftl_str_push_slow",
     "__ftl_vec_set_capacity_slow", "__ftl_vec_alloc_aligned", "__ftl_put_str", "__ftl_fflush_all", "__ftl_put_fmt_f64",
     "memcpy", "memset", "memmove"

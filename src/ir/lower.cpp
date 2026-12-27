@@ -729,7 +729,10 @@ class Lowerer {
         // Folding strlen or memcmp by name would discard its effects.
         irf->is_runtime = f->runtime && !f->user_def;
         irf->c_runtime = f->c_runtime && !f->user_def;
-        irf->grows = f->runtime && f->name && (f->name == prog_.vec_grow[0] || f->name == prog_.vec_grow[1]);
+        // The vector-header-only write summary relies on a closed allocator.
+        // A linked allocator can write through any pointer it has retained.
+        irf->grows = !prog_.native_object && f->runtime && f->name
+            && (f->name == prog_.vec_grow[0] || f->name == prog_.vec_grow[1]);
         irf->vec_alloc = f->runtime && irf->name == "__ftl_vec_regrow_zeroed";
         irf->declared_inline = f->declared_inline;
         irf->tmpl_inst = f->tmpl_inst;
@@ -790,9 +793,9 @@ class Lowerer {
         // the definition for emission, but give callers a declaration:
         // even a noinline body would leak its effects to the optimizer.
         Function* symbol = irf;
-        if (prog_.native_object && f->external && (f->c_runtime || f->replaceable)
-            && !f->user_def && !f->imported && !(f->attrs & FnAttr::Internal)
-            && !irf->name.starts_with("__") && irf->name != "setjmp" && irf->name != "sigsetjmp") {
+        if (prog_.native_object && f->external && !f->user_def && !f->imported
+            && (f->replaceable || (f->c_runtime && !(f->attrs & FnAttr::Internal)
+                && !irf->name.starts_with("__") && irf->name != "setjmp" && irf->name != "sigsetjmp"))) {
             if (f->body) {
                 irf->addressed = true;
                 symbol = arena().make<Function>();

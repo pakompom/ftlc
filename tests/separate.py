@@ -254,6 +254,74 @@ void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept 
     check(work, sources, 2, "1 1 7 3 3 9")
 
 
+def library_allocator(work):
+    # No private FTLC block may reach the replacement free. The caller
+    # checks ownership itself so only allocator symbols pull in the archive.
+    (work / "client.cpp").write_text("""
+#include <cstdio>
+#include <cstdlib>
+#include <list>
+#include <vector>
+alignas(64) unsigned char pool[65536];
+int foreign;
+int* watcher;
+int owned(void* p) { return (unsigned long)p - (unsigned long)pool < sizeof(pool); }
+__attribute__((noinline)) int grow(int* p, std::vector<double>& v) {
+    int before = *p;
+    v.push_back(173);
+    return *p - before;
+}
+int main() {
+    int node, block;
+    {
+        std::list<int> values;
+        values.push_back(42);
+        node = owned(&values.front());
+        int* p = (int*)std::calloc(4, sizeof(int));
+        if (p && p[3]) return 1;
+        block = owned(p);
+        std::free(p);
+    }
+    // The allocator can modify data unrelated to the vector header.
+    int value = 9;
+    std::vector<double> v;
+    watcher = &value;
+    int changed = grow(&value, v);
+    watcher = nullptr;
+    if (changed != value - 9) return 2;
+    std::printf("%d %d %d %d", node, block, foreign, changed);
+}
+""")
+    (work / "heap.cpp").write_text("""
+#include <cstdlib>
+extern unsigned char pool[65536];
+extern int foreign;
+extern int* watcher;
+int owned(void*);
+extern "C" {
+void* take(size_t n) {
+    static size_t pos;
+    if (n > sizeof(pool) - pos) return nullptr;
+    if (watcher) ++*watcher;
+    void* p = pool + pos;
+    pos += (n + 63) & ~63UL;
+    return p;
+}
+void* malloc(size_t) __attribute__((alias("take")));
+void free(void* p) { if (p && !owned(p)) ++foreign; }
+}
+""")
+    sources = ["client.cpp", "heap.cpp"]
+    check(work, sources, 2, "1 1 0 1")
+    check(work, sources[::-1], 0, "1 1 0 1")
+    subprocess.run([compiler, "--separate", "-O3", "-c", *sources], cwd=work, check=True)
+    subprocess.run(["ar", "rcs", "libheap.a", "heap.o"], cwd=work, check=True)
+    check(work, ["client.o"], 0, "0 0 0 0")
+    check(work, ["client.o", "libheap.a"], 0, "1 1 0 1")
+    (work / "own_calloc.c").write_text("#include <stdlib.h>\nvoid* calloc(size_t n, size_t m) { return 0; }")
+    check(work, [*sources, "own_calloc.c"], 1, "1 0 0 1")
+
+
 def container_deallocation(work):
     # A pointer to a private node still associates the user's namespace
     # through its template arguments. Only the explicit call should use ADL.
@@ -1075,6 +1143,7 @@ if __name__ == "__main__":
         assembler_names(Path(tmp))
         libc_replacements(Path(tmp))
         allocation_replacements(Path(tmp))
+        library_allocator(Path(tmp))
         container_deallocation(Path(tmp))
         static_order(Path(tmp))
         startup(Path(tmp))

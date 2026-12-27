@@ -2895,6 +2895,8 @@ class Parser {
     bool c_linkage() const { return !cxx() || extern_c_; }
     bool user_extern_c_ = false;
     bool user_malloc_ = false;
+    void user_definition(Func* f);
+    void bind_allocators();
     void note_volatile() {
         if (!in_runtime()) prog_.volatile_seen = true;
         else if (fn_) fn_->rt_vol = true;

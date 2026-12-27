@@ -6765,13 +6765,20 @@ void Parser::declare_params(Func* f, const Vec<Var*>& params, const Var* lambda_
     declare_packs(f->pack_syms);
 }
 
-void Parser::function_body(Func* f, Vec<Var*>& params) {
-    if (!f->def_loc.line) f->def_loc = peek().loc();
-    if (f->runtime && !in_runtime()) {
+// A definition reusing a C library declaration keeps its C name. This
+// applies equally to a body and to an alias of another implementation.
+void Parser::user_definition(Func* f) {
+    if (f->runtime) {
         f->user_def = true;
-        // A definition reusing a C library declaration keeps its C name.
         if (cxx() && f->c_runtime) f->extern_c = true;
     }
+    if (!f->cls && (!cxx() || f->extern_c) && !(f->attrs & FnAttr::Internal)
+        && interner().name(f->name) == "malloc") user_malloc_ = true;
+}
+
+void Parser::function_body(Func* f, Vec<Var*>& params) {
+    if (!f->def_loc.line) f->def_loc = peek().loc();
+    if (!in_runtime()) user_definition(f);
     // Dynamic formats use private variadic wrappers. In a whole program
     // redirect those calls here, just as the object linker does at link time.
     if (f->ty->variadic && !in_runtime() && !parse_setup.native_object
@@ -6781,7 +6788,6 @@ void Parser::function_body(Func* f, Vec<Var*>& params) {
         if (name == "printf" || name == "scanf")
             if (Func* r = runtime_func(name == "printf" ? HookId::rt_printf : HookId::rt_scanf)) r->link = f;
     }
-    if (!f->cls && !in_runtime() && interner().name(f->name) == "malloc") user_malloc_ = true;
     if (!cxx()) f->constexpr_kind = 0;
     Override saved_class(cur_class_, cur_class_);
     Override saved_this(this_var_, this_var_);

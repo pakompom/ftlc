@@ -7,6 +7,43 @@ namespace Ftl {
 
 #include "front/incremental.cpp"
 
+// These routines normally reuse FTLC's free lists or inspect its allocation
+// headers. With a replacement malloc they must agree on who owns the storage.
+void Parser::bind_allocators() {
+    static constexpr Pair<StringView, StringView> helpers[] = {
+        {"__ftl_alloc", "__ftl_um_alloc"}, {"__ftl_node_take", "__ftl_um_alloc"},
+        {"__ftl_node_alloc", "__ftl_um_alloc"}, {"__ftl_node_free", "__ftl_um_node_free"},
+        {"calloc", "__ftl_um_calloc"}, {"__ftl_alloc_exc", "__ftl_um_alloc_exc"},
+        {"__ftl_alloc_aligned", "__ftl_um_alloc_aligned"}, {"__ftl_aligned", "__ftl_um_aligned"},
+        {"__ftl_vec_set_capacity", "__ftl_um_vec_set_capacity"},
+        {"__ftl_vec_set_capacity_slow", "__ftl_um_vec_set_capacity"},
+        {"__ftl_str_usable_for", "__ftl_um_str_usable_for"}
+    };
+    bool provide = user_malloc_ && runtime_func("__ftl_um_all");
+    if (!provide && !parse_setup.native_object) return;
+    for (auto [name, alt] : helpers) {
+        Func* r = runtime_func(name);
+        if (r && (r->link || r->user_def)) continue;
+        if (!parse_setup.native_object) {
+            if (r) r->link = rt(alt);
+            continue;
+        }
+        // A saved caller cannot assume the allocator chosen at a future link.
+        // Keep its normal out-of-line fallback. The malloc object alone adds
+        // weak overrides, so explicit definitions such as calloc still win.
+        if (r) r->replaceable = true;
+        if (!provide) continue;
+        Func* target = rt(alt);
+        Func* f = arena().make<Func>();
+        f->name = interner().intern(name);
+        f->ty = target->ty;
+        f->extern_c = true;
+        f->attrs = FnAttr::Weak;
+        prog_.funcs.push_back(f);
+        alias_thunk(f, target, true);
+    }
+}
+
 Program Parser::run() {
     // Even a file without a throw or catch can have an exceptional edge
     // through a call into another unit. Keep its cleanup paths available.
@@ -54,7 +91,7 @@ Program Parser::run() {
     for (auto [af, tf] : alias_to_) {
         link_to(af, tf);
         if (af->c_runtime && !af->user_def && !af->ty->variadic && tf->body && !tf->runtime && alias_thunk(af, tf, true))
-            af->user_def = true, user_malloc_ |= interner().name(af->name) == "malloc";
+            user_definition(af);
     }
     for (auto& [wf, wg] : prog_.weak_addrs)
         if (Func* t = wf->link) {
@@ -84,14 +121,7 @@ Program Parser::run() {
                 while (r->link) r = r->link;
                 if (!r->body) f->link = nullptr, r->link = f;
             }
-    if (user_malloc_ && runtime_func("__ftl_um_all"))
-        for (auto [from, to] : {Pair<const char*, const char*>{"alloc", "alloc"}, {"node_take", "alloc"},
-                 {"node_alloc", "alloc"}, {"node_free", "node_free"}, {"", "calloc"}, {"alloc_exc", "alloc_exc"},
-                 {"alloc_aligned", "alloc_aligned"}, {"aligned", "aligned"}, {"vec_set_capacity", "vec_set_capacity"},
-                 {"vec_set_capacity_slow", "vec_set_capacity"}, {"str_usable_for", "str_usable_for"}})
-            if (String um = String("__ftl_um_all").substr(0, 9);
-                Func* r = runtime_func(*from ? um.substr(0, 6) + from : String(to)))
-                if (!r->link && !r->user_def) r->link = rt(um + to);
+    bind_allocators();
     if (!asm_files_.empty()) define_asm_functions();
     if (!vtmpl_pending_.empty()) define_pending_var_templates();
     for (Var* g : explicit_vtmpls_)
