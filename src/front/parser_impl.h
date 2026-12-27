@@ -3785,7 +3785,8 @@ class Parser {
     bool starts_with_functional_cast(usize k);
     bool vector_size_marker(usize k) const;
     int member_names_type(usize from, usize colon, u32 m);
-    bool list_is_parameter_decls(usize k) const;
+    bool base_names_type(Type* cls, u32 name);
+    bool list_is_parameter_decls(usize k);
     bool first_arg_is_member_value(usize k);
     bool later_arg_is_value(usize k) const;
     bool later_arg_is_cast(usize k);

@@ -2678,7 +2678,16 @@ bool Parser::first_arg_is_member_value(usize k) {
     return member;
 }
 
-bool Parser::list_is_parameter_decls(usize k) const {
+bool Parser::base_names_type(Type* cls, u32 name) {
+    if (cls->sd->bases.empty() && !cls->sd->lib_base) return false;
+    if (base_member_type(cls, name, 0)) return true;
+    // Match member_type during declarator lookahead. Built-in vector and
+    // string bases store their aliases outside the ordinary class hierarchy.
+    Type* lb = lib_base_type(cls);
+    return lb && lib_member_type(lb, name);
+}
+
+bool Parser::list_is_parameter_decls(usize k) {
     if (!cxx()) return false;
     usize j = k;
     auto ptr_ops = [&] {
@@ -2716,7 +2725,7 @@ bool Parser::list_is_parameter_decls(usize k) const {
                 } else if (cls) {
                     auto is_sym = [&](const Pair<u32, Type*>& n) { return n.first == sym; };
                     if (none_of(cls->sd->nested, is_sym)
-                        && !base_member_type(cls, sym, 0))
+                        && !base_names_type(cls, sym))
                         return false;
                 }
                 ++j;
@@ -2871,13 +2880,13 @@ bool Parser::starts_with_functional_cast(usize k) {
         auto is_sym = [&](const auto& n) { return n.first == peek(j).sym; };
         if (none_of(cls->sd->nested, is_sym)
             && none_of(cls->sd->nested_templates, is_sym)
-            && !base_member_type(cls, peek(j).sym, 0))
+            && !base_names_type(cls, peek(j).sym))
             return true;
     } else if (cls && cls->has_own_nested() && !in_pattern_ && !is_dependent(cls)) {
         complete_lazy(cls);
         u32 m = peek(j).sym;
         auto is_sym = [&](const auto& n) { return n.first == m; };
-        if (cls->sd->complete && !cls->sd->nested_named(m) && !base_member_type(cls, m, 0)
+        if (cls->sd->complete && !cls->sd->nested_named(m) && !base_names_type(cls, m)
             && none_of(cls->sd->nested_templates, is_sym))
             return true;
     }
@@ -2946,7 +2955,7 @@ int Parser::member_names_type(usize from, usize colon, u32 m) {
     if (!ok || !cls || !cls->is_class() || is_dependent(cls)) return -1;
     complete_lazy(cls);
     if (!cls->sd || !cls->sd->complete) return -1;
-    if (cls->sd->nested_named(m) || base_member_type(cls, m, 0)) return 1;
+    if (cls->sd->nested_named(m) || base_names_type(cls, m)) return 1;
     for (auto& [n, t] : cls->sd->nested_templates)
         if (n == m) return 1;
     return 0;
@@ -3826,6 +3835,9 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
         if (!cxx() || !params || !qual_class_ || !qual_class_->is_struct() || !qual_class_->sd) return fn_params_ahead0();
         push_scope();
         enter_class_scope(qual_class_);
+        // Lazy inherited aliases depend on the same lookup context used
+        // below when consuming the actual parameters of C::f(iterator).
+        Override sv_cls(cur_class_, cur_class_ ? cur_class_ : qual_class_);
         bool r = fn_params_ahead0();
         pop_scope();
         return r;
@@ -7900,6 +7912,12 @@ Expr* Parser::qualified_member(Type* cls, SrcLoc loc) {
         if (cands.empty() && !tmpl) {
             Expr* sm = static_member(cls, name, loc);
             if (sm) check_member_access(cls, name, loc), next();
+            else if (in_member() && lib_base_method(cls, name)) {
+                // Search from the named subobject, even when the most
+                // derived class has a method hiding the library member.
+                auto args = call_args();
+                return method_call(this_base_obj(cls, loc), name, args, loc);
+            }
             return sm;
         }
         auto args = call_args();
