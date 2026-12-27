@@ -7229,13 +7229,14 @@ void Parser::check_global_redecl(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
 }
 
 void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
+    u32 label = lx_.asm_labels.empty() ? 0 : asm_label(name, loc);
     u32 link_name = native_var_name(name, decl_internal_);
+    if (link_name && label) link_name = label;
     Override init_owner(lambda_init_, {link_name, 0});
     ConstexprInit cx_init(c_constexpr_init_, !cxx() && ds.is_constexpr);
-    if (!unit_hidden_vars_.empty() && !lx_.asm_labels.empty() && !asm_label_target(name, loc))
-        if (u32 label = asm_label(name, loc); label && unit_hidden_vars_.contains(label))
-            outer_var(label, 0, ty, ds.is_tls, false, loc);
-    if (const Entry* te = asm_label_target(name, loc))
+    if (label && unit_hidden_vars_.contains(label) && !asm_label_target(label))
+        outer_var(label, 0, ty, ds.is_tls, false, loc);
+    if (const Entry* te = asm_label_target(label))
         if (const Entry* own = lookup(name); !own || own->depth != 0 || own->ns != cur_ns_)
             declare(name, EntryKind::Var, te->p, 0, loc);
     if (!in_runtime() && (cxx() ? user_extern_c_ : !extern_c_vars_.empty())) [[unlikely]]
@@ -7409,6 +7410,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     bool fresh = false;
     if (prev && prev->kind == EntryKind::Var && prev->depth == 0 && prev->ns == cur_ns_) {
         g = static_cast<Var*>(prev->p);
+        if (label && g->external) g->link_name = label;
         unit_shared(g, loc);
         if (cxx() && tu_main_lines_ && ds.is_extern && !in_runtime() && !in_tu_main(loc)
             && any_of(tu_local_, [&](const Pair<u32, void*>& l) { return l.second == g; }))

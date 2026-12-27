@@ -96,6 +96,33 @@ static unsigned char pixel[] = {0};
         subprocess.run([work / "pair"], cwd=work, check=True)
 
 
+def assembler_names(work):
+    # The C++ declaration keeps its own pointed-to type for overload
+    # resolution. Calls, function addresses and data still use the C labels.
+    (work / "client.cpp").write_text("""
+namespace api {
+struct Client { int n; };
+extern "C" Client* read_handle(int) __asm__("fetch");
+extern int n __asm__("counter");
+}
+int read(api::Client* p) { return p->n; }
+int read(void*) { return -1; }
+int main() {
+    auto f = &api::read_handle;
+    return read(api::read_handle(api::n)) != 16 || read(f(10)) != 17;
+}
+""")
+    (work / "server.c").write_text("""
+struct Server { int n; };
+int counter = 9;
+static struct Server value;
+struct Server* fetch(int v) { value.n = v + 7; return &value; }
+""")
+    sources = ["client.cpp", "server.c"]
+    check(work, sources, 2, "")
+    check(work, sources[::-1], 0, "")
+
+
 def libc_replacements(work):
     # The caller can be cached before a replacement exists. Inlining
     # strnlen or inferring that it has no side effects would lose this call.
@@ -950,6 +977,7 @@ if __name__ == "__main__":
         callbacks(Path(tmp))
         standalone_language(Path(tmp))
         embedded_files(Path(tmp))
+        assembler_names(Path(tmp))
         libc_replacements(Path(tmp))
         static_order(Path(tmp))
         startup(Path(tmp))

@@ -259,6 +259,7 @@ Parser::Linkage Parser::linkage(const Func* f) const {
 // and visible overload parameters, excluding the still deduced result.
 String Parser::object_key(const Func* f) {
     if (!f || f == global_init_ || f == tls_lazy_) return private_unit();
+    if (f->link_name) return String(interner().name(f->link_name));
     if (f->runtime && !f->user_def) {
         if (f->name == hook(HookId::rt_printf)) return "printf";
         if (f->name == hook(HookId::rt_scanf)) return "scanf";
@@ -316,7 +317,7 @@ void Parser::object_symbols() {
         if (kind == Linkage::Local) continue;
         f->external = true;
         f->mergeable = kind == Linkage::Shared;
-        if (f->body || f->referenced) f->link_name = interner().intern(object_key(f));
+        if (!f->link_name && (f->body || f->referenced)) f->link_name = interner().intern(object_key(f));
         if (f->runtime && !f->user_def) continue;
         if (f->body && !f->mergeable && f != prog_.main) prog_.roots.push_back(f);
     }

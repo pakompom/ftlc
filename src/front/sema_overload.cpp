@@ -412,7 +412,12 @@ void Parser::add_sret_param(Type*& fty, Vec<Var*>& params, const Type* shared) {
 }
 
 Func* Parser::declare_func(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params) {
-    Func* f = declare_func_impl(name, ty, loc, params);
+    u32 label = lx_.asm_labels.empty() ? 0 : asm_label(name, loc);
+    Func* f = declare_func_impl(name, ty, loc, params, label);
+    // Keep an explicit assembler name across redeclarations, including
+    // definitions without the label. Lookup and diagnostics use f->name.
+    if (label && parse_setup.native_object && !decl_internal_ && !anonymous_namespace(cur_ns_) && !f->runtime)
+        f->link_name = label;
     f->source_decl = true;
     f->pack_syms = packs_of(ty);
     return f;
@@ -475,7 +480,7 @@ static bool replaces_library(const Type* lib, const Type* own) {
     return lib->base->kind == TypeKind::Void || own->base->kind == TypeKind::Void || kind(lib->base) == kind(own->base);
 }
 
-Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params) {
+Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params, u32 label) {
     note_overload_decl(name);
     if (!in_runtime() && ty && ty->kind == TypeKind::Func) {
         static const u32 iter_move = interner().intern("iter_move");
@@ -725,8 +730,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         && in_tu_main(loc) && !in_group_header(loc))
         tu_main_funcs_.push_back({name, f});
     f->hides_rt = lib_set;
-    if (!lx_.asm_labels.empty() || f->extern_c || (unit_langs_ && f->c_linkage == 1)) [[unlikely]] {
-        u32 label = asm_label(name, loc);
+    if (label || f->extern_c || (unit_langs_ && f->c_linkage == 1)) [[unlikely]] {
         if (u32 sym = label ? label : depth() == 0 && !decl_internal_ && (f->extern_c || !cxx()) ? name : 0) {
             auto [it, fresh] = asm_symbol_funcs_.try_emplace(sym, f);
             if (!fresh

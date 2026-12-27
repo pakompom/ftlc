@@ -846,7 +846,7 @@ class Parser {
     bool class_declares(Type* cls, u32 name);
     bool lib_base_method(Type* cls, u32 name);
     Func* declare_func(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params);
-    Func* declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params);
+    Func* declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params, u32 label);
     int inline_ns_redeclared(const Func* f, u32 sym, u32 ns, SrcLoc loc);
     Var* new_var(u32 name, Type* ty);
     Func* internal_func(u32 name, Type* ret, const Vec<Type*>& ps, InitList<const char*> names = {});
@@ -3216,8 +3216,7 @@ class Parser {
         auto it = lx_.asm_labels.find(u64{sym} << 32 | loc.line);
         return it == lx_.asm_labels.end() || depth() != 0 || in_runtime() ? 0 : it->second;
     }
-    const Entry* asm_label_target(u32 sym, SrcLoc loc) const {
-        u32 label = lx_.asm_labels.empty() ? 0 : asm_label(sym, loc);
+    const Entry* asm_label_target(u32 label) const {
         const Entry* e = label ? lookup_in(0, label, false) : nullptr;
         return e && e->kind == EntryKind::Var && e->depth == 0 ? e : nullptr;
     }
