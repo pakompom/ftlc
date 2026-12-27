@@ -8,19 +8,22 @@ from tempfile import TemporaryDirectory
 
 
 def check(work, sources, compiled, expected, expected_err=""):
-    cmd = [compiler, "--separate", "--time=json", "-j4", "-O3", "-w", *sources, "-o", "test"]
-    build = subprocess.run(cmd, cwd=work, env=dict(os.environ, FTLC_NOCACHE="0"),
-                           text=True, stderr=subprocess.PIPE)
-    assert build.returncode == 0, build.stderr
-    assert json.loads(build.stderr)["compiled"] == compiled, build.stderr
-    result = subprocess.run([work / "test"], cwd=work, text=True, capture_output=True, check=True)
-    assert (result.stdout, result.stderr) == (expected, expected_err), result
+    # Run the same program and check its observable behavior against the
+    # same expectation. Keep the two outputs distinct so the control build
+    # never invalidates the incremental link being exercised.
+    def run(output, *flags):
+        cmd = [compiler, *flags, "-j4", "-O3", "-w", *sources, "-o", output]
+        build = subprocess.run(cmd, cwd=work, env=dict(os.environ, FTLC_NOCACHE="0"),
+                               text=True, stderr=subprocess.PIPE)
+        assert build.returncode == 0, (cmd, build.stderr)
+        result = subprocess.run([work / output], cwd=work, text=True, capture_output=True)
+        assert (result.returncode, result.stdout, result.stderr) == (0, expected, expected_err), (cmd, result)
+        return build.stderr
 
-
-def whole(work, sources):
-    std = "-std=c++20" if any(s.endswith(".cpp") for s in sources) else "-std=c11"
-    subprocess.run([compiler, std, "-O3", "-w", *sources, "-o", "test"], cwd=work, check=True)
-    subprocess.run([work / "test"], cwd=work, check=True)
+    if any(s.endswith((".c", ".cpp")) for s in sources):
+        run("whole", "--cache=off")
+    stats = run("test", "--separate", "--time=json")
+    assert json.loads(stats)["compiled"] == compiled, stats
 
 
 def libc_replacements(work):
@@ -52,7 +55,6 @@ size_t strnlen(const char *s, size_t n) { optind = 7; return 23; }
     for impl in ("options_impl.cpp", "options_impl.c"):
         (work / impl).write_text(body)
         sources = ["options.cpp", impl]
-        whole(work, sources)
         check(work, sources, 2 if impl.endswith(".cpp") else 1, "")
         check(work, sources[::-1], 0, "")
     # The runtime in options.o must not prevent archive extraction.
@@ -72,7 +74,6 @@ volatile int seen;
 size_t strlen(const char *s) { seen = 41; return 0; }
 int main(void) { strlen("abc"); return seen != 41; }
 """)
-    whole(work, ["own.c"])
     check(work, ["own.c"], 1, "")
     (work / "formats.cpp").write_text(r"""
 #include <cstdio>
@@ -87,7 +88,6 @@ int printf(const char *s, ...) { return 42; }
 int scanf(const char *s, ...) { return 5; }
 """)
     formats = ["formats.cpp", "formats_impl.c"]
-    whole(work, formats)
     check(work, formats, 2, "")
 
 
@@ -147,7 +147,6 @@ int first();
 int main() { return first() != 1 || call<get>() != 1; }
 """)
     sources = ["cb1.cpp", "cb2.cpp"]
-    whole(work, sources)
     check(work, sources, 2, "")
 
 
@@ -166,7 +165,6 @@ bool first();
 int main() { return !first() || local(1) != 1 || shared(1) != 2; }
 """)
     sources = ["counter1.cpp", "counter2.cpp"]
-    whole(work, sources)
     check(work, sources, 2, "")
 
 
@@ -192,7 +190,6 @@ int main() {
 }
 """)
     sources = ["tag1.cpp", "tag2.cpp"]
-    whole(work, sources)
     check(work, sources, 2, "")
 
 
@@ -215,7 +212,6 @@ int main() {
 }
 """)
     sources = ["tick1.cpp", "tick2.cpp"]
-    whole(work, sources)
     check(work, sources, 2, "")
 
 
@@ -238,7 +234,6 @@ bool first();
 int main() { return !first() || ++local != 1 || tick<Tag>() != 1 || tick<int>() != 2; }
 """)
     sources = ["first.cpp", "second.cpp"]
-    whole(work, sources)
     check(work, sources, 2, "")
 
 
@@ -491,6 +486,23 @@ int main() {
     check(work, ["catch.cpp", "fail.cpp"], 2, "")
 
 
+def function_values(work):
+    # All six arguments designate the same function and therefore share
+    # a single specialization and local static, even via a constexpr load.
+    (work / "values.cpp").write_text(r"""
+constexpr int inc(int x) { return x + 1; }
+constexpr auto alias = &inc;
+constexpr auto select() { return alias; }
+constexpr int (*table[])(int) = { inc };
+template<auto F = select()> int call() { static int n; return ++n + F(40); }
+int main() {
+    return call<inc>() != 42 || call<&inc>() != 43 || call<alias>() != 44
+        || call<select()>() != 45 || call<table[0]>() != 46 || call<>() != 47;
+}
+""")
+    check(work, ["-std=c++20", "values.cpp"], 1, "")
+
+
 def static_addresses(work):
     # cerr's buffer is a polymorphic function-local static. Its implicit
     # vtable slot and an explicit callback both need a real relocation.
@@ -587,5 +599,6 @@ if __name__ == "__main__":
         archives(Path(tmp))
         virtuals(Path(tmp))
         exceptions(Path(tmp))
+        function_values(Path(tmp))
         static_addresses(Path(tmp))
         live(Path(tmp))

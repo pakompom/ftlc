@@ -1281,8 +1281,8 @@ struct ConstEval {
         }
         if (e->ty->kind == TypeKind::Bool) return from->is_ptr() && weak_addr(v) ? weak_test() : v != 0;
         if (from->is_ptr() != e->ty->is_ptr()) [[unlikely]] {
-            // The native alias is already an address in the evaluator.
-            if (!parse_setup.native_object && from->is_ptr() && from->base->kind == TypeKind::Func) v = fn_block(v);
+            // A symbol or a round-tripped pointer already has a block.
+            if (from->is_ptr() && from->base->kind == TypeKind::Func && blk_of(v) >= mem.size()) v = fn_block(v);
             if (from->is_ptr() && blk_of(v) < mem.size() && mem[blk_of(v)].named && depth == 0) {
                 if (e->ty->size < target_ptr_size) return fail(), 0;
                 addr_ints = true;
@@ -1945,17 +1945,18 @@ struct ConstEval {
         usize at = base + d->fp_id;
         if (at >= argstack.size() || !interner().name(d->name).starts_with("__ftl_fnptr_call<")) return nullptr;
         i64 id = argstack[at];
-        if (u64 b = blk_of(id); b < mem.size())
+        const Var* symbol = nullptr;
+        if (u64 b = blk_of(id); b < mem.size()) {
+            if (u32(id)) return nullptr;
+            id = 0;
             for (auto& [fid, fb] : fn_blocks)
                 if (fb == b) {
                     id = fid;
                     break;
                 }
-        Func* t = nullptr;
-        if (parse_setup.native_object) {
-            if (u32(id) || blk_of(id) >= mem.size()) return nullptr;
-            t = p->prog_.address_target(block_var(blk_of(id)));
-        } else t = p->func_of_id(id);
+            if (!id) symbol = block_var(b);
+        }
+        Func* t = p->function_target(id, symbol);
         if (!t || t->dispatcher) return nullptr;
         argstack.erase(argstack.begin() + at);
         return t;

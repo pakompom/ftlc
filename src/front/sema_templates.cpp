@@ -3530,16 +3530,6 @@ Vec<TArg> Parser::parse_template_arg_list(TemplateDef* td_in, const Vec<Template
                 if (fe->kind == ExprKind::Deref && fe->ty->kind == TypeKind::Func)
                     for (fe = fe->a; fe->kind == ExprKind::Cast && fe->a->ty->is_ptr();) fe = fe->a;
                 Func* afn = fe->kind == ExprKind::FuncRef ? fe->fn : nullptr;
-                auto fn_of_id = [&](i64 id) {
-                    for (auto& [f, fid] : func_ids_)
-                        if (fid == id) afn = f;
-                };
-                if (fe->kind == ExprKind::Int && fe->ival > 0 && fe->ty->is_ptr() && !fe->ty->mem_of
-                    && fe->ty->base->kind == TypeKind::Func)
-                    fn_of_id(fe->ival);
-                if (i64 id = 0; !afn && !in_pattern_ && fe->kind != ExprKind::Int && fe->ty->is_ptr() && !fe->ty->mem_of
-                    && fe->ty->base->kind == TypeKind::Func && !reads_dependent(fe) && const_eval(fe, &id) && id > 0)
-                    fn_of_id(id);
                 if (afn && fe->kind == ExprKind::FuncRef && td && tp && !tp->is_pack && !in_pattern_
                     && (afn->next_overload || template_refs_.contains(afn) || mixed_refs_.contains(fe) || overload_refs_.contains(fe))) {
                     Type* pt = nullptr;
@@ -3548,20 +3538,16 @@ Vec<TArg> Parser::parse_template_arg_list(TemplateDef* td_in, const Vec<Template
                     if (pt && (pt->kind == TypeKind::Ptr || pt->kind == TypeKind::Ref) && pt->base->kind == TypeKind::Func) {
                         Expr* a = nullptr;
                         softly([&] { return (a = cast_full(fe, ptr(pt->base), false)) != nullptr; });
-                        if (a && a->kind == ExprKind::Int && a->ival > 0) fn_of_id(a->ival);
-                        else if (a && parse_setup.native_object)
-                            if (Func* target = nttp_default_func(a)) afn = target;
+                        if (a)
+                            if (Func* target = nttp_function(a)) afn = target;
                     }
                 }
                 if (!mfp_overloads_.empty() && td && tp && !tp->is_pack && !in_pattern_ && mfp_overloads_.contains(e)) {
                     Type* pt = nullptr;
                     softly([&] { return (pt = nttp_param_type(td, v, usize(tp - td->params.data()), true)) != nullptr; });
                     if (pt && (pt->mem_of || (pt->is_ptr() && pt->base->kind == TypeKind::Func))) e = resolve_member_fn_pointer(e, pt);
-                    if (!e->ty->mem_of && e->kind == ExprKind::Int && e->ival > 0) fn_of_id(e->ival);
                 }
-                // f and &f denote the same pointer argument. Recover the
-                // declaration before keying either spelling or deducing auto.
-                if (!afn && parse_setup.native_object) afn = nttp_default_func(e);
+                if (!afn) afn = nttp_function(e->kind == ExprKind::Deref ? fe : e);
                 if (Type* et = Types::unqual(e->ty); td && tp && !tp->is_pack && !in_pattern_ && !in_runtime()
                     && (et->is_float() || scoped_enum(et)) && !reads_dependent(e)
                     && (td->is_class || td->is_var || (!td->next && (!overloads || overloads->size() < 2)))) {
@@ -4828,14 +4814,19 @@ Expr* Parser::nttp_default_overload(Expr* e, TemplateDef* td, const Vec<TArg>& g
     return f ? (use(f), func_address(f, e->loc)) : e;
 }
 
-Func* Parser::nttp_default_func(Expr* e) {
+// Key a pointer argument by the function it designates. A spelling such
+// as table[0] or a constexpr call can yield exactly the same value as &f.
+// Leave member pointers to the class-aware deduction path below.
+Func* Parser::nttp_function(Expr* e) {
     if (e->kind == ExprKind::FuncRef) return e->fn->next_overload ? nullptr : e->fn;
-    if (parse_setup.native_object && e->kind == ExprKind::AddrOf && !e->ty->mem_of
-        && e->a->kind == ExprKind::Var && e->ty->is_ptr() && e->ty->base->kind == TypeKind::Func)
-        return prog_.address_target(e->a->var);
-    if (e->kind == ExprKind::Int && e->ival > 0 && e->ty->is_ptr() && !e->ty->mem_of && e->ty->base->kind == TypeKind::Func)
-        for (auto& [f, id] : func_ids_)
-            if (id == e->ival) return f;
+    if (!e->ty->is_ptr() || e->ty->mem_of || e->ty->base->kind != TypeKind::Func) return nullptr;
+    if (e->kind == ExprKind::Int) return function_target(e->ival);
+    if (e->kind == ExprKind::AddrOf && e->a->kind == ExprKind::Var)
+        return function_target(0, e->a->var);
+    if (in_pattern_ || reads_dependent(e)) return nullptr;
+    ConstVal c = const_value(e);
+    if (c.kind == ConstVal::Int) return function_target(c.i);
+    if (c.kind == ConstVal::Sym && c.var) return function_target(c.i, c.var);
     return nullptr;
 }
 
@@ -4896,7 +4887,7 @@ Vec<TArg> Parser::template_args(TemplateDef* td, Vec<TArg> given, usize upto) {
             } else if (reads_dependent(e)) {
                 given.push_back({nullptr, dependent_value});
                 given.back().vph = 2;
-            } else if (Func* af = nttp_default_func(e = nttp_default_overload(e, td, given, i))) {
+            } else if (Func* af = nttp_function(e = nttp_default_overload(e, td, given, i))) {
                 given.push_back({nullptr, i64(reinterpret_cast<uptr>(af))});
                 given.back().fn = af;
                 u8 rp = 0;

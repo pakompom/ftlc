@@ -132,23 +132,35 @@ Expr* Parser::func_address(Func* f, SrcLoc loc) {
             fatal(loc, "taking the address of '{}' (to call it through a pointer) is not supported by FTLC yet: call "
                        "it directly",
                   n);
-    if (parse_setup.native_object) return un(ExprKind::AddrOf, ptr(vt), var_ref(function_symbol(f), loc));
-    i64 id = func_id(f, vt);
-    {
-        if ((f->attrs & FnAttr::Weak) && !f->runtime && !((!fn_ || static_init_) && f->body)) {
-            Var* g = nullptr;
-            for (auto& [wf, wg] : prog_.weak_addrs)
-                if (wf == f) g = wg;
-            if (!g) {
-                g = new_global("__ftl_weak." + String(interner().name(f->name)) + "." + std::to_string(id), long_type);
-                std::memcpy(g->data.data(), &id, 8);
-                g->has_init = true;
-                prog_.weak_addrs.push_back({f, g});
-            }
-            return cast(var_ref(g, loc), ptr(vt));
+    return function_pointer(f, ptr(vt), loc);
+}
+
+// The closed dispatcher uses a dense ID. A separately compiled caller
+// needs a relocation. Only the encoding changes, never the declaration
+// seen by constant evaluation, overload resolution or template deduction.
+Expr* Parser::function_pointer(Func* f, Type* ty, SrcLoc loc) {
+    if (parse_setup.native_object) return un(ExprKind::AddrOf, ty, var_ref(function_symbol(f), loc));
+    i64 id = func_id(f, ty->base);
+    if (!ty->mem_of && (f->attrs & FnAttr::Weak) && !f->runtime && !((!fn_ || static_init_) && f->body)) {
+        Var* g = nullptr;
+        for (auto& [wf, wg] : prog_.weak_addrs)
+            if (wf == f) g = wg;
+        if (!g) {
+            g = new_global("__ftl_weak." + String(interner().name(f->name)) + "." + std::to_string(id), long_type);
+            std::memcpy(g->data.data(), &id, 8);
+            g->has_init = true;
+            prog_.weak_addrs.push_back({f, g});
         }
+        return cast(var_ref(g, loc), ty);
     }
-    return int_lit(id, ptr(vt), loc);
+    return int_lit(id, ty, loc);
+}
+
+Func* Parser::function_target(i64 value, const Var* symbol) const {
+    if (!symbol) return func_of_id(value);
+    // For a relocation, value is its byte addend. Only the entry point
+    // denotes the function, even if an offset happens to look like an ID.
+    return value == 0 ? prog_.address_target(symbol) : nullptr;
 }
 
 Func* Parser::overload_for(Func* head, Type* fty) {
@@ -640,9 +652,7 @@ Expr* Parser::member_pointer_at(SrcLoc loc) {
 Expr* Parser::member_fn_pointer(Func* f, Type* cls, SrcLoc loc) {
     use(f);
     Func* target = f->is_virtual ? dispatcher_of(f) : f;
-    Type* mt = member_fn_type(f, cls);
-    if (parse_setup.native_object) return un(ExprKind::AddrOf, mt, var_ref(function_symbol(target), loc));
-    return int_lit(func_id(target, mt->base), mt, loc);
+    return function_pointer(target, member_fn_type(f, cls), loc);
 }
 Type* Parser::member_fn_type(Func* f, Type* cls) {
     Type* mft = own_fn_type(f);

@@ -3335,7 +3335,7 @@ class Parser {
     Vec<Func*> func_by_id_;
     static constexpr i64 first_func_id = 16;
     Func* func_of_id(i64 id) const {
-        u64 k = u64(id - first_func_id);
+        u64 k = u64(id) - first_func_id;
         return k < func_by_id_.size() ? func_by_id_[k] : nullptr;
     }
     usize fid_unit_start_ = 0;
@@ -3385,8 +3385,10 @@ class Parser {
     String wrap_key(Type* fty);
     i64 func_id(Func* f, Type* sig);
     Var* function_symbol(Func* f);
+    Expr* function_pointer(Func* f, Type* ty, SrcLoc loc);
+    Func* function_target(i64 value, const Var* symbol = nullptr) const;
     Expr* func_address(Func* f, SrcLoc loc);
-    Func* nttp_default_func(Expr* e);
+    Func* nttp_function(Expr* e);
     Expr* nttp_default_overload(Expr* e, TemplateDef* td, const Vec<TArg>& given, usize i);
     Func* overload_for(Func* head, Type* fty);
     Expr* bind_fn_ref(Expr* e, Type* to);
