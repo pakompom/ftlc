@@ -11,8 +11,8 @@ def check(work, sources, compiled, expected, expected_err=""):
     # Run the same program and check its observable behavior against the
     # same expectation. Keep the two outputs distinct so the control build
     # never invalidates the incremental link being exercised.
-    def run(output, *flags):
-        cmd = [compiler, *flags, "-j4", "-O3", "-w", *sources, "-o", output]
+    def run(output, *flags, inputs=sources):
+        cmd = [compiler, *flags, "-j4", "-O3", "-w", *inputs, "-o", output]
         build = subprocess.run(cmd, cwd=work, env=dict(os.environ, FTLC_NOCACHE="0"),
                                text=True, stderr=subprocess.PIPE)
         assert build.returncode == 0, (cmd, build.stderr)
@@ -20,8 +20,15 @@ def check(work, sources, compiled, expected, expected_err=""):
         assert (result.returncode, result.stdout, result.stderr) == (0, expected, expected_err), (cmd, result)
         return build.stderr
 
-    if any(s.endswith((".c", ".cpp")) for s in sources):
+    units = [s for s in sources if s.endswith((".c", ".cpp"))]
+    if units:
         run("whole", "--cache=off")
+    # A standalone source now has a closed link. Keep exercising the open
+    # ABI for the single-file fixtures by crossing an explicit -c boundary.
+    if len(units) == 1 and compiled:
+        subprocess.run([compiler, "--separate", "-c", "-O3", "-w", *sources, "-o", "unit.o"],
+                       cwd=work, check=True)
+        run("linked", "--separate", inputs=["unit.o"])
     stats = run("test", "--separate", "--time=json")
     assert json.loads(stats)["compiled"] == compiled, stats
 
@@ -74,6 +81,9 @@ volatile int seen;
 size_t strlen(const char *s) { seen = 41; return 0; }
 int main(void) { strlen("abc"); return seen != 41; }
 """)
+    check(work, ["own.c"], 1, "")
+    check(work, ["own.c"], 0, "")
+    (work / "test").unlink()
     check(work, ["own.c"], 1, "")
     (work / "formats.cpp").write_text(r"""
 #include <cstdio>
@@ -716,8 +726,9 @@ constexpr int run(const Base& obj, int (*f)(int)) { return f(obj.value()); }
 static_assert(run(Derived{}, inc) == 42);
 int main() { return run(Derived{}, inc) != 42; }
 """)
-    subprocess.run([compiler, "--separate", "-std=c++20", "-O3", "-Werror", "constant.cpp", "-o", "test"],
+    subprocess.run([compiler, "--separate", "-std=c++20", "-O3", "-Werror", "-c", "constant.cpp", "-o", "constant.o"],
                    cwd=work, check=True)
+    subprocess.run([compiler, "--separate", "constant.o", "-o", "test"], cwd=work, check=True)
     subprocess.run([work / "test"], cwd=work, check=True)
 
 

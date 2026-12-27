@@ -182,12 +182,16 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     // self-contained and never require the cache directory at link time.
     usize sources = count_if(opt.inputs, [](const char* s) { return !is_object_path(s); });
     bool shared = sources >= 8;
-    Hash128 key = flags.add_u64(shared).finish();
+    // With no other link inputs there is no object boundary. Let the usual
+    // whole-program optimizer see the definitions and cache only the link.
+    // Plugin emitters can produce additional outputs outside this index.
+    bool standalone = sources == 1 && opt.inputs.size() == 1 && opt.libs.empty() && Plugin::all().empty();
+    Hash128 key = flags.add_u64(shared).add_u64(standalone).finish();
     bool reuse = !compiler.empty() && config(cache_flag == 0 ? 0 : 1).enabled && uncached_variable().empty();
     String index = dir + "/deps";
     for (usize k = 0; k < paths.size(); ++k) {
         const char* in = opt.inputs[k];
-        if (is_object_path(in)) {
+        if (standalone || is_object_path(in)) {
             paths[k] = in;
             continue;
         }
@@ -196,17 +200,18 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     }
     if (shared) paths.push_back(dir + "/runtime.o");
     if (reuse) inputs.load(index, key, paths);
-    for (usize k = 0; k < opt.inputs.size(); ++k)
-        if (!is_object_path(opt.inputs[k]) && !inputs.hit(paths[k])) dirty.push_back(k);
-    usize compiled = dirty.size();
-    if (shared && !inputs.hit(paths.back())) dirty.insert(dirty.begin(), opt.inputs.size());
     // A pure source invocation owns every link input. Preserve the output
     // only when its identity, the ordered link and all dependencies match.
     bool owned_link = reuse && sources == opt.inputs.size() && opt.libs.empty();
-    bool current = owned_link && dirty.empty() && !inputs.linked.empty()
+    bool linked = owned_link && !inputs.linked.empty()
         && inputs.linked == Track::stat_sig(opt.output.c_str(), false);
+    for (usize k = 0; k < opt.inputs.size(); ++k)
+        if (!is_object_path(opt.inputs[k]) && (!inputs.hit(paths[k]) || (standalone && !linked))) dirty.push_back(k);
+    usize compiled = dirty.size();
+    if (shared && !inputs.hit(paths.back())) dirty.insert(dirty.begin(), opt.inputs.size());
+    bool current = linked && dirty.empty();
     auto scanned = Clock::now();
-    if (!dirty.empty() && mkdir(dir.c_str(), 0777) && errno != EEXIST)
+    if (!dirty.empty() && (!standalone || reuse) && mkdir(dir.c_str(), 0777) && errno != EEXIST)
         fatal("cannot create '{}': {}", dir, std::strerror(errno));
     auto one = [&](usize k) {
         Options o = opt;
@@ -229,13 +234,13 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         if (reuse) Track::recorder = &rec;
         const String& p = paths[k];
         if (reuse && dirty.size() == 1) inputs.prefetch(p, rec);
-        int rc = compile(o, lib.empty() ? nullptr : &lib, p.c_str());
+        int rc = compile(o, lib.empty() ? nullptr : &lib, standalone ? nullptr : p.c_str());
         Track::recorder = nullptr;
         if (!rc && reuse) {
             // Publish after the atomic object rename. Tie the manifest to
             // that inode so a missing or replaced object forces a rebuild.
             if (rec.uncacheable) rec.entries.clear();
-            else rec.entries.push_back({Track::Read, p, "@" + Track::stat_sig(p.c_str(), false)});
+            else if (!standalone) rec.entries.push_back({Track::Read, p, "@" + Track::stat_sig(p.c_str(), false)});
             if (dirty.size() == 1) inputs.replace(p, rec.entries);
             else {
                 Vec<Candidate> out;
@@ -265,12 +270,25 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         if (rc) return rc;
     } else if (!dirty.empty()) {
         usize cap = min(usize(jobs()), dirty.size()), running = 0, next = 0;
+        // A large amalgamation can dwarf its callers. Only redistribute spare
+        // workers for a clear outlier, since a small source may include a lot.
+        usize heavy = 0, largest = 0, total = 0;
+        if (cap < usize(jobs()))
+            for (usize k : dirty) {
+                struct stat st;
+                usize bytes = k < opt.inputs.size() && !stat(opt.inputs[k], &st) ? usize(st.st_size) : 0;
+                total += max(bytes, usize{65536});
+                if (bytes > largest) largest = bytes, heavy = k;
+            }
+        bool dominant = largest > 4 * (total - largest);
         int failed = 0;
         while (running || (!failed && next < dirty.size())) {
             while (!failed && running < cap && next < dirty.size()) {
                 usize k = dirty[next++];
                 if (!Run::fork_child()) {
-                    set_jobs(jobs() / int(cap));
+                    int workers = jobs() / int(cap);
+                    if (dominant) workers = k == heavy ? jobs() - int(cap) + 1 : 1;
+                    set_jobs(workers);
                     std::exit(one(k));
                 }
                 ++running;
@@ -296,7 +314,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     auto built = Clock::now();
     auto loaded = built;
     if (!current) {
-        loaded = link(opt, paths, objects, linker);
+        if (!standalone) loaded = link(opt, paths, objects, linker);
         if (reuse && (owned_link || !dirty.empty()))
             inputs.save(index, key, paths, owned_link ? Track::stat_sig(opt.output.c_str(), false) : String{});
     }

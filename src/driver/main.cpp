@@ -1663,6 +1663,12 @@ void add_implied_algorithm_header(StringView src, Vec<StringView>& headers) {
     return named('w', words) || named('L', std::span(literals, src.contains("##") ? 6 : 5));
 }
 
+template <class... Checks> void scan_prelude_names(usize bytes, Checks... check) {
+    if (bytes < (usize{1} << 20) || Ftl::jobs() <= 1) return (check(), ...);
+    Function<void()> scans[] = {check...};
+    Ftl::parallel_for(Ftl::iota_order(std::size(scans)), bytes / 16 * Ftl::work_ns, [&](u32 i) { scans[i](); });
+}
+
 PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) {
     PreludeSelection sel;
     sel.scan = scanned ? std::move(*scanned) : scan_text(src);
@@ -1724,36 +1730,56 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
     if (!cxx) return sel;
     if (Ftl::lex_options.contracts && names_contracts(src) && seen.insert("contracts").second) sel.headers.push_back("contracts");
     if (!sel.all) add_implied_algorithm_header(src, sel.headers);
-    if (!sel.all && !seen.contains("unordered_map") && !seen.contains("unordered_set") && seen.contains("functional")
-        && (src.find("unordered_") != StringView::npos || src.find("boyer_moore") != StringView::npos))
-        sel.headers.push_back("unordered_map");
+    // codecvt implies locale. The inferred streambuf and format headers
+    // below already require a stream or chrono header, respectively.
+    bool streams = sel.all || seen.contains("codecvt");
+    //@names-reported
+    for (StringView h : {"iostream", "sstream", "fstream", "iomanip", "ostream", "istream", "ios", "streambuf", "locale", "iterator",
+                         "filesystem", "syncstream", "spanstream"})
+        streams = streams || contains(sel.headers, h);
+    //@end
+    bool fmt = sel.all;
+    for (StringView h : {"format", "print", "chrono"}) fmt = fmt || contains(sel.headers, h);
+    bool unordered = !sel.all && !seen.contains("unordered_map") && !seen.contains("unordered_set") && seen.contains("functional");
+    bool ranges = !sel.all && !sel.headers.empty() && !seen.contains("ranges");
+    bool want_buf = !sel.all && !seen.contains("streambuf")
+        && (seen.contains("iostream") || seen.contains("istream") || seen.contains("ostream"));
+    bool errors = !sel.all && !seen.contains("system_error")
+        && any_of(sel.headers, [](StringView h) {
+               return h == "ios" || h == "iostream" || h == "istream" || h == "ostream" || h == "sstream" || h == "streambuf";
+           });
+    bool atomic = !sel.all && seen.contains("memory") && !seen.contains("atomic");
+    bool format = !sel.all && seen.contains("chrono") && !seen.contains("format") && !seen.contains("print");
+    // Scan the text independently and append implied headers in order. In
+    // particular, a newly inferred container can still enable ranges.
+    Vec<StringView> wide;
+    bool wide_text = false;
+    bool error_code = false, io_error = false, io_category = false;
+    scan_prelude_names(src.size(),
+        [&] { if (streams) name_wide_streams(src, wide); },
+        [&] { if (fmt) wide_text = names_wide_text(src); },
+        [&] { unordered = unordered && (src.contains("unordered_") || src.contains("boyer_moore")); },
+        [&] { ranges = ranges && (src.contains("ranges::") || src.contains("std::ranges;")); },
+        [&] { want_buf = want_buf && src.contains("rdbuf"); },
+        [&] { if (errors) error_code = src.contains("error_c"); },
+        [&] { if (errors) io_error = src.contains("io_errc"); },
+        [&] { if (errors) io_category = src.contains("iostream_category"); },
+        [&] { atomic = atomic && src.contains("atomic"); },
+        [&] { format = format && (src.contains("format(") || src.contains("formatter<")); });
+    if (unordered) sel.headers.push_back("unordered_map");
     if (!sel.all) headers_through(src, sel.scan.includes, sel.headers);
     if (!sel.all && seen.contains("codecvt")) sel.headers.push_back("locale");
-    if (!sel.all && !seen.contains("ranges")
-        && any_of(sel.headers, [](StringView h) {
+    if (ranges && any_of(sel.headers, [](StringView h) {
                for (StringView c : {"string_view", "span", "iterator", "memory", "generator", "vector", "string", "deque", "list",
                                     "forward_list", "map", "set", "unordered_map", "unordered_set"})
                    if (h == c) return true;
                return false;
-           })
-        && (src.find("ranges::") != StringView::npos || src.find("std::ranges;") != StringView::npos))
+           }))
         sel.headers.push_back("ranges");
-    if (!sel.all && !seen.contains("streambuf")
-        && (seen.contains("iostream") || seen.contains("istream") || seen.contains("ostream"))
-        && src.find("rdbuf") != StringView::npos)
-        sel.headers.push_back("streambuf");
-    if (!sel.all && !seen.contains("system_error")
-        && any_of(sel.headers, [](StringView h) {
-               return h == "ios" || h == "iostream" || h == "istream" || h == "ostream" || h == "sstream" || h == "streambuf";
-           })
-        && (src.find("error_c") != StringView::npos || src.find("io_errc") != StringView::npos
-            || src.find("iostream_category") != StringView::npos))
-        sel.headers.push_back("system_error");
-    if (!sel.all && seen.contains("memory") && !seen.contains("atomic") && src.find("atomic") != StringView::npos)
-        sel.headers.push_back("atomic");
-    if (!sel.all && seen.contains("chrono") && !seen.contains("format") && !seen.contains("print")
-        && (src.find("format(") != StringView::npos || src.find("formatter<") != StringView::npos))
-        sel.headers.push_back("format");
+    if (want_buf) sel.headers.push_back("streambuf");
+    if (error_code || io_error || io_category) sel.headers.push_back("system_error");
+    if (atomic) sel.headers.push_back("atomic");
+    if (format) sel.headers.push_back("format");
     bool alloc = false, call = false;
     for (usize i = src.find("allocat"); !alloc && i != StringView::npos; i = src.find("allocat", i + 1)) {
         StringView before = src.substr(0, i), w = src.substr(i);
@@ -1787,18 +1813,10 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
             call = true, alloc |= src.find("value_type") != StringView::npos || src.find("allocator<") != StringView::npos;
     }
     if (alloc || src.find("pmr::") != StringView::npos) sel.headers.push_back("@alloc");
-    bool streams = sel.all;
-    //@names-reported
-    for (StringView h : {"iostream", "sstream", "fstream", "iomanip", "ostream", "istream", "ios", "streambuf", "locale", "iterator",
-                         "filesystem", "syncstream", "spanstream"})
-        streams = streams || contains(sel.headers, h);
-    //@end
-    if (streams) name_wide_streams(src, sel.headers);
+    sel.headers.insert(sel.headers.end(), wide.begin(), wide.end());
     if (contains(sel.headers, "&wprim") && !contains(sel.headers, "locale"))
         sel.headers.push_back("locale");
-    bool fmt = sel.all;
-    for (StringView h : {"format", "print", "chrono"}) fmt = fmt || contains(sel.headers, h);
-    if (fmt && names_wide_text(src)) sel.headers.push_back("&wfmt");
+    if (wide_text) sel.headers.push_back("&wfmt");
     return sel;
 }
 
@@ -3177,8 +3195,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (!object && !lx.plugins_used.empty())
         emitters = Plugin::with_hook(lx.plugins_used, true);
     Plugin::whole_program = !object;
-    parse_setup.native_object = opt.separate;
-    parse_setup.main_optional = opt.assembly || object || opt.reactor || opt.separate;
+    // A standalone --separate source already contains the complete link.
+    bool native_object = opt.separate && object;
+    parse_setup.native_object = native_object;
+    parse_setup.main_optional = opt.assembly || object || opt.reactor;
     Program prog = parse(lx, user_start, cxx);
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
     if (Edit::phase == Edit::First) opt.time_json = opt.time_phases = false;
@@ -3275,7 +3295,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (warn_on(Warn::UnusedFunction)) lo.reached = &reached;
     Vec<IR::UndefinedUse> undefined_uses;
     lo.undefined = &undefined_uses;
-    lo.link = !opt.assembly && !opt.separate;
+    lo.link = !opt.assembly && !native_object;
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
     if (Edit::active()) {
         if (Edit::phase != Edit::Update) Edit::partition(prog);
@@ -3355,7 +3375,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (diag_errors()) diag_finish();
     if (!undefined_uses.empty()) {
         erase_if(undefined_uses, [](const IR::UndefinedUse& u) { return !u.irf->undefined_called; });
-        if (!undefined_uses.empty() && !opt.assembly && !opt.separate) {
+        if (!undefined_uses.empty() && !opt.assembly && !native_object) {
             link_again(prog, undefined_uses);
             IR::report_undefined(prog, undefined_uses, lo.units);
         }
