@@ -484,6 +484,8 @@ const HeaderInt* find_header_int(StringView name) {
         {"LOCK_SH", 1}, {"LOCK_EX", 2}, {"LOCK_NB", 4}, {"LOCK_UN", 8}, {"RTLD_LAZY", 1}, {"RTLD_NOW", 2},
 #if defined(FTL_OS_MACOS)
         {"RTLD_NOLOAD", 16}, {"RTLD_GLOBAL", 8}, {"RTLD_LOCAL", 4}, {"RTLD_NODELETE", 128}, {"RTLD_FIRST", 256},
+        {"RENAME_SECLUDE", 1}, {"RENAME_SWAP", 2}, {"RENAME_EXCL", 4},
+        {"RENAME_NOFOLLOW_ANY", 16}, {"RENAME_RESOLVE_BENEATH", 32},
 #else
         {"RTLD_NOLOAD", 4}, {"RTLD_GLOBAL", 256}, {"RTLD_LOCAL", 0}, {"RTLD_NODELETE", 4096},
 #endif

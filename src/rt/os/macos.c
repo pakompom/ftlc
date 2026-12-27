@@ -155,6 +155,12 @@ long __FTL_NR_renameat2(long d, long p, long e, long q, long flags, long) {
   return __ftl_mac_ret(__darwin_renameatx_np(__ftl_mac_dir(d), (const char*)p, __ftl_mac_dir(e), (const char*)q,
                                              flags & 1 ? 4u : flags & 2 ? 2u : 0u));
 }
+// The public Darwin API already takes native flags. Only translate
+// AT_FDCWD and errno between FTLC's libc and libSystem.
+int renameatx_np(int d, const char* p, int e, const char* q, unsigned flags) {
+  return (int)__ftl_sysret(__ftl_mac_ret(__darwin_renameatx_np(__ftl_mac_dir(d), p, __ftl_mac_dir(e), q, flags)));
+}
+int renamex_np(const char* p, const char* q, unsigned flags) { return renameatx_np(-100, p, -100, q, flags); }
 long __FTL_NR_fchmodat(long d, long p, long mode, long, long, long) { return __ftl_mac_ret(__darwin_fchmodat(__ftl_mac_dir(d), (const char*)p, (unsigned short)mode, 0)); }
 long __FTL_NR_fchownat(long d, long p, long u, long g, long flags, long) {
   return __ftl_mac_ret(__darwin_fchownat(__ftl_mac_dir(d), (const char*)p, (unsigned)u, (unsigned)g, __ftl_mac_at(flags)));

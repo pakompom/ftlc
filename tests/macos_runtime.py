@@ -90,3 +90,20 @@ int main() {
         run("./test")
     run(compiler, "-O3", "main.cpp", "callback.cpp", "-o", "whole")
     run("./whole")
+
+
+def test_exclusive_rename(compiler, work):
+    (work / "a").write_text("first")
+    (work / "b").write_text("second")
+    (work / "file.c").write_text(r"""
+#include <errno.h>
+#include <stdio.h>
+#include <fcntl.h>
+int main(void) {
+    if (renamex_np("a", "b", RENAME_EXCL) != -1 || errno != EEXIST) return 1;
+    return renameatx_np(AT_FDCWD, "a", AT_FDCWD, "c", RENAME_EXCL);
+}
+""")
+    subprocess.run([compiler, "--separate", "-O3", "file.c", "-o", "file"], cwd=work, check=True)
+    subprocess.run(["./file"], cwd=work, check=True)
+    assert (work / "b").read_text() == "second" and (work / "c").read_text() == "first"
