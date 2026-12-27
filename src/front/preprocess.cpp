@@ -89,12 +89,30 @@ struct MacroTable {
             else if (on) e.taken = false, ++live;
             else live -= !e.taken, e.taken = true, map.erase(e.sym);
     }
+    // Replayed headers may define thousands of macros. Copy a recorded definition
+    // into the mutable table only on first use. Zero denotes no pending definition.
+    Vec<Macro> recorded;
+    Vec<u32> pending;
+    bool deferred(u32 sym) const { return sym < pending.size() && pending[sym]; }
+    void replay(u32 sym, u32 index) {
+        if (sym >= pending.size()) pending.resize(sym + 256);
+        if (!pending[sym]) {
+            erase(sym);
+            ++live;
+        }
+        pending[sym] = 1 + index;
+    }
     Macro* find(u32 sym) {
+        if (deferred(sym)) {
+            u32 index = exchange(pending[sym], 0) - 1;
+            --live;
+            return &map.try_emplace(sym, recorded[index]).first->second;
+        }
         auto it = map.find(sym);
         if (it != map.end()) return &it->second;
         return maybe_lazy(sym) ? decode(sym) : nullptr;
     }
-    bool contains(u32 sym) { return map.contains(sym) || (maybe_lazy(sym) && lazy_of(sym)); }
+    bool contains(u32 sym) { return deferred(sym) || map.contains(sym) || (maybe_lazy(sym) && lazy_of(sym)); }
     void drop_lazy(u32 sym) {
         if (maybe_lazy(sym))
             if (Lazy* e = lazy_of(sym)) e->taken = true, --live;
@@ -111,11 +129,17 @@ struct MacroTable {
             if (auto nh = map.extract(sym)) retired.v.push_back(std::move(nh));
     }
     Macro& operator[](u32 sym) {
+        if (deferred(sym)) return *find(sym);
         drop_lazy(sym);
         retire(sym);
         return map[sym];
     }
     void erase(u32 sym) {
+        if (deferred(sym)) {
+            pending[sym] = 0;
+            --live;
+            return;
+        }
         drop_lazy(sym);
         retire(sym);
         map.erase(sym);
@@ -124,10 +148,14 @@ struct MacroTable {
     template <class F>
     void for_each_name(F f) const {
         for (auto& [sym, m] : map) f(sym);
+        for (u32 sym = 0; sym < pending.size(); ++sym)
+            if (pending[sym]) f(sym);
         for (const Lazy& e : lazy)
             if (!e.taken) f(e.sym);
     }
     UnorderedMap<u32, Macro>& all() {
+        for (u32 sym = 0; sym < pending.size(); ++sym)
+            if (pending[sym]) find(sym);
         for (Lazy& e : lazy)
             if (!e.taken) decode(e.sym);
         return map;
@@ -3936,30 +3964,32 @@ struct Preprocessor {
     bool lib_cxx = false;
     bool tail_space = false;
     bool space_next = false;
-    struct SavedBuiltin {
-        bool had = false;
-        Macro m;
-    };
     struct UnitChange {
         u32 sym;
         u32 read;
         u8 kind;
-        Macro m;
+        u32 index;
     };
     Vec<UnitChange> read_log;
     UnorderedMap<u32, Pair<u32, u32>> reads;
     UnorderedSet<u32> unit_reads;
     struct Saved {
-        Vec<Pair<u32, SavedBuiltin>> log;
+        Vec<Pair<u32, Macro>> log;
+        Vec<u32> created;
         Vec<u8> in;
     };
     Saved unit_saved;
     Saved target_saved;
     void restore(Saved& saved) {
-        for (auto& [sym, b] : saved.log) {
+        for (u32 sym : saved.created) {
             if (sym < def_read.size()) def_read[sym] = 0;
-            if (b.had) macros[sym] = std::move(b.m), note_macro(sym);
-            else macros.erase(sym);
+            macros.erase(sym);
+            saved.in[sym] = 0;
+        }
+        saved.created.clear();
+        for (auto& [sym, m] : saved.log) {
+            if (sym < def_read.size()) def_read[sym] = 0;
+            macros[sym] = std::move(m), note_macro(sym);
             saved.in[sym] = 0;
         }
         saved.log.clear();
@@ -3970,8 +4000,8 @@ struct Preprocessor {
         if (!((program_files && !program_files->units.empty()) || saving_target)) return;
         if (sym >= saved.in.size()) saved.in.resize(sym + 256);
         if (exchange(saved.in[sym], 1)) return;
-        SavedBuiltin& b = saved.log.emplace_back(sym, SavedBuiltin{}).second;
-        if (Macro* m = macros.find(sym)) b = {true, macros.busy ? *m : std::move(*m)};
+        if (Macro* m = macros.find(sym)) saved.log.emplace_back(sym, macros.busy ? *m : std::move(*m));
+        else saved.created.push_back(sym);
     }
     u32 replaying = 0;
     Vec<u32> def_read;
@@ -3994,7 +4024,8 @@ struct Preprocessor {
         set_def_read(sym, n);
         Macro* m = macros.find(sym);
         if (m) note_shadow(sym);
-        read_log.push_back({sym, n, u8(m != nullptr), m ? *m : Macro{}});
+        read_log.push_back({sym, n, u8(m != nullptr), u32(macros.recorded.size())});
+        if (m) macros.recorded.push_back(*m);
     }
     bool has_read(u32 read, u32 guard) {
         return guard != ~0u ? is_defined(guard) : unit_reads.contains(read) || once[read_file[read]];
@@ -4023,7 +4054,7 @@ struct Preprocessor {
             } else {
                 unit_change(c.sym);
                 set_def_read(c.sym, c.read);
-                if (c.kind) macros[c.sym] = c.m, note_macro(c.sym), note_shadow(c.sym);
+                if (c.kind) macros.replay(c.sym, c.index), note_macro(c.sym), note_shadow(c.sym);
                 else macros.erase(c.sym);
             }
         }
@@ -4149,7 +4180,7 @@ struct Preprocessor {
             if (const UnitChange& c = read_log[k]; c.kind == 2) {
                 if (String v = first_value(c.read, sym); v != "\x04") return v;
             } else if (c.kind < 2 && c.sym == sym) {
-                return c.kind ? macro_value(&c.m) : "\x01";
+                return c.kind ? macro_value(&macros.recorded[c.index]) : "\x01";
             }
         return "\x04";
     }

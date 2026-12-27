@@ -1543,6 +1543,8 @@ template <class T> struct __ftl_vec_types {
   using iterator = T*;
   using const_iterator = const T*;
 };
+// Instantiating __ftl_rev<T> declares a hidden friend operator+. Avoid adding
+// those overloads for every vector element type when only forward aliases are used.
 [[ftl::hooks(lib_vec_reverse_types = __ftl_vec_reverse_types)]];
 template <class T> struct __ftl_vec_reverse_types {
   using reverse_iterator = __ftl_rev<T>;
