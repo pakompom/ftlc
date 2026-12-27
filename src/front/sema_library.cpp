@@ -1220,8 +1220,10 @@ void Parser::close_angle() {
 
 bool Parser::needs_elem_helper(Type* et) {
     if (et->is_string()) return false;
+    // The compact nested-vector copy kind carries only the inner size.
     if (et->is_vector())
-        return et->base->needs_zero_init() || (et->base->is_class() && !trivial_copy_type(et->base));
+        return et->base->align > 16 || et->base->needs_zero_init()
+            || (et->base->is_class() && !trivial_copy_type(et->base));
     if (et->is_class()) return !trivial_copy_type(et);
     return false;
 }
@@ -1387,7 +1389,7 @@ Expr* Parser::vector_from_list(Expr* v, Expr* list) {
         for (Expr* a : list->args()) check_owning_init(et, a, OwnInit::Copy);
     Expr* seq = rt_call(
         HookId::rt_vec_resize,
-        {addr_of(v), int_lit(i64(list->args().size()), long_type), int_lit(et->size, long_type)},
+        {addr_of(v), int_lit(i64(list->args().size()), long_type), vec_layout_arg(et)},
         list->loc
     );
     bool vec_et = et->is_vector();
@@ -1620,7 +1622,7 @@ Expr* Parser::vec_append(Expr* v, const Function<Expr*(Expr*)>& make_elem, SrcLo
         if (et->needs_zero_init())
             c = comma(bin(ExprKind::Assign, et, var_ref(t, loc), mk(ExprKind::InitList, et, loc)), c);
         Expr* grow = assign(
-            var_ref(slot, loc), rt_call(HookId::rt_vec_grow, {addr_of(v), int_lit(et->size, long_type)}, loc)
+            var_ref(slot, loc), rt_call(HookId::rt_vec_grow, {addr_of(v), vec_layout_arg(et)}, loc)
         );
         c = comma(comma(cast(c, void_type), grow), bin(ExprKind::Assign, et, vec_slot(slot, loc), var_ref(t, loc)));
         return comma(cast(c, void_type), vec_slot(slot, loc));
@@ -1636,7 +1638,7 @@ Expr* Parser::vec_append(Expr* v, const Function<Expr*(Expr*)>& make_elem, SrcLo
             cast(
                 rt_call(
                     HookId::rt_vecx_slot,
-                    {cast(var_ref(pv, loc), ptr(void_type)), int_lit(et->size, long_type),
+                    {cast(var_ref(pv, loc), ptr(void_type)), vec_layout_arg(et),
                      cast(addr_of(var_ref(np, loc)), ptr(void_type))},
                     loc
                 ),
@@ -1749,7 +1751,7 @@ Expr* Parser::vector_push(Expr* v, Expr* x, SrcLoc loc, bool ordered, InitKind k
             tv->no_dtor = true;
             Var* slot = new_temp(ptr(et), loc);
             Expr* grow = assign(
-                var_ref(slot, loc), rt_call(HookId::rt_vec_grow, {addr_of(v), int_lit(et->size, long_type)}, loc)
+                var_ref(slot, loc), rt_call(HookId::rt_vec_grow, {addr_of(v), vec_layout_arg(et)}, loc)
             );
             Expr* mv = bin(ExprKind::Assign, et, vec_slot(slot, loc), var_ref(tv, loc));
             if (et->needs_zero_init())
@@ -1793,7 +1795,7 @@ Expr* Parser::vector_push(Expr* v, Expr* x, SrcLoc loc, bool ordered, InitKind k
     }
     Var* slot = new_temp(ptr(et), loc);
     Expr* grow =
-        assign(var_ref(slot, loc), rt_call(HookId::rt_vec_grow, {addr_of(v), int_lit(et->size, long_type)}, loc));
+        assign(var_ref(slot, loc), rt_call(HookId::rt_vec_grow, {addr_of(v), vec_layout_arg(et)}, loc));
     Expr* dst = vec_slot(slot, loc);
     Expr* last = comma_last(x);
     bool prvalue = last->kind == ExprKind::Var && last->var->prvalue;
@@ -2053,7 +2055,7 @@ Expr* Parser::vec_construct_from(Expr* ve, Expr* src, SrcLoc loc) {
     seq = comma(
         seq,
         rt_call(
-            HookId::rt_vec_resize, {addr_of(ve), cast(vec_size(sv), long_type), int_lit(vt->base->size, long_type)},
+            HookId::rt_vec_resize, {addr_of(ve), cast(vec_size(sv), long_type), vec_layout_arg(vt->base)},
             loc
         )
     );

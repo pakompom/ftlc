@@ -4604,6 +4604,13 @@ class Parser {
     UnorderedMap<const Type*, Type*> del_copy_memo_[2];
     [[gnu::noinline]] void check_elem_copy(const Expr* src, bool construct);
     int copy_kind(Type* elem);
+    // Keep ordinary vector calls as one size constant. Over-aligned elements
+    // also need the exact alignment, which cannot be inferred from sizeof.
+    // The prelude's __ftl_vec_layout and runtime/vector.c share this convention.
+    Expr* vec_layout_arg(const Type* elem) {
+        i64 al = elem->align > 16 ? elem->align : 0;
+        return int_lit((al << 32) | elem->size, long_type);
+    }
     u32 vec_off(HookId f) { return layout_off(HookId::vec_layout, f); }
     Expr* vec_data(Expr* v) {
         Expr* d = member(v, vec_off(HookId::vec_data), ptr(Types::qual(v->ty->base, v->ty->cv & Type::cv_const)));
@@ -4764,7 +4771,7 @@ class Parser {
         Expr* max_cur = int_lit(INT64_MAX - INT64_MAX / esz, long_type, loc);
         Expr* n = str_len_checked(cast(args[0], long_type), max_cur, "cannot create std::vector larger than max_size()", loc);
         Expr* count = guarded_count(n, esz, loc);
-        Expr* r = rt_call(HookId::rt_vec_resize, {addr_of(ve), count, int_lit(et->size, long_type)}, loc);
+        Expr* r = rt_call(HookId::rt_vec_resize, {addr_of(ve), count, vec_layout_arg(et)}, loc);
         if (args.size() == 1) {
             if (cxx() && et->is_class() && needs_construction(et))
                 r = comma(

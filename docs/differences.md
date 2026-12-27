@@ -69,6 +69,8 @@ does not support gives one error (the few noted below throw at run time instead)
   containers and strings, the program stops.
 - Containers, strings, `std::make_shared` and `std::function` do not call a replaced `operator new`.
 - A program that defines its own `malloc` and `free` gets the library's allocations through them too.
+  If the replacement heap cannot satisfy an `aligned_alloc` request, FTLC releases that block and
+  reports `ENOMEM`. Supply a matching `aligned_alloc` for stronger alignment guarantees.
 - `std::vector<bool>` stores one byte per element.
 - `sizeof` of library types differs (`std::string` is 24 bytes).
 - `rbegin()` returns the container's own type, not `std::reverse_iterator<iterator>`.

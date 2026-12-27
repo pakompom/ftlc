@@ -9,7 +9,9 @@ namespace Ftl::Backend::Native {
 
 using namespace IR;
 
-constexpr StringView magic = "FTLC-A03";
+// Runtime helpers can come from any linked object. A03 vector helpers
+// would interpret an over-aligned element's layout as a huge byte stride.
+constexpr StringView magic = "FTLC-A04";
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,

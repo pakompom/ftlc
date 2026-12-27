@@ -131,6 +131,9 @@ template <class T> void __ftl_vec_erase_mv(T* d, long size, long at, long n) {
   for (long k = at; n && k + n < size; k++) d[k] = static_cast<T&&>(d[k + n]);
   __ftl_destroy_nx(d + size - n, n);
 }
+// Shared with Parser::vec_layout_arg. Pass the stride alone for ordinary elements.
+template <class T> inline constexpr long __ftl_vec_layout =
+    (long)sizeof(T) | (alignof(T) > 16 ? (long)alignof(T) << 32 : 0);
 struct __ftl_vraw {
   char* p;
   long n, cap;
@@ -226,9 +229,9 @@ template <bool End = false, class V, class It> void __ftl_insert_k(V& v, long at
       if ((long)v.capacity() >= old + k) return put(v);
       V nv;
       nv.reserve(old + (old > k ? old : k));
-      if (at) __ftl_vec_insert_copy((char*)&nv, 0, (const char*)v.data(), at, (long)sizeof(E));
+      if (at) __ftl_vec_insert_copy((char*)&nv, 0, (const char*)v.data(), at, __ftl_vec_layout<E>);
       put(nv);
-      if (tail) __ftl_vec_insert_copy((char*)&nv, at + k, (const char*)(v.data() + at), tail, (long)sizeof(E));
+      if (tail) __ftl_vec_insert_copy((char*)&nv, at + k, (const char*)(v.data() + at), tail, __ftl_vec_layout<E>);
       v.swap(nv);
       return;
     }
@@ -273,7 +276,7 @@ template <class V, class T> void __ftl_insert_n(V& v, long at, long n, const T& 
   if constexpr ((is_arithmetic_v<E> && !is_same_v<E, bool>) || is_pointer_v<E>) {
     long need = (long)v.size() + n;
     if (need > (long)v.capacity()) __ftl_alloc_guard(need, (long)sizeof(E));
-    E* p = (E*)__ftl_vec_insert_gap((__ftl_vec*)&v, at, n, (long)sizeof(E));
+    E* p = (E*)__ftl_vec_insert_gap((__ftl_vec*)&v, at, n, __ftl_vec_layout<E>);
     for (long i = 0; i < n; i++) p[i] = c;
     return;
   }
@@ -306,7 +309,7 @@ template <bool End = false, class V, class It> void __ftl_insert_range(V& v, lon
       using E = remove_cvref_t<decltype(*f)>;
       if constexpr (is_pointer_v<It> && is_trivially_copyable_v<T>
                     && (is_same_v<E, T> || (is_integral_v<E> && is_integral_v<T> && sizeof(E) == sizeof(T) && !is_same_v<T, bool>))) {
-        __ftl_vec_insert_copy((char*)&v, at, (const char*)src, k, (long)sizeof(T));
+        __ftl_vec_insert_copy((char*)&v, at, (const char*)src, k, __ftl_vec_layout<T>);
         return;
       }
       __ftl_insert_k<End>(v, at, k, f);

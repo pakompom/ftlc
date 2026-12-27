@@ -1548,13 +1548,13 @@ struct ConstEval {
             *out = 0;
             if (!ok || v[1] <= cap) return ok;
             i64 c = regrow ? v[1] : std::max(cnt * 2, v[1]);
-            i64 bytes;
-            if (c < 0 || v[2] <= 0 || __builtin_mul_overflow(c, v[2], &bytes)) return fail();
+            i64 esz = u32(v[2]), bytes; // See vec_layout_arg. Only the stride affects the abstract heap.
+            if (c < 0 || !esz || __builtin_mul_overflow(c, esz, &bytes)) return fail();
             u32 b = new_heap_block(usize(bytes));
             if (!ok) return false;
             mem[b].written = true;
             i64 np = ptr_of(b, 0), op = load(v[0] + data_off, Types::char_ptr_type);
-            if (op && cnt) copy(np, op, usize(cnt * v[2]));
+            if (op && cnt) copy(np, op, usize(cnt * esz));
             if (!free_block(op)) return false;
             store(v[0] + data_off, Types::char_ptr_type, np);
             store(v[0] + cap_off, Types::long_type, c);

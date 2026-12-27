@@ -819,15 +819,11 @@ void* __ftl_um_aligned(unsigned long al, unsigned long n) {
   unsigned long r = (n + al - 1) & ~(al - 1);
   void* u = malloc(r ? r : al);
   if (!((unsigned long)u & (al - 1))) return u;
+  // The program's free must accept the exact pointer returned here.
+  // Neither an interior pointer nor a block from FTLC's heap qualifies.
   free(u);
-  char* p = (char*)__ftl_malloc_slow(r <= 1024 && al <= 1024 ? (r ? r : al) : n + al + 16 > 1040 ? n + al + 16 : 1040);
-  __ftl_last_block_zeroed = 0;
-  if (r <= 1024 && al <= 1024) return p;
-  if (!p) return 0;
-  char* q = (char*)(((unsigned long)p + 16 + al - 1) & ~(al - 1));
-  *(long*)(q - 16) = (long)(q - p) | (254L << 48);
-  *(long*)(q - 8) = __FTL_TAG(q);
-  return q;
+  errno = 12;
+  return 0;
 }
 void* aligned_alloc(unsigned long al, unsigned long n) {
   if (!al || al & (al - 1)) { errno = 22; return 0; }

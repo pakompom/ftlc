@@ -281,6 +281,11 @@ int main() {
         if (p && p[3]) return 1;
         block = owned(p);
         std::free(p);
+        // A request beyond the heap's alignment may fail, but a successful
+        // result must still belong to the allocator that receives free.
+        void* wide = std::aligned_alloc(64, 64);
+        if (wide && ((unsigned long)wide & 63)) return 3;
+        std::free(wide);
     }
     // The allocator can modify data unrelated to the vector header.
     int value = 9;
@@ -300,7 +305,7 @@ extern int* watcher;
 int owned(void*);
 extern "C" {
 void* take(size_t n) {
-    static size_t pos;
+    static size_t pos = 16;
     if (n > sizeof(pool) - pos) return nullptr;
     if (watcher) ++*watcher;
     void* p = pool + pos;
@@ -320,6 +325,46 @@ void free(void* p) { if (p && !owned(p)) ++foreign; }
     check(work, ["client.o", "libheap.a"], 0, "1 1 0 1")
     (work / "own_calloc.c").write_text("#include <stdlib.h>\nvoid* calloc(size_t n, size_t m) { return 0; }")
     check(work, [*sources, "own_calloc.c"], 1, "1 0 0 1")
+
+
+def vector_alignment(work):
+    # Three 64-byte elements require different allocators. In particular a
+    # power-of-two stride does not imply the same alignment requirement.
+    (work / "storage.cpp").write_text("""
+#include <cstdlib>
+alignas(64) static unsigned char pool[64][2112];
+static unsigned used;
+extern "C" void* malloc(size_t n) {
+    return n <= 2048 && used < 64 ? pool[used++] + 16 : nullptr;
+}
+extern "C" void* aligned_alloc(size_t al, size_t n) {
+    if (n > 2048 || al > 64 || used == 64) return nullptr;
+    return pool[used++] + (al == 32 ? 32 : 0);
+}
+extern "C" void free(void*) {}
+""")
+    (work / "vectors.cpp").write_text("""
+#include <vector>
+struct Plain { long a[8]; };
+struct alignas(32) Half { long a[8]; };
+struct alignas(64) Full { long a[8]; };
+__attribute__((noinline)) int offset(const void* p) { return (unsigned long)p % 64; }
+template<class T> bool test(int expected) {
+    std::vector<T> v;
+    v.reserve(1);
+    if (offset(v.data()) != expected) return false;
+    v.push_back({{42}});
+    v.resize(32);
+    if (offset(v.data()) != expected) return false;
+    std::vector<std::vector<T>> nested;
+    nested.push_back(v);
+    auto copy = nested;
+    return offset(copy[0].data()) == expected && copy[0][0].a[0] == 42 && copy[0][31].a[0] == 0;
+}
+int main() { return !(test<Plain>(16) && test<Half>(32) && test<Full>(0)); }
+""")
+    check(work, ["vectors.cpp", "storage.cpp"], 2, "")
+    check(work, ["storage.cpp", "vectors.cpp"], 0, "")
 
 
 def container_deallocation(work):
@@ -1161,6 +1206,7 @@ if __name__ == "__main__":
         libc_replacements(Path(tmp))
         allocation_replacements(Path(tmp))
         library_allocator(Path(tmp))
+        vector_alignment(Path(tmp))
         container_deallocation(Path(tmp))
         static_order(Path(tmp))
         startup(Path(tmp))

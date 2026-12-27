@@ -78,8 +78,9 @@ compiler. Ordinary FTLC source objects, Apple linker inputs, assembly, plugins a
 `-g` keeps function and global names without DWARF types or line tables.
 
 After upgrading the compiler, rebuild separately managed `.o` files and archives. The driver
-invalidates its own cache automatically. The current object format carries the startup order
-across translation units. Archive members are selected by symbol references. Pass a constructor-only
+invalidates its own cache automatically. The current `FTLC-A04` objects carry element alignment
+in calls to vector helpers. Older helpers would misread those arguments, so the linker rejects
+mixed versions. Archive members are selected by symbol references. Pass a constructor-only
 object directly if it must always participate in startup.
 
 Project definitions of public C functions such as `getopt_long` and `strnlen` take precedence over
@@ -89,7 +90,10 @@ FTLC can expand literal formats directly into operations with no public function
 
 Global C++ allocation and deallocation replacements can live in another source or archive.
 The native linker resolves them even for callers that only saw the implicit declarations.
-Rebuild pre-upgrade callers to pick up this behavior.
+When a project supplies `malloc` and `free`, its allocator also serves the bundled library.
+The object defining `malloc` supplies the matching storage routines at link time. Adding or removing
+that object does not require recompiling current callers. Rebuild pre-upgrade objects and archives
+so their old allocation code cannot bypass that choice.
 
 For a unity build, an experimental session can keep one completed parse in memory.
 
