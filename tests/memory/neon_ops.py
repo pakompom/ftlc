@@ -3,6 +3,7 @@ import subprocess
 from separate_support import Program, check
 
 test_neon_pressure = Program("pressure.c")
+test_neon_groups = Program("groups.c")
 
 
 def test_neon_halves(compiler, work):

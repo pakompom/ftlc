@@ -85,7 +85,8 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
                 if (m->op != Op::MemCopy || (m->imm != 16 && m->imm != 32 && m->imm != 64)
                     || m->ops[0]->op != Op::Alloca || m->ops[1]->op != Op::Alloca)
                     continue;
-                u8 vk = m->imm == 16 ? 1 : m->imm == 32 ? 2 : 3;
+                // A64 tuples contain Q registers, not wider vector values.
+                u8 vk = (m->imm == 16 || arch_info.arch == Arch::A64) ? 1 : m->imm == 32 ? 2 : 3;
                 u8 &d = vec_local_kind[m->ops[0]], &s = vec_local_kind[m->ops[1]];
                 if ((d == vk) != (s == vk) && !(d && s)) d = s = vk, more = true, any_v128 |= vk == 1;
             }
@@ -276,8 +277,14 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
             // Copies on the path to a NEON load/store must stay whole. An
             // aligned GNU vector can also be accessed entirely by lane, in
             // which case a Q-register copy defeats scalar promotion.
-            if constexpr (arch_info.arch == Arch::A64)
-                vec = m->imm == 16 && m->align() == 16 && (vec_local_kind[dst] == 1 || vec_local_kind[src] == 1);
+            if constexpr (arch_info.arch == Arch::A64) {
+                // A tuple's val[k] addresses a subobject of the vector array.
+                auto q = [&](Inst* p) {
+                    const Inst* a = local_base(p);
+                    return a && (vec_local_kind[a] == 1 || (!vec_array.empty() && vec_array[a->id]));
+                };
+                vec = m->imm % 16 == 0 && m->align() == 16 && (q(dst) || q(src));
+            }
             Ty vt = m->align() == 64 ? Ty::V512 : m->align() == 32 ? Ty::V256 : Ty::V128;
             bool fl = !vec && m->imm % 4 == 0 && m->imm <= 16
                 && ((dst->op == Op::Alloca && floats[dst->id] == OnlyFloatAccess)

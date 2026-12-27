@@ -193,8 +193,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
             else if (reads_operands(s)) for_each_use_by(o, fn);
         }
     }
-    static bool fixed_reg_op(Op op) { return op == Op::Call || op == Op::Syscall; }
-    static bool calls(const Inst* i) { return fixed_reg_op(i->op); }
+    static bool fixed_reg_op(Op op) { return op == Op::Call || op == Op::Syscall || op == Op::VMem; }
+    static bool calls(const Inst* i) { return i->op != Op::VMem && fixed_reg_op(i->op); }
+    // Prefer a consecutive caller-saved tuple away from v0..7 arguments.
+    static constexpr i32 group_hint = V + 16;
     RegMask allowed_regs(Ty t, const RegMask* cls) const {
         if (is_vec_ty(t)) return cls[RegisterFile::Float] & ~(RegMask{0xFF} << (V + 8));
         return is_fp(t) ? cls[RegisterFile::Float] : cls[RegisterFile::Int];
@@ -230,12 +232,16 @@ class FuncGen : public FuncAlloc<FuncGen> {
             }
         }
         if (calls(i)) iv.fixed_hint = i8(in_v(i->ty) ? V : 0);
-        if (i->op == Op::CallHi) iv.fixed_hint = i8(result_reg(i->ops[0], i));
+        if (i->op == Op::VMem) iv.fixed_hint = group_hint;
+        if (i->op == Op::CallHi)
+            iv.fixed_hint = i8(i->ops[0]->op == Op::VMem ? group_hint + i->imm : result_reg(i->ops[0], i));
     }
     void operand_hints(Inst* i) {
         auto hint = [&](Inst* o, i32 r) {
             if (!folded(o->id) && intervals_[o->id].fixed_hint < 0) intervals_[o->id].fixed_hint = i8(r);
         };
+        if (i->op == Op::VMem && i->ty == Ty::None)
+            for (usize k = 1; k < i->ops.size(); ++k) hint(i->ops[k], group_hint + i32(k - 1));
         if (i->op == Op::Ret)
             for (usize k = 0; k < i->ops.size() && k < 2; ++k) hint(i->ops[k], result_reg(i->ops[0], k ? i->ops[1] : nullptr));
         if (i->op == Op::Call) {
@@ -833,6 +839,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     fold_reader(i->ops[0], Fold::Operand);
             }
         compute_positions();
+        // An interleaved access needs a consecutive tuple if the allocated
+        // vectors are scattered. v29..31 are reserved, v28 only for LD4/ST4.
+        for (Inst* i : fixed_insts_)
+            if (i->op == Op::VMem && !is_prefetch(i) && i->imm == 4) {
+                RegMask mask = RegMask{1} << (V + 28);
+                alloc_scratch_.push_back({pos_[i->id], -1, mask, 0});
+                scratch_points_.push_back({pos_[i->id], mask});
+            }
         build_intervals(compute_live_out());
     }
 
@@ -1697,6 +1711,16 @@ class FuncGen : public FuncAlloc<FuncGen> {
         chunk(FS1, n - width);
     }
 
+    template <class F>
+    void for_each_hi(Inst* i, F&& fn) {
+        // Dead projections may be absent, so use the index carried by CallHi.
+        for (usize k = at_ + 1; k < i->block->insts.size(); ++k) {
+            Inst* hi = i->block->insts[k];
+            if (hi->dead) continue;
+            if (hi->op != Op::CallHi || hi->ops[0] != i) break;
+            if (live(hi)) fn(hi);
+        }
+    }
     void call(Inst* i) {
         if (!i->callee) fatal("internal: a64: call without a callee in {}", codegen_fn);
         save_before_call(i);
@@ -1740,14 +1764,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (host_int) a_.ins(mov_reg(0, X0, X0));
         Vec<PMove> results;
         if (i->ty != Ty::None && live(i)) results.push_back({loc_[i->id], result_reg(i, nullptr), i});
-        // A homogeneous floating aggregate returns up to four lanes.
-        // Dead lanes can be absent, so use the index carried by CallHi.
-        for (usize k = at_ + 1; k < i->block->insts.size(); ++k) {
-            Inst* hi = i->block->insts[k];
-            if (hi->dead) continue;
-            if (hi->op != Op::CallHi || hi->ops[0] != i) break;
-            if (live(hi)) results.push_back({loc_[hi->id], result_reg(i, hi), hi});
-        }
+        for_each_hi(i, [&](Inst* hi) { results.push_back({loc_[hi->id], result_reg(i, hi), hi}); });
         parallel(results);
         restore_after_call(i);
     }
@@ -1879,10 +1896,38 @@ class FuncGen : public FuncAlloc<FuncGen> {
         done(i, d);
     }
 
+    void interleaved(Inst* i) {
+        bool load = i->ty != Ty::None;
+        u32 n = u32(i->imm);
+        if (n < 2 || n > 4 || i->ops.size() != (load ? 1u : n + 1))
+            fatal("internal: unsupported vector memory operation in {}", codegen_fn);
+        Inst* v[4] = {i};
+        if (load) {
+            for_each_hi(i, [&](Inst* h) { v[h->imm] = h; });
+        } else {
+            for (u32 j = 0; j < n; ++j) v[j] = i->ops[j + 1];
+        }
+        // Never overwrite an unrelated live register if a projection died.
+        i32 first = loc_of(v[0]);
+        bool direct = first >= V;
+        for (u32 j = 1; direct && j < n; ++j) direct = v[j] && loc_of(v[j]) == first + i32(j);
+        if (!direct) first = V + 32 - i32(n);
+        if (!direct && !load)
+            for (u32 j = 0; j < n; ++j) move(first + i32(j), loc_of(v[j]), v[j]);
+        u32 base = Rn(i->ops[0], S0);
+        a_.ins(0x4C000000u | u32(load) << 22 | (4 - n) << 14 | log2_size(i->mem) << 10 | base << 5 | u32(first - V));
+        if (!direct && load) {
+            // CallHi references the group even if channel zero is dead.
+            if (none_of(uses_[i->id], [](Inst* u) { return u->op != Op::CallHi; })) v[0] = nullptr;
+            for (u32 j = 0; j < n; ++j)
+                if (v[j]) move(loc_of(v[j]), first + i32(j), v[j]);
+        }
+    }
     void inst(Inst* i) {
         if (i == paired_ || post_[i->id]) return;
         if (i->op == Op::Arg || i->op == Op::Phi || i->op == Op::CallHi) return;
         if (i->op == Op::Call) return call(i);
+        if (i->op == Op::VMem && !is_prefetch(i)) return interleaved(i);
         if (i->op == Op::VOp || (is_vec_ty(i->ty) && i->op != Op::Load)) {
             if (live(i)) vector(i);
             return;

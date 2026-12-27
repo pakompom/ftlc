@@ -38,6 +38,29 @@ __FTLN_TYPE(f32, float32x4_t, float, 4, __builtin_ftl_vsplatf)
 __FTLN_TYPE(f64, float64x2_t, double, 2, __builtin_ftl_vsplatf)
 #undef __FTLN_TYPE
 
+// Interleaved groups are arrays in memory, but register tuples in LDn/STn.
+void __builtin_ftl_vnld(long, long, void*, const void*);
+void __builtin_ftl_vnst(long, long, void*, const void*);
+#define __FTLN_GROUP(n, S, V, T) \
+  typedef struct V##x##n##_t { V##_t val[n]; } V##x##n##_t; \
+  inline V##x##n##_t vld##n##q_##S(const T* p) { \
+    V##x##n##_t a; __builtin_ftl_vnld(n, sizeof(T), &a, p); return a; \
+  } \
+  inline void vst##n##q_##S(T* p, V##x##n##_t a) { __builtin_ftl_vnst(n, sizeof(T), p, &a); }
+#define __FTLN_GROUPS(S, V, T) __FTLN_GROUP(2, S, V, T) __FTLN_GROUP(3, S, V, T) __FTLN_GROUP(4, S, V, T)
+__FTLN_GROUPS(f32, float32x4, float)
+__FTLN_GROUPS(f64, float64x2, double)
+__FTLN_GROUPS(u8, uint8x16, uint8_t)
+__FTLN_GROUPS(s8, int8x16, int8_t)
+__FTLN_GROUPS(u16, uint16x8, uint16_t)
+__FTLN_GROUPS(s16, int16x8, int16_t)
+__FTLN_GROUPS(u32, uint32x4, uint32_t)
+__FTLN_GROUPS(s32, int32x4, int32_t)
+__FTLN_GROUPS(u64, uint64x2, uint64_t)
+__FTLN_GROUPS(s64, int64x2, int64_t)
+#undef __FTLN_GROUPS
+#undef __FTLN_GROUP
+
 #define __FTLN_UN(name, R, V, enc) \
   inline R name(V a) { R r; __builtin_ftl_vnop1(enc, &r, &a); return r; }
 #define __FTLN_BIN(name, R, V, enc) \

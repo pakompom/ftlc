@@ -216,7 +216,7 @@ struct alignas(64) Inst {
 };
 static_assert(sizeof(Inst) == 64, "Inst: one cache line");
 
-[[nodiscard]] inline bool is_prefetch(const Inst* i) { return i->op == Op::VMem && i->ops.size() == 1; }
+[[nodiscard]] inline bool is_prefetch(const Inst* i) { return i->op == Op::VMem && i->ty == Ty::None && i->ops.size() == 1; }
 [[nodiscard]] inline AsmOp asm_kind(const Inst* i) { return asm_imm_kind(i->imm); }
 [[nodiscard]] inline i64 asm_arg(const Inst* i) { return asm_imm_arg(i->imm); }
 inline constexpr u32 asm_plain_access = 16;

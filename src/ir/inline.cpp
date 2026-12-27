@@ -887,6 +887,7 @@ class Inliner {
         f_.calls_vec_alloc |= g.calls_vec_alloc, f_.stack_vectors |= g.stack_vectors;
         f_.may_div |= g.may_div;
         f_.constant_p |= g.constant_p;
+        f_.has_call_hi |= g.has_call_hi;
     }
     static bool is_guard_safe(Op op) { return is_int_alu(op) || op == Op::Mul || op == Op::Select; }
 };

@@ -25,10 +25,15 @@ inline void place_call_hi_insts(Function& f) {
     for (Block* b : f.blocks)
         for (usize k = 1; k < b->insts.size(); ++k) {
             Inst* h = b->insts[k];
-            if (h->op != Op::CallHi || b->insts[k - 1] == h->ops[0]) continue;
+            if (h->op != Op::CallHi) continue;
+            // Preserve an already contiguous group in register order.
+            // Rotating each projection to the front reverses LD3/LD4
+            // channels and forces the allocator to undo it with moves.
+            Inst* prev = b->insts[k - 1];
+            if (prev == h->ops[0] || (prev->op == Op::CallHi && prev->ops[0] == h->ops[0])) continue;
             usize c = k;
             while (c-- > 0 && b->insts[c] != h->ops[0]) {}
-            if (c >= k) fatal("internal: a call's second result outside the call's block in {}", f.name);
+            if (c >= k) fatal("internal: secondary result outside its producer's block in {}", f.name);
             b->edit_insts([&](Vec<Inst*>& v) {
                 std::rotate(v.begin() + (c + 1), v.begin() + k,
                             v.begin() + (k + 1));

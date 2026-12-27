@@ -2307,6 +2307,34 @@ class Lowerer {
                 low->imm = i64(VToIntKind::Low64);
                 return low;
             }
+            if ((n == "__builtin_ftl_vnld" || n == "__builtin_ftl_vnst") && a.size() == 4) {
+                i64 count = constant(a[0]), width = constant(a[1]);
+                Ty lane = width == 1 ? Ty::I8 : width == 2 ? Ty::I16 : width == 4 ? Ty::I32 : Ty::I64;
+                if (count < 2 || count > 4 || width != ty_size(lane)) fatal(e->loc, "invalid NEON group shape");
+                Inst* d = value(a[2]);
+                Inst* s = value(a[3]);
+                Inst* v[4];
+                if (n == "__builtin_ftl_vnld") {
+                    // Model one memory access and project subsequent registers
+                    // as for a multi-register return. Local stores can promote.
+                    v[0] = emit(Op::VMem, Ty::V128, {s});
+                    v[0]->imm = count;
+                    v[0]->mem = lane;
+                    f_->has_call_hi = true;
+                    for (int j = 1; j < count; ++j) {
+                        v[j] = emit(Op::CallHi, Ty::V128, {v[0]});
+                        v[j]->imm = j;
+                    }
+                    for (int j = 0; j < count; ++j) vstore(offset(d, 16 * j), v[j]);
+                } else {
+                    for (int j = 0; j < count; ++j) v[j] = vload(offset(s, 16 * j));
+                    Inst* st = emit(Op::VMem, Ty::None, {d});
+                    st->imm = count;
+                    st->mem = lane;
+                    for (int j = 0; j < count; ++j) st->ops.push_back(v[j]);
+                }
+                return d;
+            }
             if (n == "__builtin_ftl_vmovd" && a.size() == 2) {
                 Inst* d = value(a[0]);
                 vstore(d, vload_t(value(a[1]), Ty::F64));
