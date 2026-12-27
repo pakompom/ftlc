@@ -61,19 +61,32 @@ default optimization flags of programs compiled with it.
 
 ## Regression tests
 
-On Apple silicon, use Python 3 and the Xcode command line tools. Clang builds
+On Apple silicon, use Python 3.8 or later and the Xcode command line tools. Clang builds
 independent libraries to exercise the system calling convention. The tests
-compile and run small programs and check their output across edits. Each case
-has a fresh working directory and cache.
+compile and run small programs and check their output across edits. Cases
+run in parallel, each with a fresh working directory and cache. Edits within
+one case always run in order.
 
 ```sh
 python3 -B tests/separate.py build/ftlc
-python3 -B tests/separate.py build/ftlc driver templates
+python3 -B tests/separate.py build/ftlc -j8 driver templates
 python3 -B tests/separate.py build/ftlc driver.header_search
 ```
 
 The groups are `driver`, `memory`, `runtime`, `templates`, `cpp` and `macos`.
 Use the `group.case` name printed on failure to rerun a single case.
+The runner overlaps the macOS launch checks on newly linked executables.
+It defaults to two workers per logical CPU, capped at 24. Use `-j1` for
+serial execution. This setting controls cases, independently of FTLC's `-j`.
+
+To add a regression, put the input files in `tests/<group>/<case>/`. The
+runner copies them into the case's working directory. In a Python module
+directly under `tests/<group>/`, declare `test_<case> = Program("main.cpp")`
+for a program that exits successfully without output. List additional inputs
+in link order and use `expected=` for stdout. For edits, define
+`test_<case>(compiler, work)` and call `check` after each change with the
+expected rebuild count and output. See [the C++ cases](../tests/cpp/cases.py)
+for both patterns.
 
 ## Upstream release build
 

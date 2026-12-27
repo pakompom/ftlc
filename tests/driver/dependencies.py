@@ -1,0 +1,99 @@
+import subprocess
+
+from separate_support import check
+
+
+def test_guarded_includes(compiler, work):
+    # The planner sees both branches before the preprocessor chooses one.
+    # An edit to a disabled dependency should not invalidate the object.
+    (work / "prefix.h").write_text("""
+#ifndef __FTLC__
+#include "other.h"
+#else
+#define VALUE 42
+#endif
+""")
+    (work / "main.cpp").write_text('#include "prefix.h"\nint main() { return VALUE != 42; }')
+    other = work / "other.h"
+    other.write_text("#error inactive\n")
+    check(compiler, work, ["main.cpp"], 1, "")
+    other.write_text("#include <map>\n#define VALUE std::map<int,int>{{1,42}}[1]\n")
+    check(compiler, work, ["main.cpp"], 0, "")
+    # Scanning main.cpp can skip the include before it discovers that an
+    # earlier header removed the predefined macro. Supply the late STL type.
+    (work / "override.h").write_text("#undef __FTLC__\n")
+    (work / "prefix.h").write_text('#include "override.h"\n' + (work / "prefix.h").read_text())
+    check(compiler, work, ["main.cpp"], 1, "")
+
+
+def test_scanned_lines(compiler, work):
+    # Dense newlines exhaust byte-sized counters. Keep the final include
+    # unaligned and beyond the first parallel lexer chunk.
+    (work / "value.h").write_text("#define VALUE 5\n")
+    source = work / "main.cpp"
+    for lines in (262147, 262164):
+        source.write_text("\n" * lines + '/* #include "unused.h" */\n#include "value.h"\n'
+                          '#include <cstdio>\nint main() { printf("%d %d", __LINE__, VALUE); }')
+        check(compiler, work, ["main.cpp"], 1, f"{lines + 4} 5")
+
+
+def test_language_guards(compiler, work):
+    # Each source sees the same header through a different language
+    # branch. A change to either leaf must rebuild just its reader.
+    c, cpp = work / "c.h", work / "cpp.h"
+    c.write_text("#define VALUE 11\n")
+    cpp.write_text("#define VALUE 22\n")
+    inputs = ["part.c", "main.cpp"]
+    check(compiler, work, inputs, 2, "11 22")
+    c.write_text("#define VALUE 33\n")
+    check(compiler, work, inputs, 1, "33 22")
+    cpp.write_text("#define VALUE 44\n")
+    check(compiler, work, inputs, 1, "33 44")
+
+
+def test_header_search(compiler, work):
+    # A generated header can appear earlier in the search order between
+    # builds. Once shadowed, the old header is no longer a dependency.
+    for folder in ("generated", "defaults"):
+        (work / folder).mkdir()
+    fallback = work / "defaults/config.h"
+    override = work / "generated/config.h"
+    fallback.write_text("#define LIMIT 10\n")
+    (work / "limit.c").write_text("#include <config.h>\nint limit(void) { return LIMIT; }")
+    (work / "main.c").write_text(r"""
+#include <stdio.h>
+int limit(void);
+int main(void) { printf("%d", limit()); }
+""")
+    inputs = ["-Igenerated", "-Idefaults", "main.c", "limit.c"]
+    check(compiler, work, inputs, 2, "10")
+    override.write_text("#define LIMIT 20\n")
+    check(compiler, work, inputs, 1, "20")
+    fallback.write_text("#define LIMIT 30\n")
+    check(compiler, work, inputs, 0, "20")
+    override.unlink()
+    check(compiler, work, inputs, 1, "30")
+
+
+def test_embedded_files(compiler, work):
+    # Neither a missing resource nor a failed probe before the selected
+    # directory appears in a make depfile. Both affect a cached build.
+    for folder in ("first", "second"):
+        (work / folder).mkdir()
+    args = ["--embed-directory", "first", "--embed-dir=second", "read.cpp", "show.cpp"]
+    check(compiler, work, args, 2, "0")
+    (work / "second/pixel.bin").write_bytes(b"B")
+    check(compiler, work, args, 1, "66")
+    (work / "first/pixel.bin").write_bytes(b"A")
+    check(compiler, work, args, 1, "65")
+    check(compiler, work, args, 0, "65")
+
+    # Ordinary -c stores source. Each object must replay the header with
+    # its own search paths, just as a native object does at compile time.
+    for flags in ([], ["--separate"]):
+        for name, folder in (("read", "first"), ("other", "second")):
+            subprocess.run([compiler, *flags, "-c", "-MMD", "--embed-directory", folder, name + ".cpp"],
+                           cwd=work, check=True)
+            assert folder + "/pixel.bin" in (work / (name + ".d")).read_text()
+        subprocess.run([compiler, *flags, "other.o", "read.o", "pair.cpp", "-o", "pair"], cwd=work, check=True)
+        subprocess.run([work / "pair"], cwd=work, check=True)

@@ -1,0 +1,67 @@
+import subprocess
+
+from separate_support import Program, check
+
+
+test_direct_init_with_casts = Program("casts.cpp")
+test_conditional_base = Program("-std=c++20", "choose.cpp")
+test_virtuals = Program("main.cpp", "make.cpp", expected="destroyed\n")
+test_function_values = Program("-std=c++20", "values.cpp")
+test_probed_vtable = Program("table.cpp")
+test_library_base_rank = Program("rank.cpp")
+test_inherited_library_members = Program("lookup.cpp")
+test_block_type_hides_member = Program("shadow.cpp")
+
+
+def test_callbacks(compiler, work):
+    # A signal-only unit and a pthread unit must share the right runtime state.
+    # snprintf must not capture the printf from the other translation unit.
+    header = work / "state.h"
+    state = work / "state.c"
+    files = ["main.c", "run.c", "state.c"]
+    check(compiler, work, files, 3, "1.25 1.50 11 13\n")
+    output = work / "test"
+    before = output.stat().st_mtime_ns
+    check(compiler, work, files, 0, "1.25 1.50 11 13\n")
+    assert output.stat().st_mtime_ns == before
+    output.unlink()
+    check(compiler, work, files, 0, "1.25 1.50 11 13\n")
+    check(compiler, work, files[::-1], 0, "1.25 1.50 11 13\n")
+    state.write_text(state.read_text().replace("= 7", "= 17"))
+    check(compiler, work, files, 1, "1.25 1.50 21 13\n")
+    header.write_text(header.read_text().replace("STEP 2", "STEP 3"))
+    check(compiler, work, files, 2, "1.25 1.50 23 14\n")
+
+
+def test_covariant(compiler, work):
+    # A virtual call through either base needs an adjusted result. Calls
+    # through Maker preserve D*, and the next virtual slot must stay valid.
+    for level in ("-O0", "-O3"):
+        check(compiler, work, [level, "view.cpp", "maker.cpp"], 2, "")
+    maker = work / "maker.cpp"
+    maker.write_text(maker.read_text().replace("calls = 0", "calls = 3").replace("== 4", "== 7"))
+    check(compiler, work, ["-O3", "view.cpp", "maker.cpp"], 1, "")
+
+
+def test_exceptions(compiler, work):
+    # The catch cannot see the derived type, its base offset or its destructor.
+    check(compiler, work, ["catch.cpp", "fail.cpp"], 2, "")
+
+    # C linkage fixes the symbol name, but a C++ definition can still
+    # throw. Even a discarded pure call must retain that exceptional edge.
+    check(compiler, work, ["call.cpp", "api.cpp"], 2, "")
+
+
+def test_static_addresses(compiler, work):
+    # cerr's buffer is a polymorphic function-local static. Its implicit
+    # vtable slot and an explicit callback both need a real relocation.
+    check(compiler, work, ["-std=c++20", "stream.cpp"], 1, "", "hello\n")
+    # Check the same two address kinds before linking. Promote the
+    # unchecked-static-assert warning so skipping the call fails the test.
+    subprocess.run([compiler, "--cache=off", "-std=c++20", "-O3", "-Werror", "constant.cpp", "-o", "whole"],
+                   cwd=work, check=True)
+    subprocess.run([work / "whole"], cwd=work, check=True)
+    subprocess.run([compiler, "--separate", "-std=c++20", "-O3", "-Werror", "-c", "constant.cpp", "-o", "constant.o"],
+                   cwd=work, check=True)
+    subprocess.run([compiler, "--separate", "constant.o", "-o", "test"], cwd=work, check=True)
+    subprocess.run([work / "test"], cwd=work, check=True)

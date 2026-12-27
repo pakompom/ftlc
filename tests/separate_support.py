@@ -2,6 +2,21 @@ import json
 import subprocess
 
 
+class Program:
+    """A single build and run in each mode, with an explicit input order."""
+    def __init__(self, *inputs, expected="", expected_err=""):
+        self.inputs = inputs
+        self.expected = expected
+        self.expected_err = expected_err
+
+    def __call__(self, compiler, work):
+        check(compiler, work, self.inputs, unit_count(self.inputs), self.expected, self.expected_err)
+
+
+def unit_count(inputs):
+    return sum(s.endswith((".c", ".cpp")) for s in inputs)
+
+
 def check(compiler, work, sources, compiled, expected, expected_err=""):
     # Run the same program and check its observable behavior against the
     # same expectation. Keep the two outputs distinct so the control build
@@ -15,30 +30,15 @@ def check(compiler, work, sources, compiled, expected, expected_err=""):
         assert (result.returncode, result.stdout, result.stderr) == (0, expected, expected_err), (cmd, result)
         return build.stderr
 
-    units = [s for s in sources if s.endswith((".c", ".cpp"))]
+    units = unit_count(sources)
     if units:
         run("whole", "--cache=off")
     # A standalone source now has a closed link. Keep exercising the open
     # ABI for the single-file fixtures by crossing an explicit -c boundary.
-    if len(units) == 1 and compiled:
+    if units == 1 and compiled:
         subprocess.run([compiler, "--separate", "-c", "-O3", "-w", *sources, "-o", "unit.o"],
                        cwd=work, check=True)
         run("linked", "--separate", inputs=["unit.o"])
     stats = json.loads(run("test", "--separate", "--time=json"))
     assert stats["compiled"] == compiled, (sources, f"expected {compiled} compiled", stats)
     return stats
-
-
-def check_native_calls(compiler, work, header, library, client):
-    # Compile the other side independently. An FTLC caller and callee could
-    # agree with each other while both disagree with Apple's calling ABI.
-    (work / "calls.h").write_text(header)
-    (work / "library.c").write_text(library)
-    subprocess.run(["clang", "-O2", "-dynamiclib", "library.c", "-o", work / "libcalls.dylib"],
-                   cwd=work, check=True)
-    for source in ("client.c", "client.cpp"):
-        (work / source).write_text(client)
-        for args in (["-O0"], ["-O3"], ["--separate", "-O0"], ["--separate", "-O3"]):
-            subprocess.run([compiler, *args, source, "-L.", "-lcalls", "-o", "app"],
-                           cwd=work, check=True)
-            subprocess.run([work / "app"], cwd=work, check=True)

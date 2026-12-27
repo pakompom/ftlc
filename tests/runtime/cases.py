@@ -1,0 +1,54 @@
+from separate_support import Program, check
+
+
+test_static_order = Program("during.cpp", "between.cpp", expected="+1 +2 top -2 +3 late -3 between -1 ")
+
+
+def test_startup(compiler, work):
+    # Interleave priorities across objects. Only the non-main constructor
+    # asks for the program name, and it needs it before main starts.
+    trace = "+1 +2 +3 +4 +5 +6 main -5 -3 -2 -1 done\n"
+    check(compiler, work, ["first.cpp", "second.cpp"], 2, trace)
+    check(compiler, work, ["second.cpp", "first.cpp"], 0, trace)
+
+
+def test_thread_declarations(compiler, work):
+    # The first use must run the defining translation unit's initializer
+    # even if a declaration is repeated or only visible inside a block.
+    (work / "definition.cpp").write_text(r"""
+namespace lib {
+    int init() { return 17; }
+    thread_local int value = init();
+}
+""")
+    for decl, local in [("extern thread_local int value;" * 2, ""), ("", "extern thread_local int value;")]:
+        (work / "use.cpp").write_text(f"""
+namespace lib {{
+    {decl}
+    int read() {{ {local} return value; }}
+}}
+int main() {{ return lib::read() != 17; }}
+""")
+        check(compiler, work, ["use.cpp", "definition.cpp"], 2 if decl else 1, "")
+
+
+def test_thread_stack(compiler, work):
+    # A failed initializer can be retried. A destructor can initialize
+    # another thread local, which must be popped before older objects.
+    trace = "+1 retry +2 -2 +3 -3 -1 "
+    check(compiler, work, ["-std=c++20", "tls_stack.cpp", "worker_main.cpp"], 2, "empty " + trace + "joined " + trace)
+
+
+def test_thread_lifetime(compiler, work):
+    # Each worker must initialize the defining unit before its first read,
+    # then destroy exactly one of each object before join returns.
+    trace = "+1 +2 +3 -3 -2 -1 joined " * 2 + "+4 -4 static\n"
+    check(compiler, work, ["-std=c++20", "events.cpp", "worker.cpp"], 2, trace)
+
+
+def test_runtime_bindings(compiler, work):
+    # Reusing printf's runtime helpers must still bind their calls and
+    # constants to this program, including the Darwin write import.
+    for x, compiled in ((17, 2), (23, 1)):
+        (work / "item.c").write_text(f"int value(void) {{ return {x}; }}\n")
+        check(compiler, work, ["print.c", "item.c"], compiled, f"item {x:04d} (9)\n")

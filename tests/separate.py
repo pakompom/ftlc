@@ -1,57 +1,99 @@
-"""Run on Apple silicon with python3 -B tests/separate.py build/ftlc [group[.case] ...]."""
+"""Run the compiler and linker regressions on Apple silicon."""
+import argparse
 from importlib import import_module
+from multiprocessing import Pool
 import os
 from pathlib import Path
 import shutil
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
+import traceback
+
+from separate_support import Program
 
 
-groups = ("driver", "memory", "runtime", "templates", "cpp", "macos")
 root = Path(__file__).resolve().parent
 
 
-def cases(group):
-    modules = sorted(p.stem for p in root.glob("macos_*.py")) if group == "macos" else ["separate_" + group]
-    for module in modules:
-        for name, case in vars(import_module(module)).items():
-            if name.startswith("test_"):
-                yield name[5:], case
+def discover():
+    tests = {}
+    for path in sorted(root.glob("*/*.py")):
+        group = path.parent.name
+        module = import_module(f"{group}.{path.stem}")
+        for key, case in vars(module).items():
+            if key.startswith("test_"):
+                name = f"{group}.{key[5:]}"
+                assert name not in tests, f"duplicate test {name}"
+                tests[name] = case
+    return tests
 
 
-def run(compiler, selector):
-    group, _, selected = selector.partition(".")
-    if group not in groups:
-        sys.exit(f"unknown group {group!r}, choose from {', '.join(groups)}")
-    tests = dict(cases(group))
-    if selected and selected not in tests:
-        sys.exit(f"unknown case {selector!r}, choose from {', '.join(tests)}")
-    if selected:
-        tests = {selected: tests[selected]}
-    assert tests, f"no cases found for {group}"
-    for name, case in tests.items():
-        # Explicit object builds and auxiliary links need the same isolation
-        # as the source driver. Only edits in this case may reuse its cache.
+def run(task):
+    compiler, name, case = task
+    try:
+        # Keep each edit sequence in one directory and process. A worker can
+        # run another case later, so always replace the inherited cache path.
         with TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()
             os.environ["FTLC_CACHE_DIR"] = str(work / "cache")
-            try:
-                case(compiler, work)
-            except Exception:
-                print(f"FAILED {group}.{name}", file=sys.stderr)
-                raise
-    print(f"{selector}  {len(tests)} passed", flush=True)
+            fixture = root.joinpath(*name.split("."))
+            if fixture.is_dir():
+                shutil.copytree(fixture, work, dirs_exist_ok=True)
+            case(compiler, work)
+    except Exception:
+        return f"FAILED {name}\n{traceback.format_exc()}"
+
+
+def main():
+    start = monotonic()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler")
+    parser.add_argument("selectors", metavar="group[.case]", nargs="*")
+    # Most of the time on macOS is spent waiting for newly linked programs
+    # to start. Overlap those waits, but bound the number of active compilers.
+    parser.add_argument("-j", dest="jobs", type=int, default=min(24, 2 * (os.cpu_count() or 1)),
+                        help="parallel cases (default %(default)s)")
+    args = parser.parse_intermixed_args()
+    if not __debug__:
+        parser.error("these tests require Python assertions, run without -O")
+    if args.jobs < 1:
+        parser.error("-j must be positive")
+    compiler = shutil.which(args.compiler)
+    if not compiler:
+        parser.error(f"compiler not found or not executable: {args.compiler}")
+    compiler = Path(compiler).resolve()
+    for key in ("FTLC_CACHE", "FTLC_NOCACHE", "FTLC_CACHE_SIZE", "FTLC_CACHE_VERIFY"):
+        os.environ.pop(key, None)
+
+    tests = discover()
+    selected = {}
+    for selector in args.selectors:
+        matches = {k: v for k, v in tests.items() if k == selector or k.startswith(selector + ".")}
+        if not matches:
+            group = selector.partition(".")[0]
+            choices = [k for k in tests if k.startswith(group + ".")] or sorted({k.split(".")[0] for k in tests})
+            parser.error(f"unknown selector {selector!r}, choose from {', '.join(choices)}")
+        selected.update(matches)
+    tasks = [(compiler, name, case) for name, case in (selected or tests).items()]
+    if not tasks:
+        parser.error("no tests found")
+
+    jobs = min(args.jobs, len(tasks))
+    if jobs == 1:
+        results = list(map(run, tasks))
+    else:
+        # Start edit sequences and toolchain checks first. Short programs
+        # fill the gaps as workers finish, without a barrier between groups.
+        tasks.sort(key=lambda task: isinstance(task[2], Program))
+        with Pool(jobs) as pool:
+            results = pool.map(run, tasks, chunksize=1)
+    failures = [error for error in results if error]
+    for error in failures:
+        print(error, file=sys.stderr)
+    print(f"{len(tasks) - len(failures)} passed, {len(failures)} failed in {monotonic() - start:.2f}s (-j{jobs})")
+    return bool(failures)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        sys.exit(__doc__)
-    if not __debug__:
-        sys.exit("These tests require Python assertions. Run without -O.")
-    compiler = shutil.which(sys.argv[1])
-    if not compiler:
-        sys.exit(f"compiler not found or not executable: {sys.argv[1]}")
-    for key in ("FTLC_CACHE", "FTLC_NOCACHE", "FTLC_CACHE_SIZE", "FTLC_CACHE_VERIFY"):
-        os.environ.pop(key, None)
-    for selector in sys.argv[2:] or groups:
-        run(Path(compiler).resolve(), selector)
+    sys.exit(main())
