@@ -1679,6 +1679,8 @@ classify:
     }
     if (Type* pt = unref(q); cxx() && a->kind != ExprKind::InitList && (at->is_struct() || pt->is_struct())) {
         bool by_value = q->kind != TypeKind::Ref || q->copy_in || q->rref || (q->pcv & Type::cv_const);
+        if (at->is_arith() && is_ext_vector(pt))
+            return by_value ? as_temp(seq(ConvSeq::Standard, ConvSeq::Conversion)) : bad;
         bool ai = is_i128(at), pi = is_i128(pt);
         if (ai && !pi && !pt->is_enum && (pt->is_arith() || pt->kind == TypeKind::Bool)) return by_value ? as_temp(seq(ConvSeq::Standard, ConvSeq::Conversion)) : bad;
         if (!ai && pi && (at->is_arith() || at->kind == TypeKind::Bool || at->is_enum) && !scoped_enum(at)) return by_value ? as_temp(seq(ConvSeq::Standard, ConvSeq::Conversion)) : bad;

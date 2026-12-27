@@ -4365,7 +4365,8 @@ class Parser {
     bool is_rvalue(Expr* e) const;
     bool scalar_prvalue_to_lref(Type* t, Expr* v);
     bool string_ref_from_value(Type* t, Expr* v);
-    UnorderedSet<StructDef*> gnu_vectors_;
+    UnorderedSet<StructDef*> gnu_vectors_, ext_vectors_;
+    bool is_ext_vector(Type* t) const { return t->is_struct() && ext_vectors_.contains(t->sd); }
     UnorderedSet<const Expr*> vec_masks_;
     bool vec_mask_to(Type* to, const Expr* e) const;
     UnorderedMap<String, Type*> gnu_vector_types_;
@@ -4394,11 +4395,19 @@ class Parser {
     Type* cxx_gvec(Type* elem, i64 bytes, SrcLoc loc);
     bool vec_shape(Type* t, Type*& elem, i64& n);
     Type* vec_like(Type* v, Type* elem, i64 bytes, SrcLoc loc) {
+        if (is_ext_vector(v)) return clang_vector(elem, bytes / elem->size, loc);
         return is_gnu_vector(unqual(v)) ? gnu_vector(elem, bytes, loc) : cxx_gvec(elem, bytes, loc);
     }
-    Type* gnu_vector(Type* elem, i64 bytes, SrcLoc loc);
+    Type* gnu_vector(Type* elem, i64 bytes, SrcLoc loc, i64 ext_lanes = 0);
+    Type* clang_vector(Type* elem, i64 lanes, SrcLoc loc);
     bool vec_differs_in_sign(Type* a, Type* b) const;
     bool is_vector_like(Type* t) const;
+    struct Swizzle { Expr* base; Vec<i64> lanes; };
+    UnorderedMap<Expr*, Swizzle> swizzles_;
+    Expr* swizzle(Expr* base, StringView name, SrcLoc loc);
+    Expr* read_swizzle(Expr* base, const Vec<i64>& lanes, SrcLoc loc);
+    Expr* vector_cond(Expr* c, Expr* a, Expr* b);
+    Expr* write_swizzle(Expr* l, Expr* r, ExprKind op, SrcLoc loc);
     Expr* vec_shuffle(bool fixed, const Vec<Expr*>& a, SrcLoc loc);
     Expr* vec_convert(Expr* v, Type* to, SrcLoc loc);
     Expr* vec_lanes(Expr* v) { return member(v, 0, v->ty->sd->fields[0].ty); }

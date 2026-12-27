@@ -669,6 +669,7 @@ Expr* Parser::check_init(Type* ty, Expr* init, InitKind k) {
         return filled();
     }
     if (ty->is_class()) {
+        if (init->ty->is_arith() && is_ext_vector(ty)) return cast(init, ty);
         if (is_i128(ty) && (init->kind != ExprKind::InitList || (is_i128(init->ty) && init->ty != ty)))
             return to_i128(init, ty);
         if (is_sf(ty) && init->kind != ExprKind::InitList) return to_sf(init, ty);

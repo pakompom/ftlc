@@ -244,6 +244,7 @@ Expr* Parser::assignment() {
         if (cxx()) check_read_only(l);
         else c_check_read_only(l, "assignment");
     }
+    bool scatter = l->kind == ExprKind::Comma && is_ext_vector(l->ty) && swizzles_.contains(l);
     switch (peek().kind) {
         case Tok::Assign:
             next();
@@ -254,7 +255,7 @@ Expr* Parser::assignment() {
                 if (rhs_before) rhs_first(t1, e1);
                 usize t2 = temps_.size(), e2 = exc_calls_.size();
                 vec_reassign_ = l->ty->is_vector();
-                Expr* e = assign(l, r);
+                Expr* e = scatter ? write_swizzle(l, r, ExprKind::Assign, loc) : assign(l, r);
                 vec_reassign_ = false;
                 rhs_late(t1 - lt, t2, e2);
                 return e;
@@ -268,7 +269,7 @@ Expr* Parser::assignment() {
                 if (w_self_assign_ && pos_ > user_start_ && l->kind == r->kind && l->is_lvalue()) [[unlikely]]
                     warn_self_assign(l, r, l0, op_at);
                 usize t2 = temps_.size(), e2 = exc_calls_.size();
-                Expr* e = assign_expr(l, r, loc);
+                Expr* e = scatter ? write_swizzle(l, r, ExprKind::Assign, loc) : assign_expr(l, r, loc);
                 rhs_late(t1 - lt, t2, e2);
                 return e;
             }
@@ -320,7 +321,7 @@ Expr* Parser::assignment() {
         r = s;
     }
     usize t2 = temps_.size(), e2 = exc_calls_.size();
-    Expr* e = compound_assign(op, l, r, loc);
+    Expr* e = scatter ? write_swizzle(l, r, op, loc) : compound_assign(op, l, r, loc);
     rhs_late(t1 - lt, t2, e2);
     return e;
 }
@@ -578,6 +579,51 @@ Expr* Parser::conditional_parse(Expr* c) {
           Types::display(b->ty));
 }
 
+Expr* Parser::vector_cond(Expr* c, Expr* a, Expr* b) {
+    SrcLoc loc = c->loc;
+    Type* ct = unqual(c->ty);
+    i64 n = ct->count;
+    bool va = is_ext_vector(a->ty), vb = is_ext_vector(b->ty);
+    if ((!va && !a->ty->is_arith()) || (!vb && !b->ty->is_arith())
+        || (va && vb && a->ty->sd != b->ty->sd && !vec_differs_in_sign(a->ty, b->ty)))
+        cond_types_differ(c, a, b);
+    Type* t = va ? unqual(a->ty) : vb ? unqual(b->ty) : clang_vector(arith_conv(a->ty, b->ty), n, loc);
+    if (!ct->base->is_integer() || t->count != n || t->base->size != ct->base->size)
+        fatal(loc, "vector condition requires integer lanes matching the result shape");
+
+    // An extended vector conditional evaluates both arms once. It tests
+    // the sign bit of each lane (including unsigned masks), unlike GCC.
+    Expr* seq = nullptr;
+    auto save = [&](Expr* x, Type* ty) {
+        Var* v = new_temp(ty, loc);
+        seq = comma(seq, assign(var_ref(v, loc), cast(x, ty)));
+        return v;
+    };
+    Var* mask = save(c, ct);
+    Var* yes = save(a, t);
+    Var* no = save(b, t);
+    Var* out = new_temp(t, loc);
+    u32 width = ct->base->size;
+    if constexpr (arch_info.arch == Arch::A64) {
+        if (width * n == 16 && runtime_func("__builtin_ftl_vnop3")) {
+            if (!vec_masks_.contains(c))
+                seq = comma(seq, neon_op(0x4E20A800 | std::countr_zero(width) << 22, mask, mask, nullptr, loc));
+            auto ref = [&](Var* v) { return addr_of(var_ref(v, loc)); };
+            Expr* op = rt_call("__builtin_ftl_vnop3", {int_lit(0x6E601C00, long_type, loc), ref(out),
+                                                       ref(mask), ref(yes), ref(no)}, loc);
+            return comma(comma(seq, op), var_ref(out, loc));
+        }
+    }
+    Type* sign = width == 1 ? schar_type : width == 2 ? short_type : width == 4 ? int_type : long_type;
+    for (i64 i = 0; i < n; ++i) {
+        Expr* lane = cast(rvalue(vec_lane(mask, i, loc)), sign);
+        Expr* test = binary(ExprKind::Lt, lane, int_lit(0, int_type, loc), loc);
+        Expr* value = select(t->base, test, rvalue(vec_lane(yes, i, loc)), rvalue(vec_lane(no, i, loc)), loc);
+        seq = comma(seq, assign(vec_lane(out, i, loc), value));
+    }
+    return comma(seq, var_ref(out, loc));
+}
+
 Expr* Parser::omitted_middle_arm(Expr*& c) {
     i64 cval;
     if (!fn_ || (c->ty->is_integer() && constant_int(c, &cval))) {
@@ -601,6 +647,7 @@ bool Parser::reachable_local(const Var* v) const { return fn_ && contains(fn_->l
 
 Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
     auto [q0, a1, b_end, t0, t1, assign_after] = syntax;
+    if (is_ext_vector(c->ty)) return vector_cond(c, a, b);
     auto folded_const_beside_lvalue = [&](const Expr* x, Expr* y) {
         return folded_var(x) && !y->xvalue
             && (designates_lvalue(y) || (folded_var(y) && !y->var->nttp && !x->var->nttp && !in_runtime()))
@@ -1927,6 +1974,8 @@ Expr* Parser::finish_unary(Tok op, Expr* a, const UnarySyntax& syntax) {
         }
         case Tok::Star: return deref(a, loc);
         case Tok::Amp: {
+            if (!swizzles_.empty() && swizzles_.contains(a))
+                fatal(loc, "cannot take the address of a vector component");
             if (a->kind == ExprKind::Member && a->bit_width && !sfinae_fails())
                 fatal(loc, "cannot take the address of a bit-field");
             if ((cxx() && a->xvalue && !in_runtime()) || (a->kind == ExprKind::Deref && a->lv_comma))
@@ -2223,6 +2272,81 @@ Expr* Parser::field_of(Expr* e, u32 off, const Field* fd, bool xv, const SrcLoc*
     return xv && moves ? as_xvalue(e) : e;
 }
 
+Expr* Parser::swizzle(Expr* base, StringView name, SrcLoc loc) {
+    // All components must come from the same naming scheme.
+    Vec<i64> lanes;
+    if (name == "lo" || name == "hi" || name == "odd" || name == "even") {
+        i64 n = base->ty->count;
+        if (n % 2) fatal(loc, "half swizzles require an even lane count");
+        for (i64 i = 0; i < n / 2; ++i)
+            lanes.push_back(name == "lo" ? i : name == "hi" ? n / 2 + i : 2 * i + (name == "odd"));
+    } else {
+        bool numbered = name[0] == 's' || name[0] == 'S';
+        if (numbered) name.remove_prefix(1);
+        if (name.empty() || name.size() > 16) fatal(loc, "invalid vector swizzle");
+        StringView fields = numbered ? "0123456789abcdef"
+            : StringView("rgba").contains(name[0]) ? "rgba" : "xyzw";
+        for (char c : name) {
+            usize k = fields.find(numbered && c >= 'A' && c <= 'F' ? char(c + 32) : c);
+            if (k >= usize(base->ty->count)) fatal(loc, "invalid vector component '%c'", c);
+            lanes.push_back(i64(k));
+        }
+    }
+    // Compose selectors before materializing a temporary so chained writes
+    // such as v.yx.x = 1 still refer to the original object.
+    if (auto it = swizzles_.find(base); it != swizzles_.end()) {
+        for (i64& k : lanes) k = it->second.lanes[k];
+        base = it->second.base;
+    }
+    Expr* read;
+    if (lanes.size() == 1) {
+        read = index(vec_lanes(base), int_lit(lanes[0], long_type), loc);
+        if (obj_const(base) || c_const_obj(base)) read->ty = qual(read->ty, Type::cv_const);
+    } else {
+        read = read_swizzle(base, lanes, loc);
+    }
+    swizzles_[read] = {base, std::move(lanes)};
+    return read;
+}
+
+Expr* Parser::read_swizzle(Expr* base, const Vec<i64>& lanes, SrcLoc loc) {
+    Type* vt = unqual(base->ty);
+    Type* rt = clang_vector(vt->base, i64(lanes.size()), loc);
+    Var* x = new_temp(vt, loc);
+    Expr* seq = bin(ExprKind::Assign, vt, var_ref(x, loc), base);
+    if (rt == vt && vt->count * vt->base->size == vt->size)
+        if (Expr* v = vec_shuffle_op(x, x, lanes, vt->base, loc)) return comma(seq, v);
+    Var* out = new_temp(rt, loc);
+    for (usize i = 0; i < lanes.size(); ++i)
+        seq = comma(seq, assign(vec_lane(out, i, loc), vec_lane(x, lanes[i], loc)));
+    return comma(seq, var_ref(out, loc));
+}
+
+Expr* Parser::write_swizzle(Expr* l, Expr* r, ExprKind op, SrcLoc loc) {
+    const Swizzle& sw = swizzles_[l];
+    if (!sw.base->is_lvalue() || obj_const(sw.base) || c_const_obj(sw.base))
+        fatal(loc, "vector swizzle is not assignable");
+    u32 seen = 0;
+    for (i64 k : sw.lanes) {
+        if (seen & (1u << k)) fatal(loc, "duplicate vector component in swizzle assignment");
+        seen |= 1u << k;
+    }
+    // Save the entire RHS before writing any lanes (v.xy = v.yx), and
+    // evaluate the address once even for a compound assignment to *p++.
+    Var* saved = new_temp(l->ty, loc);
+    Expr* seq = assign(var_ref(saved, loc), r);
+    Expr* dst = bind_once(sw.base, seq, loc);
+    if (op != ExprKind::Assign) {
+        Expr* v = vec_binary(op, read_swizzle(dst, sw.lanes, loc), var_ref(saved, loc), loc);
+        seq = comma(seq, assign(var_ref(saved, loc), v));
+    }
+    for (usize i = 0; i < sw.lanes.size(); ++i) {
+        Expr* lane = index(vec_lanes(dst), int_lit(sw.lanes[i], long_type), loc);
+        seq = comma(seq, assign(lane, vec_lane(saved, i, loc)));
+    }
+    return comma(seq, var_ref(saved, loc));
+}
+
 Expr* Parser::postfix_full(Expr* e) {
     for (;;) {
         SrcLoc loc = peek().loc();
@@ -2257,6 +2381,10 @@ Expr* Parser::postfix_full(Expr* e) {
             bool arrow = next().kind == Tok::Arrow;
             bool of_prvalue = !arrow && cxx() && e->ty->is_struct() && is_rvalue(e);
             if (arrow) e = finish_arrow(e, loc);
+            if (is_ext_vector(e->ty)) {
+                e = swizzle(e, interner().name(expect(Tok::Ident).sym), loc);
+                continue;
+            }
             bool global_q = cxx() && is(Tok::ColonColon) && peek(1).kind == Tok::Ident;
             if (global_q) next();
             if (cxx() && is(Tok::Ident)) {

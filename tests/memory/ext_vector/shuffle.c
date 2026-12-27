@@ -1,0 +1,20 @@
+#include "vector.h"
+
+void shuffle(float4 *out, const float4 *input, float scale) {
+    float4 v = scale;
+    out[0] = input->wzyx + input->yzwx * v - input->xxxx;
+    out[1] = input->s1032;
+    out[1].xy = out[1].yx;
+    out[1].zw += out[1].xy;
+    float3 t = input->zyx;
+    out[2] = t.xyzz;
+    out[2].hi = t.xy;
+    out[2].yx.x = 7;
+
+#ifdef INVALID_WRITE
+    out[0].xx = input->xy;
+#endif
+#ifdef INVALID_LANE
+    out[0].w = t.w;
+#endif
+}

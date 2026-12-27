@@ -379,8 +379,9 @@ static u16 target_attrs(StringView s, u64& isa) {
 }
 
 static bool rewrite_vector_typedef(
-    Vec<Token>& t, usize from, usize& w, usize i, Token at, const Vec<Token>& b, bool cxx
+    Vec<Token>& t, usize from, usize& w, usize i, Token at, const Vec<Token>& b, u32 mark
 ) {
+    bool as_template = mark == S___ftl_gvec_size;
     usize td = w;
     while (td > from && t[td - 1].kind != Tok::KwTypedef && t[td - 1].kind != Tok::Semi
            && t[td - 1].kind != Tok::LBrace && t[td - 1].kind != Tok::RBrace)
@@ -399,9 +400,9 @@ static bool rewrite_vector_typedef(
     };
     Token v = at;
     v.kind = Tok::Ident;
-    v.sym = interner().intern(cxx ? "__ftl_gvec" : "__ftl_vector_size");
+    v.sym = as_template ? S___ftl_gvec : mark;
     out.push_back(v);
-    if (cxx) {
+    if (as_template) {
         tok(Tok::Lt);
         out.insert(out.end(), elem.begin(), elem.end());
         tok(Tok::Comma);
@@ -409,7 +410,7 @@ static bool rewrite_vector_typedef(
     tok(Tok::LParen);
     out.insert(out.end(), b.begin(), b.end());
     tok(Tok::RParen);
-    if (cxx) tok(Tok::Gt);
+    if (as_template) tok(Tok::Gt);
     else out.insert(out.end(), elem.begin(), elem.end());
     if (!name_follows) out.push_back(name);
     w = td;
@@ -681,7 +682,7 @@ static bool attribute_applies(StringView ns, StringView a, bool cxx) {
     static constexpr StringView either[] = {"noreturn", "deprecated", "fallthrough", "nodiscard", "maybe_unused"};
     static constexpr StringView cxx_only[] = {"likely", "unlikely", "no_unique_address", "assume", "carries_dependency"};
     static constexpr StringView clang[] = {"noinline", "always_inline", "assume", "fallthrough", "warn_unused_result",
-                                           "import_module", "import_name", "export_name"};
+                                           "import_module", "import_name", "export_name", "ext_vector_type"};
     ns = attr_plain_name(ns);
     if (ns.empty()) return std::ranges::contains(either, a) || (cxx ? std::ranges::contains(cxx_only, a) : a == "_Noreturn");
     if (ns == "gnu") return a == "assume" || (a != "nodiscard" && a != "maybe_unused" && !std::ranges::contains(cxx_only, a));
@@ -725,8 +726,8 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
         sym_packed = interner().intern("packed"), sym_packed2 = interner().intern("__packed__"),
         sym_packed_mark = interner().intern("__ftl_packed"), sym_packed_field = interner().intern("__ftl_packed_field"),
         sym_vsize = interner().intern("vector_size"),
-        sym_vsize2 = interner().intern("__vector_size__"), sym_vsize_mark = interner().intern("__ftl_vector_size"),
-        sym_gvec_mark = interner().intern("__ftl_gvec_size"),
+        sym_vsize2 = interner().intern("__vector_size__"),
+        sym_extvec = interner().intern("ext_vector_type"), sym_extvec2 = interner().intern("__ext_vector_type__"),
         sym_target = interner().intern("target"), sym_alignas_mark = interner().intern("__ftl_alignas"),
         sym_decl_align_mark = interner().intern("__ftl_decl_align"),
         sym_union = interner().intern("union");
@@ -737,6 +738,11 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
         sym_cleanup_mark = interner().intern("__ftl_cleanup");
     u32 sym_likely = interner().intern("likely"), sym_unlikely = interner().intern("unlikely"),
         sym_likely_mark = interner().intern("__ftl_likely"), sym_unlikely_mark = interner().intern("__ftl_unlikely");
+    auto vector_mark = [&](u32 sym) -> u32 {
+        if (sym == sym_extvec || sym == sym_extvec2) return S___ftl_ext_vector;
+        if (sym == sym_vsize || sym == sym_vsize2) return cxx ? S___ftl_gvec_size : S___ftl_vector_size;
+        return 0;
+    };
     u32 sym_alignas_kw = cxx ? sym_alignas : sym_alignas2;
     u32 sym_may_alias = interner().intern("may_alias"), sym_may_alias2 = interner().intern("__may_alias__");
     auto is_may_alias = [&](u32 sym) { return sym == sym_may_alias || sym == sym_may_alias2; };
@@ -1071,6 +1077,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             u64 nonnull = 0;
             u32 format = 0;
             Vec<Token> vsize, align_arg;
+            u32 vmark = 0;
             bool aligned_after_vsize = false;
             Vec<Token> cleanup_fn;
             i64 mode_bytes = 0;
@@ -1113,9 +1120,10 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                            && i + 2 < t.size() && t[i + 2].kind == Tok::StrLit) {
                     const String& s = lx.strings[t[i + 2].str];
                     fattrs |= target_attrs(s, target_isa);
-                } else if (t[i].kind == Tok::Ident && d == 2 && (t[i].sym == sym_vsize || t[i].sym == sym_vsize2)
+                } else if (t[i].kind == Tok::Ident && d == 2 && vector_mark(t[i].sym)
                            && i + 1 < t.size() && t[i + 1].kind == Tok::LParen) {
                     usize j = i + 1;
+                    vmark = vector_mark(t[i].sym);
                     vsize = paren_arg(j);
                     i = j;
                 } else if (d == 2 && t[i].kind == Tok::Ident && i + 3 < t.size() && t[i + 1].kind == Tok::LParen
@@ -1235,12 +1243,12 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     align_mark.clear();
                     alias_mark = false;
                 }
-                place_vector_size(t, from, w, i, at, vsize, sym_gvec_mark);
+                place_vector_size(t, from, w, i, at, vsize, vmark);
             } else if (usize u = !vsize.empty() && cxx && !aligned && i < t.size() && t[i].kind == Tok::Semi
                                      ? alias_value_start(t, from, w) : 0) {
-                insert_tokens(t, u, w, marker_call(at, sym_gvec_mark, vsize));
-            } else if (!vsize.empty() && !rewrite_vector_typedef(t, from, w, i, at, vsize, cxx)) {
-                place_vector_size(t, from, w, i, at, vsize, cxx ? sym_gvec_mark : sym_vsize_mark);
+                insert_tokens(t, u, w, marker_call(at, vmark, vsize));
+            } else if (!vsize.empty() && !rewrite_vector_typedef(t, from, w, i, at, vsize, vmark)) {
+                place_vector_size(t, from, w, i, at, vsize, vmark);
             }
             if (!class_head
                 && (rec.fn || rec.isa || rec.align || rec.init_prio || rec.alias || rec.section || rec.format || rec.nonnull
@@ -1337,7 +1345,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 mark_fallthrough(i + 2, j + 2);
                 usize vs = 0;
                 for (usize k = i + 2, d = 0; k + 1 < j; d += nesting(t[k++].kind))
-                    if (!d && t[k].kind == Tok::Ident && (t[k].sym == sym_vsize || t[k].sym == sym_vsize2)
+                    if (!d && t[k].kind == Tok::Ident && vector_mark(t[k].sym)
                         && t[k + 1].kind == Tok::LParen)
                         vs = k;
                 if (vs && j + 2 < t.size() && t[j + 2].kind == Tok::Assign) {
@@ -1350,7 +1358,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                             out.insert(out.end(), a.begin(), a.end());
                         }
                     Token m = t[vs];
-                    m.sym = cxx ? sym_gvec_mark : sym_vsize_mark;
+                    m.sym = vector_mark(m.sym);
                     out.push_back(m);
                     for (usize k = vs + 1, d = 0; k < j; ++k) {
                         out.push_back(t[k]);
@@ -1366,9 +1374,10 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     usize q = vs + 1;
                     Vec<Token> vsize = paren_arg(q);
                     Token at = t[vs];
+                    u32 vmark = vector_mark(at.sym);
                     i = j + 2;
-                    if (!rewrite_vector_typedef(t, from, w, i, at, vsize, cxx))
-                        place_vector_size(t, from, w, i, at, vsize, cxx ? sym_gvec_mark : sym_vsize_mark);
+                    if (!rewrite_vector_typedef(t, from, w, i, at, vsize, vmark))
+                        place_vector_size(t, from, w, i, at, vsize, vmark);
                     if (!kept.empty()) i += flush_kept(i, true);
                     continue;
                 }

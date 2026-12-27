@@ -484,7 +484,7 @@ const Token& Parser::expect_failed(Tok k) {
 
 bool Parser::vector_size_marker(usize k) const {
     return peek(k + 1).kind == Tok::LParen && (is_ident(S___ftl_gvec_size, k) || is_ident(S___ftl_vector_size, k)
-                                             || is_ident(S___ftl_mode, k));
+                                             || is_ident(S___ftl_ext_vector, k) || is_ident(S___ftl_mode, k));
 }
 
 bool Parser::own_npos(usize k, int ns) const {

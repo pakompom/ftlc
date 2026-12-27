@@ -2134,7 +2134,7 @@ struct Preprocessor {
         static const char* const gnu[] = {"packed", "aligned", "always_inline", "noinline", "unused", "used", "cold",
             "hot", "pure", "const", "noreturn", "nonnull", "warn_unused_result", "deprecated", "visibility", "format",
             "malloc", "may_alias", "section", "weak", "constructor", "destructor", "cleanup", "fallthrough", "flatten",
-            "returns_nonnull", "alloc_size", "vector_size", "mode", "alias", "alloc_align", "artificial",
+            "returns_nonnull", "alloc_size", "vector_size", "ext_vector_type", "mode", "alias", "alloc_align", "artificial",
             "assume_aligned", "externally_visible", "format_arg", "gnu_inline", "init_priority", "leaf", "naked",
             "no_instrument_function", "no_stack_protector", "noclone", "nocommon", "nothrow", "sentinel", "target",
             "tls_model"};

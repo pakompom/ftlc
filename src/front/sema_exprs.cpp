@@ -1041,18 +1041,30 @@ bool Parser::vec_shape(Type* t, Type*& elem, i64& n) {
     return true;
 }
 
-Type* Parser::gnu_vector(Type* elem, i64 bytes, SrcLoc loc) {
+// ext_vector_type counts elements. Its logical lanes stay distinct from
+// storage size, in particular for float3 (three lanes in a 16-byte slot).
+Type* Parser::clang_vector(Type* elem, i64 lanes, SrcLoc loc) {
+    if (lanes < 1 || lanes > 16)
+        fatal(loc, "unsupported ext_vector_type lane count %lld", static_cast<long long>(lanes));
+    if (elem->kind == TypeKind::Bool) fatal(loc, "packed boolean vectors are unsupported");
+    return gnu_vector(elem, std::bit_ceil(u32(lanes)) * elem->size, loc, lanes);
+}
+
+Type* Parser::gnu_vector(Type* elem, i64 bytes, SrcLoc loc, i64 ext_lanes) {
     check_vector_shape(elem, bytes, loc);
     prog_.gnu_vectors = true;
     String key = Types::str(elem) + "," + std::to_string(bytes);
+    if (ext_lanes) key += ",ext" + std::to_string(ext_lanes);
     Type*& t = gnu_vector_types_[key];
     if (t) return t;
     t = arena().make<Type>();
     t->kind = TypeKind::Struct;
     t->size = u32(bytes);
-    t->align = u32(min<i64>(bytes, 64));
+    // AArch64 caps extended-vector alignment at one SIMD register.
+    t->align = ext_lanes ? u32(arch_info.arch == Arch::A64 ? min<i64>(bytes, 16) : bytes)
+                         : u32(min<i64>(bytes, 64));
     t->base = elem;
-    t->count = bytes / elem->size;
+    t->count = ext_lanes ? ext_lanes : bytes / elem->size;
     t->sd = arena().make<StructDef>();
     t->sd->name = interner().intern("__vector(" + key + ")");
     t->sd->fields.push_back({interner().intern("__ftl_vlanes"), array(elem, t->count), 0, nullptr});
@@ -1060,6 +1072,7 @@ Type* Parser::gnu_vector(Type* elem, i64 bytes, SrcLoc loc) {
     t->sd->complete = true;
     t->sd->dtor_checked = true;
     gnu_vectors_.insert(t->sd);
+    if (ext_lanes) ext_vectors_.insert(t->sd);
     return t;
 }
 
@@ -1100,7 +1113,7 @@ Expr* Parser::vec_shuffle(bool fixed, const Vec<Expr*>& a, SrcLoc loc) {
     if (fixed) {
         i64 k = i64(a.size()) - 2;
         Type* rt = k == n ? vt : vec_like(vt, elem, k * elem->size, loc);
-        if (k == n) {
+        if (k == n && n * elem->size == vt->size) {
             Vec<i64> idx;
             for (i64 i = 0; i < k; ++i) idx.push_back(const_int(a[usize(i) + 2]));
             if (std::ranges::all_of(idx, [&](i64 i) { return i < 2 * n; }))
@@ -1326,7 +1339,7 @@ Expr* Parser::vec_binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         : et->size == 2        ? short_type
         : et->size == 4        ? int_type
                                      : long_type;
-    Type* rt = cmp ? (is_cxx_gvec(vt) ? cxx_gvec(mask, vt->size, loc) : gnu_vector(mask, vt->size, loc)) : vt;
+    Type* rt = cmp ? vec_like(vt, mask, vn * mask->size, loc) : vt;
     if (!checked) {
         Expr* v = nullptr;
         if constexpr (arch_info.arch == Arch::A64) {
@@ -2387,6 +2400,7 @@ Expr* Parser::fold(Expr* e) {
 }
 
 Expr* Parser::assign(Expr* l, Expr* r, bool user) {
+    if (r->ty->is_arith() && is_ext_vector(l->ty)) r = cast(r, l->ty);
     if (is_i128(l->ty) && r->ty != l->ty && (r->kind != ExprKind::InitList || is_i128(r->ty))) r = to_i128(r, l->ty);
     if (r->ty != l->ty && r->kind != ExprKind::InitList && (is_cplx(l->ty) || is_cplx(r->ty)))
         r = cast(r, l->ty);

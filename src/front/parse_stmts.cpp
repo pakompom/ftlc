@@ -2910,7 +2910,7 @@ bool Parser::starts_decl() {
     if (!is_type_start(0)) return false;
     bool spec = first == Tok::Ident && (name_class(peek().sym) & NameSpec);
     if (spec && (is_ident(S___ftl_cleanup) || is_ident(S___ftl_vector_size) || is_ident(S___ftl_gvec_size)
-         || is_ident(S___ftl_mode))
+         || is_ident(S___ftl_ext_vector) || is_ident(S___ftl_mode))
         && peek(1).kind == Tok::LParen) return true;
     if (spec && (is_ident(S_typeof) || is_ident(S___typeof__) || is_ident(S___typeof) || is_ident(S_typeof_unqual)
         || is_ident(S_union)))

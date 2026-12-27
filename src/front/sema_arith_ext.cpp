@@ -1085,6 +1085,24 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
     if (w_ufield_ && to->kind == TypeKind::Ptr && e->ty->kind == TypeKind::Ptr && to->base != e->ty->base)
         [[unlikely]] uf_note_cast(e, to);
     if (to->is_struct() || e->ty->is_struct()) {
+        if (e->ty->is_arith() && is_ext_vector(to)) {
+            SrcLoc loc = e->loc;
+            Expr* x = cast(rvalue(e), to->base);
+            if (!fn_) {
+                Expr* list = mk(ExprKind::InitList, void_type, loc);
+                list->args().resize(usize(to->count), x);
+                return check_init(to, list);
+            }
+            Var* v = new_temp(unqual(to), loc);
+            if constexpr (arch_info.arch == Arch::A64)
+                if (to->count * to->base->size == 16 && runtime_func("__builtin_ftl_vsplatf"))
+                    return comma(neon_splat(v, x, to->base, loc), var_ref(v, loc));
+            Var* lane = new_temp(to->base, loc);
+            Expr* seq = assign(var_ref(lane, loc), x);
+            for (i64 i = 0; i < to->count; ++i)
+                seq = comma(seq, assign(vec_lane(v, i, loc), var_ref(lane, loc)));
+            return comma(seq, var_ref(v, loc));
+        }
         if ((e->ty != to && (is_gnu_vector(to) || is_gnu_vector(e->ty) || cstyle_cast_ || expl) && is_vector_like(to)
              && is_vector_like(e->ty) && to->size == e->ty->size)
             || (cxx() && e->ty != to && to->is_struct() && e->ty->is_struct() && to->size == e->ty->size
