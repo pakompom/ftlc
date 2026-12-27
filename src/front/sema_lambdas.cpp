@@ -248,8 +248,20 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     // Only count lambdas in this definition. Other functions may be
     // instantiated in a different order in the next translation unit.
     if (parse_setup.native_object) {
-        u32 n = local_names_[{fn_, 0}]++;
-        st->sd->name = interner().intern("__lambda" + std::to_string(n) + "@" + object_key(fn_));
+        String owner;
+        u32 n;
+        if (lambda_init_.name && fn_ == global_init_) {
+            // All namespace initializers run in one synthetic function.
+            // Inline variables and static data members instead own their
+            // closure types across every file that sees the definition.
+            owner = cur_class_ ? type_key(cur_class_) + "::" : ns_prefix(cur_ns_);
+            owner += interner().name(lambda_init_.name);
+            n = lambda_init_.ordinal++;
+        } else {
+            owner = object_key(fn_);
+            n = local_names_[{fn_, 0}]++;
+        }
+        st->sd->name = interner().intern("__lambda" + std::to_string(n) + "@" + owner);
     } else st->sd->name = interner().intern("__lambda" + std::to_string(lambda_counter_++));
     st->sd->is_closure = true;
     if (!is(Tok::RBrack)) st->sd->sm.deleted |= SmMoveAssign | SmCtor;

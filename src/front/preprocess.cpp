@@ -4211,8 +4211,8 @@ struct Preprocessor {
         TokenSpan s = file_span(file);
         Vec<u8> braces;
         usize inside = 0, parens = 0;
-        bool is_static = false, is_const = false, call = false, ns = false, first = true, init = false;
-        auto fresh = [&] { is_static = is_const = call = ns = init = false, parens = 0, first = true; };
+        bool is_static = false, is_const = false, is_inline = false, call = false, ns = false, first = true, init = false;
+        auto fresh = [&] { is_static = is_const = is_inline = call = ns = init = false, parens = 0, first = true; };
         for (usize k = 0; k < s.size(); ++k) {
             Tok t = s[k].kind;
             if (t == Tok::Hash && s[k].line_start) {
@@ -4221,6 +4221,7 @@ struct Preprocessor {
             }
             if (t == Tok::KwNamespace || (t == Tok::KwExtern && first)) ns = true;
             else if (t == Tok::KwStatic) is_static = true;
+            else if (t == Tok::KwInline) is_inline = true;
             else if (t == Tok::KwConst || t == Tok::KwConstexpr) is_const = true;
             else if (t == Tok::Star && !init) is_const = false;
             else if (t == Tok::Comma && parens == 0) init = false;
@@ -4232,6 +4233,10 @@ struct Preprocessor {
             // Even a stateless static function has a distinct address
             // in each input. It can be a non-type template argument.
             if (ends && !inside && is_static && (!is_const || (call && t == Tok::LBrace))) return file_state[id] = 2;
+            // A namespace-scope const lambda can have internal linkage
+            // even without the static keyword. Its closure type is private.
+            if (!inside && t == Tok::Assign && (is_static || (is_const && !is_inline))
+                && k + 1 < s.size() && s[k + 1].kind == Tok::LBrack) return file_state[id] = 2;
             if (t == Tok::LBrace) {
                 bool open = !inside && ns && !call;
                 braces.push_back(!open), inside += !open;

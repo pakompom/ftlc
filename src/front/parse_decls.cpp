@@ -1791,7 +1791,17 @@ Type* Parser::enum_spec(StructDef* owner) {
         t->unq = t->quals = nullptr;
         t->is_enum = is_enum;
     };
-    auto scope_prefix = [&] { return owner ? String(interner().name(owner->name)) + "::" : ns_prefix(cur_ns_); };
+    // Enum keys go straight into template arguments, bypassing the
+    // struct type-key path. Qualify them with the same lexical owner.
+    bool local_enum = parse_setup.native_object && !owner && fn_ && depth() && !in_runtime();
+    auto scope_prefix = [&] {
+        if (local_enum) return object_key(fn_) + "::";
+        if (!owner) return ns_prefix(cur_ns_);
+        if (parse_setup.native_object)
+            for (Type* c : {member_cls, cur_class_, body_class_})
+                if (c && c->is_struct() && c->sd == owner) return type_key(c) + "::";
+        return String(interner().name(owner->name)) + "::";
+    };
     auto new_enum = [&](String key) {
         Type* t = arena().make<Type>();
         retype(t, underlying, true);
@@ -1882,7 +1892,8 @@ Type* Parser::enum_spec(StructDef* owner) {
             }
         } else {
             String k = scope_prefix() + String(interner().name(name));
-            enum_ty = new_enum(enum_key_used_.contains(k) ? k + "#" + std::to_string(enum_count_) : k);
+            u32 n = local_enum ? local_names_[{fn_, name}]++ : enum_key_used_.contains(k) ? enum_count_ : 0;
+            enum_ty = new_enum(n ? k + "#" + std::to_string(n) : k);
         }
         if (EnumDef& d = enums_[enum_ty]; (scoped || fixed) && enum_ty->is_enum)
             d.scoped |= scoped, d.user_scoped |= scoped && !in_runtime(), d.fixed = true;
@@ -1897,7 +1908,8 @@ Type* Parser::enum_spec(StructDef* owner) {
         }
     }
     if (cxx() && !name && !same_as_prev) {
-        enum_ty = new_enum(scope_prefix() + "#" + std::to_string(enum_count_));
+        u32 n = local_enum ? local_names_[{fn_, 0}]++ : enum_count_;
+        enum_ty = new_enum(scope_prefix() + "#" + std::to_string(n));
         EnumDef& d = enums_[enum_ty];
         d.anon = true, d.scoped = scoped, d.fixed = scoped || fixed;
         if (anon_key) anon_enum_defs_.try_emplace(anon_key, enum_ty);
@@ -7230,6 +7242,7 @@ void Parser::check_global_redecl(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
 }
 
 void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
+    Override init_owner(lambda_init_, {ds.is_inline && !decl_internal_ ? name : 0, 0});
     ConstexprInit cx_init(c_constexpr_init_, !cxx() && ds.is_constexpr);
     if (!unit_hidden_vars_.empty() && !lx_.asm_labels.empty() && !asm_label_target(name, loc))
         if (u32 label = asm_label(name, loc); label && unit_hidden_vars_.contains(label))

@@ -661,6 +661,8 @@ class Parser {
     int nttp_counter_ = 0;
     u32 tparam_types_parsed_ = 0;
     int lambda_counter_ = 0;
+    struct LambdaInit { u32 name, ordinal; };
+    LambdaInit lambda_init_{};
     u32 decltype_depth_ = 0;
     int class_qual_ns_ = -1;
     int global_serial_ = 0;

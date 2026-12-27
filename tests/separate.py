@@ -170,6 +170,32 @@ int main() { return !first() || local(1) != 1 || shared(1) != 2; }
     check(work, sources, 2, "")
 
 
+def lambda_variables(work):
+    (work / "tags.h").write_text("""#pragma once
+template<class T> int tick() { static int n; return ++n; }
+inline constexpr auto shared = [] {};
+constexpr auto local = [] {};
+struct Tags { static inline constexpr auto member = [] {}; };
+""")
+    (work / "tag1.cpp").write_text("""
+auto unrelated = [] {};
+#include "tags.h"
+bool first() {
+    return tick<decltype(shared)>() == 1 && tick<decltype(local)>() == 1 && tick<decltype(Tags::member)>() == 1;
+}
+""")
+    (work / "tag2.cpp").write_text("""
+#include "tags.h"
+bool first();
+int main() {
+    return !first() || tick<decltype(shared)>() != 2 || tick<decltype(local)>() != 1 || tick<decltype(Tags::member)>() != 2;
+}
+""")
+    sources = ["tag1.cpp", "tag2.cpp"]
+    whole(work, sources)
+    check(work, sources, 2, "")
+
+
 def repeated_template(work):
     # The declarations are hidden between source files, but a matching
     # external specialization has one address and one local static.
@@ -239,9 +265,10 @@ static int target() {{ return {value}; }}
 template<class T> static __attribute__((noinline)) int local(T) {{ return {value}; }}
 bool {name}() {{
     struct Local {{ int operator()() const {{ return apply([] {{ return {value}; }}); }} }};
+    enum class Flag {{ value }};
     int a[] = {{2, 1}};
     std::sort(a, a + 2, [](int x, int y) {{ return x {compare} y; }});
-    return a[0] == {value} && apply([] {{ return {value}; }}) == {value}
+    return count<Flag>() == 1 && a[0] == {value} && apply([] {{ return {value}; }}) == {value}
         && apply(Local{{}}) == {value} && apply(Hidden{{}}) == {value} && local(0) == {value}
         && call<target>() == {value} && call<&target>() == {value} && Caller::run<target>() == {value};
 }}
@@ -550,6 +577,7 @@ if __name__ == "__main__":
         thread_lifetime(Path(tmp))
         header_callback(Path(tmp))
         header_static_template(Path(tmp))
+        lambda_variables(Path(tmp))
         repeated_template(Path(tmp))
         header_identity(Path(tmp))
         template_identity(Path(tmp))
