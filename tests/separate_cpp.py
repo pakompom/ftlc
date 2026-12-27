@@ -3,6 +3,27 @@ import subprocess
 from separate_support import check
 
 
+def test_direct_init_with_casts(compiler, work):
+    (work / "casts.cpp").write_text("""
+struct Point {
+    float x, y;
+    Point(float a, float b) : x(a), y(b) {}
+};
+int square(int x) { return x * x; }
+Point map(int (*fn)(int), float y) { return Point(fn(2), y); }
+int main() {
+    int a = 3;
+    Point p(float(square(a) + 1), float(square(a)));
+    Point q(float((a << 1) & 7), float((a + 1)));
+    // Both of these still declare functions.
+    Point map(int (*fn)(int), float y);
+    Point map(int (*fn)(int), float ((y)));
+    return p.x != 10 || p.y != 9 || q.x != 6 || q.y != 4 || map(square, 5).x != 4;
+}
+""")
+    check(compiler, work, ["casts.cpp"], 1, "")
+
+
 def test_conditional_base(compiler, work):
     # A constructor accepting Base cannot make the reverse conversion
     # compete with slicing. Put Base second to test the subobject offset.

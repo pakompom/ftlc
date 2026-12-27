@@ -2821,7 +2821,21 @@ bool Parser::starts_with_functional_cast(usize k) {
         if (b == j && is_ident(S_decltype, j) && peek(j + 1).kind == Tok::LParen)
             b = paren_close(j + 1) + 1;
         if (b > j && peek(b).kind == Tok::LParen) {
+            // Peel redundant parentheses around the entire operand.
+            // float((x)) can still be a parameter, float((x + 1)) cannot.
+            while (peek(b + 1).kind == Tok::LParen && peek(paren_close(b + 1) + 1).kind == Tok::RParen) ++b;
             Tok t1 = peek(b + 1).kind, t2 = peek(b + 2).kind;
+            if (t1 == Tok::LParen) {
+                Tok after = peek(paren_close(b + 1) + 1).kind;
+                return after != Tok::LParen && after != Tok::LBrack;
+            }
+            // In float(f(x)) the inner parentheses can only declare a
+            // function if they contain parameter declarations.
+            if (t1 == Tok::Ident && t2 == Tok::LParen) {
+                Tok arg = peek(b + 3).kind;
+                return peek(paren_close(b + 2) + 1).kind != Tok::RParen
+                    || (arg != Tok::RParen && arg != Tok::Ellipsis && !is_type_start(b + 3));
+            }
             if (t1 == Tok::Ident || (t1 == Tok::ColonColon && t2 == Tok::Ident)) {
                 usize m = b + 1 + (t1 == Tok::ColonColon);
                 m = past_name_qualifiers(m);
@@ -2832,7 +2846,7 @@ bool Parser::starts_with_functional_cast(usize k) {
                     return (a >= Tok::Dot && a <= Tok::Question) || (a >= Tok::Plus && a <= Tok::Caret)
                         || (a >= Tok::Lt && a <= Tok::Shr);
                 }
-                return t2 != Tok::LBrack && t2 != Tok::LParen;
+                return t2 != Tok::LBrack;
             }
             if (t1 == Tok::Star && (t2 == Tok::Ident || t2 == Tok::ColonColon)) {
                 usize m = b + 2 + (t2 == Tok::ColonColon);
