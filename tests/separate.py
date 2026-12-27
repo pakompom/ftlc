@@ -74,6 +74,37 @@ int (*read_state)(void) = local;
     check(work, files, 2, "1.25 1.50 23 14\n")
 
 
+def shared_runtime(work):
+    # Each initializer grows the same allocation. Only one unit changes on
+    # the second build, and every initializer must still run exactly once.
+    files = [f"init{i}.c" for i in range(7)]
+    for i, path in enumerate(files):
+        (work / path).write_text(f"""
+#include <stdlib.h>
+extern int *values, n;
+__attribute__((constructor)) static void init(void) {{
+    values = realloc(values, (n + 1) * sizeof(int));
+    values[n++] = {i};
+}}
+""")
+    (work / "sum.c").write_text(r"""
+#include <stdlib.h>
+#include <stdio.h>
+int *values, n;
+int main(void) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) sum += values[i];
+    free(values);
+    printf("%d %d\n", n, sum);
+}
+""")
+    files.append("sum.c")
+    check(work, files, 8, "7 21\n")
+    one = work / files[1]
+    one.write_text(one.read_text().replace("= 1;", "= 11;"))
+    check(work, files, 1, "7 31\n")
+
+
 def virtuals(work):
     (work / "base.hpp").write_text("""
 struct Base { virtual int get() = 0; virtual ~Base() {} };
@@ -103,8 +134,38 @@ int main() {
     check(work, ["main.cpp", "make.cpp"], 2, "destroyed\n")
 
 
+def exceptions(work):
+    # The catch cannot see the derived type, its base offset or its destructor.
+    (work / "error.hpp").write_text("struct Error { int code; }; extern int cleaned; void fail();\n")
+    (work / "fail.cpp").write_text("""
+#include "error.hpp"
+int cleaned;
+struct Prefix { long x; };
+struct Hidden : Prefix, Error {
+    Hidden() { x = 3; code = 41; }
+    ~Hidden() { ++cleaned; }
+};
+void fail() { throw Hidden{}; }
+""")
+    (work / "catch.cpp").write_text("""
+#include "error.hpp"
+int main() {
+    int before = -1;
+    try { try { fail(); } catch (...) { throw; } }
+    catch (const Error& e) {
+        if (e.code != 41) return 1;
+        before = cleaned;
+    }
+    return before < 0 || cleaned != before + 1;
+}
+""")
+    check(work, ["catch.cpp", "fail.cpp"], 2, "")
+
+
 if __name__ == "__main__":
     compiler = Path(sys.argv[1]).resolve()
     with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
         callbacks(Path(tmp))
+        shared_runtime(Path(tmp))
         virtuals(Path(tmp))
+        exceptions(Path(tmp))

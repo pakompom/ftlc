@@ -41,15 +41,40 @@ void Parser::init_exceptions() {
 
 static u32 exc_header_size(const Type* t) { return t->align > 16 ? t->align : 16; }
 
+// Only the throwing unit is guaranteed to know the complete class, its
+// base offsets and its destructor. The word beside the reference count
+// points to that unit's ordinary match/free routines, even after rethrow.
+Expr* Parser::exc_owner(Expr* obj, SrcLoc loc) {
+    Expr* p = bin(ExprKind::Sub, long_type, cast(obj, long_type), int_lit(8, long_type));
+    return deref(cast(p, ptr(long_type)), loc);
+}
+
+Expr* Parser::exc_call(Func* f, Expr* obj, Vec<Expr*> args, SrcLoc loc) {
+    if (!parse_setup.native_object) return call(f, std::move(args), loc);
+    Override no_check(no_exc_check_, true);
+    Expr* tab = deref(cast(exc_owner(obj, loc), ptr(long_type)), loc);
+    Expr* fp = member(tab, f == exc_isa_ ? 0 : 8, ptr(f->ty));
+    return call_through_pointer(rvalue(fp), f->ty, args, loc);
+}
+
 Expr* Parser::exc_alloc(Var* p, Type* t, SrcLoc loc) {
     u32 hs = exc_header_size(t);
     i64 n = (t->size ? t->size : 1) + hs;
     Expr* raw = hs == 16 ? rt_call(HookId::rt_exc_alloc, {int_lit(n, long_type)}, loc)
                          : rt_call("aligned_alloc", {int_lit(hs, ulong_type, loc), int_lit(n, ulong_type, loc)}, loc);
     Expr* a = assign(var_ref(p, loc), cast(bin(ExprKind::Add, long_type, cast(raw, long_type), int_lit(hs, long_type)), ptr(t)));
-    if (hs == 16) return a;
-    Expr* start = cast(bin(ExprKind::Sub, long_type, cast(var_ref(p, loc), long_type), int_lit(hs, long_type)), ptr(void_type));
-    return comma(a, rt_call("memset", {start, int_lit(0, int_type), int_lit(n, long_type)}, loc));
+    if (hs != 16) {
+        Expr* start = cast(bin(ExprKind::Sub, long_type, cast(var_ref(p, loc), long_type), int_lit(hs, long_type)), ptr(void_type));
+        a = comma(a, rt_call("memset", {start, int_lit(0, int_type), int_lit(n, long_type)}, loc));
+    }
+    if (!parse_setup.native_object) return a;
+    if (!exc_handlers_) {
+        exc_handlers_ = new_global("__ftl_exc_handlers", array(long_type, 2));
+        exc_handlers_->relocs.push_back({0, -1, function_symbol(exc_isa_)});
+        exc_handlers_->relocs.push_back({8, -1, function_symbol(exc_free_)});
+        exc_handlers_->has_init = exc_handlers_->ro_image = true;
+    }
+    return comma(a, assign(exc_owner(var_ref(p, loc), loc), cast(addr_of(var_ref(exc_handlers_, loc)), long_type)));
 }
 
 Expr* Parser::exc_count(Var* o, i64 by, SrcLoc loc) {
@@ -69,7 +94,7 @@ Expr* Parser::exc_unref(Expr* obj, Expr* ty, SrcLoc loc) {
     Expr* last = bin(ExprKind::LogOr, int_type, bin(ExprKind::Eq, int_type, exc_count(o, 0, loc), int_lit(0, long_type)),
                      bin(ExprKind::Eq, int_type, exc_count(o, -1, loc), int_lit(0, long_type)));
     Expr* c = when(bin(ExprKind::LogAnd, int_type, bin(ExprKind::Ne, int_type, var_ref(o, loc), int_lit(0, long_type)), last),
-                   call(exc_free_, {var_ref(o, loc), cast(ty, long_type)}, loc), loc);
+                   exc_call(exc_free_, var_ref(o, loc), {var_ref(o, loc), cast(ty, long_type)}, loc), loc);
     return comma(assign(var_ref(o, loc), cast(obj, long_type)), c);
 }
 
@@ -92,8 +117,22 @@ int Parser::exc_type_id(Type* t) {
         // The local index still drives the compiler's matching tables. At run
         // time the linker assigns one tag per type across all input objects.
         Var* g = new_global("__ftl_exc_tag." + it->first, int_type);
-        g->external = g->weak = g->type_tag = true;
+        Type* c = t->is_ptr() ? t->base : t;
+        g->type_tag = true;
+        g->external = g->weak = !c || !c->is_struct() || (!c->sd->local_class && !anonymous_namespace(c->sd->ns));
         exc_tags_.push_back(g);
+        // The catches can live elsewhere. Register possible base matches
+        // here, while the throwing class and its layout are still available.
+        int id = it->second;
+        if (c && c->is_struct())
+            for (const auto& b : c->sd->bases)
+                exc_type_id(t->is_ptr() ? ptr(Types::qual(b.ty, t->pcv)) : b.ty);
+        if (t->is_ptr() && !t->nullp && !t->mem_of && c && c->kind != TypeKind::Func) {
+            if (c != void_type) exc_type_id(ptr(Types::qual(void_type, t->pcv)));
+            for (u8 cv = 1; cv <= 3; ++cv)
+                if ((cv & t->pcv) == t->pcv && cv != t->pcv) exc_type_id(ptr(Types::qual(c, cv)));
+        }
+        return id;
     }
     return it->second;
 }
@@ -307,8 +346,14 @@ Stmt* Parser::try_stmt(SrcLoc loc, Vec<Stmt*>* prefix, bool rethrow, const TryPa
             no_exc_check_ = true;
             int caught = exc_type_id(base);
             caught_types_.push_back(caught);
-            h->expr = bin(ExprKind::Ne, int_type,
-                call(exc_isa_, {var_ref(exc_type_, hl), exc_tag(caught, hl)}, hl), int_lit(0, int_type));
+            auto match = [&] {
+                return exc_call(exc_isa_, var_ref(exc_obj_, hl), {var_ref(exc_type_, hl), exc_tag(caught, hl)}, hl);
+            };
+            h->expr = bin(ExprKind::Ne, int_type, match(), int_lit(0, int_type));
+            // A nullptr throw matches even pointer types unknown to its TU.
+            if (parse_setup.native_object && (base->is_ptr() || base->mem_of) && !base->nullp)
+                h->expr = bin(ExprKind::LogOr, int_type, h->expr,
+                              bin(ExprKind::Eq, int_type, var_ref(exc_type_, hl), exc_tag(exc_type_id(nullptr_type), hl)));
             no_exc_check_ = saved2;
             if (name) {
                 Expr* objp = cast(var_ref(exc_obj_, hl), ptr(base));
@@ -316,7 +361,7 @@ Stmt* Parser::try_stmt(SrcLoc loc, Vec<Stmt*>* prefix, bool rethrow, const TryPa
                     Var* pv = new_temp(long_type, hl);
                     Var* k = new_temp(int_type, hl);
                     Expr* raw = comma(assign(var_ref(pv, hl), deref(cast(var_ref(exc_obj_, hl), ptr(long_type)), hl)),
-                                      assign(var_ref(k, hl), call(exc_isa_, {var_ref(exc_type_, hl), exc_tag(caught, hl)}, hl)));
+                                      assign(var_ref(k, hl), match()));
                     Expr* at = bin(ExprKind::Add, long_type, var_ref(pv, hl),
                                    cast(bin(ExprKind::Sub, int_type, var_ref(k, hl), int_lit(1, int_type, hl)), long_type));
                     Expr* via = deref(cast(bin(ExprKind::Sub, long_type, var_ref(pv, hl),
@@ -331,9 +376,7 @@ Stmt* Parser::try_stmt(SrcLoc loc, Vec<Stmt*>* prefix, bool rethrow, const TryPa
                 } else if (base->is_struct())
                     objp = cast(
                         bin(ExprKind::Add, long_type, cast(var_ref(exc_obj_, hl), long_type),
-                            cast(bin(ExprKind::Sub, int_type,
-                                     call(exc_isa_, {var_ref(exc_type_, hl), exc_tag(caught, hl)}, hl),
-                                     int_lit(1, int_type, hl)),
+                            cast(bin(ExprKind::Sub, int_type, match(), int_lit(1, int_type, hl)),
                                 long_type)),
                         ptr(base)
                     );

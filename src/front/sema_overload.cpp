@@ -413,6 +413,7 @@ void Parser::add_sret_param(Type*& fty, Vec<Var*>& params, const Type* shared) {
 
 Func* Parser::declare_func(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params) {
     Func* f = declare_func_impl(name, ty, loc, params);
+    f->source_decl = true;
     f->pack_syms = packs_of(ty);
     return f;
 }

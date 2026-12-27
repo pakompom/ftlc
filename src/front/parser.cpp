@@ -99,6 +99,8 @@ Program Parser::run() {
             prog_.globals.erase(it), prog_.globals.push_back(g);
     if (diag_errors()) diag_finish();
     prog_.native_object = parse_setup.native_object;
+    // A runtime object's public entry points must survive local inlining.
+    for (StringView name : parse_setup.runtime_exports) function_symbol(rt(name));
     if (!prog_.native_object || any_of(prog_.funcs, [](const Func* f) {
             return !f->runtime && f->body && interner().name(f->name) == "main";
         })) {
@@ -282,10 +284,12 @@ void Parser::object_symbols() {
         }
         if ((f->attrs & FnAttr::Internal) || anonymous_namespace(f->ns)) continue;
         bool cpp = cxx() && f != prog_.main && !f->extern_c;
-        if (cpp && (f->implicit || (f->cls ? f->cls->sd->local_class : !f->constexpr_kind))) continue;
+        // Hidden friends are ordinary free declarations. Compiler-generated
+        // helpers also lack a class but must stay local to this unit.
+        if (cpp && (f->implicit || (f->cls ? f->cls->sd->local_class : !f->source_decl && !f->tmpl_inst))) continue;
         if (!cpp && f->body && !f->c_ext_unit && !f->declared_inline && f != prog_.main && !f->extern_c) continue;
         f->external = true;
-        f->mergeable = cpp ? f->in_class || f->declared_inline || f->defaulted || f->tmpl_inst
+        f->mergeable = cpp ? f->in_class || f->friend_of || f->declared_inline || f->defaulted || f->tmpl_inst
                               || f->constexpr_kind >= 2 || (f->cls && f->cls->sd->tmpl)
                            : f->declared_inline && !f->c_ext_unit;
         if (cpp && (f->body || f->referenced)) {

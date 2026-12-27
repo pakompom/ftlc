@@ -110,6 +110,17 @@ struct Dependencies {
     }
 };
 
+// Common out-of-line runtime entry points pull in most of the allocator,
+// formatted I/O and signal handling. Compile their closure once from the
+// embedded C library. Inline fast paths stay in their callers, and ordinary
+// linker reachability drops any unused part of the library.
+static constexpr StringView runtime[] = {
+    "__ftl_malloc_slow", "free", "realloc", "atexit", "abort", "__ftl_terminate_msg", "__ftl_out_of_memory",
+    "__ftl_str_set_slow", "__ftl_str_copy_slow", "__ftl_str_append_slow", "__ftl_str_cat_slow", "__ftl_str_push_slow",
+    "__ftl_vec_set_capacity_slow", "__ftl_vec_alloc_aligned", "__ftl_put_str", "__ftl_fflush_all", "__ftl_put_fmt_f64",
+    "memcpy", "memset", "memmove"
+};
+
 // The normal -c format stores source for a whole-program build. Here the
 // driver's graph ends at machine code. The linker never opens a source file.
 // Each output owns one object per input, so old edits do not accumulate.
@@ -133,7 +144,10 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         if (a == "-j") ++k;
         else if (!a.starts_with("-j")) flags.field(a);
     }
-    Hash128 key = flags.finish();
+    // Avoid a library build for small programs. Explicit -c objects remain
+    // self-contained and never require the cache directory at link time.
+    bool shared = count_if(opt.inputs, [](const char* s) { return !is_object_path(s); }) >= 8;
+    Hash128 key = flags.add_u64(shared).finish();
     bool reuse = !compiler.empty() && config(cache_flag == 0 ? 0 : 1).enabled && uncached_variable().empty();
     String index = dir + "/deps";
     if (reuse) inputs.load(index, key);
@@ -147,20 +161,36 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         p = dir + "/" + Hasher().field(in).add_u64(u64(input_lang(opt, in, k))).finish().hex() + ".o";
         if (!inputs.hit(p)) dirty.push_back(k);
     }
+    usize compiled = dirty.size();
+    if (shared) {
+        paths.push_back(dir + "/runtime.o");
+        if (!inputs.hit(paths.back())) dirty.insert(dirty.begin(), opt.inputs.size());
+    }
     auto scanned = Clock::now();
     if (!dirty.empty() && mkdir(dir.c_str(), 0777) && errno != EEXIST)
         fatal("cannot create '{}': {}", dir, std::strerror(errno));
     auto one = [&](usize k) {
         Options o = opt;
-        o.input = opt.inputs[k];
-        o.inputs = {o.input}, o.input_langs = {opt.input_langs[k]};
+        Vec<Unit> lib;
+        if (k == opt.inputs.size()) {
+            parse_setup.runtime_exports = runtime;
+            o.input = "<runtime>.c";
+            o.predefs.clear(), o.include_dirs.clear(), o.quote_count = o.system_from = 0;
+            o.input_langs = {Options::Lang::C};
+            lib.emplace_back();
+        } else {
+            if (shared) parse_setup.runtime_imports = runtime;
+            o.input = opt.inputs[k];
+            o.input_langs = {opt.input_langs[k]};
+        }
+        o.inputs = {o.input};
         o.time_phases &= dirty.size() == 1, o.time_json = false;
         catch_crashes(o.inputs);
         Track::Recorder rec;
         if (reuse) Track::recorder = &rec;
         const String& p = paths[k];
         if (reuse && dirty.size() == 1) inputs.prefetch(p, rec);
-        int rc = compile(o, nullptr, p.c_str());
+        int rc = compile(o, lib.empty() ? nullptr : &lib, p.c_str());
         Track::recorder = nullptr;
         if (!rc && reuse) {
             // Publish after the atomic object rename. Tie the manifest to
@@ -226,11 +256,11 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         if (opt.time_json)
             std::fprintf(stderr, "{\"compiled\":%zu,\"inputs\":%zu,\"scan\":%.6f,\"compile\":%.6f,"
                                  "\"load\":%.6f,\"link\":%.6f,\"total\":%.6f}\n",
-                         dirty.size(), paths.size(), ms(start, scanned) / 1000, ms(scanned, built) / 1000,
+                         compiled, opt.inputs.size(), ms(start, scanned) / 1000, ms(scanned, built) / 1000,
                          ms(built, loaded) / 1000, ms(loaded, end) / 1000, ms(start, end) / 1000);
         else
             std::fprintf(stderr, "ftlc: %zu/%zu compiled, scan %.2f ms, compile %.2f ms, load %.2f ms, link %.2f ms\n",
-                         dirty.size(), paths.size(), ms(start, scanned), ms(scanned, built), ms(built, loaded), ms(loaded, end));
+                         compiled, opt.inputs.size(), ms(start, scanned), ms(scanned, built), ms(built, loaded), ms(loaded, end));
     }
     return 0;
 }

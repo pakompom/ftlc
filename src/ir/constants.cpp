@@ -493,7 +493,8 @@ void fold_unwritten_globals(Module& m) {
     for (usize g = 0; g < n; ++g) {
         const auto& name = m.globals[g].name;
         if (name == "environ" || name == "__ftl_envp" || name == "__ftl_tls_info") written[g] = taken[g] = 1;
-        if (m.globals[g].external) written[g] = taken[g] = 1;
+        // The linker assigns even TU-private class and exception tags.
+        if (m.globals[g].external || m.globals[g].type_tag) written[g] = taken[g] = 1;
         if (m.globals[g].readonly) written[g] = 0;
         if (m.globals[g].tls) taken[g] = 1;
     }

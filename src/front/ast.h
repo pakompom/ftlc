@@ -653,6 +653,7 @@ struct Func {
     u8 c_linkage = 0;
     bool referenced = false;
     bool extern_c : 1 = false;
+    bool source_decl : 1 = false;
     bool external : 1 = false;
     bool mergeable : 1 = false;
     bool body_errors : 1 = false;

@@ -6474,7 +6474,10 @@ void Parser::top_level() {
                     && warn_on(Warn::IncompleteParameter))
                     incomplete_params(f, dloc);
                 if (!fn_try && in_runtime() && f->runtime && f->ty->base != auto_ret_) {
-                    f->lazy = arena().make<LazyBody>(pos_, params);
+                    // Imported helpers have their normal runtime declarations,
+                    // but a use must not expand their whole dependency tree.
+                    if (!f->c_runtime || !contains(parse_setup.runtime_imports, interner().name(f->name)))
+                        f->lazy = arena().make<LazyBody>(pos_, params);
                     skip_braces();
                     return;
                 }
@@ -6865,8 +6868,25 @@ Func* Parser::global_init_func() {
     return global_init_;
 }
 
+// Linking merges storage, but each TU also emitted code to initialize it.
+// Put construction and destructor registration under the same shared guard.
+void Parser::guard_shared_init(Var* g, usize from, SrcLoc loc) {
+    if (!g || !g->external || !g->weak || global_init_size() <= from) return;
+    String key(interner().name(g->link_name ? g->link_name : g->name));
+    Var* once = new_global(key + ".init", int_type);
+    once->external = once->weak = true;
+    once->tls = g->tls;
+    Stmt* s = mk_stmt(StmtKind::If, loc);
+    s->expr = bin(ExprKind::Eq, int_type, var_ref(once, loc), int_lit(0, int_type));
+    s->body = block_of({expr_stmt(assign(var_ref(once, loc), int_lit(1, int_type)), loc)}, loc);
+    Vec<Stmt*>& list = global_init_->body->list();
+    s->body->list().insert(s->body->list().end(), list.begin() + from, list.end());
+    list.resize(from);
+    list.push_back(s);
+}
+
 void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
-    if (parse_setup.native_object) g->undefined = false;
+    if (parse_setup.native_object) g->undefined = false, g->weak |= lazy;
     bool was_ref = g->referenced;
     usize n_objs = static_objs_.size();
     Override defer(constinit_lazy_, lazy);
@@ -6883,6 +6903,7 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
         }
     } redirect{this, g, g->tls && cxx() && !in_runtime(), global_init_, 0};
     if (redirect.on) global_init_ = tls_lazy_func(dloc), redirect.before = global_init_->body->list().size();
+    usize code = global_init_size();
     usize tm = temps_.size();
     Expr* init = nullptr;
     Override saved_fn(fn_, global_init_func());
@@ -6949,6 +6970,7 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
     }
     global_temps(tm, dloc);
     static_dtor_only(g, n_objs, dloc, lazy, was_ref);
+    if (parse_setup.native_object) guard_shared_init(g, code, dloc);
 }
 
 bool Parser::constant_initialization(Var* g, Expr*& c) {
@@ -7092,22 +7114,7 @@ void Parser::global_var(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         last_il_array_ = outer_il;
         global_temps(tm, loc);
         if (!ds.is_extern) static_dtor_only(global_named(name), n_objs, loc);
-        if (parse_setup.native_object && ds.is_inline && global_init_ && global_init_->body->list().size() > code) {
-            // The storage of an inline variable is coalesced at link time.
-            // Its initializer and destructor registration must run once too.
-            if (Var* g = global_named(name); g && g->external) {
-                String key(interner().name(g->link_name ? g->link_name : g->name));
-                Var* once = new_global(key + ".init", int_type);
-                once->external = once->weak = true;
-                Stmt* s = mk_stmt(StmtKind::If, loc);
-                s->expr = bin(ExprKind::Eq, int_type, var_ref(once, loc), int_lit(0, int_type));
-                s->body = block_of({expr_stmt(assign(var_ref(once, loc), int_lit(1, int_type)), loc)}, loc);
-                Vec<Stmt*>& list = global_init_->body->list();
-                s->body->list().insert(s->body->list().end(), list.begin() + code, list.end());
-                list.resize(code);
-                list.push_back(s);
-            }
-        }
+        if (parse_setup.native_object && ds.is_inline) guard_shared_init(global_named(name), code, loc);
         if (attrs.init_prio && cxx() && global_init_)
             if (usize end = global_init_->body->list().size(); end > code)
                 init_prio_code_.push_back({attrs.init_prio, code, end});

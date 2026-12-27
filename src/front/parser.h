@@ -21,6 +21,7 @@ struct ParseSetup {
     usize c_lib_begin = 0, c_lib_end = 0;
     bool main_optional = false;
     bool native_object = false;
+    Span<const StringView> runtime_imports, runtime_exports;
 };
 extern ParseSetup parse_setup;
 

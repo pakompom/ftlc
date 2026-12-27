@@ -314,7 +314,8 @@ bool link(const char* path, const Vec<StringView>& units, bool try_link) {
         Node* n = live[i];
         for (u32 k = 0; k < n->sym.count; ++k) {
             Edge r = n->unit->edges[n->sym.first + k];
-            if (r.target() >= n->unit->nodes.size() || usize(r.at) + (n->sym.flags & Code ? 4 : 8) > n->sym.size)
+            bool pair = r.kind() == RelocKind::A64PagePair || r.kind() == RelocKind::A64MovTpOff32;
+            if (r.target() >= n->unit->nodes.size() || usize(r.at) + ((n->sym.flags & Code) && !pair ? 4 : 8) > n->sym.size)
                 fatal("invalid native relocation");
             Node* d = n->unit->get(r.target());
             if (!d->live) {

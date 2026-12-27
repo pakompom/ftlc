@@ -456,6 +456,14 @@ parse_init:
     }
     if (once && ((deduced ? init->ty : vt)->is_struct() || mutable_var)) {
         Var* g = early ? early : new_object(deduced ? init->ty : vt);
+        usize code = global_init_size();
+        if (parse_setup.native_object && !primary->runtime && (primary->owner || !vds.is_static)
+            && !anonymous_namespace(primary->ns)) {
+            String key = primary->owner ? type_key(primary->owner) + "::" : ns_prefix(primary->ns);
+            key += interner().name(primary->name);
+            g->link_name = interner().intern(key + "<" + targ_key(targs) + ">");
+            g->external = g->weak = true;
+        }
         g->tls = vds.is_tls && !in_runtime();
         if (vds.is_constinit) constinit_vars_.insert(g);
         Expr* c = g->ty->is_class() ? init_object(g, init, loc)
@@ -477,6 +485,7 @@ parse_init:
             g->tls_dyn = g->tls;
         }
         global_temps(tmark, loc);
+        if (parse_setup.native_object) guard_shared_init(g, code, loc);
         var_tmpl_objects_[once_key] = g;
         return done(g);
     }
@@ -3059,6 +3068,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 Func* sv_fn = fn_;
                 bool named = false;
                 bool lazy_inst = implicit_instance(sd);
+                usize code = global_init_size();
                 auto name_static = [&] {
                     if (!exchange(named, true)) sd->statics.push_back({fname, g}), mark_member_name(fname);
                 };
@@ -3074,6 +3084,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     note_section(g, member_from, decl_end);
                     if (init || is_inline || ds.is_inline)
                         static_dtor_only(g, static_objs_.size(), dloc, lazy_inst, false);
+                    if (parse_setup.native_object) guard_shared_init(g, code, dloc);
                 };
                 if ((is(Tok::Assign) || is(Tok::LBrace)) && cxx() && !in_runtime() && ft->is_struct() && ft->sd
                     && !ft->sd->complete && !ft->sd->lazy && ft->sd != sd) [[unlikely]]

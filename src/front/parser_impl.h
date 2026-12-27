@@ -3119,6 +3119,7 @@ class Parser {
     Func* exc_isa_ = nullptr;
     Func* exc_end_ = nullptr;
     Func* exc_free_ = nullptr;
+    Var* exc_handlers_ = nullptr;
     Vec<Type*> exc_types_;
     Vec<Var*> exc_tags_;
     UnorderedMap<String, int> exc_type_ids_;
@@ -3135,6 +3136,8 @@ class Parser {
     Expr* exc_destroys(usize from, usize to = SIZE_MAX, usize* pieces = nullptr);
     Expr* arm_cleanup(Expr* cleanup, usize mark, Expr* slot = nullptr);
     Expr* exc_alloc(Var* p, Type* t, SrcLoc loc);
+    Expr* exc_owner(Expr* obj, SrcLoc loc);
+    Expr* exc_call(Func* f, Expr* obj, Vec<Expr*> args, SrcLoc loc);
     Expr* exc_count(Var* o, i64 by, SrcLoc loc);
     Expr* exc_pin(Expr* obj, SrcLoc loc);
     Expr* exc_unref(Expr* obj, Expr* ty, SrcLoc loc);
@@ -5718,6 +5721,8 @@ class Parser {
     }
     void leave_bodies(usize n);
     Func* global_init_func();
+    usize global_init_size() const { return global_init_ ? global_init_->body->clist().size() : 0; }
+    void guard_shared_init(Var* g, usize from, SrcLoc loc);
     void static_member_definition(Var* g, SrcLoc dloc, bool lazy = false);
     void global_temps(usize mark, SrcLoc loc);
     void static_dtor_only(Var* g, usize n_objs, SrcLoc loc, bool lazy = false, bool was_ref = false);

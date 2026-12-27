@@ -3068,7 +3068,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         explicit LineMarks(const Vec<Ftl::LineMark>* m) { Ftl::diag_set_line_marks(m); }
         ~LineMarks() { Ftl::diag_set_line_marks(nullptr); }
     } line_marks_guard(&lx.line_marks);
-    if (mixed && from_image) lex(src, lx, false, place_mixed_library, &mixed_lib);
+    if (from_image && !parse_setup.runtime_exports.empty()) {
+        // There is no user source to select library records for this unit.
+        for (StringView n : parse_setup.runtime_exports) lx.unit_syms.push_back(interner().intern(n));
+        place_library_tokens(&load, nullptr, 0, lx);
+    } else if (mixed && from_image) lex(src, lx, false, place_mixed_library, &mixed_lib);
     else lex(src, lx, false, from_image ? place_library_tokens : nullptr, &load);
     if (lex_options.files) {
         lex_options.files = nullptr;
