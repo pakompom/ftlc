@@ -937,7 +937,8 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm) {
              "__MAC_14_0 140000\n__MAC_OS_X_VERSION_MIN_REQUIRED 110000\n__MAC_OS_X_VERSION_MAX_ALLOWED 140000\n"
              "MAC_OS_X_VERSION_MIN_REQUIRED 110000\nMAC_OS_X_VERSION_MAX_ALLOWED 140000\n");
     if (included("sys/stat.h"))
-        text("st_atimespec st_atim\nst_mtimespec st_mtim\nst_ctimespec st_ctim\n");
+        text("st_atimespec st_atim\nst_mtimespec st_mtim\nst_ctimespec st_ctim\n"
+             "S_IREAD S_IRUSR\nS_IWRITE S_IWUSR\nS_IEXEC S_IXUSR\n");
     if (included("fcntl.h"))
         text("F_RDADVISE 44\nF_RDAHEAD 45\nF_NOCACHE 48\nF_GETPATH 50\nF_FULLFSYNC 51\n");
     if (included("mach/mach.h") || included("mach/mach_init.h") || included("mach/task.h") || included("mach/vm_map.h")
