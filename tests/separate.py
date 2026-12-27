@@ -103,6 +103,53 @@ int main() {
     check(work, ["-std=c++20", "events.cpp", "worker.cpp"], 2, trace)
 
 
+def template_identity(work):
+    # Keep a real call at -O3. The same ordinal or spelling in two files
+    # must not make private targets or comparator types interchangeable.
+    (work / "apply.h").write_text(r"""
+#include <algorithm>
+template<class F> __attribute__((noinline)) int apply(F f) { return f(); }
+template<auto F> __attribute__((noinline)) int call() { return F(); }
+struct Caller {
+    template<auto F> static __attribute__((noinline)) int run() { return F(); }
+};
+template<class T> int count() { static int n; return ++n; }
+inline int shared() {
+    auto tag = [] {};
+    return count<decltype(tag)>();
+}
+""")
+    for name, value, compare in (("left", 1, "<"), ("right", 2, ">")):
+        (work / (name + ".cpp")).write_text(f"""
+#include "apply.h"
+namespace {{ struct Hidden {{ int operator()() const {{ return {value}; }} }}; }}
+static int target() {{ return {value}; }}
+template<class T> static __attribute__((noinline)) int local(T) {{ return {value}; }}
+bool {name}() {{
+    struct Local {{ int operator()() const {{ return apply([] {{ return {value}; }}); }} }};
+    int a[] = {{2, 1}};
+    std::sort(a, a + 2, [](int x, int y) {{ return x {compare} y; }});
+    return a[0] == {value} && apply([] {{ return {value}; }}) == {value}
+        && apply(Local{{}}) == {value} && apply(Hidden{{}}) == {value} && local(0) == {value}
+        && call<target>() == {value} && call<&target>() == {value} && Caller::run<target>() == {value};
+}}
+int {name}_count() {{ return shared(); }}
+""")
+    (work / "identity.cpp").write_text(r"""
+// A preceding lambda must not change the identity of shared()'s tag.
+int unrelated() { return [] { return 0; }(); }
+#include "apply.h"
+bool left(), right();
+int left_count(), right_count();
+int main() {
+    if (!left() || !right()) return 1;
+    return left_count() != 1 || right_count() != 2 || shared() != 3;
+}
+""")
+    for level in ("-O0", "-Odev", "-O3"):
+        check(work, [level, "-std=c++20", "left.cpp", "right.cpp", "identity.cpp"], 3, "")
+
+
 def member_templates(work):
     # Both files instantiate their first callback with the same type but
     # different targets. Only the two plus specializations share a counter.
@@ -389,6 +436,7 @@ if __name__ == "__main__":
         callbacks(Path(tmp))
         libc_replacements(Path(tmp))
         thread_lifetime(Path(tmp))
+        template_identity(Path(tmp))
         member_templates(Path(tmp))
         shared_runtime(Path(tmp))
         archives(Path(tmp))

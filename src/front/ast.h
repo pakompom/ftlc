@@ -760,6 +760,13 @@ struct Program {
     bool threads_used = false;
     // Separate units need linkable addresses, not indices in one parser's dispatch table.
     UnorderedMap<Func*, Var*> function_addresses;
+    // Only constexpr calls and function template arguments need the
+    // reverse lookup. Ordinary lowering uses the forward map directly.
+    Func* address_target(const Var* symbol) const {
+        for (auto [fn, alias] : function_addresses)
+            if (alias == symbol) return fn;
+        return nullptr;
+    }
     Vec<Var*> global_aliases;
     Vec<Pair<Func*, Var*>> weak_addrs;
     Vec<Pair<Var*, u32>> section_vars;

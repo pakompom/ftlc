@@ -684,6 +684,7 @@ void Parser::ns_prefix_to(u32 n, String& s) const {
         } else {
             p += "(anonymous";
             p += std::to_string(n);
+            if (parse_setup.native_object) p += private_unit();
             p += ")";
         }
         p += "::";

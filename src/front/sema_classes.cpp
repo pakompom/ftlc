@@ -804,8 +804,11 @@ Func* Parser::make_method(Type* cls, u32 name, Type* fty, Vec<Var*>& params, boo
     MethodPrefix& mp = method_prefixes_[cls->sd];
     if (!mp.set || mp.name != cls->sd->name || mp.ns != cls->sd->ns) {
         mp.text.clear();
-        ns_prefix_to(cls->sd->ns, mp.text);
-        mp.text += interner().name(cls->sd->name);
+        if (parse_setup.native_object && (cls->sd->local_id || cls->sd->outer)) type_key_to(cls, mp.text);
+        else {
+            ns_prefix_to(cls->sd->ns, mp.text);
+            mp.text += interner().name(cls->sd->name);
+        }
         mp.text += "::";
         mp.name = cls->sd->name, mp.ns = cls->sd->ns, mp.set = true;
     }

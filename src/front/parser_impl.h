@@ -1063,7 +1063,9 @@ class Parser {
     String targ_key(const Vec<TArg>& args);
     StringView targ_key_view(const Vec<TArg>& args);
     String key_buf_;
-    String private_unit_;
+    mutable String private_unit_;
+    const String& private_unit() const;
+    String object_key(const Func* f);
     void append_key_id(String& k, const void* entity);
     UnorderedMap<const void*, u32> key_ids_;
     struct InstHit {

@@ -245,7 +245,12 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     Type* st = arena().make<Type>();
     st->kind = TypeKind::Struct;
     st->sd = arena().make<StructDef>();
-    st->sd->name = interner().intern("__lambda" + std::to_string(lambda_counter_++));
+    // Only count lambdas in this definition. Other functions may be
+    // instantiated in a different order in the next translation unit.
+    if (parse_setup.native_object) {
+        u32 n = local_names_[{fn_, 0}]++;
+        st->sd->name = interner().intern("__lambda" + std::to_string(n) + "@" + object_key(fn_));
+    } else st->sd->name = interner().intern("__lambda" + std::to_string(lambda_counter_++));
     st->sd->is_closure = true;
     if (!is(Tok::RBrack)) st->sd->sm.deleted |= SmMoveAssign | SmCtor;
     st->sd->closure_of = fn_;

@@ -272,6 +272,26 @@ Program Parser::run() {
     return std::move(prog_);
 }
 
+// A local type belongs to its enclosing overload. Use the same key here
+// and when emitting the function, including for definitions in headers.
+// The return type may still be under deduction when a lambda is parsed.
+String Parser::object_key(const Func* f) {
+    if (!f || f == global_init_ || f == tls_lazy_) return private_unit();
+    String s(interner().name(f->name));
+    if (f->attrs & FnAttr::Internal) s += private_unit();
+    s += '(';
+    for (usize k = f->hidden; k < f->ty->params.size(); ++k) {
+        if (k != f->hidden) s += ',';
+        type_key_to(f->ty->params[k], s);
+    }
+    if (f->ty->variadic) s += "...";
+    s += ')';
+    if (f->const_method) s += 'K';
+    if (f->vol_method) s += 'V';
+    if (f->ref_qual) s += f->ref_qual == 1 ? "&" : "&&";
+    return s;
+}
+
 void Parser::object_symbols() {
     // Emit even if only another object reads this thread local. The
     // linker removes unused entry points with the rest of the dead code.
@@ -302,20 +322,8 @@ void Parser::object_symbols() {
         f->mergeable = cpp ? f->in_class || f->friend_of || f->declared_inline || f->defaulted || f->tmpl_inst
                               || f->constexpr_kind >= 2 || (f->cls && f->cls->sd->tmpl)
                            : f->declared_inline && !f->c_ext_unit;
-        if (cpp && (f->body || f->referenced)) {
-            String s(interner().name(f->name));
-            s += '(';
-            for (usize k = f->hidden; k < f->ty->params.size(); ++k) {
-                if (k != f->hidden) s += ',';
-                type_key_to(f->ty->params[k], s);
-            }
-            if (f->ty->variadic) s += "...";
-            s += ')';
-            if (f->const_method) s += 'K';
-            if (f->vol_method) s += 'V';
-            if (f->ref_qual) s += f->ref_qual == 1 ? "&" : "&&";
-            f->link_name = interner().intern(s);
-        } else if (f->extern_c && f->ns) f->link_name = interner().intern(last_name(interner().name(f->name)));
+        if (cpp && (f->body || f->referenced)) f->link_name = interner().intern(object_key(f));
+        else if (f->extern_c && f->ns) f->link_name = interner().intern(last_name(interner().name(f->name)));
         if (f->body && !f->mergeable && f != prog_.main) prog_.roots.push_back(f);
     }
     // An inline body may be inlined separately on each side of a call. Its

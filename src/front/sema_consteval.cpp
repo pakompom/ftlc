@@ -1953,12 +1953,8 @@ struct ConstEval {
                 }
         Func* t = nullptr;
         if (parse_setup.native_object) {
-            // Only a constexpr indirect call needs the reverse lookup.
-            // Keep ordinary symbol creation and code generation one-way.
             if (u32(id) || blk_of(id) >= mem.size()) return nullptr;
-            Var* symbol = block_var(blk_of(id));
-            for (auto [fn, alias] : p->prog_.function_addresses)
-                if (alias == symbol) { t = fn; break; }
+            t = p->prog_.address_target(block_var(blk_of(id)));
         } else t = p->func_of_id(id);
         if (!t || t->dispatcher) return nullptr;
         argstack.erase(argstack.begin() + at);

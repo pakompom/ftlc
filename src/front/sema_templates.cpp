@@ -2978,6 +2978,10 @@ void Parser::type_key_to(Type* t, String& k) {
                 type_key_to(t->sd->outer, k);
                 k += "::";
                 k += interner().name(t->sd->name);
+            } else if (t->sd->local_id && parse_setup.native_object) {
+                k += object_key(t->sd->local_fn);
+                k += "::", k += interner().name(t->sd->name);
+                if (auto it = local_disc_.find(t->sd); it != local_disc_.end()) k += "@" + std::to_string(it->second);
             } else if (t->sd->local_id) {
                 k += interner().name(t->sd->name);
                 k += '@';
@@ -3055,7 +3059,15 @@ void Parser::type_key_to(Type* t, String& k) {
     }
 }
 
+// A private name can escape into the name of an otherwise public
+// specialization. Keep the input identity compact even in nested types.
+const String& Parser::private_unit() const {
+    if (private_unit_.empty()) private_unit_ = "@" + hash128(diag_file() ? real_path(diag_file()) : "<stdin>").hex();
+    return private_unit_;
+}
+
 void Parser::append_key_id(String& k, const void* entity) {
+    if (parse_setup.native_object) k += private_unit();
     k += '@';
     k += std::to_string(key_ids_.try_emplace(entity, u32(key_ids_.size())).first->second);
 }
@@ -3068,13 +3080,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
         auto address = [&](Var* v) {
             if (!parse_setup.native_object || !v) return append_key_id(k, v);
             k += '&', k += interner().name(v->link_name ? v->link_name : v->name);
-            if (!v->external) {
-                // A private target is unique within its input file. Two
-                // separate -c invocations may use the same relative name.
-                if (private_unit_.empty() && diag_file()) private_unit_ = real_path(diag_file());
-                k += '@', k += private_unit_;
-                append_key_id(k, v);
-            }
+            if (!v->external) append_key_id(k, v);
         };
         static const char* hex = "0123456789abcdef";
         if (a.ref) {
@@ -3099,8 +3105,13 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
         return;
     }
     if (TemplateDef* t = a.tt) {
-        k += "tt:", k += interner().name(t->name);
-        append_key_id(k, t);
+        k += "tt:";
+        if (parse_setup.native_object) {
+            if (t->owner) type_key_to(t->owner, k), k += "::";
+            else ns_prefix_to(t->ns, k);
+        }
+        k += interner().name(t->name);
+        if (!parse_setup.native_object) append_key_id(k, t);
         return;
     }
     if (Func* f = a.fn) {
@@ -3109,7 +3120,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
         else k += interner().name(f->name);
         k += ':';
         type_key_to(f->ty, k);
-        if (f->tmpl_inst || (f->attrs & FnAttr::Internal)) append_key_id(k, f);
+        if ((f->attrs & FnAttr::Internal) || (f->tmpl_inst && !parse_setup.native_object)) append_key_id(k, f);
         return;
     }
 }
@@ -3537,6 +3548,8 @@ Vec<TArg> Parser::parse_template_arg_list(TemplateDef* td_in, const Vec<Template
                         Expr* a = nullptr;
                         softly([&] { return (a = cast_full(fe, ptr(pt->base), false)) != nullptr; });
                         if (a && a->kind == ExprKind::Int && a->ival > 0) fn_of_id(a->ival);
+                        else if (a && parse_setup.native_object)
+                            if (Func* target = nttp_default_func(a)) afn = target;
                     }
                 }
                 if (!mfp_overloads_.empty() && td && tp && !tp->is_pack && !in_pattern_ && mfp_overloads_.contains(e)) {
@@ -3545,6 +3558,9 @@ Vec<TArg> Parser::parse_template_arg_list(TemplateDef* td_in, const Vec<Template
                     if (pt && (pt->mem_of || (pt->is_ptr() && pt->base->kind == TypeKind::Func))) e = resolve_member_fn_pointer(e, pt);
                     if (!e->ty->mem_of && e->kind == ExprKind::Int && e->ival > 0) fn_of_id(e->ival);
                 }
+                // f and &f denote the same pointer argument. Recover the
+                // declaration before keying either spelling or deducing auto.
+                if (!afn && parse_setup.native_object) afn = nttp_default_func(e);
                 if (Type* et = Types::unqual(e->ty); td && tp && !tp->is_pack && !in_pattern_ && !in_runtime()
                     && (et->is_float() || scoped_enum(et)) && !reads_dependent(e)
                     && (td->is_class || td->is_var || (!td->next && (!overloads || overloads->size() < 2)))) {
@@ -4813,6 +4829,9 @@ Expr* Parser::nttp_default_overload(Expr* e, TemplateDef* td, const Vec<TArg>& g
 
 Func* Parser::nttp_default_func(Expr* e) {
     if (e->kind == ExprKind::FuncRef) return e->fn->next_overload ? nullptr : e->fn;
+    if (parse_setup.native_object && e->kind == ExprKind::AddrOf && !e->ty->mem_of
+        && e->a->kind == ExprKind::Var && e->ty->is_ptr() && e->ty->base->kind == TypeKind::Func)
+        return prog_.address_target(e->a->var);
     if (e->kind == ExprKind::Int && e->ival > 0 && e->ty->is_ptr() && !e->ty->mem_of && e->ty->base->kind == TypeKind::Func)
         for (auto& [f, id] : func_ids_)
             if (id == e->ival) return f;
@@ -6356,6 +6375,9 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
         if (((td->def && td->def->pos != td->pos) || member_spec) && ty->kind == TypeKind::Func) decl_defaults(td, args, params);
         if (ty->kind != TypeKind::Func) return no_candidate();
         Func* f = make_method(td->owner, td->is_ctor ? td->owner->sd->name : name, ty, params, is_static);
+        // The argument need not occur in the parameter list, e.g. invoke<F>().
+        if (parse_setup.native_object && !td->runtime)
+            f->name = interner().intern(String(interner().name(f->name)) + "<" + key + ">");
         f->strict_noexcept = last_noexcept_strict_ && !td->runtime;
         f->access = td->access;
         declaration_attrs(f, decl_from);
@@ -6442,6 +6464,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     f->strict_noexcept = sig_strict;
     f->noexcept_false = sig_nx_false;
     f->declared_inline = ds.is_inline;
+    if (parse_setup.native_object && ds.is_static) f->attrs |= FnAttr::Internal;
     declaration_attrs(f, decl_from);
     if (td->def) declaration_attrs(f, def_from, SIZE_MAX);
     f->tmpl_inst = true;
