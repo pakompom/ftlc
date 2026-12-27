@@ -4781,8 +4781,11 @@ Var* Parser::object_tag(i32 id) {
 Func* Parser::virtual_entry(Func* slot, Func* impl) {
     if (impl->is_pure) return rt("__ftl_pure_virtual");
     if (!covariant_result(impl->ty->base, slot->ty->base)) return impl;
-    // The table already adjusts 'this'. Materialize the same call and
-    // result conversion the closed dispatcher would emit for this view.
+    // Both constexpr evaluation and table dispatch already adjusted
+    // 'this'. Share the closed dispatcher's result conversion between
+    // all calls to this implementation with the same promised result.
+    Pair<const Func*, const Type*> key{impl, slot->ty->base};
+    if (auto it = return_adapters_.find(key); it != return_adapters_.end()) return it->second;
     u32 name = interner().intern("__ftl_covariant." + std::to_string(prog_.funcs.size()));
     Func* d = internal_func(name, slot->ty->base, impl->ty->params);
     d->attrs |= FnAttr::Internal;
@@ -4797,6 +4800,7 @@ Func* Parser::virtual_entry(Func* slot, Func* impl) {
     Override in_d(fn_, d);
     Var* self = d->params[d->hidden - 1];
     d->body = block_of({forward_virtual(d, impl, var_node(self, self->ty, d->loc))}, d->loc);
+    return_adapters_.emplace(key, d);
     return d;
 }
 

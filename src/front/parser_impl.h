@@ -1518,6 +1518,7 @@ class Parser {
         }
     };
     UnorderedMap<StructDef*, DispatchLayout> dispatch_layouts_;
+    UnorderedMap<Pair<const Func*, const Type*>, Func*, PtrPairHash> return_adapters_;
     Func* virtual_entry(Func* slot, Func* impl);
     Var* object_tag(i32 id);
     Var* object_vtable(Type* c, u32 word);

@@ -1807,34 +1807,27 @@ struct ConstEval {
                 if (tag == tab->relocs.front().target) { cid = id; break; }
         } else cid = load(slot, Types::int_type);
         if (!ok) return nullptr;
-        bool known = cid >= 1 && u64(cid) <= p->poly_classes_.size();
-        if (cid < -1 || (known && p->poly_classes_[cid - 1]->sd->poly_repeat)) [[unlikely]] {
-            Type* c = known ? p->poly_classes_[cid - 1] : nullptr;
-            for (const Parser::SubId& s : p->sub_ids_)
-                if (s.id == cid) c = s.cls;
-            if (!c || (c->sd != base->sd && !p->is_base_of(base, c, nullptr))) return nullptr;
+        Type* c = nullptr;
+        if (cid >= 1 && u64(cid) <= p->poly_classes_.size()) {
+            c = p->poly_classes_[cid - 1];
+            if (c->sd->class_id != cid) return nullptr;
+        } else if (cid < -1 && u64(-2 - cid) < p->sub_ids_.size()) c = p->sub_ids_[-2 - cid].cls;
+        if (!c || (c->sd != base->sd && !p->is_base_of(base, c, nullptr))) return nullptr;
+
+        u32 at = 0, io = 0;
+        if (c->sd->poly_repeat) [[unlikely]] {
             Vec<Pair<i32, u32>> views;
             p->class_views(c, base, views);
-            for (auto& [id, at] : views)
-                if (id == cid) {
-                    u32 io = 0;
-                    Func* impl = p->subobject_overrider(c, at, f, &io);
-                    if (!impl || impl->is_pure) return nullptr;
-                    self += i64(io) - i64(at);
-                    return constexpr_impl(impl);
-                }
-            return nullptr;
+            auto it = find_if(views, [&](const auto& view) { return view.first == cid; });
+            if (it == views.end()) return nullptr;
+            at = it->second;
         }
-        if (cid < 1 || u64(cid) > p->poly_classes_.size()) return nullptr;
-        Type* c = p->poly_classes_[cid - 1];
-        if (c->sd->class_id != cid || (c->sd != base->sd && !p->is_base_of(base, c, nullptr))) return nullptr;
-        Func* impl = p->final_overrider(c, f);
-        if (!impl || impl->is_pure) return nullptr;
-        u32 off_f = 0, off_i = 0;
-        if (c->sd != base->sd) p->is_base_of(base, c, &off_f);
-        if (c->sd != impl->cls->sd) p->is_base_of(impl->cls, c, &off_i);
-        self += i64(off_i) - i64(off_f);
-        return constexpr_impl(impl);
+        // A virtual call can precede construction of the dispatcher body.
+        // Resolve its public result contract as well as the receiver.
+        Func* impl = p->virtual_target(c, f, at, io);
+        if (!impl || impl->is_pure || !constexpr_impl(impl)) return nullptr;
+        self += i64(io) - i64(at);
+        return p->virtual_entry(f, impl);
     }
     void reclaim(usize start, Type* rt, i64 result) {
         if (mem.size() <= start) return;
