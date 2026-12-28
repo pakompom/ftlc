@@ -73,6 +73,14 @@ inline const char* self_exe() {
 #endif
 }
 
+enum class MemBuiltin : u8 { None, Copy, Move, Set };
+inline MemBuiltin memory_builtin(StringView name) {
+    if (name == "memcpy") return MemBuiltin::Copy;
+    if (name == "memmove") return MemBuiltin::Move;
+    if (name == "memset") return MemBuiltin::Set;
+    return MemBuiltin::None;
+}
+
 enum class X87Op : u8 { Add, Sub, Mul, Div, Neg, Cmp, FromI64, FromF64, ToF64, ToI64, FromF32, ToF32, Sqrt, Ln, Log2,
     Log10, Exp, Exp2, Pow, Sin, Cos, Tan, Atan2, Fmod, Log1p, Exp2m1, CmpSig };
 enum class AsmOp : u8 {

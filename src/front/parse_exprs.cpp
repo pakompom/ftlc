@@ -4114,6 +4114,16 @@ Expr* Parser::concept_id_expr(SrcLoc loc) {
     return int_lit(any_dependent(args) ? 1 : eval_concept(cd, args), bool_type, loc);
 }
 
+static FpBuiltin float_builtin(StringView name) {
+    if (name == "fma" || name == "fmaf") return FpBuiltin::Fma;
+    if (name == "sqrt" || name == "sqrtf") return FpBuiltin::Sqrt;
+    if (name == "fabs" || name == "fabsf") return FpBuiltin::Abs;
+    if (name == "floor" || name == "floorf") return FpBuiltin::Floor;
+    if (name == "ceil" || name == "ceilf") return FpBuiltin::Ceil;
+    if (name == "trunc" || name == "truncf") return FpBuiltin::Trunc;
+    return FpBuiltin::None;
+}
+
 Expr* Parser::primary_full() {
     usize memo_at = SIZE_MAX;
     u32 memo_sym = 0;
@@ -4341,6 +4351,18 @@ Expr* Parser::primary_full() {
         if (n.starts_with("__builtin_") && n.size() > 10) {
             StringView m = n.substr(10);
             if (m == "memcpy_inline" || m == "memset_inline") m = m.substr(0, 6);
+            // Use the runtime signature for argument conversions, but keep
+            // the builtin identity before rename_here erases the spelling.
+            if (arch_info.arch == Arch::A64 && peek(1).kind == Tok::LParen) {
+                MemBuiltin mem = memory_builtin(m);
+                FpBuiltin fp = float_builtin(m);
+                if (mem != MemBuiltin::None || fp != FpBuiltin::None)
+                    if (Func* rf = runtime_func(m)) {
+                        Expr* r = call_func(rf, call_args(), loc);
+                        if (r->kind == ExprKind::Call && r->fn == rf) r->builtin_mem = mem, r->builtin_fp = fp;
+                        return r;
+                    }
+            }
             u32 mapped = interner().intern(String(m));
             const Entry* me = lookup(mapped);
             Vec<Func*> mine;

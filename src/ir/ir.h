@@ -179,7 +179,7 @@ struct alignas(64) Inst {
     bool crossing : 1 = false;
     bool int_addr : 1 = false;
     bool call_copy : 1 = false;
-    bool spare : 2 = false;
+    MemBuiltin builtin_mem : 2 = MemBuiltin::None; // The length can become known only after inlining.
     bool fresh = false;
     bool lifetime = false;
     u8 tbaa = 0;

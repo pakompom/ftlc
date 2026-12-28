@@ -182,7 +182,7 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
             if (i->ops.size() >= 0xffff) key_u64(h, i->ops.size());
             if constexpr (exact)
                 key_u64(h, u64(i->inbounds) | u64(i->unpredictable) << 1 | u64(i->extent) << 2
-                               | u64(i->int_addr) << 3 | u64(i->call_copy) << 4);
+                               | u64(i->int_addr) << 3 | u64(i->call_copy) << 4 | u64(i->builtin_mem) << 5);
             key_u64(h, u64(u32(i->id)) | u64(i->block ? i->block->id : -1) << 32);
             if (i->op == Op::Call) {
                 if (!i->callee) key_u64(h, ~u64{0});

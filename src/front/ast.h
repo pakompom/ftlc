@@ -515,6 +515,10 @@ inline void* ast_alloc(usize size, usize align) {
 }
 void release_ast();
 
+// An explicit __builtin_ call and an ordinary call can refer to the same
+// declaration. Only the former requests the operation regardless of binding.
+enum class FpBuiltin : u8 { None, Fma, Sqrt, Abs, Floor, Ceil, Trunc };
+
 struct Expr {
     ExprKind kind;
     bool xvalue = false;
@@ -525,7 +529,9 @@ struct Expr {
         bool op_by_name;
     };
     bool moved = false;
-    bool vec_elem = false;
+    bool vec_elem : 1 = false;
+    FpBuiltin builtin_fp : 3 = FpBuiltin::None;
+    MemBuiltin builtin_mem : 2 = MemBuiltin::None;
     SrcLoc loc;
     Type* ty;
     union {

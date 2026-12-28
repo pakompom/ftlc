@@ -30,7 +30,7 @@ static bool is_exit_call(const Function* g) {
 namespace {
 
 bool is_backend_builtin(const Function& f) {
-    return f.params.size() == 3 && (f.name == "memset" || f.name == "memcpy" || f.name == "memmove");
+    return f.params.size() == 3 && memory_builtin(f.name) != MemBuiltin::None;
 }
 static bool pins_frame(const Inst* i) {
     AsmOp k = asm_kind(i);
@@ -1522,9 +1522,9 @@ u8 scan_calls(const Function& f, Vec<Function*>& callees, u8& vector_insts) {
     for (const Inst* i : insts_of(f)) {
         if (i->op == Op::Call) {
             callees.push_back(i->callee);
-            if (i->callee->is_runtime) {
+            if (i->builtin_mem != MemBuiltin::None || i->callee->is_runtime) {
                 const String& n = i->callee->name;
-                if (i->ops.size() == 3 && (n == "memcpy" || n == "memset" || n == "memmove")) {
+                if (i->ops.size() == 3 && (i->builtin_mem != MemBuiltin::None || is_backend_builtin(*i->callee))) {
                     if (i->ops[2]->is_const()) lower |= scan_mem_calls;
                     else if (i->ops[2]->op == Op::Load) lower |= scan_mem_size_load;
                 } else if (i->ops.size() == 2 && n[0] == 'p' && n.starts_with("pow")) {
@@ -2209,7 +2209,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                         && any_of(c->ops, [](const Inst* o) { return o->op == Op::Arg; }))
                         continue;
                 }
-                if (is_backend_builtin(*g)) continue;
+                // Inlining the fallback here loses the builtin before an
+                // enclosing wrapper can supply a constant length.
+                if (c->builtin_mem != MemBuiltin::None || is_backend_builtin(*g)) continue;
                 if (!frame_fits(g, frame_of[gi])) {
                     if (Facts::on && !vector_only) [[unlikely]]
                         Facts::not_inlined(*f, *g, c, "its locals would add too much to the caller's stack frame");

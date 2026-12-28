@@ -2261,6 +2261,27 @@ class Lowerer {
         return m;
     }
 
+    Inst* fp_builtin(Expr* e) {
+        // Expression values travel as doubles, but fmaf must round exactly
+        // once to float. Match the call ABI at the operation itself.
+        Ty ty = abi_ty(e->ty);
+        auto arg = [&](usize k) {
+            Inst* x = value(e->cargs()[k]);
+            return ty == Ty::F32 && x->ty == Ty::F64 ? to_f32(x) : x;
+        };
+        Inst* x = arg(0);
+        Inst* r;
+        switch (e->builtin_fp) {
+            case FpBuiltin::Fma: r = emit(Op::FFma, ty, {x, arg(1), arg(2)}); break;
+            case FpBuiltin::Sqrt: r = emit(Op::FSqrt, ty, {x}); break;
+            case FpBuiltin::Abs: r = emit(Op::FAbs, ty, {x}); break;
+            default:
+                r = emit(Op::FRound, ty, {x});
+                r->imm = e->builtin_fp == FpBuiltin::Floor ? 9 : e->builtin_fp == FpBuiltin::Ceil ? 10 : 11;
+        }
+        return ty == Ty::F32 ? emit(Op::FExt, Ty::F64, {r}) : r;
+    }
+
     Inst* vector_builtin(Expr* e) {
         if (!e->fn->runtime) return nullptr;
         StringView n = interner().name(e->fn->name);
@@ -3264,6 +3285,7 @@ class Lowerer {
                 return e->kind == ExprKind::PreInc ? nv : old;
             }
             case ExprKind::Call: {
+                if (e->builtin_fp != FpBuiltin::None) return fp_builtin(e);
                 if (e->fn->runtime && interner().name(e->fn->name) == "__builtin_trap") {
                     emit(Op::Syscall, Ty::I64)->imm = asm_imm(AsmOp::Trap);
                     emit(Op::Unreachable, Ty::None);
@@ -3343,6 +3365,7 @@ class Lowerer {
                 if (ub_ && san(SanNonnull) && !prog_.fn_nonnull.empty()) [[unlikely]]
                     ub_nonnull_args(e, c);
                 c->callee = callee;
+                c->builtin_mem = e->builtin_mem;
                 bool sj = callee->is_runtime && (callee->name == "setjmp" || callee->name == "sigsetjmp");
                 Inst* sj_slot = nullptr;
                 if (sj && prog_.alloca_mark && prog_.alloca_release) {

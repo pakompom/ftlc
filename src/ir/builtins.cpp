@@ -404,11 +404,14 @@ bool lower_bit_builtins(const Module& m, Function& f) {
 }
 
 static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& rep, bool loops) {
-    const String& n = i->callee->name;
-    if (i->ops.size() != 3 || i->callee->params.size() != 3 || !i->ops[2]->is_const() || i->callee->user_body)
+    if (i->ops.size() != 3 || i->callee->params.size() != 3 || !i->ops[2]->is_const()
+        || (i->builtin_mem == MemBuiltin::None && i->callee->user_body))
         return false;
+    // A replacement may have a C++ link name. The explicit operation
+    // depends on the source spelling, not the fallback symbol.
+    MemBuiltin op = i->builtin_mem != MemBuiltin::None ? i->builtin_mem : memory_builtin(i->callee->name);
     i64 len = i->ops[2]->imm;
-    if (n == "memcpy" && len >= 0 && len <= mem_copy_inline_max) {
+    if (op == MemBuiltin::Copy && len >= 0 && len <= mem_copy_inline_max) {
         Inst* d = i->ops[0];
         if (i->ty != Ty::None) rep.set(i, d);
         if (len == 0) {
@@ -420,7 +423,7 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
         }
         return true;
     }
-    if (n == "memmove" && len >= 0 && len <= mem_move_inline_max) {
+    if (op == MemBuiltin::Move && len >= 0 && len <= mem_move_inline_max) {
         Inst* d = i->ops[0];
         Inst* s = i->ops[1];
         if (i->ty != Ty::None) rep.set(i, d);
@@ -436,9 +439,9 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
         splice(b, k, seq);
         return true;
     }
-    if (n == "memset" && len >= 0
-               && (len <= mem_set_inline_max
-                   || (loops && len <= loop_memset_inline && i->ops[1]->is_const() && on_cycle(b)))) {
+    if (op == MemBuiltin::Set && len >= 0
+        && (len <= mem_set_inline_max
+            || (loops && len <= loop_memset_inline && i->ops[1]->is_const() && on_cycle(b)))) {
         Inst* d = i->ops[0];
         Inst* c = i->ops[1];
         if (i->ty != Ty::None) rep.set(i, d);
@@ -518,7 +521,8 @@ bool lower_mem_builtins(Function& f) {
     Replacer rep(f);
     for (Block* b : f.blocks)
         for (usize k = 0; k < b->insts.size(); ++k)
-            if (Inst* i = b->insts[k]; i->op == Op::Call && i->callee && i->callee->is_runtime)
+            if (Inst* i = b->insts[k]; i->op == Op::Call && i->callee
+                && (i->builtin_mem != MemBuiltin::None || i->callee->is_runtime))
                 any |= fold_pow(f, b, k, i, rep) || lower_mem_call(f, b, k, i, rep, false);
     if (any) rep.apply(f);
     return any;
@@ -545,6 +549,10 @@ bool lower_builtin_calls(const Module& m, Function& f) {
                 if (k >= n) break;
             }
             Inst* i = b->insts[k];
+            if (i->builtin_mem != MemBuiltin::None) {
+                any |= lower_mem_call(f, b, k, i, rep, true);
+                continue;
+            }
             if (!i->callee || !i->callee->is_runtime) continue;
             const String& n = i->callee->name;
             if (i->ops.size() == 3 && n == "memcmp") {
