@@ -692,7 +692,7 @@ void Parser::ns_prefix_to(u32 n, String& s) const {
     s += p;
 }
 
-const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const Entry* skip) const {
+const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local) const {
     const Entry* best = nullptr;
     int best_rank = 1 << 30;
     for (usize i = st.size(); i-- > 0;) {
@@ -703,9 +703,12 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const
             if (x.depth < floor_) continue;
             return &x;
         }
-        if (view_filter_ && x.kind == EntryKind::Type && !x.rt && view_hides(x.p)) [[unlikely]]
-            continue;
-        if (&x == skip) continue;
+        // A using-directive can expose a namespace from another unit ahead
+        // of a visible type. Keep its identity for reopening in lookup_in.
+        if (view_filter_ && !x.rt) {
+            if (x.kind == EntryKind::Type && view_hides(x.p)) continue;
+            if (x.kind == EntryKind::Namespace && ns_view_hides(u64(x.value))) continue;
+        }
         int r = x.rt && !ns_effective(x.ns) ? lib_rank(sym) : ns_rank(x.ns);
         if (!x.rt && in_runtime() && r >= 0) r += 1 << 20;
         bool over_member = best && best->member && !x.member && !x.rt;
@@ -718,9 +721,6 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local, const
             best_rank = r;
         }
     }
-    if (view_filter_ && !skip && sym < ns_dup_syms_.size() && ns_dup_syms_[sym] && best && best->kind == EntryKind::Namespace
-        && !best->rt && ns_view_hides(u64(best->value)))
-        if (const Entry* other = lookup_ns(st, sym, nullptr, best)) return other;
     return best;
 }
 

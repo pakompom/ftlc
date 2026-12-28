@@ -3119,7 +3119,6 @@ class Parser {
     bool fn_view_hides(Func* f);
     static const void* ns_view_key(u64 id) { return reinterpret_cast<const void*>(uptr(id) * 2 + 1); }
     mutable Vec<u32> ns_view_seen_;
-    Vec<bool> ns_dup_syms_;
     bool ns_view_hides(u64 id) const;
     void unit_usings_end();
     void unit_header_statics();
@@ -3896,7 +3895,7 @@ class Parser {
     u32 depth() const { return u32(scopes_.size() - 1); }
     void push_scope() { scopes_.emplace_back(); }
     void push_floor_scope() { push_scope(), floor_ = depth(); }
-    const Entry* lookup_ns(const Vec<Entry>& st, u32 sym, bool* local = nullptr, const Entry* skip = nullptr) const;
+    const Entry* lookup_ns(const Vec<Entry>& st, u32 sym, bool* local = nullptr) const;
     int lib_rank(u32 sym) const;
     struct BlockTag {
         u32 depth, key;

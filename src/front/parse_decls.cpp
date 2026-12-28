@@ -5997,9 +5997,6 @@ void Parser::top_level() {
                     && !in_runtime())
                     error(toks_[pos_ - 1].loc(), "redefinition of '{}' as a different kind of entity: a namespace",
                           interner().name(n));
-                auto is_ns = [](const Entry& x) { return x.kind == EntryKind::Namespace; };
-                if (n < table_.size() && any_of(table_[n], is_ns))
-                    ns_dup_syms_.resize(max<usize>(ns_dup_syms_.size(), n + 1)), ns_dup_syms_[n] = true;
                 nss_.push_back({n, cur_ns_, inl, {}, {}, toks_[pos_ - 1].loc()});
                 inline_nss_ |= inl;
                 u32 id = u32(nss_.size() - 1);

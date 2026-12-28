@@ -12,6 +12,7 @@ test_library_base_rank = Program("rank.cpp")
 test_inherited_library_members = Program("lookup.cpp")
 test_block_type_hides_member = Program("shadow.cpp")
 test_friend_order = Program("first.cpp", "main.cpp")
+test_namespace_visibility = Program("provider.cpp", "main.cpp")
 
 
 def test_callbacks(compiler, work):
