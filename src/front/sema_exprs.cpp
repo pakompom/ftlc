@@ -1788,7 +1788,7 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
     }
     if (cxx() && op >= ExprKind::Eq && op <= ExprKind::Ge && l->ty->is_struct() && r->ty->is_struct()
         && l->ty->sd == r->ty->sd && lib_base_type(l->ty)) {
-        Expr* u = user_operator(op_name(op), {l, r}, loc, true);
+        Expr* u = user_operator(op_name(op), {l, r}, loc, OpLookup::Exact);
         return u ? u : binary(op, lib_subobject(l), lib_subobject(r), loc);
     }
     if (cxx()
@@ -1796,7 +1796,7 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
         if ((op == ExprKind::Eq || op == ExprKind::Ne) && l->ty->is_struct() && r->ty->is_struct()
             && l->ty->sd != r->ty->sd && is_base_of(l->ty, r->ty, nullptr)
             && !methods_named(r->ty->sd, interner().intern("operator==")).empty()) {
-            Expr* rv = user_operator("operator==", {r, l}, loc, true);
+            Expr* rv = user_operator("operator==", {r, l}, loc, OpLookup::Exact);
             if (rv && rv->ty->kind == TypeKind::Bool)
                 return op == ExprKind::Eq ? rv
                                           : bin(ExprKind::Eq, cmp_type(), condition(rv), int_lit(0, int_type));
@@ -1847,7 +1847,8 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
             && (user(l->ty) || user(r->ty)) && !alone())
             if (int k = comparison_pick(op, l, r, loc, &built); k >= 0)
                 if (Expr* c = built ? built : user_operator(k == 0 ? StringView(op_name(op)) : rel ? "operator<=>" : "operator==",
-                                            k == 2 ? Vec<Expr*>{r, l} : Vec<Expr*>{l, r}, loc)) {
+                                            k == 2 ? Vec<Expr*>{r, l} : Vec<Expr*>{l, r}, loc,
+                                            k && !rel ? OpLookup::RewriteEq : OpLookup::Normal)) {
                     if (k == 0) return c;
                     if (rel) return k == 1 ? rewritten_from_three_way(c) : reversed_three_way(c);
                     if (Types::unqual(c->ty)->kind != TypeKind::Bool)
@@ -1855,8 +1856,8 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
                     return op == ExprKind::Eq ? c : bin(ExprKind::Eq, cmp_type(), condition(c), int_lit(0, int_type));
                 }
         if (rel && (is_class_like(l->ty) || is_class_like(r->ty))) {
-            Expr* u = user_operator(op_name(op), {l, r}, loc, true);
-            Expr* c = u ? nullptr : user_operator("operator<=>", {l, r}, loc, true);
+            Expr* u = user_operator(op_name(op), {l, r}, loc, OpLookup::Exact);
+            Expr* c = u ? nullptr : user_operator("operator<=>", {l, r}, loc, OpLookup::Exact);
             if (u) return u;
             if (c) return rewritten_from_three_way(c);
             if (l->ty->is_struct() && same_type(l->ty, r->ty) && l->ty->sd->default_cmp == 2)
@@ -1891,7 +1892,7 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
                 fatal(loc, "'operator==' used as a rewritten candidate returns '{}', not 'bool'", Types::display(x->ty));
             return x;
         };
-        if (op == ExprKind::Ne) d = rewritten_eq(user_operator("operator==", {l, r}, loc));
+        if (op == ExprKind::Ne) d = rewritten_eq(user_operator("operator==", {l, r}, loc, OpLookup::RewriteEq));
         else if ((op == ExprKind::Gt || op == ExprKind::Le) && cls && lib) d = user_operator("operator<", {r, l}, loc);
         else if (op == ExprKind::Ge && cls && lib) d = user_operator("operator<", {l, r}, loc);
         if (op == ExprKind::Ne && d && d->kind == ExprKind::Call && d->fn && has_matching_ne(d->fn, l, r, loc))
@@ -1901,7 +1902,7 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
             return bin(ExprKind::Eq, cmp_type(), condition(d), int_lit(0, int_type));
         }
         if (op == ExprKind::Eq || op == ExprKind::Ne) {
-            if (Expr* rv = rewritten_eq(user_operator("operator==", {r, l}, loc));
+            if (Expr* rv = rewritten_eq(user_operator("operator==", {r, l}, loc, OpLookup::RewriteEq));
                 rv && !(rv->kind == ExprKind::Call && rv->fn && has_matching_ne(rv->fn, r, l, loc)))
                 return op == ExprKind::Eq ? rv
                                           : bin(ExprKind::Eq, cmp_type(), condition(rv), int_lit(0, int_type));

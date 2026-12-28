@@ -18,10 +18,10 @@ Expr* Parser::call_overload_set(const Entry* e, Vec<Expr*>& args, Vec<TArg>* exp
     return call_overload_set_impl(e, args, explicit_args, loc);
 }
 
-Expr* Parser::user_operator(StringView op, Vec<Expr*> operands, SrcLoc loc, bool exact) {
+Expr* Parser::user_operator(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode) {
     if (view_on_) [[unlikely]]
-        return user_operator_noted(op, std::move(operands), loc, exact);
-    return user_operator_impl(op, std::move(operands), loc, exact);
+        return user_operator_noted(op, std::move(operands), loc, mode);
+    return user_operator_impl(op, std::move(operands), loc, mode);
 }
 
 Expr* Parser::method_call(Expr* obj, u32 name, Vec<Expr*>& args, SrcLoc loc, bool user_site) {
@@ -4181,7 +4181,7 @@ Vec<Func*> Parser::ref_qual_viable(const Vec<Func*>& cands, const Expr* obj, boo
     return kept;
 }
 
-u64 Parser::no_user_op_key(u32 sym, const Vec<Expr*>& operands, NoUserOp& k, bool exact, bool any) {
+u64 Parser::no_user_op_key(u32 sym, const Vec<Expr*>& operands, NoUserOp& k, OpLookup mode, bool any) {
     if (operands.empty() || operands.size() > 2) return 0;
     bool an_enum = any;
     for (const Expr* o : operands) {
@@ -4203,8 +4203,8 @@ u64 Parser::no_user_op_key(u32 sym, const Vec<Expr*>& operands, NoUserOp& k, boo
     k.vis = UINT32_MAX;
     if (!user_using_pos_.empty() && !using_visible(user_using_pos_.back()))
         k.vis = u32(std::upper_bound(user_using_pos_.begin(), user_using_pos_.end(), pos_) - user_using_pos_.begin());
-    flags |= u32(in_runtime()) << 8 | u32(exact) << 9 | u32(nss_.size() > 1) << 10 | u32(type_lookup_) << 11
-           | u32(pos_ >= demand_from_ && in_demand_range(pos_)) << 12 | u32(operands.size()) << 13;
+    flags |= u32(in_runtime()) << 8 | u32(mode) << 9 | u32(nss_.size() > 1) << 11 | u32(type_lookup_) << 12
+           | u32(pos_ >= demand_from_ && in_demand_range(pos_)) << 13 | u32(operands.size()) << 14;
     k.flags = flags;
     k.ns = cur_ns_;
     k.floor = floor_;
@@ -4255,23 +4255,23 @@ Vec<Entry> Parser::directive_mates(u32 sym, const Entry* e) {
     return more;
 }
 
-Expr* Parser::user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc, bool exact) {
+Expr* Parser::user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode) {
     u32 sym = interner().intern(op);
     for (Expr* o : operands)
         if (o->ty->is_struct() && o->ty->sd->lazy) [[unlikely]]
             complete_lazy(o->ty);
     NoUserOp nk;
-    u64 nkey = cxx() ? no_user_op_key(sym, operands, nk, exact) : 0;
-    if (!nkey) return user_operator_found(sym, std::move(operands), loc, exact);
+    u64 nkey = cxx() ? no_user_op_key(sym, operands, nk, mode) : 0;
+    if (!nkey) return user_operator_found(sym, std::move(operands), loc, mode);
     u64 gen_before = lookup_gen_;
     u32 access_before = access_asked_;
     int diags_before = diag_errors() + diag_warnings();
     if (auto it = no_user_op_.find(nkey); it != no_user_op_.end() && it->second.gen == lookup_gen_ && it->second.same(nk)) {
-        if (verify_memos() && user_operator_found(sym, std::move(operands), loc, exact)) [[unlikely]]
+        if (verify_memos() && user_operator_found(sym, std::move(operands), loc, mode)) [[unlikely]]
             fatal(loc, "internal: stale negative operator cache ({})", op);
         return nullptr;
     }
-    Expr* r = user_operator_found(sym, std::move(operands), loc, exact);
+    Expr* r = user_operator_found(sym, std::move(operands), loc, mode);
     if (!r && lookup_gen_ == gen_before && access_asked_ == access_before
         && diag_errors() + diag_warnings() == diags_before) {
         nk.gen = lookup_gen_;
@@ -4280,7 +4280,7 @@ Expr* Parser::user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc,
     return r;
 }
 
-Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool exact) {
+Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLookup mode) {
     bool pick_only = exchange(pick_only_, false);
     auto plain_none = [&] {
         return !verify_memos() && std::ranges::all_of(operands, [](Expr* o) {
@@ -4291,7 +4291,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
     bool lean = !exchange(no_lean_, false) && plain_none();
     auto full = [&] {
         no_lean_ = true, pick_only_ = pick_only;
-        return user_operator_found(sym, std::move(operands), loc, exact);
+        return user_operator_found(sym, std::move(operands), loc, mode);
     };
     Vec<Func*> cands;
     cands.reserve(16);
@@ -4360,8 +4360,15 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
     auto erase_from = [&](usize from, auto drop) {
         cands.erase(std::remove_if(cands.begin() + from, cands.end(), drop), cands.end());
     };
-    auto exact_only = [&](usize from) {
-        if (!exact) return;
+    auto filter_lookup = [&](usize from) {
+        // A matched free operator== cannot participate in a rewrite. Remove
+        // it before ranking or it can hide an unpaired overload in a tie.
+        if (mode == OpLookup::RewriteEq)
+            return erase_from(from, [&](Func* f) {
+                return !f->cls && !f->inst_of && !f->hidden_in && !f->xobj
+                    && has_matching_ne(f, operands[0], operands[1], loc);
+            });
+        if (mode != OpLookup::Exact) return;
         erase_from(from, [&](Func* f) {
             for (usize i = has_this(f) ? 1 : 0; i < operands.size(); ++i) {
                 usize pi = f->hidden + i - (has_this(f) ? 1 : 0);
@@ -4387,7 +4394,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
     if (no_class && !lean) keep_operand_matches(cands, 0, operands, viable);
     if (!no_class || !viable.empty()) {
         viable.clear();
-        exact_only(0);
+        filter_lookup(0);
         drop_hidden(0);
         keep_operand_matches(cands, 0, operands, viable);
     }
@@ -4429,7 +4436,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool
         }
         auto plain = [](const Func* c) { return !c->runtime && !c->inst_of && !c->hidden_in; };
         cands.erase(std::remove_if(cands.begin() + n, cands.end(), plain), cands.end());
-        exact_only(n);
+        filter_lookup(n);
         drop_hidden(n);
         if (lean && !plain_none()) return full();
         if (cands.size() > n && !lean) {
@@ -4503,7 +4510,7 @@ int Parser::comparison_pick(ExprKind op, Expr* l, Expr* r, SrcLoc loc, Expr** bu
     bool lib = true;
     bool sym = same_type(l->ty, r->ty) && lvalue_like(l) == lvalue_like(r) && l->xvalue == r->xvalue && obj_const(l) == obj_const(r);
     NoUserOp mk;
-    u64 mkey = no_user_op_key(interner().intern(opn), {l, r}, mk, false, true), gen = lookup_gen_;
+    u64 mkey = no_user_op_key(interner().intern(opn), {l, r}, mk, OpLookup::Normal, true), gen = lookup_gen_;
     u32 access = access_asked_;
     int diags = diag_errors() + diag_warnings();
     bool loose = false;
@@ -4568,7 +4575,8 @@ int Parser::comparison_pick(ExprKind op, Expr* l, Expr* r, SrcLoc loc, Expr** bu
         Func* twin = nullptr;
         if (!(k == 2 && sym)) {
             last_op_fn_ = deleted_op_fn_ = amb_op_fns_[0] = amb_op_fns_[1] = nullptr, pick_only_ = true;
-            if (softly([&] { return user_operator(name, {a, b}, loc) != nullptr; })) f = last_op_fn_;
+            OpLookup mode = k && !rel ? OpLookup::RewriteEq : OpLookup::Normal;
+            if (softly([&] { return user_operator(name, {a, b}, loc, mode) != nullptr; })) f = last_op_fn_;
             else if (k == 0 && deleted_op_fn_ && (deleted_op_fn_->cls ? deleted_op_fn_->method : deleted_op_fn_->name)
                                                        == interner().intern(name))
                 f = deleted = deleted_op_fn_;
@@ -4655,9 +4663,18 @@ bool Parser::has_matching_ne(Func* f, Expr* a, Expr* b, SrcLoc loc) {
             };
             return search(search, o) == 1;
         }
-        if (!f->cls)
+        if (!f->cls) {
+            // [over.match.oper] asks whether a corresponding declaration
+            // exists in this scope. A call to != can itself be ambiguous.
+            const Entry* e = lookup_in(f->ns, sym_ne, false);
+            Func* g = e && e->kind == EntryKind::Func ? static_cast<Func*>(e->p)
+                : e && e->kind == EntryKind::Template ? static_cast<TemplateDef*>(e->p)->plain : nullptr;
+            for (; g; g = g->next_overload)
+                if (!g->runtime && !g->hidden_in && !fn_hidden(g) && same(g)) return true;
             if (auto it = deleted_fns_.find(sym_ne); it != deleted_fns_.end())
                 for (Func* g : it->second) if (same(g)) return true;
+            return false;
+        }
     }
     if (u32 ne = interner().intern("operator!="); !f->cls && !user_function_named(ne, f->ns))
         return false;

@@ -793,14 +793,15 @@ class Parser {
     Expr* block_ref_ = nullptr;
     void collect_methods(Type* cls, u32 name, Vec<Func*>& out);
     [[gnu::noinline]] bool declares_deleted(Type* cls, u32 name);
-    Expr* user_operator(StringView op, Vec<Expr*> operands, SrcLoc loc, bool exact = false);
-    Expr* user_operator_noted(StringView op, Vec<Expr*> operands, SrcLoc loc, bool exact);
-    Expr* user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc, bool exact);
+    enum class OpLookup { Normal, Exact, RewriteEq };
+    Expr* user_operator(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode = OpLookup::Normal);
+    Expr* user_operator_noted(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode);
+    Expr* user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode);
     Vec<Entry> directive_mates(u32 sym, const Entry* e);
-    Expr* user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, bool exact);
+    Expr* user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLookup mode);
     bool operands_better(Func* x, Func* y, Expr* l, Expr* r);
     struct NoUserOp;
-    u64 no_user_op_key(u32 sym, const Vec<Expr*>& operands, NoUserOp& k, bool exact, bool any = false);
+    u64 no_user_op_key(u32 sym, const Vec<Expr*>& operands, NoUserOp& k, OpLookup mode, bool any = false);
     static bool verify_memos() { return verify_memo_on; }
     Expr* method_call(Expr* obj, u32 name, Vec<Expr*>& args, SrcLoc loc, bool user_site = false);
     Func* surrogate_pick(Expr* obj, const Vec<Expr*>& args, Type** fty_out, SmallVec<ConvSeq, 4>* best_seqs, bool* amb);
