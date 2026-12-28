@@ -3603,6 +3603,10 @@ Vec<TArg> Parser::parse_template_arg_list(TemplateDef* td_in, const Vec<Template
                 decl_types_lazy_ = sv_lazy;
             } else if (expand_pattern_arg(v, true, tp)) {
             } else {
+                // A constant template argument still needs a value inside
+                // an unevaluated operand, e.g. decltype(Tag<&C::f>{}).
+                Override eval(decltype_depth_, 0u);
+                Override odr(no_odr_use_fn_, static_cast<Func*>(nullptr));
                 bool sv = no_gt_;
                 no_gt_ = true;
                 Func* sv_fn = fn_;

@@ -124,21 +124,23 @@ Var* Parser::function_symbol(Func* f) {
 }
 
 Expr* Parser::func_address(Func* f, SrcLoc loc) {
-    Type* vt = visible_func_type(f);
-    if (fn_ && (no_odr_use_fn_ == fn_ || requires_fn_ == fn_) && !func_ids_.contains(f))
-        return int_lit(-1, ptr(vt), loc);
-    if (f->runtime && !in_runtime())
-        if (StringView n = interner().name(f->name); n == "setjmp" || n == "sigsetjmp")
-            fatal(loc, "taking the address of '{}' (to call it through a pointer) is not supported by FTLC yet: call "
-                       "it directly",
-                  n);
-    return function_pointer(f, ptr(vt), loc);
+    return function_pointer(f, ptr(visible_func_type(f)), loc);
 }
 
 // The closed dispatcher uses a dense ID. A separately compiled caller
 // needs a relocation. Only the encoding changes, never the declaration
 // seen by constant evaluation, overload resolution or template deduction.
 Expr* Parser::function_pointer(Func* f, Type* ty, SrcLoc loc) {
+    // Both member and free functions can appear in type-only expressions.
+    // Registering their addresses would make them dispatcher candidates
+    // and force instantiation of bodies that might not be well-formed.
+    if ((unevaluated() || (fn_ && requires_fn_ == fn_)) && !func_ids_.contains(f))
+        return int_lit(-1, ty, loc);
+    if (f->runtime && !in_runtime())
+        if (StringView n = interner().name(f->name); n == "setjmp" || n == "sigsetjmp")
+            fatal(loc, "taking the address of '{}' (to call it through a pointer) is not supported by FTLC yet: call "
+                       "it directly",
+                  n);
     if (parse_setup.native_object) {
         Var* symbol = function_symbol(f);
         // A C function pointer can escape into a library. Internal aliases
