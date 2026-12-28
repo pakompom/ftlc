@@ -16,6 +16,7 @@ struct UndefinedUse {
 struct LowerOptions {
     bool lifetime_marks = false;
     bool strict_aliasing = false;
+    bool builtin = false;
     bool debug = false;
     bool debug_vars = false;
     bool call_scan = false;

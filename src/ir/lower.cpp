@@ -842,6 +842,12 @@ class Lowerer {
         }
         return irf;
     }
+    // Share the explicit builtin families. Only opt in the string routines
+    // that have standard semantics and matching memory or comparison folds.
+    static bool standard_builtin(StringView n) {
+        return memory_builtin(n) != MemBuiltin::None || float_builtin(n) != FpBuiltin::None
+            || n == "strlen" || n == "memcmp" || n == "strcmp" || n == "strncmp";
+    }
     Function* func_of(Func* f) {
         while (f->link) f = f->link;
         std::atomic_ref<void*> slot(f->lower_node);
@@ -861,12 +867,14 @@ class Lowerer {
         sh_.node.push_back({f, irf, nullptr});
         refs_.nodes.push_back(index);
         // Public runtime bodies in native objects are weak fallbacks. Keep
-        // the definition for emission, but give callers a declaration:
-        // even a noinline body would leak its effects to the optimizer.
+        // the definition for emission, but give callers a declaration.
+        // Even a noinline body would leak its effects to the optimizer.
         Function* symbol = irf;
+        const String& n = irf->name;
         if (prog_.native_object && f->external && !f->user_def && !f->imported
             && (f->replaceable || (f->c_runtime && !(f->attrs & FnAttr::Internal)
-                && !irf->name.starts_with("__") && irf->name != "setjmp" && irf->name != "sigsetjmp"))) {
+                && !n.starts_with("__") && n != "setjmp" && n != "sigsetjmp"
+                && !(opts_.builtin && standard_builtin(n))))) {
             if (f->body) {
                 irf->addressed = true;
                 symbol = arena().make<Function>();

@@ -200,6 +200,7 @@ struct LinkFlags {
     bool wrapv = false;
     bool rounding_math = false;
     bool fp_contract = false;
+    bool builtin = false;
     bool unsigned_char = !Ftl::arch_info.char_signed;
     bool debug = false;
     bool ssp = false, ssp_strong = false, ssp_all = false;
@@ -440,6 +441,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-funsigned-char\tplain char is unsigned\n"
      "-fwrapv\tsigned overflow wraps around\n"
      "-ffp-contract=fast\tallow fused scalar multiply-adds on AArch64\n"
+     "-fbuiltin\tassume standard math, memory and string operations in native objects\n"
      "-fno-strict-aliasing\taccesses through other types may alias\n"
      "-fstrict-std\tgive libstdc++'s hash values and glibc's random\n"
      "\tnumber sequence (the standard leaves both open)\n"
@@ -1044,7 +1046,7 @@ Options parse_args(int argc, char** argv) {
                  || f_switch("delete-null-pointer-checks", o.link.delete_null_checks) || f_switch("wrapv", o.link.wrapv)
                  || f_switch("strict-overflow", o.link.wrapv, false) || f_switch("rounding-math", o.link.rounding_math)
                  || f_switch("unsigned-char", o.link.unsigned_char) || f_switch("signed-char", o.link.unsigned_char, false)
-                 || f_switch("gnu89-inline", o.gnu89_inline)
+                 || f_switch("builtin", o.link.builtin) || f_switch("gnu89-inline", o.gnu89_inline)
                  || f_switch("common", o.link.common)) {
         } else if (a == "-fstack-protector" || a == "-fstack-protector-strong" || a == "-fstack-protector-all"
                    || a == "-fno-stack-protector") {
@@ -1922,7 +1924,7 @@ struct LinkFlagField {
 constexpr LinkFlagField link_flag_fields[] = {
     {"nosa", &LinkFlags::strict_aliasing, true}, {"nonull", &LinkFlags::delete_null_checks, true},
     {"wrapv", &LinkFlags::wrapv, false},         {"frm", &LinkFlags::rounding_math, false},
-    {"fpc", &LinkFlags::fp_contract, false},
+    {"fpc", &LinkFlags::fp_contract, false},     {"builtin", &LinkFlags::builtin, false},
     {"uchar", &LinkFlags::unsigned_char, false}, {"debug", &LinkFlags::debug, false},
     {"ssp", &LinkFlags::ssp, false},             {"sspstrong", &LinkFlags::ssp_strong, false},
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
@@ -3037,9 +3039,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             for (const LinkFlagField& f : link_flag_fields)
                 if (u.link.*f.flag != LinkFlags{}.*f.flag) opt.link.*f.flag = u.link.*f.flag;
         }
-        // A whole-program link shares arithmetic after inlining. A single
-        // permissive unit must not change rounding in the other units.
+        // Inlined code can cross source units. Enable these assumptions
+        // only when all units agree on rounding and library semantics.
         opt.link.fp_contract = std::ranges::all_of(*units, [](const Unit& u) { return u.link.fp_contract; });
+        opt.link.builtin = std::ranges::all_of(*units, [](const Unit& u) { return u.link.builtin; });
         code_flags(opt);
         opt.input = (u0.shown.empty() ? u0.path : u0.shown).c_str();
         every_header = !pull_units(*units, plan, main_lines);
@@ -3398,6 +3401,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     IR::LowerOptions lo;
     lo.lifetime_marks = opt.opt_level > 0;
     lo.strict_aliasing = opt.link.strict_aliasing && !lx.may_alias;
+    lo.builtin = opt.link.builtin && native_object;
     lo.debug = opt.link.debug || !opt.facts.empty();
     lo.debug_vars = opt.link.debug && opt.opt_level == 0;
     lo.call_scan = opt.opt_level == 0;

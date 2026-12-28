@@ -96,6 +96,15 @@ the bundled runtime. This applies to ordinary calls, including dynamic `printf` 
 FTLC can expand literal formats directly into operations with no public function call. Replacing
 `printf` therefore cannot intercept every formatted write.
 
+On AArch64, explicit builtins such as `__builtin_fmaf` and small constant-size
+`__builtin_memcpy` calls can compile directly to instructions in either mode.
+For native objects, including builds that link a dylib, `-fbuiltin` also lets FTLC
+assume standard behavior for ordinary calls to `fma`, `sqrt`, `fabs`, `floor`,
+`ceil`, `trunc` and their float variants, plus `memcpy`, `memmove`, `memset`,
+`memcmp`, `strlen`, `strcmp` and `strncmp`. Leave it off if another object
+replaces these functions. `-fno-builtin` cancels this option. It does not
+disable explicit builtins or inlining of known whole-program definitions.
+
 Global C++ allocation and deallocation replacements can live in another source or archive.
 The native linker resolves them even for callers that only saw the implicit declarations.
 When a project supplies `malloc` and `free`, its allocator also serves the bundled library.

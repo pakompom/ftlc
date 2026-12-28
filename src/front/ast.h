@@ -518,6 +518,15 @@ void release_ast();
 // An explicit __builtin_ call and an ordinary call can refer to the same
 // declaration. Only the former requests the operation regardless of binding.
 enum class FpBuiltin : u8 { None, Fma, Sqrt, Abs, Floor, Ceil, Trunc };
+inline FpBuiltin float_builtin(StringView name) {
+    if (name == "fma" || name == "fmaf") return FpBuiltin::Fma;
+    if (name == "sqrt" || name == "sqrtf") return FpBuiltin::Sqrt;
+    if (name == "fabs" || name == "fabsf") return FpBuiltin::Abs;
+    if (name == "floor" || name == "floorf") return FpBuiltin::Floor;
+    if (name == "ceil" || name == "ceilf") return FpBuiltin::Ceil;
+    if (name == "trunc" || name == "truncf") return FpBuiltin::Trunc;
+    return FpBuiltin::None;
+}
 
 struct Expr {
     ExprKind kind;

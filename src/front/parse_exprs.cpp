@@ -4114,16 +4114,6 @@ Expr* Parser::concept_id_expr(SrcLoc loc) {
     return int_lit(any_dependent(args) ? 1 : eval_concept(cd, args), bool_type, loc);
 }
 
-static FpBuiltin float_builtin(StringView name) {
-    if (name == "fma" || name == "fmaf") return FpBuiltin::Fma;
-    if (name == "sqrt" || name == "sqrtf") return FpBuiltin::Sqrt;
-    if (name == "fabs" || name == "fabsf") return FpBuiltin::Abs;
-    if (name == "floor" || name == "floorf") return FpBuiltin::Floor;
-    if (name == "ceil" || name == "ceilf") return FpBuiltin::Ceil;
-    if (name == "trunc" || name == "truncf") return FpBuiltin::Trunc;
-    return FpBuiltin::None;
-}
-
 Expr* Parser::primary_full() {
     usize memo_at = SIZE_MAX;
     u32 memo_sym = 0;

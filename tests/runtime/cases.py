@@ -20,6 +20,18 @@ def test_explicit_builtins(compiler, work):
         assert f"\t{mnemonic}\t" in code, code
 
 
+def test_native_builtins(compiler, work):
+    flags = ["-g", "-fbuiltin", "ops.c", "-lz"]
+    check(compiler, work, flags, 1, "")
+    code = disassembly(work, "test", "measure")
+    assert "\tfabs\t" in code and "\tbl\t" not in code, code
+    # Changing the assumption rebuilds the caller. A subsequent replacement
+    # must work with that cached object, rebuilding only the new source.
+    flags.append("-fno-builtin")
+    check(compiler, work, flags, 1, "")
+    check(compiler, work, [*flags, "custom.c"], 1, "custom\n")
+
+
 def test_startup(compiler, work):
     # Interleave priorities across objects. Only the non-main constructor
     # asks for the program name, and it needs it before main starts.
