@@ -1,4 +1,9 @@
 #include "calls.h"
+static Triple mix(Triple t) {
+    Triple r={t.a+t.b, t.a-t.b, t.c+t.a*t.b};
+    return r;
+}
+
 static Area transform(int k, Area a) {
     a.low.x+=k; a.low.y*=k; a.high.x-=k; a.high.y+=1;
     return a;
@@ -43,4 +48,8 @@ int main(int argc, char **argv) {
     if (m.k!=3 || m.factor!=0.5 || m.value!=7) return 12;
     // Named HFAs use their lane alignment on the stack.
     if (spill_area(1,2,3,4,5,6,7,8,9,box,10)!=49) return 13;
+    // The first two signed fields share a register, the last occupies half of one.
+    Triple input={-5,3,-7};
+    Triple result=apply(mix,input);
+    if (result.a!=-2 || result.b!=-8 || result.c!=-22) return 14;
 }

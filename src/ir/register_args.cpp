@@ -423,7 +423,9 @@ void darwin_lanes(IRBuilder b, DarwinArg a, Inst* base, Inst** words, bool load)
             if (offset + used + ty_size(part) > a.payload) continue;
             Inst* p = b.offset(base, offset + used);
             if (load) {
-                Inst* x = b.load(Ty::I64, part, p);
+                // Match the I32 values used by field stores so promotion can
+                // forward them before packing the partial register.
+                Inst* x = b.make(Op::ZExt, Ty::I64, {b.load(Ty::I32, part, p)});
                 if (used) x = b.make(Op::Shl, Ty::I64, {x, b.constant(Ty::I64, used * 8)});
                 w = w ? b.make(Op::Or, Ty::I64, {w, x}) : x;
             } else {

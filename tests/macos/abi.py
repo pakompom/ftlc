@@ -16,6 +16,14 @@ def check_native_calls(compiler, work):
 
 
 test_calls = check_native_calls
-test_aggregate = check_native_calls
 test_vector_call = check_native_calls
 test_small_vectors = check_native_calls
+
+
+def test_aggregate(compiler, work):
+    check_native_calls(compiler, work)
+    # No stack scratch for unpacking the first word or packing the partial one.
+    ir = subprocess.check_output([compiler, "-O3", "--emit-ir", "client.c", "-L.", "-lcalls"],
+                                 cwd=work, text=True)
+    mix = ir.split("func mix(", 1)[1].split("\n}", 1)[0]
+    assert "Alloca" not in mix, mix

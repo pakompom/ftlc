@@ -15,6 +15,7 @@ typedef Area (*Transform)(int,Area);
 typedef Large (*Builder)(int,Large);
 typedef long (*Sum)(long,long,long,long,long,long,long,long,Large*,...);
 long rescale(long, Ratio, Ratio);
+Triple apply(Triple (*)(Triple), Triple);
 Area run(Transform, Area);
 Area bounds(int) __attribute__((pure));
 Odd change(Odd, int);

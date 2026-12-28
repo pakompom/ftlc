@@ -987,7 +987,10 @@ static bool split_mixed_width_accesses(Function& f, LocalScan& sc, bool small, b
                 Ty vt = i->ops[1]->ty;
                 i32 read_pieces = 0;
                 for (i32 p = first; p < first + np; ++p) read_pieces += read[p];
-                joined_stores &= i->ops[1]->op == Op::Or || (i->ops[1]->is_const() && read_pieces <= 1);
+                // A by-value argument can arrive with several fields packed
+                // in one register. Split it just like a word built by OR.
+                joined_stores &= i->ops[1]->op == Op::Or || i->ops[1]->op == Op::Arg
+                    || (i->ops[1]->is_const() && read_pieces <= 1);
                 ok &= (i->mem == Ty::I16 || i->mem == Ty::I32 || i->mem == Ty::I64)
                     && (vt == Ty::I32 || vt == Ty::I64) && ty_size(vt) >= ty_size(i->mem);
             } else {

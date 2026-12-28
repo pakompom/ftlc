@@ -1,5 +1,6 @@
 #include "calls.h"
 long rescale(long x, Ratio a, Ratio b) { return x*a.num*b.den/(a.den*b.num); }
+Triple apply(Triple (*f)(Triple), Triple argument) { return f(argument); }
 Area run(Transform f, Area value) { return f(17,value); }
 Area bounds(int x) { Area a={{x,x+1},{x+2,x+3}}; return a; }
 Odd change(Odd s, int k) { s.v[12] += k; return s; }
