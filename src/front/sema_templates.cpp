@@ -2622,7 +2622,10 @@ void Parser::template_decl(TemplateDef* pre) {
                     && toks_[k + 3].kind == Tok::Ident && toks_[k + 4].kind == Tok::LParen)
                 || (toks_[k + 2].kind == Tok::Ident && toks_[k + 3].kind == Tok::ColonColon && toks_[k + 4].kind == Tok::Star)))
             continue;
+        // In A<T>::~A<T>() the repeated template-id is part of the destructor name.
         if (t.kind == Tok::Ident && (toks_[k + 1].kind == Tok::LParen
+                                     || (owner && toks_[k - 1].kind == Tok::Tilde && toks_[k + 1].kind == Tok::Lt
+                                         && t.sym == owner->name)
                                      || (toks_[k + 1].kind == Tok::RParen && toks_[k - 1].kind == Tok::LParen
                                          && toks_[k + 2].kind == Tok::LParen && k > pos_ + 1))
             && angles == 0) {
@@ -2724,6 +2727,7 @@ void Parser::template_decl(TemplateDef* pre) {
             }
         }
     usize lp = k + 1;
+    if (toks_[lp].kind == Tok::Lt && toks_[k - 1].kind == Tok::Tilde) lp = angle_end(lp);
     if (toks_[k].kind == Tok::Ident && toks_[lp].kind == Tok::RParen) ++lp;
     if (toks_[k].kind == Tok::Ident && toks_[k].sym == S_operator) {
         lp = toks_[k + 1].kind == Tok::LParen ? k + 3 : k + 2;
@@ -9372,6 +9376,11 @@ bool Parser::attach_out_of_line(Func* f) {
         push_scope();
         if (is_ident(S_operator)) enter_class_scope(f->cls);
         u32 name = out_of_line_name(conv_to, &deduced);
+        if (name == S_dtor && is(Tok::Lt)) {
+            auto args = template_args(td, parse_template_arg_list(td));
+            if (targ_key(args) != targ_key(written))
+                fatal(toks_[q].loc(), "destructor does not name its enclosing class");
+        }
         pop_scope();
         if (deduced) conv_to = nullptr;
         bool dtor = name == S_dtor;
