@@ -3198,7 +3198,8 @@ Expr* Parser::call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first) {
     // The pointer call supplies its own result buffer, but keeps 'this'.
     if (parse_setup.native_object && f->weak_import() && !unevaluated()) {
         Type* ft = sret ? func(f->ty->base, ThinVec<Type*>(ps.begin() + sret, ps.end()), f->ty->variadic) : f->ty;
-        return call_through_pointer(func_address(f, loc), ft, args, loc);
+        // A static member call still evaluates its object before the arguments.
+        return call_through_pointer(comma(obj_side, func_address(f, loc)), ft, args, loc);
     }
     usize fixed = ps.size() - sret;
     if (!cxx()) {
