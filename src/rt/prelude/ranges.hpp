@@ -293,7 +293,7 @@ template <class E, class Ad> requires requires { typename Ad::__ftl_ad; } void o
 template <class Ad> concept __ftl_view_ad = requires { typename Ad::__ftl_ad; } && is_void_v<typename Ad::__ftl_ad>;
 template <class R> concept __ftl_sp = requires { typename remove_cvref_t<R>::__ftl_single_pass; } || requires { typename remove_cvref_t<R>::__ftl_sp_owned; };
 template <class R, class Ad> concept __ftl_named_ad = requires { typename Ad::__ftl_named; } && !__ftl_sp<R>;
-template <class R, class Ad> requires(__ftl_owner<R> && !__ftl_is_il<R> && move_constructible<R> && __ftl_view_ad<Ad> && !__ftl_named_ad<R, Ad> && (__ftl_owned_container<R> || !requires { typename Ad::__ftl_user_closure; }))
+template <class R, class Ad> requires(__ftl_view_ad<Ad> && __ftl_owner<R> && !__ftl_is_il<R> && move_constructible<R> && !__ftl_named_ad<R, Ad> && (__ftl_owned_container<R> || !requires { typename Ad::__ftl_user_closure; }))
 auto operator|(R&& r, Ad a) {
   if constexpr (requires { typename Ad::__ftl_user_closure; }) return a(static_cast<R&&>(r));
   else if constexpr (requires { typename Ad::__ftl_pipe_a; }) return a(static_cast<R&&>(r));

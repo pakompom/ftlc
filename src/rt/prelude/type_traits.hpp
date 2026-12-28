@@ -1079,6 +1079,7 @@ template <class It> requires requires(It& i) { *i; } struct __ftl_rit_ref<It> {
   using rv = iter_rvalue_reference_t<It>;
 };
 template <class It> class reverse_iterator {
+  using __ftl_lazy_class = void;
  protected:
   It current;
  public:

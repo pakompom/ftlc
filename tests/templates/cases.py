@@ -4,6 +4,7 @@ from separate_support import Program, check
 test_constructor_alias = Program("alias.cpp")
 test_constructor_reference_binding = Program("binding.cpp")
 test_auto_variable = Program("-std=c++20", "main.cpp", "other.cpp")
+test_reverse_iterator = Program("-std=c++23", "reverse.cpp")
 test_header_callback = Program("cb1.cpp", "cb2.cpp")
 test_static_callback = Program("callbacks.cpp")
 test_unnamed_overloads = Program("impl.cpp", "main.cpp")

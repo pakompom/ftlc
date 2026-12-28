@@ -4060,7 +4060,9 @@ Parser::LazySkip Parser::lazy_member_scan(usize k, u32 cls) {
     }
     if (k == from || toks_[k - 1].kind != Tok::Ident || k - 1 == from) return none;
     u32 name = toks_[k - 1].sym;
-    if (name == cls) return none;
+    // In decltype(auto) operator[](...), the first '(' belongs to the
+    // result type. Let the regular parser find the member name.
+    if (name == cls || name == S_decltype) return none;
     int depth = 0;
     for (; toks_[k].kind != Tok::Eof; ++k) {
         Tok t = toks_[k].kind;
