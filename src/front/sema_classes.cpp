@@ -5400,6 +5400,7 @@ bool Parser::is_init_list(Type* t) { return t->kind == TypeKind::Struct && init_
 
 Expr* Parser::make_init_list(Type* il_ty, Expr* list, SrcLoc loc) {
     Type* et = il_ty->sd->bindings.at(0).second.ty;
+    complete_lazy(et);
     i64 n = i64(list->args().size());
     Var* arr = new_temp(array(et, n ? n : 1), loc);
     Expr* seq = nullptr;

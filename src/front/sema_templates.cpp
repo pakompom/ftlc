@@ -5061,6 +5061,8 @@ Type* Parser::instantiate_class(TemplateDef* td, Vec<TArg> args) {
             r.insert(interner().intern(String(n) + "_t"));
         }
         r.insert(interner().intern("void_t"));
+        // The list holds a pointer and a count. Only the backing array needs a complete element.
+        r.insert(interner().intern("initializer_list"));
         return r;
     }();
     if (td->runtime && (!lazy_insts_.empty() || !nested_pending_.empty()) && !lazy_args.contains(td->name)
@@ -5273,7 +5275,9 @@ Type* Parser::instantiate_class_new(TemplateDef* td, Vec<TArg>& args, String& ke
     if (!grows)
         for (const TArg& a : args) owner = min(owner, defining_index(a.ty));
     if (!grows && td->runtime && td->is_class) owner = min(owner, defining_base(td));
-    if (!grows && owner == defining_.size() && !td->runtime)
+    // Library templates also depend on complete arguments. For example, forming
+    // pair<K, V> too early freezes explicit(...) before V declares its copy constructor.
+    if (!grows && owner == defining_.size())
         for (const TArg& a : args)
             if (a.ty && a.ty->is_class() && a.ty->sd && !a.ty->sd->complete && !a.ty->sd->lazy) grows = true;
     bool on_demand = !grows && ((decl_types_lazy_ && !td->runtime) || lib_instance_waits(td, args)
