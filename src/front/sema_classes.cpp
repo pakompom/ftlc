@@ -380,22 +380,24 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
         early = new_object(vt);
         var_tmpl_objects_[once_key] = early;
     }
-    bool memo = cxx() && !once && !any_dep && !in_pattern_ && (declared_constexpr || vds.is_constexpr) && !deduced
-        && vt->is_integer() && !vt->is_enum;
     bool lib = in_runtime();
+    // A constexpr auto initializer (including an immediately invoked lambda)
+    // can yield an integer. Reuse its deduced type as well as its value.
+    bool memo = cxx() && !any_dep && !in_pattern_ && (declared_constexpr || vds.is_constexpr)
+        && (deduced ? !ref_decl && !lib : !once && vt->is_integer() && !vt->is_enum);
     String memo_key;
     bool memo_hit = false;
     i64 memo_was = 0;
     if (memo) {
         memo_key = tkey("");
         if (auto it = var_tmpl_values_.find(memo_key); it != var_tmpl_values_.end() && lib && verify_memos()) [[unlikely]]
-            memo_hit = true, memo_was = it->second;
+            memo_hit = true, memo_was = it->second.value;
         else if (it != var_tmpl_values_.end()) {
             pop_scope();
             restore(st);
             vtmpl_const_key_ = memo_key;
             vtmpl_const_name_ = symbol;
-            return vtmpl_const_expr_ = int_lit(it->second, vt, loc);
+            return vtmpl_const_expr_ = int_lit(it->second.value, it->second.ty, loc);
         }
     }
     bool const_dyn = cxx() && !once && !any_dep && !in_runtime() && !in_pattern_ && !declared_constexpr
@@ -547,11 +549,11 @@ parse_init:
     if (deduced && ref_decl && init->is_lvalue()) return init;
     Expr* r = deduced ? rvalue(init) : cast(rvalue(init), vt);
     i64 v = 0;
-    bool known = (memo || (deduced && is_const && !any_dep && !in_pattern_ && r->ty->is_integer() && !r->ty->is_enum))
+    bool known = (deduced ? is_const && !any_dep && !in_pattern_ && r->ty->is_integer() && !r->ty->is_enum : memo)
         && const_eval(r, &v);
     if (memo_hit && (!known || v != memo_was)) fatal(loc, "internal: variable template memo disagrees");
-    if (known && memo) var_tmpl_values_[memo_key] = v;
-    else if (memo && !lib && !unevaluated()) constexpr_failed(primary->name, loc);
+    if (known && memo) var_tmpl_values_[memo_key] = {deduced ? r->ty : vt, v};
+    else if (memo && !deduced && !lib && !unevaluated()) constexpr_failed(primary->name, loc);
     if (known && is_const && r->ty->is_integer() && r->kind != ExprKind::Int) r = int_lit(v, r->ty, loc);
     if (is_const) {
         vtmpl_const_expr_ = r;

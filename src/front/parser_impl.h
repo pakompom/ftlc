@@ -2489,7 +2489,8 @@ class Parser : TokenCursor, ParseState, SoftState {
         }
         return false;
     }
-    UnorderedMap<String, i64> var_tmpl_values_;
+    struct VarTemplateValue { Type* ty; i64 value; };
+    UnorderedMap<String, VarTemplateValue> var_tmpl_values_;
     UnorderedMap<String, Var*> var_tmpl_objects_;
     struct PendingVarTmpl {
         TemplateDef* td;
