@@ -2972,6 +2972,13 @@ void Parser::type_key_to(Type* t, String& k) {
             k += ']';
             return;
         case TypeKind::Struct:
+            // A namespace-scope typedef gives an unnamed class a name for
+            // linkage. Local and truly anonymous types still need their IDs.
+            if (parse_setup.native_object && t->sd->linkage_name) {
+                ns_prefix_to(t->sd->ns, k);
+                k += interner().name(t->sd->linkage_name);
+                return;
+            }
             if (t->is_vector()) {
                 k += "vector<";
                 type_key_to(t->base, k);

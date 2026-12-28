@@ -1913,8 +1913,13 @@ Type* Parser::enum_spec(StructDef* owner) {
         }
     }
     if (cxx() && !name && !same_as_prev) {
+        // The ordinal depends on the other enums each unit has parsed.
+        // As for unnamed classes, prefer the typedef name for linkage.
+        usize alias = parse_setup.native_object && !local_enum && !in_runtime() && is(Tok::LBrace)
+                && enum_at && toks_[enum_at - 1].kind == Tok::KwTypedef
+            ? typedef_name_after(closer(pos_)) : 0;
         u32 n = local_enum ? local_names_[{fn_, 0}]++ : enum_count_;
-        enum_ty = new_enum(scope_prefix() + "#" + std::to_string(n));
+        enum_ty = new_enum(scope_prefix() + (alias ? String(interner().name(toks_[alias].sym)) : "#" + std::to_string(n)));
         EnumDef& d = enums_[enum_ty];
         d.anon = true, d.scoped = scoped, d.fixed = scoped || fixed;
         if (anon_key) anon_enum_defs_.try_emplace(anon_key, enum_ty);

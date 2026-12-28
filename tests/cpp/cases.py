@@ -14,6 +14,7 @@ test_block_type_hides_member = Program("shadow.cpp")
 test_friend_order = Program("first.cpp", "main.cpp")
 test_namespace_visibility = Program("provider.cpp", "main.cpp")
 test_header_overloads = Program("left.cpp", "main.cpp", "check.c")
+test_typedef_linkage = Program("impl.cpp", "main.cpp")
 
 
 def test_recursive_loop(compiler, work):
