@@ -1,6 +1,11 @@
 import shutil
 import subprocess
 
+from separate_support import Program
+
+
+test_sdk_integers = Program("member.cpp", "main.cpp")
+
 
 def test_coretext(compiler, work):
     # Exercise a data import (kCTFontURLAttribute) and pass a URL from

@@ -444,8 +444,14 @@ static const char os_macros[] = R"(__wasi 1
 )";
 static const char os_int_macro[] = "__wasi__";
 #elif defined(FTL_OS_MACOS)
+// FTLC supplies these libc typedefs even when a framework pulls in their
+// SDK fragments first. Darwin's long long aliases would otherwise replace
+// long midway through a translation unit and change C++ overload identity.
 static const char os_macros[] = R"(__ftl_host_os__ 1
 __MACH__ 1
+_INT64_T 1
+_UINT64_T 1
+_U_INT64_T 1
 __LITTLE_ENDIAN__ 1
 __APPLE_CC__ 6000
 __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ 110000
