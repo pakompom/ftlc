@@ -3173,6 +3173,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Type* scope_instance(TemplateDef* td);
     void tu_redefinition(Func* f, bool is_inline, SrcLoc loc);
     UnorderedMap<StructDef*, Vec<Func*>> inline_friends_;
+    void inline_decl_read(Func* f, SrcLoc loc);
     void inline_friend_read(StructDef* sd, SrcLoc loc);
     bool tu_var_definition(Var* g, SrcLoc loc, bool no_init);
     bool weak_definition() const;

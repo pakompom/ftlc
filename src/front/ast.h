@@ -686,7 +686,7 @@ struct Func {
     u8 c_linkage = 0;
     u8 fp_id = 0;
     u8 written_auto : 3 = 0, default_cmp_fn : 2 = 0, default_cmp_ok : 2 = 0;
-    bool inline_friend = false; // Its address identifies reads of the defining class.
+    bool inline_read = false; // Its address identifies reads that supplied 'inline'.
     u8 lib_nodiscard = 0;
     bool may_throw = false, exc_checks = false;
     bool runtime : 1 = false, user_def : 1 = false, c_runtime : 1 = false, hides_rt : 1 = false;

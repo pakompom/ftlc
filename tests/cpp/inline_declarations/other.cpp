@@ -1,3 +1,4 @@
 #include "item.h"
+int numbers::twice(int n) { return n * 2; }
 const Item* first() { return &Item::first; }
-int other() { return 2 * Item(Box{}); }
+int other() { return numbers::twice(1) * Item(Box{}); }

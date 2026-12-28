@@ -6523,7 +6523,10 @@ void Parser::top_level() {
                 declare_contracts(f, last_contracts_, params, redeclares(f, dloc));
             decl_internal_ = decl_inline_ = false;
             if (ds.is_static && depth() == 0) f->attrs |= FnAttr::Internal;
-            if (ds.is_inline) f->declared_inline = true, f->inline_unit = u32(tu_count_ + 1);
+            if (ds.is_inline) {
+                f->declared_inline = true;
+                if (cxx() && !in_runtime() && is(Tok::Semi)) inline_decl_read(f, dloc);
+            }
             if (!cxx() && (!ds.is_inline || ds.is_extern)) {
                 f->rare.own().c_ext_unit = u32(tu_count_ + 1);
                 auto it = tu_main_lines_ ? tu_defs_.find(f) : tu_defs_.end();
@@ -6591,7 +6594,7 @@ void Parser::top_level() {
                 }
                 if (f->body || (f->lazy && !cxx() && !f->runtime)) {
                     bool inl = ds.is_inline || (cxx() && (ds.is_constexpr || ds.is_consteval
-                        || f->inline_unit == tu_count_ + 1 || (f->inline_friend && !unseen_exact(&f->inline_friend))));
+                        || f->inline_unit == tu_count_ + 1 || (f->inline_read && !unseen_exact(&f->inline_read))));
                     if (tu_main_lines_) tu_redefinition(f, inl, dloc);
                     if (!(tu_main_lines_ && inl && (f->declared_inline || f->constexpr_kind >= 2))) {
                         if (!diag_quiet() && f->loc.line) diag_secondary(f->loc, 0, "first defined here");
@@ -6658,18 +6661,21 @@ void Parser::top_level() {
     }
 }
 
-// A reused class body skips its friend declarations. Track the reads
-// containing the definition separately from forward declarations.
+// A later definition may omit 'inline'. A reused header skips the
+// declaration, so match the exact read that supplied the specifier,
+// independently of ordinary declarations of the same function.
+void Parser::inline_decl_read(Func* f, SrcLoc loc) {
+    f->inline_unit = u32(tu_count_ + 1);
+    if (view_filter_) {
+        f->inline_read = true;
+        tu_view_decls_[&f->inline_read].push_back({u32(tu_count_), read_of_line(loc.line)});
+    }
+}
+
 void Parser::inline_friend_read(StructDef* sd, SrcLoc loc) {
     if (inline_friends_.empty()) return;
     if (auto it = inline_friends_.find(sd); it != inline_friends_.end())
-        for (Func* f : it->second) {
-            f->inline_unit = u32(tu_count_ + 1);
-            if (view_filter_) {
-                f->inline_friend = true;
-                tu_view_decls_[&f->inline_friend].push_back({u32(tu_count_), read_of_line(loc.line)});
-            }
-        }
+        for (Func* f : it->second) inline_decl_read(f, loc);
 }
 
 void Parser::tu_redefinition(Func* f, bool is_inline, SrcLoc loc) {
