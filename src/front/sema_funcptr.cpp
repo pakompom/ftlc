@@ -1418,7 +1418,8 @@ void Parser::forward_callable(Func* d, Stmt* body, bool manager) {
         Vec<Type*> ps;
         Vec<Expr*> args;
         for (usize i = 0; i < d->params.size(); ++i) {
-            if (plain && i >= id && i < id + 3) continue;
+            // Drop only the wrapper ID and storage pointer, keeping any return slot.
+            if (plain && i >= id && i < id + 2) continue;
             Var* v = d->params[i];
             if (i >= id) ps.push_back(v->ty);
             args.push_back(i == id ? field(16) : var_node(v, v->ty, loc));
