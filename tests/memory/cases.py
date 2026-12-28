@@ -1,6 +1,7 @@
+import re
 import subprocess
 
-from separate_support import Program, check
+from separate_support import Program, check, disassembly
 
 
 test_shared_indices = Program("index.c")
@@ -8,6 +9,18 @@ test_constant_copies = Program("copy.cpp")
 test_vector_pairs = Program("pairs.c")
 test_libc_varargs = Program("formats.cpp", "formats_impl.c")
 test_container_deallocation = Program("release.cpp")
+
+
+def test_paired_updates(compiler, work):
+    check(compiler, work, ["-g", "update.c"], 1, "")
+    code = disassembly(work, "test", "update")
+    # Each record has one independent input and two accumulators. Pair the
+    # same two fields on load and store, regardless of registers or unrolling.
+    def pairs(op):
+        return set(re.findall(rf"\t{op}\td\d+, d\d+, (\[.*?\])", code))
+
+    loads = pairs("ldp")
+    assert loads and loads == pairs("stp"), code
 
 
 def test_member_fill(compiler, work):

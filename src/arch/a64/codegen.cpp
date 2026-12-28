@@ -653,6 +653,20 @@ class FuncGen : public FuncAlloc<FuncGen> {
             auto [bj, oj] = split_address(j->ops[0]);
             return bi == bj && max(oi, oj) - min(oi, oj) == w && (bi->op == Op::Alloca || pair_reach(min(oi, oj), w));
         };
+        // Hoisting a load of an updated field into an LDP can make its
+        // read-only neighbor wait for a store from the previous iteration.
+        // Prefer pairing fields updated together. Keep the search local.
+        auto mixed_update = [&](const Vec<Inst*>& v, usize k, usize q) {
+            auto a = split_address(v[k]->ops[0]), b = split_address(v[q]->ops[0]);
+            bool wa = false, wb = false;
+            for (usize t = k + 1; t < v.size() && t <= q + reach; ++t) {
+                if (v[t]->op != Op::Store || v[t]->dead) continue;
+                auto addr = split_address(v[t]->ops[0]);
+                wa |= addr == a;
+                wb |= addr == b;
+            }
+            return wa != wb;
+        };
         Vec<u8> taken;
         for (Block* b : f_.blocks) {
             Vec<Inst*>& v = b->insts;
@@ -673,6 +687,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                         bool ok = true;
                         for (usize z = k + 1; load && z < q; ++z) ok = ok && (v[z]->op != Op::Store || split_apart(j, v[z]));
                         if (!ok) break;
+                        if (load && n > 1 && b->loop_depth && mixed_update(v, k, q)) continue;
                         taken[k] = taken[q] = 1;
                         if (n <= 1) break;
                         moved = true;
