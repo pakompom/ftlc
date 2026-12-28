@@ -6045,22 +6045,8 @@ Expr* Parser::gcc_builtin(StringView name, SrcLoc loc) {
 }
 
 Expr* Parser::c_stdbit(StringView name, SrcLoc loc) {
-    static const char* const ops[] = {"leading_zeros", "leading_ones", "trailing_zeros", "trailing_ones",
-        "first_leading_zero", "first_leading_one", "first_trailing_zero", "first_trailing_one", "count_zeros",
-        "count_ones", "has_single_bit", "bit_width", "bit_floor", "bit_ceil"};
-    StringView core = name.substr(5);
-    int bits = 0;
-    static const struct { const char* s; int bits; } sufs[] = {{"_uc", 8}, {"_us", 16}, {"_ui", 32}, {"_ull", 64},
-        {"_ul", 64}};
-    for (auto& sf : sufs)
-        if (core.ends_with(sf.s)) {
-            core = core.substr(0, core.size() - StringView(sf.s).size());
-            bits = sf.bits;
-            break;
-        }
-    int op = -1;
-    for (int i = 0; i < 14; ++i)
-        if (core == ops[i]) op = i;
+    int bits;
+    int op = stdc_bit_op(name, bits);
     if (op < 0) return nullptr;
     auto a = builtin_args(name, 1, loc);
     Expr* x = rvalue(a[0]);

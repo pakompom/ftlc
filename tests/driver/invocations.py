@@ -4,6 +4,11 @@ import subprocess
 from separate_support import check
 
 
+def test_builtin_probes(compiler, work):
+    for language in ("c", "c++"):
+        check(compiler, work, ["-x", language, "main.c"], 1, "")
+
+
 def test_exception_mode(compiler, work):
     sources = ["main.cpp", "call.cpp"]
     check(compiler, work, ["-fno-exceptions", *sources], 2, "off\n")

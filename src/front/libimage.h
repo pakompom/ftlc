@@ -58,7 +58,9 @@ bool load_library_image(
     const void* data, usize size, bool cxx, bool strict, const Vec<StringView>& headers, bool all_sections,
     LexResult& lx, LibraryLoad& load, bool trusted = false
 );
-bool library_image_may_name(const void* data, usize size, StringView name);
+extern const char lib_image[];
+extern const unsigned long lib_image_size;
+bool library_image_may_name(const void* data, usize size, StringView name, bool alias = false);
 bool library_image_current(const void* data, usize size);
 void place_library_tokens(void* load, const Token* unit, usize n, LexResult& lx);
 usize demand_library(void* load, u32 sym, LexResult& lx, Vec<Pair<usize, u32>>& recs);

@@ -344,7 +344,14 @@ struct HeaderInt {
 const HeaderInt* find_header_int(StringView name);
 bool builtin_header(StringView name, bool cxx, bool angled = false);
 bool gnu_type_trait_name(StringView name);
+inline bool is_inf_nan_name(StringView n) {
+    if (n.ends_with('l') && !n.ends_with("val")) n.remove_suffix(1);
+    else if (n.ends_with('f') && n != "inf") n.remove_suffix(1);
+    return n == "inf" || n == "huge_val" || n == "nan" || n == "nans";
+}
+u32 floatn_suffix_sym(StringView& name);
 int tgmath_generic(StringView name);
+int stdc_bit_op(StringView name, int& bits);
 u32 first_non_keyword_sym();
 void set_first_non_keyword_sym(u32 n);
 void init_keywords();

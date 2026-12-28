@@ -26,7 +26,7 @@ enum : u32 { ValNone, ValU32, ValU64, ValSym, ValStr, ValLazy, ValBack };
 constexpr u32 in_namespace = 1u << 31, from_runtime = 1u << 30, by_runtime = in_namespace;
 
 constexpr u64 layout_hash = [] {
-    u64 x = fnv1a("ftlimg-v22");
+    u64 x = fnv1a("ftlimg-v23");
     usize keywords = 0;
 #define X(name, text) ++keywords;
     FTL_KEYWORDS(X)
@@ -300,6 +300,9 @@ struct Droppable {
 #endif
 #if defined(FTLC_MKIMAGE)
 
+// Include aliases of actual C functions, never incidental identifiers in the
+// runtime (for instance the member named "available" in filesystem::space_info).
+static Vec<u32> builtin_aliases;
 const Vec<String>& compiler_names() {
     static Vec<String> names = [] {
         Vec<String> files = {"src/unity.cpp"}, seen;
@@ -360,6 +363,11 @@ const Vec<String>& compiler_names() {
                         break;
                     }
                     StringView lit = StringView(text).substr(b, e - b);
+                    // Parser-only builtins have no declaration. Keep exact spellings
+                    // checked by expression parsing, excluding feature probes themselves.
+                    if (compared && lit.starts_with("__builtin_") && !lit.ends_with('_')
+                        && (path.starts_with("src/front/parse_") || path.starts_with("src/front/sema_")))
+                        interner().intern(lit);
                     if (compared || lit.ends_with(".h") || lit.ends_with(".hpp")) continue;
                     String plain(lit);
                     for (usize p; (p = plain.find("{}")) != String::npos;) plain.erase(p, 2);
@@ -440,6 +448,8 @@ void find_c_records(const LexResult& lr, bool runtime, Droppable& d, bool one_na
     const Vec<Token>& t = lr.tokens;
     auto add = [&](u32 key, usize s, usize e, bool fn = false) {
         StringView nm = interner().name(key);
+        // Source expressions resolve __builtin_NAME to the runtime function NAME.
+        if (runtime && fn && (!nm.starts_with("_") || nm.ends_with("_chk"))) builtin_aliases.push_back(key);
         if (runtime && fn && !droppable_name(nm) && demandable_name(nm)) d.demand.push_back(key);
         else if (runtime ? !droppable_name(nm) : !nm.starts_with("_")) return;
         d.name.push_back(key);
@@ -1806,6 +1816,9 @@ String build_library_image() {
     in.spread(2);
     w.put_u32(u32(in.slots().size()));
     for (u64 s : in.slots()) w.put_u64(s);
+    String aliases((in.size() + 7) / 8, 0);
+    for (u32 id : builtin_aliases) aliases[id / 8] |= 1 << (id % 8);
+    w.str(aliases);
     w.str(pool.data);
     w.put_u32(u32(bodies.size()));
     for (StringView b : bodies) w.put_u32(u32(b.size()));
@@ -1979,7 +1992,7 @@ bool library_image_current(const void* data, usize size) {
     return r.read_u64() == source_hash();
 }
 
-bool library_image_may_name(const void* data, usize size, StringView name) {
+bool library_image_may_name(const void* data, usize size, StringView name, bool alias) {
     if (!data || size < 16 || std::memcmp(data, magic, 8) != 0) return true;
     Reader r{static_cast<const u8*>(data) + 8, static_cast<const u8*>(data) + size};
     if (r.read_u64() != source_hash()) return true;
@@ -1998,7 +2011,13 @@ bool library_image_may_name(const void* data, usize size, StringView name) {
         if (!v) return false;
         if (v > nsym) return true;
         u32 b = u32_at(starts + 4 * usize(v - 1)), e = u32_at(starts + 4 * usize(v));
-        if (b <= e && e <= blob.size() && blob.substr(b, e - b) == name) return true;
+        if (b <= e && e <= blob.size() && blob.substr(b, e - b) == name) {
+            if (!alias) return true;
+            r.p += usize(nslots) * 8;
+            StringView aliases = r.str();
+            u32 id = v - 1;
+            return id / 8 < aliases.size() && (aliases[id / 8] & (1 << (id % 8)));
+        }
     }
     return true;
 }
@@ -2029,6 +2048,7 @@ bool load_library_image(
             ok &= u32_at(p) <= nsym && (u32_at(p) || !u32_at(p + 4));
         if (!ok) return false;
     }
+    r.str(); // Alias bitmap used only by __has_builtin.
     StringView pool = r.str();
     u32 nbody = r.read_u32();
     if (!r.need(usize(nbody) * 4)) return false;

@@ -3024,19 +3024,8 @@ Type* Parser::sf_math_type(StringView name, const Vec<Expr*>& args) {
 }
 
 Type* Parser::floatn_suffix(StringView& name) {
-    char last = name.back();
-    if ((last < '1' || last > '8') && last != 'x' && last != 'q' && last != 'b') return nullptr;
-    //@names-reported (suffixes)
-    static constexpr struct { StringView suffix; u32 sym; } types[] = {{"f16", S__Float16}, {"f128", S__Float128},
-        {"f16b", S___bf16}, {"q", S___float128}, {"f32", S__Float32}, {"f64", S__Float64}, {"f32x", S__Float32x},
-        {"f64x", S__Float64x}};
-    //@end
-    for (auto& [suffix, sym] : types)
-        if (name.size() > suffix.size() && name.ends_with(suffix)) {
-            name.remove_suffix(suffix.size());
-            return floatn_type(sym);
-        }
-    return nullptr;
+    u32 sym = floatn_suffix_sym(name);
+    return sym ? floatn_type(sym) : nullptr;
 }
 
 Expr* Parser::floatn_call(StringView name, SrcLoc loc) {

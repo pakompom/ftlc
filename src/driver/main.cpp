@@ -31,8 +31,6 @@ extern char** environ;
 namespace Ftl {
 extern const char* const runtime_source;
 extern const char* const prelude_source;
-extern const char lib_image[];
-extern const unsigned long lib_image_size;
 }
 
 namespace {

@@ -4407,11 +4407,6 @@ class Parser : TokenCursor, ParseState, SoftState {
     Expr* sf_const(Type* t, SfBits b, SrcLoc loc);
     Expr* inf_nan_const(StringView name, Type* t, const Vec<Expr*>& args, SrcLoc loc);
     bool sf_const_bits(Expr* e, SfBits* b);
-    static bool is_inf_nan_name(StringView n) {
-        if (n.ends_with('l') && !n.ends_with("val")) n.remove_suffix(1);
-        else if (n.ends_with('f') && n != "inf") n.remove_suffix(1);
-        return n == "inf" || n == "huge_val" || n == "nan" || n == "nans";
-    }
     Expr* nan_const(Type* t, bool signaling, u64 payload, SrcLoc loc);
     Type* floatn_suffix(StringView& name);
     Expr* floatn_call(StringView name, SrcLoc loc);

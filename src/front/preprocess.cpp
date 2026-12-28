@@ -220,6 +220,22 @@ static bool listed_word(StringView list, StringView n) {
 }
 }
 
+u32 floatn_suffix_sym(StringView& name) {
+    char last = name.back();
+    if ((last < '1' || last > '8') && last != 'x' && last != 'q' && last != 'b') return 0;
+    //@names-reported (suffixes)
+    static constexpr struct { StringView suffix; u32 sym; } types[] = {{"f16", S__Float16}, {"f128", S__Float128},
+        {"f16b", S___bf16}, {"q", S___float128}, {"f32", S__Float32}, {"f64", S__Float64}, {"f32x", S__Float32x},
+        {"f64x", S__Float64x}};
+    //@end
+    for (auto& [suffix, sym] : types)
+        if (name.size() > suffix.size() && name.ends_with(suffix)) {
+            name.remove_suffix(suffix.size());
+            return sym;
+        }
+    return 0;
+}
+
 int tgmath_generic(StringView n) {
     //@names-reported (not names the compiler looks up: the library image may leave them out)
     static const StringView complex_too =
@@ -387,6 +403,60 @@ bool gnu_type_trait_name(StringView name) {
         "is_abstract", "is_null_pointer", "is_compound", "is_bounded_array", "is_unbounded_array", "is_volatile",
         "has_unique_object_representations", "is_aggregate", "is_scoped_enum", "is_layout_compatible"};
     return std::ranges::contains(std_traits, name.substr(2));
+}
+
+// The feature probe and the expression parser accept the same <stdbit.h> operations.
+int stdc_bit_op(StringView name, int& bits) {
+    static const char* const ops[] = {"leading_zeros", "leading_ones", "trailing_zeros", "trailing_ones",
+        "first_leading_zero", "first_leading_one", "first_trailing_zero", "first_trailing_one", "count_zeros",
+        "count_ones", "has_single_bit", "bit_width", "bit_floor", "bit_ceil"};
+    StringView core = name.substr(5);
+    bits = 0;
+    static const struct { const char* s; int bits; } sufs[] = {{"_uc", 8}, {"_us", 16}, {"_ui", 32}, {"_ull", 64},
+        {"_ul", 64}};
+    for (auto& sf : sufs)
+        if (core.ends_with(sf.s)) {
+            core = core.substr(0, core.size() - StringView(sf.s).size());
+            bits = sf.bits;
+            break;
+        }
+    for (usize i = 0; i < std::size(ops); ++i)
+        if (core == ops[i]) return int(i);
+    return -1;
+}
+
+// Most spellings are literal parser builtins or __builtin_NAME aliases for
+// runtime functions. Check the few families the parser recognizes by pattern
+// before looking up the exact names collected when building the library image.
+static bool supported_builtin(StringView name) {
+    StringView m = name.substr(10);
+    if (m == "shufflevector" || m == "convertvector") return false; // Only partial vector support.
+    if (m == "choose_expr" || m == "types_compatible_p") return !lex_options.cxx;
+    if (m == "source_location" || m == "is_corresponding_member" || m == "is_pointer_interconvertible_with_class")
+        return lex_options.cxx;
+    if (m == "__clear_cache") return target_clear_cache_is_noop;
+    if (m == "memcpy_inline" || m == "memset_inline") return true;
+    if (m.starts_with("stdc_")) {
+        int bits;
+        return stdc_bit_op(m, bits) >= 0;
+    }
+    if (m.ends_with("_overflow")) {
+        m.remove_suffix(9);
+        if (m.size() > 3) {
+            if (m.front() != 's' && m.front() != 'u') return false;
+            if (m.size() > 4 && m.substr(4) != "l" && m.substr(4) != "ll") return false;
+            m = m.substr(1, 3);
+        }
+        return m == "add" || m == "sub" || m == "mul";
+    }
+    if (is_inf_nan_name(m)) return true;
+    if (!m.empty() && floatn_suffix_sym(m) && (tgmath_generic(m) || is_inf_nan_name(m))) return true;
+#if defined(FTLC_MKIMAGE)
+    return false;
+#else
+    return library_image_may_name(lib_image, lib_image_size, name)
+        || library_image_may_name(lib_image, lib_image_size, name.substr(10), true);
+#endif
 }
 
 static bool atomic_builtin_name(StringView n) {
@@ -2250,22 +2320,6 @@ struct Preprocessor {
             end_trial();
             r = Plugin::find(arg) != nullptr;
         } else if (q == "__has_builtin") {
-            static const char* const lacks[] = {"__builtin_shufflevector", "__builtin_convertvector",
-                "__builtin_nondeterministic_value", "__builtin_is_implicit_lifetime", "__builtin_debugtrap",
-                "__builtin_readcyclecounter", "__builtin_counted_by_ref", "__builtin_preserve_access_index",
-                "__builtin_allow_runtime_check", "__builtin_align_up", "__builtin_align_down", "__builtin_is_aligned",
-                "__builtin_is_cpp_trivially_relocatable", "__builtin_is_replaceable", "__builtin_is_within_lifetime",
-                "__builtin_is_virtual_base_of", "__builtin_trivially_relocate", "__builtin_structured_binding_size",
-                "__builtin_common_type", "__builtin_get_vtable_pointer", "__builtin_verbose_trap",
-                "__builtin_operator_new", "__builtin_operator_delete", "__builtin_char_memchr",
-                "__builtin_assume_separate_storage", "__builtin_vectorelements", "__builtin_dump_struct",
-                "__builtin_invoke", "__builtin_flt_rounds", "__builtin_set_flt_rounds", "__builtin_function_start"};
-            static const char* const lacks_prefix[] = {"__builtin_elementwise_", "__builtin_reduce_",
-                "__builtin_masked_", "__builtin_matrix_", "__builtin_bitreverse", "__builtin_arm_",
-                "__builtin_aarch64_", "__builtin_neon_", "__builtin_sve_", "__builtin_mma_", "__builtin_vsx_",
-                "__builtin_altivec_", "__builtin_ppc_", "__builtin_wasm_", "__builtin_riscv_", "__builtin_amdgcn_",
-                "__builtin_nvvm_", "__builtin_ptx_", "__builtin_s390_", "__builtin_mips_", "__builtin_msa_",
-                "__builtin_loongarch_", "__builtin_lsx_", "__builtin_lasx_", "__builtin_hexagon_"};
             auto fp_class_form = [](StringView a) {
                 StringView m = a.substr(10);
                 if (m == "finite") return true;
@@ -2277,10 +2331,8 @@ struct Preprocessor {
                 return false;
             };
             r = arg == "__load" || arg == "__load_lax"
-                || (arg.starts_with("__builtin_") && none_of(lacks, [&](const char* x) { return arg == x; })
-                    && none_of(lacks_prefix, [&](const char* x) { return arg.starts_with(x); })
-                    && (arg.starts_with("__builtin_ia32_") ? interner().in_base(interner().intern(arg))
-                                                           : !fp_class_form(arg) && !unsupported_name(arg)))
+                || (arg.starts_with("__builtin_") && supported_builtin(arg)
+                    && (arg.starts_with("__builtin_ia32_") || (!fp_class_form(arg) && !unsupported_name(arg))))
                 || atomic_builtin_name(arg) || (lex_options.cxx && (arg == "__underlying_type" || gnu_type_trait_name(arg)));
         } else if (q == "__has_feature" || q == "__has_extension") {
             static const char* const cxx_features[] = {"cxx_access_control_sfinae", "cxx_alias_templates",
