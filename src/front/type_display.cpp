@@ -54,25 +54,35 @@ String Parser::targ_value_text(const TArg& a, Type* vt, usize tp, String* type) 
     auto subobject_text = [&]() -> String {
         if (a.ref || !a.obj() || a.obj()->crelocs().size() != 1 || !a.obj()->crelocs()[0].target) return {};
         const Var::Reloc& rl = a.obj()->crelocs()[0];
-        Type* pt = vt && vt->is_ptr() ? vt : a.obj()->ty && a.obj()->ty->is_ptr() ? a.obj()->ty : nullptr;
-        if (!pt || rl.addend < 0) return {};
-        Type *want = Types::unqual(pt->base), *t = Types::unqual(rl.target->ty);
-        if (same_type(t, want)) return {};
-        String path(interner().name(rl.target->name));
-        u64 off = u64(rl.addend);
-        while (t->is_struct() && t->sd) {
-            const Field* hit = nullptr;
-            for (const Field& fd : t->sd->fields)
-                if (fd.name && !fd.bit_width && fd.offset <= off && off < fd.offset + fd.ty->size) {
-                    hit = &fd;
-                    break;
-                }
-            if (!hit) return {};
-            path += "." + Types::gxx_display(t) + "::" + String(interner().name(hit->name));
-            off -= hit->offset, t = Types::unqual(hit->ty);
-            if (off == 0 && same_type(t, want)) return "(& " + path + ")";
+        // A structural template argument can wrap the pointer. The relocation
+        // still identifies the target but the field supplies its pointee type.
+        Type* pt = vt && vt->is_ptr() ? vt : a.obj()->ty;
+        String prefix;
+        usize depth = 0;
+        while (pt && pt->is_struct() && pt->sd && pt->sd->fields.size() == 1) {
+            prefix += Types::gxx_display(Types::unqual(pt)) + "{";
+            ++depth;
+            pt = pt->sd->fields[0].ty;
         }
-        return {};
+        if (!pt || !pt->is_ptr() || rl.addend < 0) return {};
+        Type* want = Types::unqual(pt->base);
+        String path(interner().name(rl.target->name));
+        auto member = [&](this auto& self, Type* t, u64 off) -> bool {
+            if (!off && same_type(t, want)) return true;
+            if (!t->is_struct() || !t->sd) return false;
+            // Union members may overlap. Only commit to a path that reaches
+            // the right type at the exact byte offset.
+            for (const Field& fd : t->sd->fields) {
+                if (!fd.name || fd.bit_width || off < fd.offset || off - fd.offset >= fd.ty->size) continue;
+                usize n = path.size();
+                path += "." + Types::gxx_display(t) + "::" + String(interner().name(fd.name));
+                if (self(Types::unqual(fd.ty), off - fd.offset)) return true;
+                path.resize(n);
+            }
+            return false;
+        };
+        if (!member(Types::unqual(rl.target->ty), u64(rl.addend))) return {};
+        return prefix + "(& " + path + ")" + String(depth, '}');
     };
     if (vt && vt->is_enum && !a.vph && !a.obj() && !a.fn()) {
         if (tp && toks_[tp].kind == Tok::Ident && toks_[tp + 1].kind != Tok::ColonColon)
