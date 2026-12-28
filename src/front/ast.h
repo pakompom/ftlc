@@ -858,6 +858,7 @@ struct Program {
     Func* memset = nullptr;
     Func* ubsan = nullptr;
     Unique<Plugin::Program> view;
+    Vec<u32> asm_defs, asm_undefs;
 };
 
 String ubsan_type_name(const Type* t, bool cxx);

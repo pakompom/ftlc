@@ -1865,8 +1865,8 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
         auto alone = [&] {
             Type *t = Types::unqual(unref(l->ty)), *u = Types::unqual(unref(r->ty));
             auto lib = [&](const Type* x) { return x->is_struct() && !user(x); };
-            if ((dflt(t) && user(t) && lib(u)) || (dflt(u) && user(u) && lib(t))) return true;
-            if (!dflt(t) || !same_type(t, u) || !t->sd->bases.empty()) return false;
+            if (dflt(u) && user(u) && lib(t)) std::swap(t, u);
+            if (!(dflt(t) && user(t) && lib(u)) && (!dflt(t) || !same_type(t, u) || !t->sd->bases.empty())) return false;
             for (StringView n : {StringView(op_name(op)), StringView("operator=="), StringView("operator<=>")}) {
                 u32 s = interner().intern(n);
                 auto del = deleted_fns_.find(s);
@@ -3133,6 +3133,8 @@ Expr* Parser::pin_address(Expr*& e, SrcLoc loc) {
 }
 
 Expr* Parser::deref(Expr* e, SrcLoc loc) {
+    if (in_pattern_ && (reads_dependent(e) || unref(e->ty)->kind == TypeKind::Dep || unref(e->ty)->kind == TypeKind::TParam))
+        return dependent_value_ref(loc);
     if (cxx() && (e->ty->is_struct() || e->ty->is_enum))
         if (Expr* u = user_operator("operator*", {e}, loc)) return u;
     if (cxx() && e->ty->is_struct()) e = pointer_conversion(e, loc);
@@ -3176,6 +3178,8 @@ bool Parser::iter_member(const Func* f) {
 }
 
 Expr* Parser::index(Expr* base, Expr* idx, SrcLoc loc) {
+    if (in_pattern_ && (reads_dependent(base) || unref(base->ty)->kind == TypeKind::Dep || unref(base->ty)->kind == TypeKind::TParam))
+        return dependent_value_ref(loc);
     if (is_gnu_vector(base->ty)
         || (is_vector_like(base->ty) && !base->ty->sd->fields.empty() && base->ty->sd->fields[0].ty->kind == TypeKind::Array))
         return index(vec_lanes(base), idx, loc);

@@ -1356,11 +1356,12 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<u32, Vec<StructDef*>> befrienders_;
     Func* last_ctor_ = nullptr;
     void add_friend(StructDef* sd, u32 name);
-    void add_friend_class(StructDef* sd, usize from, usize to);
+    void add_friend_class(Type* cls, usize from, usize to);
     struct FriendSpecs {
         Vec<usize> at;
         u32 name;
         bool any;
+        Type* cls;
     };
     UnorderedMap<StructDef*, Vec<FriendSpecs>> friend_specs_;
     bool friend_spec_ok(StructDef* sd, Type* c);
@@ -2293,6 +2294,10 @@ class Parser : TokenCursor, ParseState, SoftState {
     void grow_tokens(usize n);
     usize token_room_ = 0;
     usize append_tokens(const Vec<Token>& tk, Token end);
+    usize past_injected_name(usize j, u32 cls) const {
+        while (toks_[j].kind == Tok::Ident && toks_[j].sym == cls && toks_[j + 1].kind == Tok::ColonColon) j += 2;
+        return j;
+    }
     Pair<const Vec<Token>*, Vec<LexResult::AttrRec>> copied_attrs_;
     void drop_synthetic(usize start, usize n);
     Pair<usize, usize> synth_{SIZE_MAX, 0};
@@ -2314,6 +2319,10 @@ class Parser : TokenCursor, ParseState, SoftState {
                     && static_cast<Type*>(e->p)->sd->tmpl && static_cast<Type*>(e->p)->sd->tmpl->name == sym));
     }
     void std_bind_rename(int qns);
+    bool std_bind_renamed(u32 a, u32 b) const {
+        u32 lib = interner().intern("__ftl_std_bind");
+        return (a == lib && b == S_bind) || (a == S_bind && b == lib);
+    }
     bool adl_finds_own(u32 name);
     bool bind_placeholder_ahead() const {
         int d = 0;
@@ -3213,6 +3222,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     void facts_of_defining_unit();
     void unit_weak_end();
     const LexResult::AttrRec* var_attrs_ = nullptr;
+    bool new_type_ = false;
     void note_section(Var* g, usize from, usize to) {
         if (lx_.sections) [[unlikely]]
             add_section(g, in_runtime() ? 0 : attrs_in(from, to).section);
@@ -5435,6 +5445,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     Type* lone_type_id();
     void warn_deprecated_use(Type* ty, usize start);
     DeclSpec decl_spec_impl(Type* base = nullptr, bool is_const = false);
+    static constexpr i64 dependent_vector_bytes = INT64_MIN;
+    [[gnu::noinline]] i64 vector_size_bytes(Type* base);
     void warn_discarded(Expr* e, SrcLoc loc, usize from);
     void check_format_call(const Func* f, StringView name, const Vec<Expr*>& args, SrcLoc loc);
     void warn_format_security(const Vec<Expr*>& args, usize fmt, usize first, SrcLoc loc);

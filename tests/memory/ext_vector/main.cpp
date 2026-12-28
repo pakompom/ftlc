@@ -1,6 +1,10 @@
 #include "vector.h"
 
 template<class T> using Pair = T __attribute__((ext_vector_type(2)));
+template<int N> using Lanes = float __attribute__((ext_vector_type(N)));
+template<int N> using Bytes = float __attribute__((vector_size(N * sizeof(float))));
+template<int N> static Lanes<N> twice(Lanes<N> x) { return x + x; }
+template<int N> static Bytes<N> twice_bytes(Bytes<N> x) { return x + x; }
 using Mask [[clang::ext_vector_type(2)]] = unsigned;
 
 static_assert(sizeof(float3) == 16 && alignof(float3) == 16);
@@ -82,4 +86,9 @@ int main(int argc, char **) {
     int4 product = chosen * (argc > 0);
     constexpr Mask all = true;
     if (enabled.y != -1 || disabled.x || chosen.z != 11 || product.w != 11 || all.x != ~0u) return 18;
+
+    // Both counts depend on N, but only vector_size measures bytes.
+    Lanes<3> rgb = {1, 2, 3};
+    Bytes<4> rgba = {1, 2, 3, 4};
+    if (twice<3>(rgb).z != 6 || twice_bytes<4>(rgba)[3] != 8) return 19;
 }

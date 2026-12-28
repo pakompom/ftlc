@@ -1624,7 +1624,7 @@ template <class T> struct __ftl_vec_members {
     if ((long)n <= __cap) return;
     if (n > max_size()) throw length_error("cannot create std::vector larger than max_size()");
     if (n > (1UL << 30) / sizeof(T)) __ftl_alloc_guard((long)n, (long)sizeof(T));
-    free(__p);
+    ::free(__p);
     __p = nullptr, __cap = 0;
     __p = __block((long)n);
     __cap = (long)n;

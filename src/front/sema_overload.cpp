@@ -3082,6 +3082,10 @@ Expr* Parser::call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first) {
         check_format_call(f, interner().name(f->name), args, loc);
     if (f->c_runtime && !f->cls) {
         StringView n = interner().name(f->name);
+        if (n.starts_with("__builtin_ftl_vop") && !args.empty() && args[0]->kind != ExprKind::Int) {
+            i64 enc;
+            if (constant_int(args[0], &enc)) args[0] = int_lit(enc, long_type, args[0]->loc);
+        }
         if (target_os_windows && !in_runtime() && (n == "fork" || n == "vfork"))
             warning(Warn::Deprecated, loc, "'{}' is not available on {}: it fails with ENOSYS; use posix_spawn",
                     String(n), target_name());

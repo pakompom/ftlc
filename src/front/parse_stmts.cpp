@@ -1010,7 +1010,7 @@ void Parser::resolve_asm_symbols(AsmFile& af) {
         else if (auto a = asm_symbol_funcs_.find(sym); a != asm_symbol_funcs_.end())
             t.fn = a->second, t.c_fn = true;
         else if (Func* r = runtime_func(name)) t.fn = r, t.c_fn = true;
-        else if (parse_setup.main_optional) t.missing = true;
+        else if (parse_setup.main_optional) t.missing = true, prog_.asm_undefs.push_back(sym);
         else fatal(where, "assembly: '{}' is not defined: include its header in one of the C files", name);
         void* p = t.var ? static_cast<void*>(t.var) : t.c_fn ? static_cast<void*>(t.fn) : nullptr;
         auto local = [&](const Vec<Pair<u32, void*>>& v) {
@@ -3117,14 +3117,17 @@ bool Parser::starts_decl() {
     }
     if (peek(k).kind == Tok::LParen) {
         usize m = k + 1 + (peek(k + 1).kind == Tok::ColonColon);
-        while (peek(m).kind == Tok::Ident && peek(m + 1).kind == Tok::ColonColon) m += 2;
+        while (peek(m).kind == Tok::Ident) {
+            usize j = m + 1;
+            if (peek(j).kind == Tok::Lt && cxx()) {
+                ++j;
+                for (int d = 1; d > 0 && peek(j).kind != Tok::Eof && peek(j).kind != Tok::Semi && peek(j).kind != Tok::LBrace; ++j)
+                    d += peek(j).kind == Tok::Lt ? 1 : peek(j).kind == Tok::Gt ? -1 : peek(j).kind == Tok::Shr ? -2 : 0;
+            }
+            if (peek(j).kind != Tok::ColonColon) break;
+            m = j + 1;
+        }
         if (m > k + 2 && peek(m - 1).kind == Tok::ColonColon && peek(m).kind == Tok::Star) return true;
-    }
-    if (peek(k).kind == Tok::LParen && peek(k + 1).kind == Tok::Ident && peek(k + 2).kind == Tok::Lt && cxx()) {
-        usize j = k + 3;
-        for (int d = 1; d > 0 && peek(j).kind != Tok::Eof && peek(j).kind != Tok::Semi && peek(j).kind != Tok::LBrace; ++j)
-            d += peek(j).kind == Tok::Lt ? 1 : peek(j).kind == Tok::Gt ? -1 : peek(j).kind == Tok::Shr ? -2 : 0;
-        if (peek(j).kind == Tok::ColonColon && peek(j + 1).kind == Tok::Star) return true;
     }
     if (peek(k).kind == Tok::LParen && cxx() && is_ident(S_decltype, k + 1) && peek(k + 2).kind == Tok::LParen) {
         usize j = closer(pos_ + k + 2) + 1;

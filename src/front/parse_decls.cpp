@@ -584,6 +584,14 @@ DeclSpec Parser::decl_spec() {
     return ds;
 }
 
+i64 Parser::vector_size_bytes(Type* base) {
+    Expr* bytes = conditional();
+    if (!in_pattern_) return const_int(bytes);
+    i64 n = 0;
+    if (!constant_int(bytes, &n) || n < 0 || (base && is_dependent(base))) return dependent_vector_bytes;
+    return n;
+}
+
 DeclSpec Parser::decl_spec_impl(Type* base, bool is_const) {
     DeclSpec ds;
     ds.is_const = ds.const_kw = is_const;
@@ -779,7 +787,7 @@ DeclSpec Parser::decl_spec_impl(Type* base, bool is_const) {
                     vector_mark = t.sym;
                     next();
                     next();
-                    vector_arg = const_int(conditional());
+                    vector_arg = vector_size_bytes(base);
                     if (!vector_arg) fatal(peek().loc(), "zero vector size");
                     expect(Tok::RParen);
                     continue;
@@ -921,7 +929,7 @@ DeclSpec Parser::decl_spec_impl(Type* base, bool is_const) {
                     ds.is_explicit = explicit_spec();
                     continue;
                 }
-                if (cxx() && n == "friend") {
+                if (cxx() && t.sym == S_friend && (!base || class_body_depth_ > 0)) {
                     ds.is_friend = true;
                     next();
                     continue;
@@ -1353,7 +1361,9 @@ Expr* e = expression();
             if (base != void_type) base = qualified_type(base, false);
             else base = volatile_void_ ? volatile_void_ : (volatile_void_ = qualified_type(base, false));
         }
-        if (vector_arg) {
+        // Defer both byte counts and ext_vector_type lane counts until substitution.
+        if (in_pattern_ && vector_arg == dependent_vector_bytes) base = dep_type();
+        else if (vector_arg) {
             SrcLoc at = peek().loc();
             base = vector_mark == S___ftl_ext_vector ? clang_vector(base, vector_arg, at)
                 : vector_mark == S___ftl_gvec_size ? cxx_gvec(base, vector_arg, at)
@@ -1473,7 +1483,7 @@ Type* Parser::struct_spec() {
         else nest = false;
     }
     bool fwd_decl = is(Tok::Semi) && !(name_pos >= 2 && toks_[name_pos - 2].kind == Tok::Assign)
-        && !(cxx() && name_pos >= 2 && toks_[name_pos - 2].kind == Tok::Ident && toks_[name_pos - 2].sym == S_new);
+        && !exchange(new_type_, false);
     if (cxx() && !anon && !nest && cur_class_ && !is(Tok::LBrace) && !is(Tok::Colon) && !fwd_decl
         && none_of(block_tags_, [&](const BlockTag& b) { return b.key == key; }))
         for (Type* o = cur_class_; o && o->is_struct() && o->sd; o = o->sd->outer)
@@ -2012,6 +2022,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         bool vhuge = false, huge_any = false;
         bool wrapped = false;
         Vec<u32> consts;
+        const usize first_shadow = member_shadows_.size(), first_tu = tu_local_.size(), first_group = group_local_.size();
         usize owner_from = owner ? owner->enumerators.size() : 0;
         Vec<i64> c_enum_values;
         EnumDef& def = enums_[enum_ty];
@@ -2104,10 +2115,10 @@ Type* Parser::enum_spec(StructDef* owner) {
             };
             bool many = consts.size() > 8;
             if (many) sort(consts);
-            for (auto* l : {&member_shadows_, &tu_local_, &group_local_})
-                for (auto& [s, p] : *l)
-                    if ((many ? std::ranges::binary_search(consts, s) : contains(consts, s)) && own(s)
-                        && p == table_[s].back().p)
+            for (auto [l, from] : {Pair{&member_shadows_, first_shadow}, Pair{&tu_local_, first_tu}, Pair{&group_local_, first_group}})
+                for (usize i = from; i < l->size(); ++i)
+                    if (auto& [s, p] = (*l)[i]; (many ? std::ranges::binary_search(consts, s) : contains(consts, s)) && own(s)
+                                                && p == table_[s].back().p)
                         p = enum_ty;
             for (u32 sym : consts)
                 if (own(sym)) table_[sym].back().p = enum_ty, forget_lookup(sym);
@@ -5617,6 +5628,7 @@ void Parser::file_scope_asm() {
         if (visible(l)) {
             u32 s = interner().intern(l);
             auto [it, fresh] = asm_funcs_.try_emplace(s, file, pos);
+            if (fresh) prog_.asm_defs.push_back(s);
             bool weak = weaks.contains(l);
             if (!fresh && !weak) {
                 if (!asm_weak_.erase(s)) fatal(loc, "file-scope asm: multiple definition of '{}'", l);
@@ -5986,19 +5998,14 @@ void Parser::top_level() {
                     }
                     return true;
                 });
-                // Prefer a matching definition to a forward declaration
-                // of a different overload (for example T versus T*).
-                for (bool forward : {false, true}) {
-                    for (auto& [td, got] : picks) {
-                        if ((td->fwd_decl && !td->def) != forward) continue;
-                        if (Func* f = instantiate_func(td, got); f && same_visible_params(f, ty)) {
-                            publish(f);
-                            made = true;
-                            break;
-                        }
-                    }
-                    if (made) break;
-                }
+                if (picks.size() > 1 && any_of(picks, [&](auto& p) { return p.first->pattern && spec_sig_matches(p.first, p.second, ty); }))
+                    erase_if(picks, [&](auto& p) { return !p.first->pattern || !spec_sig_matches(p.first, p.second, ty); });
+                Func* best = nullptr;
+                for (auto& [td, got] : picks)
+                    if (Func* f = instantiate_func(td, got);
+                        f && same_visible_params(f, ty) && (!best || more_specialized(f, best) > 0))
+                        best = f;
+                if (best) publish(best);
                 if (overloaded && picks.empty()) {
                     usize lp = ov_end ? ov_end : at, params = 0;
                     while (toks_[lp].kind != Tok::LParen && toks_[lp].kind != Tok::Semi && toks_[lp].kind != Tok::Eof) ++lp;
@@ -6708,16 +6715,33 @@ static bool one_file_spelled_twice(const String& a, const String& b) {
 
 usize Parser::tu_first_difference(usize a, usize b, bool to_semi) const {
     if (a == SIZE_MAX || b == SIZE_MAX) return 0;
-    for (usize k = 0, depth = 0;; ++k) {
-        const Token &x = toks_[a + k], &y = toks_[b + k];
+    auto names_own_file = [&](const Token& t) {
+        const char* file = nullptr;
+        u32 line;
+        return diag_line_file(t.line, &file, &line, true) && file && lx_.strings[t.str] == file;
+    };
+    auto equal = [&](const Token& x, const Token& y) {
         bool same = x.kind == y.kind
             && (x.suffix == y.suffix || (x.kind == Tok::Ident && x.sym != S_union && ((x.suffix ^ y.suffix) & ~(SufGlobalStd | SufGlobalGap)) == 0));
         if (same && (x.kind == Tok::StrLit || x.kind == Tok::PPNumber))
             same = lx_.strings[x.str] == lx_.strings[y.str]
-                || (x.kind == Tok::StrLit && one_file_spelled_twice(lx_.strings[x.str], lx_.strings[y.str]));
+                || (x.kind == Tok::StrLit && one_file_spelled_twice(lx_.strings[x.str], lx_.strings[y.str]))
+                || (cxx() && x.kind == Tok::StrLit && names_own_file(x) && names_own_file(y));
         else if (same && (x.kind == Tok::Ident || x.kind == Tok::IntLit || x.kind == Tok::FloatLit || x.kind == Tok::CharLit))
-            same = x.ival == y.ival;
-        if (!same) return k;
+            same = x.ival == y.ival || (x.kind == Tok::Ident && std_bind_renamed(x.sym, y.sym));
+        return same;
+    };
+    for (usize k = 0, depth = 0;; ++k) {
+        const Token &x = toks_[a + k], &y = toks_[b + k];
+        if (!equal(x, y)) {
+            if (x.kind == Tok::Eof || y.kind == Tok::Eof) return k;
+            const Token &x1 = toks_[a + k + 1], &y1 = toks_[b + k + 1];
+            bool swapped = ((x.kind == Tok::Ident && x.sym == S_friend) || (y.kind == Tok::Ident && y.sym == S_friend))
+                && equal(x, y1) && equal(x1, y);
+            if (!swapped) return k;
+            ++k;
+            continue;
+        }
         if (x.kind == Tok::Eof || (to_semi && depth == 0 && x.kind == Tok::Semi)) return SIZE_MAX;
         if (x.kind == Tok::LBrace) ++depth;
         if (x.kind == Tok::RBrace && depth && --depth == 0) return SIZE_MAX;
@@ -7134,7 +7158,8 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
         return;
     }
     if (cxx() && g->has_init && is(Tok::Semi)) return;
-    if (accept(Tok::Assign) || is(Tok::LBrace)) init = initializer();
+    if (accept(Tok::Assign)) init = initializer();
+    else if (is(Tok::LBrace)) init = initializer(), enum_direct_list(g->ty, init);
     else if (is(Tok::LParen)) args = parse_args(), paren = true, drop_string_allocator(g->ty, args);
     if (paren && args.size() == 1 && g->ty->kind == TypeKind::Ref) init = args[0], paren = false;
     bool dflt = !init && !paren && (init = default_class_array_init(g->ty, dloc));
@@ -8015,6 +8040,7 @@ Expr* Parser::qualified_member(Type* cls, SrcLoc loc) {
             lazy_named(todo[i]->sd, name);
             for (TemplateDef* m : todo[i]->sd->member_templates)
                 if (m->name == name) td = m, tds.push_back(m);
+            if (td) using_member_templates(todo[i], name, tds);
             for (const BaseSpec& b : todo[i]->sd->bases)
                 if (b.ty->is_struct()) todo.push_back(b.ty);
         }
@@ -9159,6 +9185,7 @@ Expr* Parser::new_expr(SrcLoc loc) {
         t = type_name();
         expect(Tok::RParen);
     } else {
+        Override in_new(new_type_, cxx());
         nds = decl_spec();
         t = nds.ty;
     }

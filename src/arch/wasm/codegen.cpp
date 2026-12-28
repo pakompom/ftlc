@@ -174,9 +174,10 @@ class FuncGen {
     void find_stackable(const Vec<i32>& cls) {
         Vec<u32> uses(usize(f_.next_id), 0);
         Vec<const Block*> user_block(usize(f_.next_id), nullptr);
+        auto* fg = this;
         auto read = [&](this auto& self, const Inst* i, const Block* b) -> void {
             for (const Inst* o : i->ops) {
-                if (is_folded(o)) {
+                if (fg->is_folded(o)) {
                     self(o, b);
                     continue;
                 }
@@ -1253,11 +1254,12 @@ class FuncGen {
                 if (k != n - 1) c(u64{0xff} << (8 * to)), int_op(Opc::I32And, t);
             }
         };
+        auto* fg = this;
         auto tree = [&](this auto& self, u32 lo, u32 count) -> void {
             if (count == 1) return term(lo);
             self(lo, count / 2);
             self(lo + count / 2, count / 2);
-            int_op(Opc::I32Or, t);
+            fg->int_op(Opc::I32Or, t);
         };
         tree(0, n);
         finish(i, t);

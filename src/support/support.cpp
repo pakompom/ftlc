@@ -296,7 +296,7 @@ void TaskQueue::run(DeferredTask& t) {
 }
 static void spin_pause() {
 #if defined(__aarch64__) && !defined(__FTLC__)
-    __asm__ volatile("yield");
+    __asm__ __volatile__("yield" ::: "memory");
 #else
     __builtin_ia32_pause();
 #endif

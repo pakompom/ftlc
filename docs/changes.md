@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.3 (2026-12-28)
+
+- More Linux library names: `close_range`, `mkdirat`, `fchmodat`, `preadv`, `pwritev`, `splice`, `sendfile`, `<linux/openat2.h>` and others.
+- Various bug fixes and performance improvements.
+
 ## 0.5.2 (2026-12-28)
 
 - Various bug fixes and performance improvements.
