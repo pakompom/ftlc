@@ -90,8 +90,10 @@ Expr* Parser::un(ExprKind k, Type* ty, Expr* a) {
 }
 
 Expr* Parser::bin(ExprKind k, Type* ty, Expr* a, Expr* b) {
+    // Synthesized constructors have no source tokens. Their lazy body
+    // starts at position zero, which in_runtime() treats as library code.
     if (b->kind == ExprKind::InitList && ty->size > 4096 && !unevaluated()
-        && ((fn_ && fn_->tmpl_inst) || !in_runtime())) [[unlikely]]
+        && ((fn_ && (!fn_->runtime || fn_->tmpl_inst)) || !in_runtime())) [[unlikely]]
         big_zero_fill_ = true;
     Expr* e = mk(k, ty, a->loc);
     e->a = a;

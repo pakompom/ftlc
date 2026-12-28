@@ -10,6 +10,13 @@ test_libc_varargs = Program("formats.cpp", "formats_impl.c")
 test_container_deallocation = Program("release.cpp")
 
 
+def test_member_fill(compiler, work):
+    check(compiler, work, ["-Os", "init.cpp"], 1, "")
+    # A bulk fill should keep the entire object smaller than the array.
+    # The old constructor emitted a separate store for each eight bytes.
+    assert (work / "unit.o").stat().st_size < 65536
+
+
 def test_libc_replacements(compiler, work):
     # The caller can be cached before a replacement exists. Inlining
     # strnlen or inferring that it has no side effects would lose this call.
