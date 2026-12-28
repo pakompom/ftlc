@@ -1576,6 +1576,11 @@ class Parser {
     bool brings_program_code(Type* t, u32 depth);
     Expr* destroy_any(Expr* obj);
     void method_body(Func* f, Vec<Var*>& params, Type* cls);
+    // A specialization has a distinct internal name, but the constructor
+    // still uses the injected class name, even through a typedef.
+    static u32 constructor_name(const StructDef* sd) {
+        return sd->tmpl ? sd->tmpl->name : sd->ctor_name ? sd->ctor_name : sd->name;
+    }
     void out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params, usize decl_from = 0, bool is_inline = false);
     LexResult::AttrRec attrs_in(usize from, usize to) const;
     u16 declaration_attrs(Func* f, usize from, usize to);

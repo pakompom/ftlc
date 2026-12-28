@@ -2249,7 +2249,7 @@ Type* Parser::class_body(Type* st, u32 name) {
         off = layout_add(off, target_ptr_size);
         align = max(align, target_ptr_size);
     }
-    u32 ctor_name = sd->tmpl ? sd->tmpl->name : sd->ctor_name ? sd->ctor_name : name;
+    u32 ctor_name = constructor_name(sd);
     struct Friend {
         Func* f;
         Vec<Var*> params;

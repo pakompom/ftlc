@@ -976,7 +976,7 @@ void Parser::member_template(Type* cls, TemplateDef* pre) {
             fatal(toks_[k - 1].loc(), "explicit specialization of '{}', which is not a member template",
                   String(interner().name(n)));
     }
-    u32 ctor_name = cls->sd->tmpl ? cls->sd->tmpl->name : cls->sd->ctor_name ? cls->sd->ctor_name : cls->sd->name;
+    u32 ctor_name = constructor_name(cls->sd);
     const MemberTmplMemo* memo = nullptr;
     if (!pre && split_pos_ == SIZE_MAX && renamed_toks_.empty())
         if (auto it = member_tmpl_memo_.find(start);

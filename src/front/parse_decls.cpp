@@ -6034,27 +6034,6 @@ void Parser::top_level() {
     usize nl = 0;
     for (; cxx() && lead_spec(nl); ++nl)
         lead_inline |= peek(nl).kind == Tok::KwInline;
-    if (nl && peek(nl).kind == Tok::Ident && peek(nl + 1).kind == Tok::Lt) {
-        const Entry* te = lookup(peek(nl).sym);
-        if (te && te->kind == EntryKind::Template) {
-            usize e = angle_end(pos_ + nl + 1), k = e - pos_;
-            if (e && peek(k).kind == Tok::ColonColon
-                && ((peek(k + 1).kind == Tok::Ident && peek(k + 1).sym == peek(nl).sym
-                     && peek(k + 2).kind == Tok::LParen)
-                    || peek(k + 1).kind == Tok::Tilde))
-                pos_ += nl, nl = 0;
-        }
-    }
-    if (nl && peek(nl).kind == Tok::Ident && peek(nl + 1).kind == Tok::ColonColon) {
-        usize k = nl;
-        while (peek(k).kind == Tok::Ident && peek(k + 1).kind == Tok::ColonColon) k += 2;
-        if (k > nl
-            && (peek(k).kind == Tok::Tilde
-                || (peek(k).kind == Tok::Ident && peek(k).sym == peek(k - 2).sym && peek(k + 1).kind == Tok::LParen)
-                || (is_ident(S_operator, k)
-                    && (is_type_start(k + 1) || peek(k + 1).kind == Tok::KwBool || peek(k + 1).kind == Tok::Ident))))
-            pos_ += nl;
-    }
     auto conversion_out_of_class = [&](Type* cls) {
         DeclSpec cds;
         push_scope();
@@ -6077,15 +6056,29 @@ void Parser::top_level() {
         out_of_class_body(cls, ctor ? cls->sd->name : S_dtor, fty, params, lead_at, lead_inline);
     };
     enum Special { NotSpecial, CtorAt, DtorAt, ConversionAt };
-    auto special_member_at = [&](usize k, u32 cls_name) {
-        if (peek(k).kind == Tok::Ident && peek(k).sym == cls_name && peek(k + 1).kind == Tok::LParen) return CtorAt;
+    auto special_member_at = [&](usize k) {
+        if (peek(k).kind == Tok::Ident && peek(k + 1).kind == Tok::LParen && !is_ident(S_operator, k)) return CtorAt;
         if (peek(k).kind == Tok::Tilde && peek(k + 1).kind == Tok::Ident && peek(k + 2).kind == Tok::LParen) return DtorAt;
         if (is_ident(S_operator, k)
             && (peek(k + 1).kind == Tok::Ident || peek(k + 1).kind == Tok::KwBool || is_type_start(k + 1)))
             return ConversionAt;
         return NotSpecial;
     };
-    usize b0 = pos_ == lead_at ? nl : 0;
+    // Both Alias::C() and Alias<int>::C() can name a constructor. Check
+    // the injected name only after resolving the qualifier. Otherwise a
+    // qualified return type followed by a parenthesized declarator can
+    // look like a constructor too.
+    auto define_special = [&](Type* cls, usize k, Special special, int ns) {
+        if (!special || !cls || !cls->is_class() || !cls->sd) return false;
+        if (special == CtorAt && peek(k).sym != constructor_name(cls->sd)) return false;
+        complete_lazy(cls);
+        if (ns >= 0) cur_ns_ = u32(ns);
+        pos_ += k + (special == DtorAt ? 2 : 1);
+        if (special == ConversionAt) conversion_out_of_class(cls);
+        else ctor_out_of_class(cls, special == CtorAt);
+        return true;
+    };
+    usize b0 = nl;
     TemplateDef* qual_td = nullptr;
     if (usize k = b0; cxx() && peek(k).kind == Tok::Ident && peek(k + 1).kind == Tok::ColonColon) {
         int q = -1;
@@ -6113,14 +6106,13 @@ void Parser::top_level() {
         const Entry* te = qual_td ? nullptr : lookup(peek(b0).sym);
         if (qual_td || (te && te->kind == EntryKind::Template && !static_cast<TemplateDef*>(te->p)->is_var)) {
             usize e = angle_end(pos_ + b0 + 1), k = e - pos_;
-            u32 cls_name = peek(b0).sym;
             while (e && peek(k).kind == Tok::ColonColon && peek(k + 1).kind == Tok::Ident) {
                 usize after = peek(k + 2).kind == Tok::Lt ? angle_end(pos_ + k + 2) : pos_ + k + 2;
-                if (!after || toks_[after].kind != Tok::ColonColon || special_member_at(k + 1, cls_name)) break;
-                cls_name = peek(k + 1).sym, k = after - pos_;
+                if (!after || toks_[after].kind != Tok::ColonColon || special_member_at(k + 1)) break;
+                k = after - pos_;
             }
             if (e && peek(k).kind == Tok::ColonColon) {
-                if (Special special = special_member_at(k + 1, cls_name)) {
+                if (Special special = special_member_at(k + 1)) {
                     TemplateDef* td = qual_td ? qual_td : static_cast<TemplateDef*>(te->p);
                     usize end = pos_ + k;
                     pos_ += b0;
@@ -6137,22 +6129,17 @@ void Parser::top_level() {
                                   interner().name(nm));
                         expect(Tok::ColonColon);
                     }
-                    if (special == ConversionAt) {
-                        next();
-                        return conversion_out_of_class(cls);
-                    }
-                    if (special == DtorAt) next();
-                    next();
-                    return ctor_out_of_class(cls, special == CtorAt);
+                    if (define_special(cls, 0, special, -1)) return;
+                    pos_ = lead_at;
                 }
             }
         }
     }
-    if (cxx() && peek().kind == Tok::Ident && peek(1).kind == Tok::ColonColon) {
+    if (cxx() && peek(nl).kind == Tok::Ident && peek(nl + 1).kind == Tok::ColonColon) {
         usize qe;
-        int q = qual_chain(0, &qe);
+        int q = qual_chain(nl, &qe);
         Type* cls = nullptr;
-        usize off = 0;
+        usize off = nl;
         if (q >= 0 && peek(qe).kind == Tok::Ident && peek(qe + 1).kind == Tok::ColonColon) {
             const Entry* ce = lookup_in(u32(q), peek(qe).sym);
             if (ce && ce->kind == EntryKind::Type) {
@@ -6160,9 +6147,9 @@ void Parser::top_level() {
                 off = qe;
             }
         } else if (q < 0) {
-            const Entry* ce = lookup(peek().sym);
+            const Entry* ce = lookup(peek(nl).sym);
             if (ce && ce->kind == EntryKind::Type) cls = static_cast<Type*>(ce->p);
-            else if (auto it = tags_.find(peek().sym); it != tags_.end()) cls = it->second;
+            else if (auto it = tags_.find(peek(nl).sym); it != tags_.end()) cls = it->second;
         }
         while (cls && cls->is_struct() && cls->sd && peek(off + 1).kind == Tok::ColonColon &&
                peek(off + 2).kind == Tok::Ident && peek(off + 3).kind == Tok::ColonColon) {
@@ -6175,18 +6162,7 @@ void Parser::top_level() {
             cls = in;
             off += 2;
         }
-        Special special = cls && cls->is_class() ? special_member_at(off + 2, peek(off).sym) : NotSpecial;
-        if (!special && cls && cls->is_class() && cls->sd && !cls->sd->tmpl && cls->sd->name != peek(off).sym)
-            special = special_member_at(off + 2, cls->sd->name);
-        if (special) {
-            if (q >= 0 && off) cur_ns_ = u32(q);
-            if (special == ConversionAt) {
-                pos_ += off + 3;
-                return conversion_out_of_class(cls);
-            }
-            pos_ += off + (special == CtorAt ? 3 : 4);
-            return ctor_out_of_class(cls, special == CtorAt);
-        }
+        if (cls && define_special(cls, off + 2, special_member_at(off + 2), q)) return;
     }
     decl_types_lazy_ = cxx() && is(Tok::KwTypedef) && !in_runtime();
     usize spec_from = pos_;

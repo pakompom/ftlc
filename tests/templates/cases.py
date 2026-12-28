@@ -1,6 +1,7 @@
 from separate_support import Program, check
 
 
+test_constructor_alias = Program("alias.cpp")
 test_constructor_reference_binding = Program("binding.cpp")
 test_header_callback = Program("cb1.cpp", "cb2.cpp")
 test_header_static_template = Program("counter1.cpp", "counter2.cpp")
