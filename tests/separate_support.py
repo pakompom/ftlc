@@ -17,6 +17,15 @@ def unit_count(inputs):
     return sum(s.endswith((".c", ".cpp")) for s in inputs)
 
 
+def disassembly(work, executable, symbol):
+    # -S bypasses native linking. Read the actual -g executable so the check
+    # covers the same calls, register conventions and relocations as the run.
+    listing = subprocess.check_output(["xcrun", "otool", "-tvV", executable], cwd=work, text=True)
+    _, found, code = listing.partition(f"\n_{symbol}:\n")
+    assert found, f"{symbol} missing from {executable}"
+    return code.split("\n_", 1)[0]
+
+
 def check(compiler, work, sources, compiled, expected, expected_err=""):
     # Run the same program and check its observable behavior against the
     # same expectation. Keep the two outputs distinct so the control build

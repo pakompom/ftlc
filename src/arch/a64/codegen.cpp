@@ -291,7 +291,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
     static bool is_table_root(const Block*) { return false; }
     static bool table_touch(const Block*) { return false; }
     static constexpr bool follow_outer_part = true;
-    static bool rematerializable(const Inst* i) {
+    bool rematerializable(const Inst* i) const {
+        // Darwin TLS needs a pthread key lookup and a relocated offset.
+        // Save the address across calls just like any other computed pointer.
+        if (target_os_macos && tls_global(i)) return false;
         return i->op == Op::Const || i->op == Op::FConst || i->op == Op::GlobalAddr || i->op == Op::StrAddr;
     }
     enum RematKind : u8 { RematValue = 1, RematChild = 2 };

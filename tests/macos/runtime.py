@@ -1,5 +1,17 @@
 import subprocess
 
+from separate_support import disassembly
+
+
+def test_tls_checks(compiler, work):
+    # Each call can throw. The address of the flag is stable across all
+    # three calls, but its value has to be read again after every call.
+    subprocess.run([compiler, "--separate", "-O3", "-g", "main.cpp", "step.cpp", "-o", "test"],
+                   cwd=work, check=True)
+    subprocess.run(["./test"], cwd=work, check=True)
+    code = disassembly(work, "test", "gather")
+    assert code.lower().count("tpidrro_el0") <= 1, code
+
 
 def test_runtime(compiler, work):
     def run(*cmd):

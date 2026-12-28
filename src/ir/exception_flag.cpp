@@ -121,8 +121,10 @@ bool phi_join(FlagFlow& ff, Block* b, Inst* l, Constant&& constant) {
     if (!known) return false;
     if (ff.lazy_guard && !only_zero_tested(ff.f, l)) return false;
     if (b->insts.size() > 12) return false;
+    // Inlined checks often form the flag's GlobalAddr in the join itself.
+    // Its presence doesn't prevent us from using the incoming flag values.
     for (const Inst* i : b->insts)
-        if (i != l && i != b->terminator() && i->op != Op::Phi && !decision_op(i->op)) return false;
+        if (i != l && i != l->ops[0] && i != b->terminator() && i->op != Op::Phi && !decision_op(i->op)) return false;
     Function& f = const_cast<Function&>(ff.f);
     IRBuilder B(f);
     Inst* addr = l->ops[0];
