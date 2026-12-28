@@ -87,9 +87,10 @@ ftlc --separate --time main.cpp physics.cpp sound.c -o app
 
 The first build writes machine code and dependencies to `app.ftlc/`. Editing
 `physics.cpp` recompiles one file. Editing a header rebuilds its users. With
-only source inputs the driver can skip an unchanged link or relink after a
-shared library changes. No background process is needed. Use `--time=json`
-for rebuild counts and phase times or `--cache=off` to force a rebuild.
+source inputs and no archives, the driver skips an unchanged link and relinks
+after an object or shared library changes. No background process is needed.
+Use `--time=json` for rebuild counts and phase times or `--cache=off` to
+force a rebuild.
 
 The default mode allows cross-file inlining and can be faster on clean builds.
 With one source and no external link inputs, `--separate` caches a whole-program

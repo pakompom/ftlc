@@ -64,9 +64,16 @@ int price(int n) { return n * *ptr; }
     (work / "generated.d").unlink()
     obj("--cache")
     assert "generated.c" in (work / "generated.d").read_text()
-    subprocess.run([compiler, "--separate", "generated.o", "client.c", "-o", "client"],
-                   check=True, cwd=work)
-    assert subprocess.check_output([work / "client"], text=True) == "12 16 15\n"
+    # A directly linked object affects only the link. Replacing it
+    # must change the result without recompiling the client.
+    inputs = ["generated.o", "client.c"]
+    check(compiler, work, inputs, 0, "12 16 15\n")
+    before = (work / "test").stat().st_mtime_ns
+    check(compiler, work, inputs, 0, "12 16 15\n")
+    assert (work / "test").stat().st_mtime_ns == before
+    unit.write_text(padding + folded.replace("= 3", "= 7") + steady)
+    obj("--cache")
+    check(compiler, work, inputs, 0, "12 16 35\n")
 
 
 @only(macos)

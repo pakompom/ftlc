@@ -107,9 +107,10 @@ struct Dependencies {
         BuildCache::put_field(out, output), put_u64(out, inputs.size());
         for (auto& e : inputs)
             put_u64(out, e.kind), BuildCache::put_field(out, e.path), BuildCache::put_field(out, e.value);
+        // Explicit objects have no source dependencies, but their names
+        // and order are still part of the link.
         for (const auto& file : paths)
-            if (auto it = uses.find(file); it != uses.end())
-                BuildCache::put_field(out, file), BuildCache::put_field(out, it->second);
+            BuildCache::put_field(out, file), BuildCache::put_field(out, uses[file]);
         seal(out);
         write_whole(path, out);
     }
@@ -211,22 +212,26 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     // self-contained and never require the cache directory at link time.
     usize sources = count_if(opt.inputs, [](const char* s) { return !is_object_path(s); });
     bool shared = sources >= 8;
-    // Like link(), ignore -lm and other bundled libraries when deciding
-    // whether an external input could change the link.
-    bool source_only = sources == opt.inputs.size()
-        && std::ranges::all_of(opt.libs, [](const auto& lib) { return runtime_library(lib.name); });
+    // Explicit objects have a stable position just like cached sources.
+    // Archives need member selection and thin members can change separately.
+    bool fixed_inputs = std::ranges::all_of(opt.libs, [](const auto& lib) { return runtime_library(lib.name); })
+        && none_of(opt.inputs, [](StringView path) { return path.ends_with(".a"); });
     // A single closed unit can use ordinary whole-program optimization.
     // Plugin emitters can produce additional outputs outside this index.
-    bool standalone = source_only && sources == 1 && opt.dylibs.empty() && opt.rpaths.empty() && Plugin::all().empty();
+    bool standalone = fixed_inputs && sources == 1 && opt.inputs.size() == 1 && opt.dylibs.empty()
+        && opt.rpaths.empty() && Plugin::all().empty();
     Config cfg = config(cache_flag == 0 ? 0 : 1);
     // Explicit object links do not consume or update the source graph.
     Hash128 key = cfg.enabled && sources ? command_key(opt, argc, argv, shared, standalone) : Hash128{};
     bool reuse = key != Hash128{};
+    bool owned_link = reuse && fixed_inputs;
     String index = dir + "/deps";
+    String external;
     for (usize k = 0; k < paths.size(); ++k) {
         const char* in = opt.inputs[k];
         if (is_object_path(in)) {
             paths[k] = in;
+            if (owned_link) external += "/" + Track::stat_sig(in, false);
             continue;
         }
         // -x applies only to following inputs. The language belongs to
@@ -236,15 +241,14 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     }
     if (shared) paths.push_back(dir + "/runtime.o");
     if (reuse) inputs.load(index, key, paths);
-    // Dylib exports and install names affect only the final link. Record
-    // them once, outside the per-source dependency graph, so replacing a
-    // library relinks the program without recompiling any clients.
+    // Record external inputs outside the per-source dependency graph.
+    // Replacing an object or library only invalidates the final link.
     auto link_stamp = [&] {
         String id = Track::stat_sig(opt.output.c_str(), false);
+        id += external;
         for (const auto& lib : opt.dylibs) id += "/" + Track::stat_sig(lib.path.c_str(), false);
         return id;
     };
-    bool owned_link = reuse && source_only;
     bool linked = owned_link && !inputs.linked.empty() && inputs.linked == link_stamp();
     for (usize k = 0; k < opt.inputs.size(); ++k)
         if (!is_object_path(opt.inputs[k]) && (!inputs.hit(paths[k]) || (standalone && !linked))) dirty.push_back(k);
@@ -301,8 +305,8 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     Vec<String> objects(paths.size());
     if (dirty.size() == 1) {
         // A large C++ build can have more saved code than input text.
-        // Bind public names while the dirty input parses. A source-only
-        // link has fixed object positions, even before compilation finishes.
+        // Bind public names while the dirty input parses. Fixed positions
+        // preserve weak symbol precedence even if the first input is dirty.
         std::thread reader;
         if (owned_link && shared && jobs() > 1)
             reader = std::thread([&] {
