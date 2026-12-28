@@ -1,5 +1,11 @@
 #include "api.h"
 
+// SysV ignores the tail padding for both the argument and the result.
+Padded host_padded(Padded p) { return (Padded){p.d + 1}; }
+unsigned char host_inc(unsigned char x) { return x + 1; }
+short host_short(short x) { return x + 1; }
+int host_narrow(int (*cb)(signed char), unsigned x) { return cb(x); }
+
 Mixed host_mix(Mixed m, Tiny t) {
     return (Mixed){m.x + t.v[0], m.y + t.v[1] + t.v[2]};
 }

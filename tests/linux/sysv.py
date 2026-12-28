@@ -4,7 +4,8 @@ from separate_support import check
 
 
 def test_record_abi(compiler, work):
-    subprocess.run(["cc", "-shared", "-fPIC", "host.c", "-o", "librecords.so"], cwd=work, check=True)
+    # Optimized host code can leave high bits of narrow values unspecified.
+    subprocess.run(["cc", "-O2", "-shared", "-fPIC", "host.c", "-o", "librecords.so"], cwd=work, check=True)
     check(compiler, work, ["main.c", "callback.c", "-L.", "-lrecords", "-Wl,-rpath,$ORIGIN"], 2, "")
 
 

@@ -6,6 +6,7 @@
 #include "front/unsupported.h"
 #include "ir/alias.h"
 #include "ir/passes.h"
+#include "ir/util.h"
 #include "ir/x86_vops.h"
 #include "ir/a64_vops.h"
 
@@ -226,45 +227,50 @@ void sysv_classify(const Type* t, u32 off, SysvClass* cls) {
         else if (!fd.bit_width && fd.offset % max<u32>(fd.ty->align, 1)) sysv_merge(cls[first], Memory);
         else sysv_classify(fd.ty, off + fd.offset, cls);
 }
-bool sysv_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out) {
+
+// Each occupied eightbyte gets a register, except SSE/SSEUP which
+// shares one vector register. Tail padding consumes no register.
+NativeArg sysv_aggregate(Type* t) {
     using enum SysvClass;
-    if (!t->is_struct() || !t->size || t->size > 16 || !trivially_copyable(t)) return false;
+    if (!t->is_struct() || !t->size || t->size > 16 || !trivially_copyable(t)) return {};
     SysvClass cls[2] = {None, None};
     sysv_classify(t, 0, cls);
+    NativeArg a{0, u8(min(t->align, 16u)), 1, false, Ty::None, u8(t->size)};
     if (cls[0] == SseUp) cls[0] = Sse;
     if (cls[1] == SseUp && cls[0] == Sse) {
-        out.push_back({0, Ty::V128, false});
-        return true;
+        a.lane = Ty::V128;
+        return a;
     }
-    for (u32 w = 0; w * 8 < t->size; ++w) {
-        u32 at = w * 8, len = std::min<u32>(8, t->size - at);
+    if (cls[1] != None) a.count = 2;
+    for (u32 w = 0; w < a.count; ++w) {
+        Ty& lane = w ? a.second : a.lane;
         if (cls[w] == Sse || cls[w] == SseUp) {
-            if (len != 8 && len != 4) return false;
-            out.push_back({static_cast<u8>(at), len == 8 ? Ty::F64 : Ty::F32, false});
-        } else if (cls[w] == Integer) {
-            for (u32 c = 8; len; c /= 2)
-                for (; len >= c; at += c, len -= c)
-                    out.push_back({static_cast<u8>(at), c == 8 ? Ty::I64 : c == 4 ? Ty::I32 : c == 2 ? Ty::I16 : Ty::I8, false});
-        } else {
-            return false;
-        }
-    }
-    return true;
-}
-
-// A SysV record gets one register per eightbyte, except SSE/SSEUP which
-// shares one vector register. Reuse the naked return classifier. Its small
-// integer pieces name memory accesses, not separate argument registers.
-NativeArg sysv_aggregate(Type* t) {
-    SmallVec<Function::RetPiece, 2> pieces;
-    if (!sysv_ret_pieces(t, pieces)) return {};
-    NativeArg a{0, u8(min(t->align, 16u)), 1, false, Ty::None, u8(t->size)};
-    for (auto p : pieces) {
-        Ty lane = p.mem == Ty::F32 || p.mem == Ty::F64 || p.mem == Ty::V128 ? p.mem : Ty::I64;
-        if (p.offset < 8) a.lane = lane;
-        else a.second = lane, a.count = 2;
+            u32 len = min(8u, t->size - 8 * w);
+            if (len != 8 && len != 4) return {};
+            lane = len == 8 ? Ty::F64 : Ty::F32;
+        } else if (cls[w] == Integer) lane = Ty::I64;
+        else return {};
     }
     return a;
+}
+
+// Only naked functions need a list of the individual memory accesses.
+bool sysv_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out) {
+    NativeArg a = sysv_aggregate(t);
+    for (u32 w = 0; w < a.count; ++w) {
+        u32 at = 8 * w;
+        Ty lane = a.lane_at(w);
+        if (lane != Ty::I64) out.push_back({u8(at), lane, false});
+        else {
+            u32 len = min(8u, t->size - at);
+            for (u32 c : {8, 4, 2, 1})
+                if (len & c) {
+                    out.push_back({u8(at), int_ty_of_width(c), false});
+                    at += c;
+                }
+        }
+    }
+    return a.count != 0;
 }
 
 void sysv_signature(const Func& src, Function& f) {
@@ -828,6 +834,14 @@ class Lowerer {
     Vec<Inst*> setjmps_;
     Vec<Inst*> setjmp_marks_;
 
+    // Both ends of a private call are known. An escaped call must use
+    // the platform ABI even if its body is in this translation unit.
+    // A variadic virtual thunk must also match its method's ABI.
+    bool can_use_private_abi(Func* f) const {
+        return !prog_.native_object || (!f->external && !(f->dispatch_of() && f->va)
+            && !prog_.function_addresses.contains(f) && !prog_.host_names.contains(f) && f->body);
+    }
+
     Function* make_ir_function(Func* f) {
         Function* irf = arena().make<Function>();
         irf->name = String(interner().name(f->link_name ? f->link_name : f->name));
@@ -835,13 +849,7 @@ class Lowerer {
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
-        // Only a private function can use body-dependent register promotion.
-        // The other end of an escaped call may be a cached object or an
-        // external library. Fix its ABI from the declaration alone.
-        // A variadic virtual thunk has to preserve the caller's stack. Use
-        // the method ABI even for a thunk whose address never escapes.
-        bool private_abi = !prog_.native_object || (!f->external && !(f->dispatch_of() && f->va)
-            && !prog_.function_addresses.contains(f) && !prog_.host_names.contains(f) && f->body);
+        bool private_abi = can_use_private_abi(f);
         if (private_abi && f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
             irf->reg_ret = target_is_x64 && (f->attrs & FnAttr::Naked) ? sysv_ret_pieces(f->ty->base, irf->ret_pieces)
@@ -1294,7 +1302,12 @@ class Lowerer {
             }
         Vec<Inst*> args;
         for (usize i = 0; i < src->params.size(); ++i) {
-            Inst* a = mark_narrow(emit(Op::Arg, abi_ty(src->params[i]->ty)), src->params[i]->ty);
+            const Type* ty = src->params[i]->ty;
+            Inst* a = emit(Op::Arg, abi_ty(ty));
+            // AAPCS64 callers needn't extend a char or short. Let the
+            // parameter store narrow it, even when promoted by mem2reg.
+            if (!(target_os_linux && arch_info.arch == Arch::A64 && ty->size < 4 && !can_use_private_abi(src)))
+                mark_narrow(a, ty);
             a->imm = i64(i);
             args.push_back(a);
             if (src->params[i]->restrict_ptr) {
@@ -3449,7 +3462,7 @@ class Lowerer {
                 bool terminate = e->fn == prog_.throw_point && !handlers();
                 Function* callee = func_of(terminate ? prog_.uncaught : e->fn);
                 f_->calls_vec_alloc |= callee->vec_alloc;
-                Inst* c = mark_narrow(f_->new_inst(Op::Call, callee->ret_ty), e->fn->ty->base);
+                Inst* c = f_->new_inst(Op::Call, callee->ret_ty);
                 if (callee->is_runtime && callee->name == "__ftl_fnptr_raw")
                     c->ty = e->ty->kind == TypeKind::Void ? Ty::None : abi_ty(e->ty);
                 bool checked = e->b && prog_.exc_active && e->fn->may_throw && handlers();
@@ -3558,7 +3571,13 @@ class Lowerer {
                     && !e->fn->ty->base->is_aggregate())
                     return zero_of(abi_ty(e->fn->ty->base) == Ty::F32 ? Ty::F64 : abi_ty(e->fn->ty->base));
                 if (c->ty == Ty::F32) return emit(Op::FExt, Ty::F64, {c});
-                return c;
+                // SysV and AAPCS64 only guarantee the low return bits.
+                // A bool's upper register bits must not make false true.
+                const Type* result = e->fn->ty->base;
+                if (target_os_linux && prog_.native_object && (!e->fn->body || e->fn->imported)
+                    && result->is_integer() && result->size < 4)
+                    return result->kind == TypeKind::Bool ? emit(Op::ZExt8, Ty::I32, {c}) : narrow(c, result);
+                return mark_narrow(c, result);
             }
             case ExprKind::Syscall: {
                 if (asm_imm_kind(e->ival) == AsmOp::AsmStmt) return iconst(0, Ty::I64);
