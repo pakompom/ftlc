@@ -5297,13 +5297,14 @@ struct Preprocessor {
             }
         sort(inside);
         inside.erase(std::unique(inside.begin(), inside.end()), inside.end());
-        Vec<u32> own = r.kept ? own_of(r.n) : Vec<u32>{};
+        // An unshared read can still sit inside a shared parent in an include cycle.
+        Vec<u32> own = own_of(r.n);
         if (!own.empty() && file_state[read_file[r.n]] != 1) {
             r.kept = false;
             for (OpenRead& o : open_reads) o.kept = false;
         }
         if (!r.kept) unshared.insert(r.n);
-        else if (!own.empty()) own_inside[r.n] = own;
+        if (!own.empty()) own_inside[r.n] = own;
         if (!inside.empty()) used_inside[r.n] = std::move(inside);
         Vec<FileRead>& fr = file_reads[read_file[r.n]];
         if (fr.size() < 32 && r.kept) fr.push_back({std::move(r.ctx), std::move(r.deps), r.n, std::move(own)});
