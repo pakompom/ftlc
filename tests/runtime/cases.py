@@ -4,6 +4,14 @@ from separate_support import Program, check, disassembly
 test_static_order = Program("during.cpp", "between.cpp", expected="+1 +2 top -2 +3 late -3 between -1 ")
 
 
+def test_fp_contract(compiler, work):
+    # Reuse the output and cache across changes of arithmetic policy.
+    check(compiler, work, ["contract.c"], 1, "separate\n")
+    fast = ["-ffp-contract=fast", "contract.c"]
+    check(compiler, work, fast, 1, "fused\n")
+    check(compiler, work, [*fast, "-frounding-math"], 1, "separate\n")
+
+
 def test_explicit_builtins(compiler, work):
     # A dylib also puts whole-program builds through native object lowering.
     check(compiler, work, ["-g", "client.cpp", "replacements.c", "-lz"], 2, "")

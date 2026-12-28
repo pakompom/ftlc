@@ -151,7 +151,7 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
     key_u64(h, o.isa & (Avx | Bmi | Bmi2 | Lzcnt));
     key_u64(h, u64(o.optimize) | u64(o.stack_protector) << 5 | u64(o.frame_pointer) << 9);
     key_u64(h, u64(m.avx2) | u64(m.zmm) << 1 | u64(m.popcnt) << 2 | u64(m.fma) << 3 | u64(m.avx512) << 4
-                   | u64(m.null_checks) << 5 | u64(m.optimize_size) << 6);
+                   | u64(m.null_checks) << 5 | u64(m.optimize_size) << 6 | u64(m.fp_contract) << 7);
     if (f.raises_isa) key_u64(h, f.target_isa);
     key_signature(h, f);
     if constexpr (exact)

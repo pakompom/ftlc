@@ -784,9 +784,21 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 if (std::ranges::all_of(users, [&](const Inst* u) { return u->block == b && low_reader(u, i); }))
                     fold_reader(i, Fold::Low);
             }
+        // Contract after float narrowing. Reuse operand folding to extend
+        // the two inputs' live ranges rather than materializing a product.
+        // Runtime math can rely on a separately rounded intermediate.
+        bool contract = optimized_ && mod_.fp_contract && !f_.is_runtime;
         for (Block* b : f_.blocks)
             for (Inst* i : b->insts) {
-                if (i->dead || i->op != Op::Select || (i->ty != Ty::I32 && i->ty != Ty::I64)) continue;
+                if (i->dead) continue;
+                if (contract && (i->op == Op::FAdd || i->op == Op::FSub) && is_fp(i->ty)) {
+                    for (Inst* p : i->ops)
+                        if (p->op == Op::FMul && p->ty == i->ty && sole_use(p, b)) {
+                            fold_reader(p, Fold::Operand);
+                            break;
+                        }
+                }
+                if (i->op != Op::Select || (i->ty != Ty::I32 && i->ty != Ty::I64)) continue;
                 Inst* x = i->ops[1];
                 Inst* y = i->ops[2];
                 auto arm = [&](const Inst* v) {
@@ -2077,6 +2089,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         remat(i, d);
         done(i, d);
     }
+    void fused(Inst* i, const Inst* product, const Inst* addend, FmaOp op) {
+        u32 a = F(product->ops[0], FS0), b = F(product->ops[1], FS1), c = F(addend, FS2), d = D(i, FS0);
+        a_.ins(fmadd(dbl_of(i->ty), d, a, b, c, op));
+        done(i, d);
+    }
     void unary(Inst* i) {
         Inst* x = i->ops.empty() ? nullptr : i->ops[0];
         u32 sf = sf_of(i->ty);
@@ -2110,7 +2127,15 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 return done(i, d);
             }
             case Op::FAdd:
-            case Op::FSub:
+            case Op::FSub: {
+                Inst* y = i->ops[1];
+                bool left = skip_[x->id] == Fold::Operand;
+                if (left || skip_[y->id] == Fold::Operand) {
+                    FmaOp op = i->op == Op::FAdd ? FmaOp::Add : left ? FmaOp::SubAddend : FmaOp::SubProduct;
+                    return fused(i, left ? x : y, left ? y : x, op);
+                }
+                [[fallthrough]];
+            }
             case Op::FMul:
             case Op::FDiv: {
                 u32 d = D(i, FS0), a = F(x, FS0), b = F(i->ops[1], FS1);
@@ -2125,11 +2150,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 a_.ins(fcsel(dbl_of(i->ty), d, a, b, i->op == Op::FMin ? MI : GT));
                 return done(i, d);
             }
-            case Op::FFma: {
-                u32 a = F(x, FS0), b = F(i->ops[1], FS1), c = F(i->ops[2], FS2), d = D(i, FS0);
-                a_.ins(fmadd(dbl_of(i->ty), d, a, b, c));
-                return done(i, d);
-            }
+            case Op::FFma: return fused(i, i, i->ops[2], FmaOp::Add);
             case Op::FNeg:
             case Op::FSqrt:
             case Op::FAbs:

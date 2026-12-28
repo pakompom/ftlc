@@ -14,6 +14,9 @@ does not support gives one error (the few noted below throw at run time instead)
   independent translation units and reuses them across edits.
 - A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty; `__has_include` gives 0.
 - `-f` options are a fixed list: an unknown one is an error. `-ffast-math` has no effect.
+- On AArch64, `-ffp-contract=fast` allows a scalar multiply and add or subtract to round once,
+  even across statements. Other modes keep separate rounding. Whole-program builds require
+  all source units to opt in. `-frounding-math` disables contraction. Explicit FMA is unaffected.
 - `-fno-exceptions` and `-fno-rtti` have no effect.
 - Any `-mavx512*` flag enables AVX-512 F, BW, DQ and VL together.
 - On Linux and Windows executables load at a fixed address (no PIE); on Linux the stack and the heap are still

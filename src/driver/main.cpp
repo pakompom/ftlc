@@ -199,6 +199,7 @@ struct LinkFlags {
     bool delete_null_checks = true;
     bool wrapv = false;
     bool rounding_math = false;
+    bool fp_contract = false;
     bool unsigned_char = !Ftl::arch_info.char_signed;
     bool debug = false;
     bool ssp = false, ssp_strong = false, ssp_all = false;
@@ -438,6 +439,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-U <name>\tundefine a macro\n"
      "-funsigned-char\tplain char is unsigned\n"
      "-fwrapv\tsigned overflow wraps around\n"
+     "-ffp-contract=fast\tallow fused scalar multiply-adds on AArch64\n"
      "-fno-strict-aliasing\taccesses through other types may alias\n"
      "-fstrict-std\tgive libstdc++'s hash values and glibc's random\n"
      "\tnumber sequence (the standard leaves both open)\n"
@@ -809,7 +811,7 @@ constexpr AcceptedOption accepted_f_options[] = {
     {"-f[no-]prefetch-loop-arrays"}, {"-f[no-]peel-loops"}, {"-fvect-cost-model=*"}, {"-fsimd-cost-model=*"},
     {"-ftemplate-depth=*"}, {"-fconstexpr-depth=*"}, {"-fconstexpr-ops-limit=*"},
     {"-f[no-]fast-math"}, {"-f[no-]finite-math-only"}, {"-f[no-]signed-zeros"}, {"-f[no-]associative-math"},
-    {"-f[no-]reciprocal-math"}, {"-f[no-]unsafe-math-optimizations"}, {"-f[no-]math-errno"}, {"-ffp-contract=*"},
+    {"-f[no-]reciprocal-math"}, {"-f[no-]unsafe-math-optimizations"}, {"-f[no-]math-errno"},
     {"-f[no-]trapping-math"}, {"-fexcess-precision=*"},
     {"-f[no-]exceptions"}, {"-f[no-]rtti"}, {"-f[no-]asynchronous-unwind-tables"}, {"-f[no-]unwind-tables"},
     {"-f[no-]threadsafe-statics"}, {"-fconcepts"}, {"-fcoroutines"}, {"-fno-short-enums"}, {"-fhosted"},
@@ -1036,6 +1038,8 @@ Options parse_args(int argc, char** argv) {
         else if (a == "-fno-gnuc-macros")
             o.predefs += "#undef __GNUC__\n#undef __GNUC_MINOR__\n#undef __GNUC_PATCHLEVEL__\n#undef __GNUG__\n"
                          "#undef __GXX_ABI_VERSION\n#undef __GNUC_STDC_INLINE__\n#undef __GNUC_GNU_INLINE__\n";
+        else if (a == "-ffp-contract=fast" || a == "-ffp-contract=off" || a == "-ffp-contract=on")
+            o.link.fp_contract = a == "-ffp-contract=fast";
         else if (f_switch("strict-aliasing", o.link.strict_aliasing)
                  || f_switch("delete-null-pointer-checks", o.link.delete_null_checks) || f_switch("wrapv", o.link.wrapv)
                  || f_switch("strict-overflow", o.link.wrapv, false) || f_switch("rounding-math", o.link.rounding_math)
@@ -1918,6 +1922,7 @@ struct LinkFlagField {
 constexpr LinkFlagField link_flag_fields[] = {
     {"nosa", &LinkFlags::strict_aliasing, true}, {"nonull", &LinkFlags::delete_null_checks, true},
     {"wrapv", &LinkFlags::wrapv, false},         {"frm", &LinkFlags::rounding_math, false},
+    {"fpc", &LinkFlags::fp_contract, false},
     {"uchar", &LinkFlags::unsigned_char, false}, {"debug", &LinkFlags::debug, false},
     {"ssp", &LinkFlags::ssp, false},             {"sspstrong", &LinkFlags::ssp_strong, false},
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
@@ -3032,6 +3037,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             for (const LinkFlagField& f : link_flag_fields)
                 if (u.link.*f.flag != LinkFlags{}.*f.flag) opt.link.*f.flag = u.link.*f.flag;
         }
+        // A whole-program link shares arithmetic after inlining. A single
+        // permissive unit must not change rounding in the other units.
+        opt.link.fp_contract = std::ranges::all_of(*units, [](const Unit& u) { return u.link.fp_contract; });
         code_flags(opt);
         opt.input = (u0.shown.empty() ? u0.path : u0.shown).c_str();
         every_header = !pull_units(*units, plan, main_lines);
@@ -3452,6 +3460,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Ftl::popcnt_insn = mod.popcnt;
     mod.isa = opt.isa | (mod.popcnt ? Popcnt : 0);
     mod.fma = (opt.isa & Fma) != 0;
+    mod.fp_contract = arch_info.arch == Arch::A64 && opt.link.fp_contract && !opt.link.rounding_math;
     Backend::CodegenOptions co;
     co.optimize = opt.opt_level > 0;
     co.isa = opt.isa;

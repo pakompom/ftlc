@@ -220,8 +220,9 @@ inline u32 fcmpe(u32 dbl, u32 rn, u32 rm) { return fcmp(dbl, rn, rm) | 0x10; }
 inline u32 fcsel(u32 dbl, u32 rd, u32 rn, u32 rm, Cond c) {
     return 0x1E200C00u | dbl << 22 | rm << 16 | c << 12 | rn << 5 | rd;
 }
-inline u32 fmadd(u32 dbl, u32 rd, u32 rn, u32 rm, u32 ra) {
-    return 0x1F000000u | dbl << 22 | rm << 16 | ra << 10 | rn << 5 | rd;
+enum class FmaOp : u32 { Add = 0, SubProduct = 0x8000, SubAddend = 0x208000 };
+inline u32 fmadd(u32 dbl, u32 rd, u32 rn, u32 rm, u32 ra, FmaOp op) {
+    return 0x1F000000u | u32(op) | dbl << 22 | rm << 16 | ra << 10 | rn << 5 | rd;
 }
 inline u32 scvtf(u32 sf, u32 dbl, u32 rd, u32 rn) { return 0x1E220000u | sf << 31 | dbl << 22 | rn << 5 | rd; }
 inline u32 ucvtf(u32 sf, u32 dbl, u32 rd, u32 rn) { return 0x1E230000u | sf << 31 | dbl << 22 | rn << 5 | rd; }

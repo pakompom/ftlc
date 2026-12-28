@@ -839,6 +839,7 @@ struct Module {
     bool zmm = false;
     bool popcnt = false;
     bool fma = false;
+    bool fp_contract = false;
     bool avx512 = false;
     u64 isa = 0;
     bool null_checks = false;
