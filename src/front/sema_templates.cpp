@@ -7252,8 +7252,11 @@ Type* Parser::overload_set_arg(Deduction& d, Type* pp, Expr* e) {
         for (Func* g = e->fn; g; g = g->next_overload) set.push_back(g);
         if (any_of(set, [](Func* g) { return !g->runtime; }))
             erase_if(set, [](Func* g) { return g->runtime; });
-        if (set.size() == 1) return visible_func_type(set[0]);
     }
+    // The overload chain may also hold private copies from earlier
+    // header reads. Deducing a callback sees the same set as a call.
+    if (fn_views_ && set.size() > 1) erase_if(set, [&](Func* f) { return fn_hidden(f); });
+    if (set.size() == 1) return visible_func_type(set[0]);
     for (Func* g : set) {
         Deduction t = d;
         Type* gt = visible_func_type(g);
