@@ -886,16 +886,14 @@ DeclSpec Parser::decl_spec_impl(Type* base) {
                     next();
                     continue;
                 }
-                if (cxx() && !base) {
-                    if (n == "explicit") {
-                        ds.is_explicit = explicit_spec();
-                        continue;
-                    }
-                    if (n == "friend") {
-                        ds.is_friend = true;
-                        next();
-                        continue;
-                    }
+                if (cxx() && !base && n == "explicit") {
+                    ds.is_explicit = explicit_spec();
+                    continue;
+                }
+                if (cxx() && n == "friend") {
+                    ds.is_friend = true;
+                    next();
+                    continue;
                 }
                 if (cxx() && n == "mutable") {
                     ds.is_mutable = true;

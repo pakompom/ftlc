@@ -2609,8 +2609,6 @@ Type* Parser::class_body(Type* st, u32 name) {
         bool is_virtual = false, is_inline = false, is_explicit = false, is_friend = false, is_static = false, is_constexpr = false;
         bool is_consteval = false, is_constinit = false;
         bool is_mutable = false, no_unique = false;
-        if (is_ident(S_friend, 1) && !is_ident(S_friend) && is_type_start(0))
-            std::swap(toks_[pos_], toks_[pos_ + 1]);
         for (;;) {
             if (is_ident(S___ftl_no_unique_address)) no_unique = true;
             else if (is_ident(S_virtual)) is_virtual = true;
@@ -2851,6 +2849,9 @@ Type* Parser::class_body(Type* st, u32 name) {
             } else
                 ds = decl_spec();
         }
+        // A friend specifier can follow the return type. Keep the token order
+        // intact for comparison with the same class in another translation unit.
+        is_friend |= ds.is_friend;
         if (is(Tok::Semi) && ds.ty && ds.ty->is_struct() && interner().name(ds.ty->sd->name) == "__anon_struct") {
             next();
             end_bits();
