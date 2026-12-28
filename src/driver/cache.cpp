@@ -261,17 +261,30 @@ inline String observe(const Track::Entry& e) {
     return "?";
 }
 
-inline bool unchanged(const Track::Entry& e) {
-    usize at = e.kind == Track::Read ? e.value.find('@') : String::npos;
-    if (at != String::npos && Track::stat_sig(e.path.c_str(), false) == StringView(e.value).substr(at + 1)) return true;
-    return observe(e) == StringView(e.value).substr(0, at);
+inline bool unchanged(Track::Entry& e, Atomic<bool>* refreshed = nullptr) {
+    if (e.kind != Track::Read) return observe(e) == e.value;
+    usize at = e.value.find('@');
+    if (at != String::npos) {
+        if (Track::stat_sig(e.path.c_str(), false) == StringView(e.value).substr(at + 1)) return true;
+        if (!at) return false; // Object stamps have no content hash.
+    }
+    // A just-written file starts with only a hash. Once it settles, remember
+    // the stamp from *before* re-reading it so later edits can skip the read.
+    String stamp = refreshed ? Track::stat_sig(e.path.c_str(), true) : String{};
+    if (observe(e) != StringView(e.value).substr(0, at)) return false;
+    if (!stamp.empty()) {
+        if (at != String::npos) e.value.resize(at);
+        e.value += "@" + stamp;
+        *refreshed = true;
+    }
+    return true;
 }
 
 #if defined(FTL_NATIVE_LINK)
 // These checks must complete before the driver knows whether it will fork
 // multiple compiler processes. Join their threads here. Starting the shared
 // codegen pool before a fork would strand its workers in the parent.
-inline String changed_inputs(const Vec<Track::Entry>& inputs, StringView focus = {}) {
+inline String changed_inputs(Vec<Track::Entry>& inputs, StringView focus = {}, Atomic<bool>* refreshed = nullptr) {
     String mask((inputs.size() + 7) / 8, 0);
     usize lanes = min(usize(jobs()), 1 + inputs.size() / 384);
     auto probe = [&](usize lane) {
@@ -279,7 +292,7 @@ inline String changed_inputs(const Vec<Track::Entry>& inputs, StringView focus =
         for (usize i = begin * 8; i < min(end * 8, inputs.size()); ++i) {
             auto& e = inputs[i];
             if (!focus.empty() && e.path == focus && (e.kind == Track::Read || e.kind == Track::Identity)) continue;
-            if (!unchanged(e)) mask[i / 8] |= 1u << (i % 8);
+            if (!unchanged(e, refreshed)) mask[i / 8] |= 1u << (i % 8);
         }
     };
     Vec<std::thread> workers;
@@ -298,8 +311,8 @@ inline bool lookup(const Config& c, const Hash128& m, Result& out) {
         unlink(path.c_str());
         return false;
     }
-    for (const Candidate& cand : cs) {
-        if (!std::ranges::all_of(cand.deps, unchanged)) continue;
+    for (Candidate& cand : cs) {
+        if (!std::ranges::all_of(cand.deps, [](auto& e) { return unchanged(e); })) continue;
         String rpath = entry_path(c, 'r', cand.result), rdata;
         if (!read_regular_file(rpath, rdata)) continue;
         Result r;

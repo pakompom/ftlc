@@ -67,6 +67,12 @@ int main(void) { printf("%d", limit()); }
 """)
     inputs = ["-Igenerated", "-Idefaults", "main.c", "limit.c"]
     check(compiler, work, inputs, 2, "10")
+    # A generator can rewrite an unchanged header. Refresh the metadata
+    # without rebuilding it, but catch the next edit of the same size.
+    fallback.write_text("#define LIMIT 10\n")
+    check(compiler, work, inputs, 0, "10")
+    fallback.write_text("#define LIMIT 11\n")
+    check(compiler, work, inputs, 1, "11")
     override.write_text("#define LIMIT 20\n")
     check(compiler, work, inputs, 1, "20")
     fallback.write_text("#define LIMIT 30\n")

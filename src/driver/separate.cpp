@@ -28,6 +28,7 @@ struct Dependencies {
     UnorderedMap<String, usize> ids;
     UnorderedMap<String, String> uses;
     String changed, linked;
+    Atomic<bool> refreshed = false;
 
     void load(const String& path, Hash128 flags, const Vec<String>& paths) {
         String data;
@@ -50,7 +51,7 @@ struct Dependencies {
         }
         if (!r.ok) return inputs.clear(), uses.clear();
         if (next == paths.size()) linked = output;
-        changed = changed_inputs(inputs);
+        changed = changed_inputs(inputs, {}, &refreshed);
     }
 
     // A body edit usually reads the same headers. Reuse verified search
@@ -221,7 +222,8 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     // Plugin emitters can produce additional outputs outside this index.
     bool standalone = source_only && sources == 1 && opt.dylibs.empty() && opt.rpaths.empty() && Plugin::all().empty();
     Config cfg = config(cache_flag == 0 ? 0 : 1);
-    Hash128 key = cfg.enabled ? command_key(opt, argc, argv, shared, standalone) : Hash128{};
+    // Explicit object links do not consume or update the source graph.
+    Hash128 key = cfg.enabled && sources ? command_key(opt, argc, argv, shared, standalone) : Hash128{};
     bool reuse = key != Hash128{};
     String index = dir + "/deps";
     for (usize k = 0; k < paths.size(); ++k) {
@@ -359,14 +361,12 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     }
     auto built = Clock::now();
     auto loaded = built;
-    if (!current) {
-        if (!standalone) loaded = link(opt, paths, objects, linker);
-        if (reuse && (owned_link || !dirty.empty()))
-            inputs.save(index, key, paths, owned_link ? link_stamp() : String{});
-    }
+    if (!current && !standalone) loaded = link(opt, paths, objects, linker);
+    if (reuse && (!dirty.empty() || (owned_link && (!linked || inputs.refreshed))))
+        inputs.save(index, key, paths, owned_link ? link_stamp() : String{});
     if (opt.time_phases || opt.time_json) {
         auto ms = [](auto a, auto b) { return std::chrono::duration<f64, std::milli>(b - a).count(); };
-        auto end = current ? loaded : Clock::now();
+        auto end = Clock::now();
         if (opt.time_json) {
             std::fprintf(stderr, "{\"compiled\":%zu,\"inputs\":%zu,\"scan\":%.6f,\"compile\":%.6f,"
                                  "\"load\":%.6f,\"link\":%.6f,\"total\":%.6f",
