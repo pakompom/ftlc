@@ -32,6 +32,7 @@ int proc_pidpath(int pid, void* b, unsigned n) { return __darwin_proc_pidpath(pi
 typedef int CCRNGStatus, CCCryptorStatus;
 CCRNGStatus CCRandomGenerateBytes(void* b, unsigned long n) { arc4random_buf(b, n); return 0; }
 typedef unsigned mach_port_t, mach_port_name_t, task_t, task_name_t, thread_t, thread_act_t, semaphore_t, natural_t;
+typedef mach_port_t task_id_token_t;
 typedef unsigned mach_msg_type_number_t, task_flavor_t;
 typedef int integer_t, policy_t, *task_info_t;
 typedef thread_t* thread_array_t;

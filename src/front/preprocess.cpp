@@ -1021,6 +1021,9 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm) {
     }
 #endif
 #if defined(FTL_OS_MACOS)
+    // Darwin libc headers normally pull this declaration attribute from sys/cdefs.h.
+    if (included("stdlib.h") || included("stdint.h") || included("stdio.h") || included("sys/types.h"))
+        text("__unused __attribute__((__unused__))\n");
     if (included("dlfcn.h"))
         text("RTLD_NEXT ((void*)-1)\nRTLD_DEFAULT ((void*)-2)\nRTLD_SELF ((void*)-3)\nRTLD_MAIN_ONLY ((void*)-5)\n");
     if (included("TargetConditionals.h"))
