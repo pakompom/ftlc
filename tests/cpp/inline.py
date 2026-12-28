@@ -7,6 +7,13 @@ test_shared_init = Program("other.cpp", "main.cpp")
 test_inline_declarations = Program("-O0", "other.cpp", "main.cpp")
 
 
+def test_loop_leaf(compiler, work):
+    check(compiler, work, ["scan.cpp"], 1, "")
+    ir = subprocess.check_output([compiler, "-O3", "--emit-ir", "scan.cpp"], cwd=work, text=True)
+    scan = ir.split("func scan(", 1)[1].split("\n}", 1)[0]
+    assert "Call @Cursor::advance" not in scan, scan
+
+
 def test_friend_visibility(compiler, work):
     sources = ["other.cpp", "main.cpp"]
     check(compiler, work, sources, 2, "")

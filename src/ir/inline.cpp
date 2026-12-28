@@ -2120,6 +2120,10 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             bool keep_o0 = vector_only;
             u32 size = size_of[id(f)];
             const bool grown_only = size < caller_cap;
+            // A large caller can still have a tight loop over a tiny iterator or
+            // accessor. Bound growth from the original size as well as the hot
+            // caller ceiling, so repeated calls cannot consume the entire gap.
+            const u32 loop_leaf_cap = min(size + loop_caller_cap, hot_small_caller_cap);
             u32 once_grown = 0;
             u32 wrap_grown = 0;
             u64 frame_grown = 0;
@@ -2446,6 +2450,10 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                             && live_sites(g) == 1 && gs > single_site_limit && gs <= single_site_loop_limit
                             && !g->is_runtime && has_cycle(*g) && loop_callee_fits(c)
                             && live_f + live_across(*g, nullptr) <= loop_callee_pressure_limit);
+                if (!ok && !vector_only && size >= cap && gs <= inline_limit && size + gs <= loop_leaf_cap
+                    && !m.optimize_size && !g->is_runtime && !recursive[gi] && in_loop.contains(c) && !site_cold()
+                    && (leaf[gi] || !makes_non_cold_call(*g)))
+                    ok = true;
                 if (!ok && !vector_only && size < cap && !site_cold() && !f->always_inline && live_sites(g) == 1
                     && gs > single_site_limit && gs <= const_arg_inline_limit && !g->is_runtime && !recursive[gi]
                     && in_loop.contains(c)) {
