@@ -3095,7 +3095,8 @@ Type* Parser::class_body(Type* st, u32 name) {
                 Func* sv_fn = fn_;
                 bool named = false;
                 bool lazy_inst = implicit_instance(sd);
-                usize code = global_init_size();
+                bool dyn = cxx() && !fn_ && !in_runtime() && (is(Tok::Assign) || is(Tok::LBrace));
+                usize code = global_init_size(), tm = temps_.size();
                 auto name_static = [&] {
                     if (!exchange(named, true)) sd->statics.push_back({fname, g}), mark_member_name(fname);
                 };
@@ -3107,6 +3108,9 @@ Type* Parser::class_body(Type* st, u32 name) {
                     prog_.globals.push_back(g);
                     name_static();
                     note_section(g, member_from, decl_end);
+                    // The initializer's full-expression ends inside the guard.
+                    // Only the unit that built its temporaries may destroy them.
+                    if (dyn) global_temps(tm, dloc);
                     if (init || is_inline || ds.is_inline)
                         static_dtor_only(g, static_objs_.size(), dloc, lazy_inst, false);
                     if (parse_setup.native_object) guard_shared_init(g, code, dloc);
@@ -3115,17 +3119,6 @@ Type* Parser::class_body(Type* st, u32 name) {
                     && !ft->sd->complete && !ft->sd->lazy && ft->sd != sd) [[unlikely]]
                     diag_kind(DiagKind::IncompleteType, {{DiagEntity::Type, ft}}),
                         fatal(dloc, "variable has incomplete type '{}'", Types::display(ft));
-                bool dyn = cxx() && !fn_ && !in_runtime() && (is(Tok::Assign) || is(Tok::LBrace));
-                struct TempFlush {
-                    Parser* p;
-                    usize mark;
-                    bool on;
-                    SrcLoc loc;
-                    void (Parser::*flush)(usize, SrcLoc) = &Parser::global_temps;
-                    ~TempFlush() {
-                        if (on) (p->*flush)(mark, loc);
-                    }
-                } temp_flush{this, temps_.size(), dyn, dloc};
                 Type* sv_cls = cur_class_;
                 Var* sv_this = this_var_;
                 auto restore_scope = [&] {
