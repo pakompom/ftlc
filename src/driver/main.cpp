@@ -243,6 +243,8 @@ struct Options {
     bool static_link = false;
     Vec<Ftl::Backend::LibraryPath> dylibs;
     Vec<String> rpaths;
+    String interpreter;
+    Ftl::Backend::NativeOptions native_options() const { return {dylibs, rpaths, interpreter, link.pie}; }
 #endif
     String dep_file, dep_target;
     String output = Ftl::target_os_windows ? "a.exe" : "a.out";
@@ -3681,11 +3683,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
 #endif
     exe.write(object ? object : opt.output.c_str());
 #if defined(FTL_NATIVE_LINK)
-    if (native_link) {
-        Backend::NativeLink linker;
-        linker.dylibs = opt.dylibs, linker.rpaths = opt.rpaths, linker.pie = opt.link.pie;
-        linker.write(opt.output.c_str(), {native_bytes});
-    }
+    if (native_link) Backend::NativeLink{}.write(opt.output.c_str(), {native_bytes}, opt.native_options());
 #endif
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
     if (Edit::active() && !Edit::finish(opt.output.c_str())) Edit::refresh("new call target");

@@ -5,7 +5,7 @@
 // text in this image and instructions can still name global data directly.
 // Only ld.so touches the jump slots and populates imported data in BSS.
 struct Dynamic {
-    static constexpr StringView interpreter = target_is_x64 ? "/lib64/ld-linux-x86-64.so.2" : "/lib/ld-linux-aarch64.so.1";
+    StringView interpreter = target_is_x64 ? "/lib64/ld-linux-x86-64.so.2" : "/lib/ld-linux-aarch64.so.1";
     static constexpr usize stub = target_is_x64 ? 6 : 12;
     enum Kind { Call, Copy, Hook, ExportData };
     struct Symbol {
@@ -23,6 +23,7 @@ struct Dynamic {
     bool tls = false;
 
     Dynamic(LinkImage& img, Module& m, const Vec<u8>& live) {
+        if (!img.interpreter.empty()) interpreter = img.interpreter;
         auto function = [&](Function* f) {
             if (f->text_pos >= 0) return;
             f->text_pos = i64(img.code_size + calls++ * stub);

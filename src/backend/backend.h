@@ -173,6 +173,7 @@ struct LinkImage {
     };
     Span<const DylibId> dylib_ids;
     Span<const String> rpaths;
+    StringView interpreter;
 #endif
 #if defined(FTL_OS_WINDOWS)
     Vec<ImportLibrary> imports;
@@ -248,18 +249,23 @@ struct LibraryPath {
     String path;
     bool by_name; // Without an ELF SONAME, -l records a basename and a file input records its path.
 };
+// Link-only inputs borrowed from the driver. They do not affect how the
+// linker indexes existing objects while the edited unit is being compiled.
+struct NativeOptions {
+    Span<const LibraryPath> dylibs;
+    Span<const String> rpaths;
+    StringView interpreter;
+    bool pie = false;
+};
 class NativeLink {
     Unique<Native::Index> index;
    public:
-    Vec<LibraryPath> dylibs;
-    Vec<String> rpaths;
-    bool pie = false;
     NativeLink();
     ~NativeLink();
     // The source driver knows the link order before the dirty object
     // exists. Input buffers must remain in place until write returns.
     void prepare(const Vec<String>& objects);
-    bool write(const char* path, const Vec<StringView>& units, bool try_link = false);
+    bool write(const char* path, const Vec<StringView>& units, NativeOptions options = {}, bool try_link = false);
 };
 #endif
 

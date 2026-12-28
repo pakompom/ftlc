@@ -46,12 +46,20 @@ static void native_link_option(Options& o, String& pending, const String& arg) {
         else if (pending == "-framework") o.libs.push_back({o.inputs.size(), arg, LinkLibrary::Framework});
         else if (pending == "-syslibroot") o.headers.sdk = arg;
         else if (pending == "-F") o.headers.frameworks.push_back(arg);
+#else
+        else if (pending == "-dynamic-linker" || pending == "--dynamic-linker") o.interpreter = arg;
 #endif
         pending.clear();
     } else if (arg == "-rpath" || arg == "--rpath" || arg == "-l" || arg == "-L" || arg == "-z") pending = arg;
     else if (arg.starts_with("-rpath=") || arg.starts_with("--rpath=")) add_rpath(o, arg.substr(arg.find('=') + 1));
     else if (arg.starts_with("-l")) o.libs.push_back({o.inputs.size(), arg.substr(2)});
     else if (arg.starts_with("-L")) o.lib_dirs.push_back(arg.substr(2));
+#if defined(FTL_OS_LINUX)
+    // Consume this before matching file operands: the loader is itself a .so.
+    else if (arg == "-dynamic-linker" || arg == "--dynamic-linker") pending = arg;
+    else if (arg.starts_with("-dynamic-linker=") || arg.starts_with("--dynamic-linker="))
+        o.interpreter = arg.substr(arg.find('=') + 1);
+#endif
     else if (shared_library_path(arg)) o.libs.push_back({o.inputs.size(), arg, LinkLibrary::File});
     else if (arg == "-shared" || arg == "--shared" || arg == "-Bshareable")
         option_error("'%s': FTLC does not produce shared libraries", arg.c_str());

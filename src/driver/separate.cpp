@@ -131,9 +131,6 @@ static constexpr StringView runtime[] = {
 };
 
 static Clock::time_point link(const Options& opt, Vec<String>& paths, Vec<String>& objects, Backend::NativeLink& linker) {
-    linker.pie = opt.link.pie;
-    linker.dylibs = opt.dylibs;
-    linker.rpaths = opt.rpaths;
     usize added = 0;
     for (const auto& lib : opt.libs) {
         if (runtime_library(lib.name)) continue;
@@ -159,7 +156,7 @@ static Clock::time_point link(const Options& opt, Vec<String>& paths, Vec<String
     }
     if (!members.empty()) Backend::select_native_members(views, members);
     auto loaded = Clock::now();
-    linker.write(opt.output.c_str(), views);
+    linker.write(opt.output.c_str(), views, opt.native_options());
     return loaded;
 }
 

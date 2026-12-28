@@ -365,10 +365,10 @@ struct Index {
         }
         return {};
     }
-    bool link(const char* path, const Vec<StringView>& units, const NativeLink& options, bool try_link);
+    bool link(const char* path, const Vec<StringView>& units, const NativeOptions& options, bool try_link);
 };
 
-bool Index::link(const char* path, const Vec<StringView>& units, const NativeLink& options, bool try_link) {
+bool Index::link(const char* path, const Vec<StringView>& units, const NativeOptions& options, bool try_link) {
     if (!error.empty()) fatal("{}", error);
     Vec<Pair<u32, Node*>> init;
     for (usize k = 0; k < units.size(); ++k) {
@@ -395,6 +395,7 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
     Dylibs libs(options.dylibs);
     img.dylib_ids = libs.ids;
     img.rpaths = options.rpaths;
+    img.interpreter = options.interpreter;
     // Archive and source definitions have already won their names. Only
     // look up live unresolved references, once per coalesced symbol. The
     // first matching library supplies the import.
@@ -707,9 +708,9 @@ void NativeLink::prepare(const Vec<String>& objects) {
         }
 }
 
-bool NativeLink::write(const char* path, const Vec<StringView>& units, bool try_link) {
+bool NativeLink::write(const char* path, const Vec<StringView>& units, NativeOptions options, bool try_link) {
     auto ready = std::move(index);
-    if (ready) return ready->link(path, units, *this, try_link);
-    return Native::Index(units.size()).link(path, units, *this, try_link);
+    if (ready) return ready->link(path, units, options, try_link);
+    return Native::Index(units.size()).link(path, units, options, try_link);
 }
 }

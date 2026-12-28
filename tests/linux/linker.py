@@ -1,4 +1,23 @@
+import os
 import subprocess
+import sys
+
+from separate_support import check
+
+
+def test_interpreter(compiler, work):
+    # Use the host's actual glibc loader under a nonstandard path.
+    def interpreter(exe):
+        headers = subprocess.check_output(["readelf", "-lW", exe], cwd=work, text=True,
+                                          env={**os.environ, "LC_ALL": "C"})
+        return headers.split("Requesting program interpreter: ")[1].split("]")[0]
+
+    loader = work / "ld-test.so.1"
+    loader.symlink_to(interpreter(sys.executable))
+    (work / "client.c").write_text("int main(void) { return 0; }")
+    check(compiler, work, ["client.c", "-ldl", f"-Wl,--dynamic-linker,{loader}"], 1, "")
+    for exe in ("whole", "linked", "test"):
+        assert interpreter(exe) == str(loader)
 
 
 def test_strip(compiler, work):
