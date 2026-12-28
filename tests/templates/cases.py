@@ -8,6 +8,7 @@ test_header_static_template = Program("counter1.cpp", "counter2.cpp")
 test_lambda_variables = Program("tag1.cpp", "tag2.cpp")
 test_header_identity = Program("first.cpp", "second.cpp")
 test_member_templates = Program("-std=c++20", "plus.cpp", "second.cpp")
+test_qualified_instantiation = Program("-Os", "impl.cpp", "client.cpp")
 
 
 def test_member_specialization(compiler, work):

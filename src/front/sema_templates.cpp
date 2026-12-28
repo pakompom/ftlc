@@ -1432,6 +1432,10 @@ bool Parser::member_specialization() {
                     lazy_queue_.push_back(old);
                 }
             }
+            // A non-inline explicit specialization is a definition in its
+            // own right, even when only another object ever calls it.
+            if (parse_setup.native_object && has_body && !in_runtime())
+                if (Func* f = instantiate_func(m, args); f && linkage(f) == Linkage::External) use(f);
         } else if (!in_runtime()) deleted_member_specs_[m].push_back(std::move(key)), deleted_templates_ = true;
         skip_declaration();
         return true;
@@ -6395,7 +6399,8 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
         f->is_ctor = td->is_ctor;
         f->is_explicit = explicit_conv;
         f->declared_inline = is_inline;
-        f->in_class = !td->def;
+        f->spec_declared = member_spec && !td->runtime;
+        f->in_class = !member_spec && !td->def;
         if (is_consteval && !td->runtime) f->constexpr_kind = 3;
         else if (is_constexpr && !td->runtime) f->constexpr_kind = 2;
         else if (!td->runtime && !interner().name(td->owner->sd->name).starts_with("__lambda"))

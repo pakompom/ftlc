@@ -286,8 +286,8 @@ Parser::Linkage Parser::linkage(const Func* f) const {
         return Linkage::Local;
     // A non-inline explicit specialization has one defining unit. It
     // must emit the body even when every call is in a different object.
-    return f->in_class || f->friend_of || f->declared_inline || f->defaulted || f->tmpl_inst
-            || f->constexpr_kind >= 2 || (f->cls && f->cls->sd->tmpl && !f->spec_declared)
+    return f->in_class || f->friend_of || f->declared_inline || f->defaulted || f->constexpr_kind >= 2
+            || (!f->spec_declared && (f->tmpl_inst || (f->cls && f->cls->sd->tmpl)))
         ? Linkage::Shared : Linkage::External;
 }
 

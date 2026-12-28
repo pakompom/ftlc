@@ -5778,23 +5778,19 @@ void Parser::top_level() {
             usize at = pos_;
             TemplateDef* overloaded = nullptr;
             Vec<TArg> overloaded_args;
-            usize ov_end = 0;
+            usize ov_end = 0, qualified_args = 0;
             for (usize j = pos_ + 1; toks_[j].kind != Tok::Semi && toks_[j].kind != Tok::Eof && toks_[j].kind != Tok::LParen; ++j) {
-                if (toks_[j].kind == Tok::Ident && toks_[j + 1].kind == Tok::Lt && toks_[j - 1].kind == Tok::ColonColon
-                    && toks_[j - 2].kind == Tok::Ident && multi)
-                    if (Type* c = qualified_class_before(j - 2); c && c->is_struct() && c->sd && !c->sd->tmpl) {
-                        TemplateDef* mt = nullptr;
-                        lazy_named(c->sd, toks_[j].sym);
-                        for (TemplateDef* m : c->sd->member_templates)
-                            if (m->name == toks_[j].sym && !m->is_class) mt = mt ? nullptr : m;
-                        if (!mt) break;
-                        pos_ = j + 1;
-                        Vec<TArg> args = template_args(mt, parse_template_arg_list(mt));
-                        if (Func* f = any_dependent(args) ? nullptr : instantiate_func(mt, args)) publish(f), made = true;
+                if (toks_[j].kind != Tok::Ident || toks_[j + 1].kind != Tok::Lt) continue;
+                if (toks_[j - 1].kind == Tok::ColonColon) {
+                    // Let the declarator resolve the qualifier (namespace or
+                    // class). Each overload interprets the explicit prefix
+                    // with its own parameter kinds before deducing the rest.
+                    if (usize end = angle_end(j + 1); end && toks_[end].kind == Tok::LParen) {
+                        qualified_args = j + 1;
                         break;
                     }
-                if (toks_[j].kind != Tok::Ident || toks_[j + 1].kind != Tok::Lt || toks_[j - 1].kind == Tok::ColonColon)
                     continue;
+                }
                 const Entry* e = lookup(toks_[j].sym);
                 if (!e || e->kind != EntryKind::Template) continue;
                 auto* td = static_cast<TemplateDef*>(e->p);
@@ -5877,13 +5873,16 @@ void Parser::top_level() {
                 pos_ = at + 1;
                 Vec<Pair<TemplateDef*, Vec<TArg>>> picks;
                 Type* ty = nullptr;
+                Override skip(skip_decl_t_args_, false);
                 softly([&] {
                     DeclSpec ds = decl_spec();
                     u32 name = 0;
                     Vec<Var*> ps;
                     qual_class_ = nullptr;
+                    skip_decl_t_args_ = qualified_args != 0;
                     ty = declarator(ds, &name, &ps);
-                    const Entry* te = name && !qual_class_ && ty->kind == TypeKind::Func ? lookup(name) : nullptr;
+                    skip_decl_t_args_ = false;
+                    const Entry* te = name && !qual_class_ && ty->kind == TypeKind::Func ? lookup_q(decl_ns_, name) : nullptr;
                     Vec<TemplateDef*> tds;
                     if (Type* c = qual_class_; name && c && c->is_struct() && c->sd && !c->sd->tmpl && ty->kind == TypeKind::Func) {
                         lazy_named(c->sd, name);
@@ -5897,13 +5896,18 @@ void Parser::top_level() {
                     for (TemplateDef* td : tds) {
                         if (td->is_class || td->is_var || td->is_alias || (td->fwd_decl && !td->def)) continue;
                         Vec<TArg> got;
-                        deduce_spec_rest(td, got, ty);
-                        if (got.size() == td->params.size() && !any_dependent(got)) picks.push_back({td, std::move(got)});
+                        if (softly([&] {
+                            if (qualified_args) pos_ = qualified_args, got = parse_template_arg_list(td);
+                            deduce_spec_rest(td, got, ty);
+                            if (!qualified_args && got.size() != td->params.size()) return false;
+                            got = template_args(td, std::move(got));
+                            return !any_dependent(got);
+                        })) picks.push_back({td, std::move(got)});
                     }
                     return true;
                 });
                 for (auto& [td, got] : picks)
-                    if (Func* f = instantiate_func(td, template_args(td, got)); f && same_visible_params(f, ty)) {
+                    if (Func* f = instantiate_func(td, got); f && same_visible_params(f, ty)) {
                         publish(f);
                         break;
                     }
