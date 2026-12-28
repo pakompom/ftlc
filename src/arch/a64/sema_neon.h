@@ -12,13 +12,8 @@ Expr* Parser::neon_shuffle(Var* x, Var* y, const Vec<i64>& idx, i64 lane_bytes, 
     if (x->ty->size != 16 || y->ty->size != 16 || !is_vec(x->ty) || !runtime_func("__builtin_ftl_vop")) return nullptr;
     int at[16];
     bool two = false, one = false;
-    // Selectors count logical lanes, but a second float3 still starts
-    // 16 bytes after the first. Leave padding unconstrained for matching.
-    i64 lanes = x->ty->count ? x->ty->count : 16 / lane_bytes;
     for (i64 k = 0; k < 16; ++k) {
-        usize j = usize(k / lane_bytes);
-        i64 i = j < idx.size() ? idx[j] : -1;
-        if (i >= lanes) i += 16 / lane_bytes - lanes;
+        i64 i = idx[usize(k / lane_bytes)];
         at[k] = i < 0 ? -1 : int(i * lane_bytes + k % lane_bytes);
         two |= at[k] >= 16, one |= at[k] >= 0 && at[k] < 16;
     }

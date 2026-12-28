@@ -1,6 +1,8 @@
 import subprocess
 
-from separate_support import Program, check, disassembly, long_case
+from separate_support import Program, arm64, check, disassembly, long_case, macos
+
+system_library = "-lz" if macos else "-ldl"
 
 
 test_static_order = Program("during.cpp", "between.cpp", expected="+1 +2 top -2 +3 late -3 between -1 ")
@@ -18,13 +20,15 @@ def test_fp_contract(compiler, work):
     # Reuse the output and cache across changes of arithmetic policy.
     check(compiler, work, ["contract.c"], 1, "separate\n")
     fast = ["-ffp-contract=fast", "contract.c"]
-    check(compiler, work, fast, 1, "fused\n")
+    check(compiler, work, fast, 1, "fused\n" if arm64 else "separate\n")
     check(compiler, work, [*fast, "-frounding-math"], 1, "separate\n")
 
 
 def test_explicit_builtins(compiler, work):
-    # A dylib also puts whole-program builds through native object lowering.
-    check(compiler, work, ["-g", "client.cpp", "replacements.c", "-lz"], 2, "")
+    # A shared library also puts whole-program builds through native object lowering.
+    check(compiler, work, ["-g", "client.cpp", "replacements.c", system_library], 2, "")
+    if not arm64:
+        return
     code = disassembly(work, "test", "main")
     for mnemonic in ("fmadd", "fsqrt", "fabs", "frintm"):
         assert f"\t{mnemonic}\t" in code, code
@@ -32,10 +36,11 @@ def test_explicit_builtins(compiler, work):
 
 @long_case
 def test_native_builtins(compiler, work):
-    flags = ["-g", "-fbuiltin", "ops.c", "-lz"]
+    flags = ["-g", "-fbuiltin", "ops.c", system_library]
     check(compiler, work, flags, 1, "")
-    code = disassembly(work, "test", "measure")
-    assert "\tfabs\t" in code and "\tbl\t" not in code, code
+    if arm64:
+        code = disassembly(work, "test", "measure")
+        assert "\tfabs\t" in code and "\tbl\t" not in code, code
     # Changing the assumption rebuilds the caller. A subsequent replacement
     # must work with that cached object, rebuilding only the new source.
     flags.append("-fno-builtin")

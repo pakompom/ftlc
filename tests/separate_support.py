@@ -1,5 +1,14 @@
 import json
+import platform
 import subprocess
+import sys
+
+arm64 = platform.machine() in ("aarch64", "arm64")
+macos = sys.platform == "darwin"
+
+
+def only(supported):
+    return lambda case: case if supported else None
 
 
 def long_case(case):
@@ -28,6 +37,11 @@ def unit_count(inputs):
 def disassembly(work, executable, symbol):
     # -S bypasses native linking. Read the actual -g executable so the check
     # covers the same calls, register conventions and relocations as the run.
+    if not macos:
+        listing = subprocess.check_output(["objdump", "-d", "--no-show-raw-insn", "--disassemble=" + symbol,
+                                           executable], cwd=work, text=True)
+        assert f"<{symbol}>:" in listing, listing
+        return listing
     listing = subprocess.check_output(["xcrun", "otool", "-tvV", executable], cwd=work, text=True)
     _, found, code = listing.partition(f"\n_{symbol}:\n")
     assert found, f"{symbol} missing from {executable}"

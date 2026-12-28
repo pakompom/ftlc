@@ -4366,9 +4366,15 @@ Expr* Parser::primary_full() {
             if (m == "memcpy_inline" || m == "memset_inline") m = m.substr(0, 6);
             // Use the runtime signature for argument conversions, but keep
             // the builtin identity before rename_here erases the spelling.
-            if (arch_info.arch == Arch::A64 && peek(1).kind == Tok::LParen) {
+            if ((arch_info.arch == Arch::A64 || target_is_x64) && peek(1).kind == Tok::LParen) {
                 MemBuiltin mem = memory_builtin(m);
                 FpBuiltin fp = float_builtin(m);
+                // x86-64 always has scalar sqrt and abs. Rounding and fused
+                // operations also need the relevant ISA in this function.
+                if constexpr (target_is_x64) {
+                    if (fp == FpBuiltin::Fma && !(vec_isa() & (Fma | Avx512))) fp = FpBuiltin::None;
+                    if (fp >= FpBuiltin::Floor && !(vec_isa() & Sse41)) fp = FpBuiltin::None;
+                }
                 if (mem != MemBuiltin::None || fp != FpBuiltin::None)
                     if (Func* rf = runtime_func(m)) {
                         Expr* r = call_func(rf, call_args(), loc);

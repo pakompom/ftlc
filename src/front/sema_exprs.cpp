@@ -1267,10 +1267,21 @@ static bool one_shuffle(const Vec<i64>& idx, i64 n, i64 es, bool fp, i64& enc, i
     return false;
 }
 
-Expr* Parser::vec_shuffle_op(Var* x, Var* y, const Vec<i64>& idx, Type* elem, SrcLoc loc) {
+Expr* Parser::vec_shuffle_op(Var* x, Var* y, const Vec<i64>& mask, Type* elem, SrcLoc loc) {
     using namespace IR;
-    if constexpr (target_has_neon) return neon_shuffle(x, y, idx, elem->size, loc);
     i64 s = x->ty->size, es = elem->size, n = s / es;
+    // Both instruction selectors index physical registers. For a float3
+    // the second input starts at lane four, and lane three is unconstrained.
+    Vec<i64> padded;
+    if (i64(mask.size()) < n) {
+        padded = mask;
+        if (i64 lanes = x->ty->count; lanes && lanes < n)
+            for (i64& i : padded)
+                if (i >= lanes) i += n - lanes;
+        padded.resize(usize(n), -1);
+    }
+    const Vec<i64>& idx = padded.empty() ? mask : padded;
+    if constexpr (target_has_neon) return neon_shuffle(x, y, idx, es, loc);
     u64 isa = vec_isa();
     bool z = (isa & Avx512) && es >= 2 && (s == 64 || (s == 32 && es == 2)), two = false;
     bool b16 = s == 16 && (isa & Ssse3), d32 = !z && s == 32 && es >= 4 && (isa & Avx2);

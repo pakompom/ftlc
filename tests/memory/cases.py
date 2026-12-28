@@ -1,7 +1,7 @@
 import re
 import subprocess
 
-from separate_support import Program, check, disassembly
+from separate_support import Program, arm64, check, disassembly
 
 
 test_shared_indices = Program("index.c")
@@ -13,6 +13,8 @@ test_container_deallocation = Program("release.cpp")
 
 def test_paired_updates(compiler, work):
     check(compiler, work, ["-g", "update.c"], 1, "")
+    if not arm64:
+        return
     code = disassembly(work, "test", "update")
     # Each record has one independent input and two accumulators. Pair the
     # same two fields on load and store, regardless of registers or unrolling.

@@ -1,7 +1,7 @@
 import json
 import subprocess
 
-from separate_support import check
+from separate_support import check, macos, only
 
 
 def test_failed_edit(compiler, work):
@@ -69,6 +69,7 @@ int price(int n) { return n * *ptr; }
     assert subprocess.check_output([work / "client"], text=True) == "12 16 15\n"
 
 
+@only(macos)
 def test_live(compiler, work):
     # Both inlined callers and callees need the new definition. Change
     # different bodies before a refresh, then recover from a failed edit.

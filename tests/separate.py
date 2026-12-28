@@ -1,4 +1,4 @@
-"""Run the compiler and linker regressions on Apple silicon."""
+"""Run the compiler and linker regressions on macOS and Linux."""
 import argparse
 from importlib import import_module
 from multiprocessing import Pool
@@ -17,9 +17,13 @@ def discover():
     tests = {}
     for path in sorted(root.glob("*/*.py")):
         group = path.parent.name
+        if group in ("macos", "linux") and (group == "macos") != (sys.platform == "darwin"):
+            continue
         module = import_module(f"{group}.{path.stem}")
+        if not getattr(module, "enabled", True):
+            continue
         for key, case in vars(module).items():
-            if key.startswith("test_"):
+            if key.startswith("test_") and case is not None:
                 name = f"{group}.{key[5:]}"
                 assert name not in tests, f"duplicate test {name}"
                 tests[name] = case
