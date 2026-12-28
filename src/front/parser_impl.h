@@ -902,7 +902,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     void add_used_lib_cands(u32 f, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
     bool using_overloads(const Entry* e, Func* head, Vec<Expr*>& args, Vec<Func*>& cands);
     void add_template_cands(TemplateDef* first, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
-    void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands);
+    void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands,
+                   bool operators = false);
     struct AdlSet {
         Vec<Type*> tys;
         Vec<u32> nss;
@@ -912,6 +913,9 @@ class Parser : TokenCursor, ParseState, SoftState {
         bool global_user = false;
         bool unnamed = false;
         u32 epoch = UINT32_MAX;
+        bool foreign_friend(const Func* f) const {
+            return f->hidden_in && f->hidden_in->is_class() && !contains(classes, f->hidden_in->sd, &Type::sd);
+        }
     };
     UnorderedMap<u64, AdlSet*> adl_sets_;
     const AdlSet& adl_set(const Vec<Expr*>& args);

@@ -3640,7 +3640,8 @@ static bool user_in(const Entry& o) {
     return false;
 }
 
-void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands) {
+void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands,
+                       bool operators) {
     const void* seen_p = seen ? seen->p : nullptr;
     const AdlSet& as = adl_set(args);
     const Vec<u32>& nss = as.nss;
@@ -3690,12 +3691,12 @@ void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* 
                 return false;
             };
             for (Func* f = static_cast<Func*>(e->p); f; f = f->next_overload)
-                if (!hidden(f) && (f->runtime || own(f->ns))) cands.push_back(f);
+                if (!(operators && as.foreign_friend(f)) && !hidden(f) && (f->runtime || own(f->ns))) cands.push_back(f);
         } else if (e->kind == EntryKind::Template && !static_cast<TemplateDef*>(e->p)->is_class) {
             TemplateDef* first = static_cast<TemplateDef*>(e->p);
             if (!explicit_args)
                 for (Func* f = first->plain; f; f = f->next_overload)
-                    if (f->runtime || own(f->ns)) cands.push_back(f);
+                    if (!(operators && as.foreign_friend(f)) && (f->runtime || own(f->ns))) cands.push_back(f);
             for (TemplateDef* td = first; td; td = td->next) {
                 if ((!latest && td->fwd_decl && !td->def) || (!td->runtime && !own(td->ns))) continue;
                 Vec<TArg> bound = explicit_args ? *explicit_args : Vec<TArg>{};
@@ -3775,11 +3776,7 @@ void Parser::drop_unassociated_friends(Vec<Func*>& cands, const Vec<Expr*>& args
         if (!t || a->kind == ExprKind::InitList) return;
     }
     const AdlSet& as = adl_set(args);
-    auto unassociated = [&](Func* f) {
-        if (!f->hidden_in || !f->hidden_in->is_class()) return false;
-        return !contains(as.classes, f->hidden_in->sd, &Type::sd);
-    };
-    erase_if(cands, unassociated);
+    erase_if(cands, [&](Func* f) { return as.foreign_friend(f); });
 }
 
 Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg>* explicit_args, SrcLoc loc) {
@@ -4527,7 +4524,14 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLo
                     cands.push_back(r.f);
             return;
         }
-        append_chain(cands, f, [](const Func*) { return true; });
+        // A common operator name may have hundreds of unrelated friends.
+        // Discard them before duplicate checks, as in the ADL path.
+        const AdlSet* associated = nullptr;
+        append_chain(cands, f, [&](const Func* g) {
+            if (!g->hidden_in) return true;
+            if (!associated) associated = &adl_set(operands);
+            return !associated->foreign_friend(g);
+        });
     };
     auto add_entry = [&](const Entry* x) {
         if (x && x->kind == EntryKind::Func) {
@@ -4555,7 +4559,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLo
         return it != befrienders_.end() && contains(it->second, t->sd);
     };
     if (nss_.size() > 1 || !friend_tmpls_.empty() || in_runtime() || (e && !e->rt && any_of(operands, befriends)))
-        adl_cands(sym, operands, e, nullptr, cands);
+        adl_cands(sym, operands, e, nullptr, cands, true);
     if (std::all_of(operands.begin(), operands.end(), [&](Expr* o) { return library_type(o->ty); })) {
         if (sym < table_.size())
             for (usize i = table_[sym].size(); i-- > 0;)
@@ -4599,9 +4603,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLo
         auto class_friend = [](Func* f) { return f->hidden_in && f->hidden_in->is_class(); };
         if (std::none_of(cands.begin() + from, cands.end(), class_friend)) return;
         const AdlSet& as = adl_set(operands);
-        erase_from(from, [&](Func* f) {
-            return class_friend(f) && !contains(as.classes, f->hidden_in->sd, &Type::sd);
-        });
+        erase_from(from, [&](Func* f) { return as.foreign_friend(f); });
     };
     Scratch<Func*> viable_buf(func_scratch_);
     Vec<Func*>& viable = viable_buf.v;

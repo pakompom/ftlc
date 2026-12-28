@@ -1477,14 +1477,13 @@ u8 Parser::hierarchy_access(StructDef* sd) {
 
 void Parser::access_classes(Func* ctx, AccessClasses& out) {
     ++access_asked_;
-    auto add = [&](StructDef* d) {
-        if (!std::ranges::contains(out, d)) out.push_back(d);
-    };
     auto befriended = [&](u32 name, Type* cls = nullptr) {
         auto it = befrienders_.find(plain_name(name));
+        // Only membership matters. Deduplicating each friend by linear
+        // search makes access quadratic for common names such as operator==.
         if (it != befrienders_.end())
             for (StructDef* d : it->second)
-                if (!cls || friend_spec_ok(d, cls)) add(d);
+                if (!cls || friend_spec_ok(d, cls)) out.push_back(d);
     };
     bool own = !default_arg_fn_;
     Type *cur = cur_class_, *body = body_class_, *fr = friend_class_;
@@ -1493,7 +1492,7 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
     for (Type* c : {own ? cur : nullptr, own ? body : nullptr, ctx ? ctx->cls : nullptr, ctx ? ctx->friend_of() : nullptr,
                     own ? fr : nullptr})
         for (; c && c->is_struct() && c->sd; c = c->sd->outer) {
-            add(c->sd);
+            if (!std::ranges::contains(out, c->sd)) out.push_back(c->sd);
             befriended(c->sd->name, c);
         }
     if (!ctx) return;
