@@ -1,7 +1,10 @@
 import shutil
 import subprocess
 
+from separate_support import long_case
 
+
+@long_case
 def check_native_calls(compiler, work):
     # Compile the other side independently. An FTLC caller and callee could
     # agree with each other while both disagree with Apple's calling ABI.
@@ -20,6 +23,7 @@ test_vector_call = check_native_calls
 test_small_vectors = check_native_calls
 
 
+@long_case
 def test_aggregate(compiler, work):
     check_native_calls(compiler, work)
     # No stack scratch for unpacking the first word or packing the partial one.

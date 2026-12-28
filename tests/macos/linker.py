@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 import subprocess
 
+from separate_support import long_case
+
 
 def test_branch_islands(compiler, work):
     src = Path(__file__).resolve().parents[2] / "src"
@@ -20,6 +22,7 @@ def test_assembly(compiler, work):
     assert "-Odev" in (work / "kernel.s").read_text()
 
 
+@long_case
 def test_debug_lines(compiler, work):
     helper = work / "helper.c"
 

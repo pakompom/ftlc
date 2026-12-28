@@ -76,8 +76,10 @@ python3 -B tests/separate.py build/ftlc driver.header_search
 The groups are `driver`, `memory`, `runtime`, `templates`, `cpp` and `macos`.
 Use the `group.case` name printed on failure to rerun a single case.
 The runner overlaps the macOS launch checks on newly linked executables.
-It defaults to two workers per logical CPU, capped at 24. Use `-j1` for
+It defaults to two workers per logical CPU, capped at 18. Use `-j1` for
 serial execution. This setting controls cases, independently of FTLC's `-j`.
+Use `@long_case` for a long sequence of builds or debugger launches so it
+starts early in a parallel run.
 
 To add a regression, put the input files in `tests/<group>/<case>/`. The
 runner copies them into the case's working directory. In a Python module
@@ -87,6 +89,10 @@ in link order and use `expected=` for stdout. For edits, define
 `test_<case>(compiler, work)` and call `check` after each change with the
 expected rebuild count and output. See [the C++ cases](../tests/cpp/cases.py)
 for both patterns.
+
+For a standalone source, `--separate` already runs whole-program optimization.
+The runner also compiles and links an explicit object to exercise the native
+ABI. Multi-source and `-l` cases retain an independent whole-program build.
 
 ## Upstream release build
 

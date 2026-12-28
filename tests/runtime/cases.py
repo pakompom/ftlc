@@ -1,6 +1,6 @@
 import subprocess
 
-from separate_support import Program, check, disassembly
+from separate_support import Program, check, disassembly, long_case
 
 
 test_static_order = Program("during.cpp", "between.cpp", expected="+1 +2 top -2 +3 late -3 between -1 ")
@@ -30,6 +30,7 @@ def test_explicit_builtins(compiler, work):
         assert f"\t{mnemonic}\t" in code, code
 
 
+@long_case
 def test_native_builtins(compiler, work):
     flags = ["-g", "-fbuiltin", "ops.c", "-lz"]
     check(compiler, work, flags, 1, "")

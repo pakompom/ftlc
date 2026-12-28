@@ -2,8 +2,16 @@ import json
 import subprocess
 
 
+def long_case(case):
+    """Start long chains of dependent launches before ordinary edit tests."""
+    case.priority = -1
+    return case
+
+
 class Program:
     """A single build and run in each mode, with an explicit input order."""
+    priority = 1
+
     def __init__(self, *inputs, expected="", expected_err=""):
         self.inputs = inputs
         self.expected = expected
@@ -40,10 +48,11 @@ def check(compiler, work, sources, compiled, expected, expected_err=""):
         return build.stderr
 
     units = unit_count(sources)
-    if units:
+    # A standalone --separate build already runs the whole-program pipeline.
+    # Keep an independent control for multiple sources and library links.
+    if units > 1 or (units == 1 and any(s.startswith("-l") for s in sources)):
         run("whole", "--cache=off")
-    # A standalone source now has a closed link. Keep exercising the open
-    # ABI for the single-file fixtures by crossing an explicit -c boundary.
+    # Exercise the open ABI even for a single source via an explicit object.
     if units == 1 and compiled:
         subprocess.run([compiler, "--separate", "-c", "-O3", "-w", *sources, "-o", "unit.o"],
                        cwd=work, check=True)

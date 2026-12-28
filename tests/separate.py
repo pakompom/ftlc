@@ -10,9 +10,6 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 import traceback
 
-from separate_support import Program
-
-
 root = Path(__file__).resolve().parent
 
 
@@ -52,7 +49,7 @@ def main():
     parser.add_argument("selectors", metavar="group[.case]", nargs="*")
     # Most of the time on macOS is spent waiting for newly linked programs
     # to start. Overlap those waits, but bound the number of active compilers.
-    parser.add_argument("-j", dest="jobs", type=int, default=min(24, 2 * (os.cpu_count() or 1)),
+    parser.add_argument("-j", dest="jobs", type=int, default=min(18, 2 * (os.cpu_count() or 1)),
                         help="parallel cases (default %(default)s)")
     args = parser.parse_intermixed_args()
     if not __debug__:
@@ -85,7 +82,7 @@ def main():
     else:
         # Start edit sequences and toolchain checks first. Short programs
         # fill the gaps as workers finish, without a barrier between groups.
-        tasks.sort(key=lambda task: isinstance(task[2], Program))
+        tasks.sort(key=lambda task: getattr(task[2], "priority", 0))
         with Pool(jobs) as pool:
             results = pool.map(run, tasks, chunksize=1)
     failures = [error for error in results if error]
