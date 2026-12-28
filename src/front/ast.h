@@ -670,7 +670,6 @@ struct Func {
     bool body_errors : 1 = false;
     bool own_entry : 1 = false;
     bool view_kept : 1 = false;
-    bool view_exact : 1 = false;
     bool exact_older : 1 = false;
     bool probe_from : 1 = false;
     bool gated : 1 = false;

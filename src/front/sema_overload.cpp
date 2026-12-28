@@ -638,12 +638,16 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                 if (cxx() && e->ns != cur_ns_ && depth() == 0 && decl_ns_ < 0 && !force_global_ && !in_runtime()
                     && !f->runtime && !f->extern_c)
                     if (int via = inline_ns_redeclared(f, name, e->ns, loc); via > 0) return declared_anew();
-                if (decl_internal_ && !collecting_ && in_tu_main(loc) && !tu_funcs_.contains(f)) return declared_anew();
+                // In mixed builds a shared C++ header lives until the language
+                // changes. Keep its overloads on the same chain as in C++-only
+                // builds so ADL can filter them by the exact header read.
+                if (decl_internal_ && !collecting_ && in_tu_main(loc) && !tu_funcs_.contains(f)
+                    && !(view_filter_ && cxx() && in_group_header(loc))) return declared_anew();
                 if (cxx() && decl_internal_ && tu_main_lines_ && f->body && !in_runtime())
                     if (auto d = tu_defs_.find(f); d != tu_defs_.end() && d->second.unit != tu_count_) {
                         Func* nf = make();
                         nf->next_overload = f->next_overload;
-                        if (read_of_line(f->loc.line)) nf->next_overload = f, f->view_exact = f->exact_older = nf->view_exact = true;
+                        if (read_of_line(f->loc.line)) nf->next_overload = f, f->exact_older = true;
                         if (at) *at = nf;
                         else const_cast<Entry*>(e)->p = nf, forget_lookup(name);
                         return nf;

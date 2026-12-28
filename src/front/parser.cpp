@@ -1580,7 +1580,10 @@ bool Parser::ns_view_hides(u64 id) const {
     return false;
 }
 bool Parser::fn_view_hides(Func* f) {
-    if (f->view_exact) [[unlikely]]
+    // A header's private functions belong to a particular read from the
+    // start. A recursive call can look up the next overload before its
+    // declaration is replayed. Never cache that lookup as a declaration.
+    if (f->attrs & FnAttr::Internal) [[unlikely]]
         return pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth) ? f->exact_older : unseen_exact(f);
     if (pos_ < tu_start_ || class_inst_depth_ || (fn_ && fn_->inst_depth) || in_runtime()) return false;
     Vec<Pair<u32, u32>>& v = tu_view_decls_.find(f)->second;
