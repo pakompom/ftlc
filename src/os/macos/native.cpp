@@ -388,6 +388,7 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
                 }
                 return;
             }
+            img.branches.before(text, s.size, s.align);
             img.code_align = max(img.code_align, s.align);
             text.append((-text.size()) & (s.align - 1), '\0');
             n->pos = u32(text.size());
@@ -427,7 +428,7 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
             place(n);
             u32 at = insert_at + u32(k * 4);
             text[at + 3] = char(0x94); // BL
-            patch_call(text.data() + at, i64(n->pos) - at);
+            img.branches.patch(text.data(), at, n->pos);
         }
     }
     // A foreign pthread has no FTLC thread block until its first callback.
@@ -453,12 +454,13 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
         }
         using namespace A64;
         Function* fn = arena().make<Function>();
+        img.branches.before(text, 10 * 4, 4);
         fn->text_pos = i64(text.size());
         auto emit = [&](u32 word) { put_le(text, word); };
         auto branch = [&](u32 word, u32 target) {
             usize at = text.size();
             emit(word);
-            patch_call(text.data() + at, i64(target) - i64(at));
+            img.branches.patch(text.data(), u32(at), target);
         };
         emit(mrs_tpidrro(16));
         emit(logic_imm(Logic::And, 1, 16, 16, u32(bitmask_imm(~u64{7}, 1))));
@@ -509,7 +511,7 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
             if (n->sym.flags & Code) {
                 u32 at = n->pos + r.at;
                 if (n == entry && at >= insert_at) at += u32(init.size() * 4);
-                if (call && !(d->sym.flags & Import)) patch_call(text.data() + at, i64(d->pos) - at);
+                if (call && !(d->sym.flags & Import)) img.branches.patch(text.data(), at, d->pos);
                 else img.relocs.push_back({at, r.kind(), str, d->index, r.addend, call ? d->fn : nullptr});
             } else {
                 m.globals[n->index].relocs.push_back({r.at, str ? d->index : -1, str ? -1 : d->index, r.addend});

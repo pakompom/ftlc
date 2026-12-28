@@ -9,6 +9,10 @@ Experimental: macOS 11 or later on Apple silicon (no Intel Macs, no iOS).
   uses Apple's `objdump` from the Xcode command line tools. Omit `-o -` to write
   `kernel.s`. The listing is intended for inspection.
 - No dylib output or object files and static archives from other compilers.
+- Whole-program and `--separate` links can span more than 128 MiB of instructions.
+  Calls beyond the arm64 branch range use shared direct jumps between functions.
+  The linker reserves 256 KiB for up to 65,536 jumps per roughly 120 MiB of code.
+  It cannot split a single oversized function or grow a full island after placement.
 - `-g` includes function and line information for LLDB in both whole-program and
   `--separate` builds. Compile each object with `-g` to keep its source locations.
   Whole-program builds also include types. Local variable locations are unavailable.

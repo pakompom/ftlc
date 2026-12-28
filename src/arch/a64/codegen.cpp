@@ -3042,6 +3042,11 @@ void Executable::write(const char* path) {
         if (fc.a.code.empty()) continue;
         u32 al = max<u32>(16, m.funcs[k]->align);
         link.code_align = max(link.code_align, al);
+#if defined(FTL_OS_MACOS)
+        // Native objects are reordered by the final link. Only the final
+        // placement can determine which calls cross a branch island.
+        if (!m.native_object) link.branches.before(text, fc.a.code.size(), al);
+#endif
         while (text.size() % al) {
             u32 w = nop();
             for (int j = 0; j < 4; ++j) text.push_back(u8(w >> (8 * j)));

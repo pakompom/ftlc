@@ -13,17 +13,6 @@ extern "C" unsigned char* CC_SHA256(const void*, unsigned, unsigned char*) __att
 #endif
 #endif
 
-namespace Ftl::Backend {
-// Direct branches depend only on relative offsets in __text. Resolve them
-// as soon as the linker knows both offsets, before laying out the image.
-static void patch_call(void* at, i64 off) {
-    if (off >= (i64{1} << 27) || off < -(i64{1} << 27)) fatal("text too large for a64 branches");
-    u32 w;
-    std::memcpy(&w, at, 4);
-    w |= u32(off >> 2) & 0x3FFFFFF;
-    std::memcpy(at, &w, 4);
-}
-}
 #include "native.cpp"
 
 namespace Ftl::Backend {
@@ -355,7 +344,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 else if (r.func->text_pos >= 0) addr = text_addr + u64(r.func->text_pos);
                 else if (r.func->undefined) break;
                 else fatal("internal: call to unemitted function '{}'", r.func->name);
-                patch_call(at, i64(addr - pc));
+                img.branches.patch(img.code, r.at, u32(addr - text_addr));
                 break;
             }
             case RelocKind::A64MovTpOff32: {

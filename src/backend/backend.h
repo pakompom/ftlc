@@ -6,6 +6,9 @@
 
 #include "ir/passes.h"
 #include "support/hash.h"
+#if defined(FTL_OS_MACOS)
+#include "os/macos/branches.h"
+#endif
 
 namespace Ftl::Backend {
 
@@ -151,6 +154,7 @@ struct LinkImage {
     // Nonzero line IDs then index these resolved locations (one-based).
     Vec<Pair<const char*, u32>> sources;
 #if defined(FTL_OS_MACOS)
+    DarwinBranches branches;
     struct DylibId {
         StringView name;
         u32 current = 0x10000, compat = 0x10000;

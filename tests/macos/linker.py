@@ -1,5 +1,13 @@
 import json
+from pathlib import Path
 import subprocess
+
+
+def test_branch_islands(compiler, work):
+    src = Path(__file__).resolve().parents[2] / "src"
+    subprocess.run([compiler, "-std=c++23", "-DFTL_ARCH_A64", "-DFTL_OS_MACOS", "-I", src,
+                    "-O3", "branches.cpp", "-o", "branches"], cwd=work, check=True)
+    subprocess.run(["./branches"], cwd=work, check=True)
 
 
 def test_assembly(compiler, work):
