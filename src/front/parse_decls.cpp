@@ -6573,6 +6573,10 @@ void Parser::top_level() {
                         gnu_inline_only_.insert(f);
                     }
                 }
+                // Both the weak-definition check and the ordinary ODR
+                // check must see 'inline' inherited from a declaration.
+                bool inl = ds.is_inline || (cxx() && (ds.is_constexpr || ds.is_consteval
+                    || f->inline_unit == tu_count_ + 1 || (f->inline_read && !unseen_exact(&f->inline_read))));
                 if (f->body && tu_main_lines_) {
                     auto it = tu_defs_.find(f);
                     if (it != tu_defs_.end() && it->second.unit != tu_count_) {
@@ -6585,7 +6589,7 @@ void Parser::top_level() {
                             f->lazy = nullptr;
                             tu_defs_.erase(it);
                             forget_labels(f);
-                        } else if (!ds.is_inline && !ds.is_constexpr && !ds.is_consteval && weak_attr_ahead()) {
+                        } else if (!inl && weak_attr_ahead()) {
                             tu_weak_later_.push_back({f, dloc, Types::signature(f)});
                             skip_braces();
                             return;
@@ -6593,8 +6597,6 @@ void Parser::top_level() {
                     }
                 }
                 if (f->body || (f->lazy && !cxx() && !f->runtime)) {
-                    bool inl = ds.is_inline || (cxx() && (ds.is_constexpr || ds.is_consteval
-                        || f->inline_unit == tu_count_ + 1 || (f->inline_read && !unseen_exact(&f->inline_read))));
                     if (tu_main_lines_) tu_redefinition(f, inl, dloc);
                     if (!(tu_main_lines_ && inl && (f->declared_inline || f->constexpr_kind >= 2))) {
                         if (!diag_quiet() && f->loc.line) diag_secondary(f->loc, 0, "first defined here");
