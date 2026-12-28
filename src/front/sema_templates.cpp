@@ -3469,6 +3469,10 @@ Vec<TArg> Parser::parse_template_arg_list(TemplateDef* td_in, const Vec<Template
                         && static_cast<Type*>(e->p)->is_enum)
                         type_param = false;
             }
+            // A constant template argument still needs a value inside an
+            // unevaluated operand, whether scalar or a class containing it.
+            Override eval(decltype_depth_, type_param ? decltype_depth_ : 0u);
+            Override odr(no_odr_use_fn_, type_param ? no_odr_use_fn_ : nullptr);
             bool tt_param = tp && tp->is_template;
             Type* tpk = nullptr;
             if (tt_param && is(Tok::Ident) && peek(1).kind == Tok::Ellipsis)
@@ -3603,10 +3607,6 @@ Vec<TArg> Parser::parse_template_arg_list(TemplateDef* td_in, const Vec<Template
                 decl_types_lazy_ = sv_lazy;
             } else if (expand_pattern_arg(v, true, tp)) {
             } else {
-                // A constant template argument still needs a value inside
-                // an unevaluated operand, e.g. decltype(Tag<&C::f>{}).
-                Override eval(decltype_depth_, 0u);
-                Override odr(no_odr_use_fn_, static_cast<Func*>(nullptr));
                 bool sv = no_gt_;
                 no_gt_ = true;
                 Func* sv_fn = fn_;
