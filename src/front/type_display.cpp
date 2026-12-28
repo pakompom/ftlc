@@ -415,8 +415,8 @@ String Parser::display_struct_text(const Type* t) {
     } else {
         for (u32 ns = sd->ns; ns; ns = nss_[ns].parent) {
             StringView sn = nss_[ns].sym ? interner().name(nss_[ns].sym) : StringView();
-            if (nss_[ns].inl && sn.starts_with("__")) continue;
-            r = String(sn.empty() || sn.starts_with("(tu") ? "{anonymous}" : sn) + "::" + r;
+            if (nss_[ns].inline_at(pos_) && sn.starts_with("__")) continue;
+            r = String(sn.empty() ? "{anonymous}" : sn) + "::" + r;
         }
         if (r.empty() && !n.starts_with("__")) {
             if (td ? td->runtime : !sd->ns && [&] {

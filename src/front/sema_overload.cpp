@@ -490,7 +490,7 @@ void Parser::note_fn_place(u32 sym, SrcLoc loc) {
 
 int Parser::inline_ns_redeclared(const Func* f, u32 sym, u32 ns, SrcLoc loc) {
     bool unnamed = false;
-    while (ns != cur_ns_ && ns && nss_[ns].inl) unnamed |= nss_[ns].sym == 0, ns = nss_[ns].parent;
+    while (ns != cur_ns_ && ns && nss_[ns].inline_at(pos_)) unnamed |= nss_[ns].sym == 0, ns = nss_[ns].parent;
     if (ns != cur_ns_) return 0;
     if (unnamed) return 1;
     StringView name = interner().name(sym);
@@ -593,7 +593,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         return nf;
     };
     if (cxx() && e && !in_runtime() && name < table_.size()
-        && (e->ns != cur_ns_ ? e->ns && nss_[e->ns].inl
+        && (e->ns != cur_ns_ ? e->ns && nss_[e->ns].inline_at(pos_)
             : e->kind == EntryKind::Func ? static_cast<Func*>(e->p)->ns != cur_ns_
                                          : e->kind == EntryKind::Template && static_cast<TemplateDef*>(e->p)->ns != cur_ns_))
         // A using-declaration can hide an earlier overload set when a
@@ -3646,7 +3646,7 @@ void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* 
     const Vec<u32>& nss = as.nss;
     const auto& work = as.classes;
     bool lib_class = as.lib_class;
-    auto own = [&](u32 n) { return (!as.unnamed && (!n || !nss_[n].inl)) || contains(as.own, adl_ns(n)); };
+    auto own = [&](u32 n) { return (!as.unnamed && (!n || !nss_[n].inline_at(pos_))) || contains(as.own, adl_ns(n)); };
     Vec<Pair<usize, bool>> found;
     for (u32 ns : nss) {
         if (!lookup_in(ns, sym, false)) continue;
@@ -3655,7 +3655,7 @@ void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* 
         for (usize i = st.size(); i-- > 0;) {
             if (st[i].depth != 0) continue;
             u32 n = st[i].ns;
-            while (n != ns && n && nss_[n].inl) n = nss_[n].parent;
+            while (n != ns && n && nss_[n].inline_at(pos_)) n = nss_[n].parent;
             if (n != ns) continue;
             if (none_of(found, [&](const Pair<usize, bool>& x) { return x.first == i; }))
                 found.push_back({i, latest});
@@ -3851,7 +3851,7 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
     auto named_eff = [&](u32 k) {
         // An unnamed namespace acts as a using-directive in its parent,
         // including the global namespace. Inside it, local names still hide.
-        while (k && nss_[k].inl && (nss_[k].sym || (unqualified && !encloses(k))))
+        while (k && nss_[k].inline_at(pos_) && (nss_[k].sym || (unqualified && !encloses(k))))
             k = nss_[k].parent;
         return k;
     };

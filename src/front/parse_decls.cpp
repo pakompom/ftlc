@@ -4607,7 +4607,7 @@ void Parser::using_directive() {
                 nss_[n].usings.push_back(target);
                 nss_[n].using_pos.push_back(at);
             }
-            if (!n || !nss_[n].inl) break;
+            if (!n || !nss_[n].inline_at(pos_)) break;
         }
         if (at) user_using_pos_.insert(std::upper_bound(user_using_pos_.begin(), user_using_pos_.end(), at), at);
     } else
@@ -6048,9 +6048,9 @@ void Parser::top_level() {
         if (!is(Tok::Ident)) {
             u32 found = 0;
             for (u32 k = 1; k < nss_.size() && !found; ++k)
-                if (nss_[k].sym == 0 && nss_[k].parent == cur_ns_) found = k;
+                if (!nss_[k].sym && nss_[k].parent == cur_ns_ && nss_[k].inline_at(pos_)) found = k;
             if (!found) {
-                nss_.push_back({0, cur_ns_, true, {}, {}, toks_[pos_ - 1].loc()});
+                nss_.push_back({0, cur_ns_, u32(tu_start_), UINT32_MAX, {}, {}, toks_[pos_ - 1].loc()});
                 found = u32(nss_.size() - 1);
                 inline_nss_ = true;
             }
@@ -6078,7 +6078,7 @@ void Parser::top_level() {
             auto member_here = [&](u32 id) {
                 for (u32 p = nss_[id].parent;; p = nss_[p].parent) {
                     if (p == cur_ns_) return true;
-                    if (!p || !nss_[p].inl) return false;
+                    if (!p || !nss_[p].inline_at(pos_)) return false;
                 }
             };
             u32 here = 0;
@@ -6094,7 +6094,7 @@ void Parser::top_level() {
                     && !in_runtime())
                     error(toks_[pos_ - 1].loc(), "redefinition of '{}' as a different kind of entity: a namespace",
                           interner().name(n));
-                nss_.push_back({n, cur_ns_, inl, {}, {}, toks_[pos_ - 1].loc()});
+                nss_.push_back({n, cur_ns_, 0, inl ? UINT32_MAX : 0, {}, {}, toks_[pos_ - 1].loc()});
                 inline_nss_ |= inl;
                 u32 id = u32(nss_.size() - 1);
                 if ((in_user_std || in_user_std_) && cur_ns_ == 0

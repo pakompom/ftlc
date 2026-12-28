@@ -379,7 +379,11 @@ inline bool names_type(const Entry* e) {
 struct NsInfo {
     u32 sym;
     u32 parent;
-    bool inl;
+    // A named inline namespace is open everywhere. An unnamed namespace
+    // acts as an implicit using-directive only in its own translation unit,
+    // including bodies parsed lazily after that unit has ended.
+    u32 inline_begin, inline_end;
+    bool inline_at(usize pos) const { return inline_begin <= pos && pos < inline_end; }
     Vec<u32> usings;
     Vec<usize> using_pos{};
     SrcLoc loc{};
@@ -668,7 +672,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     u32 last_function_named(u32 name);
     bool link_earlier_unit_instance(Func* f);
     Vec<u32> last_named_, earlier_named_;
-    Vec<NsInfo> nss_{NsInfo{0, 0, false, {}}};
+    Vec<NsInfo> nss_{NsInfo{0, 0, 0, 0, {}}};
     int decl_ns_ = -1;
     Vec<Pair<u32, u32>> block_usings_;
     struct BlockDefaults {
@@ -3905,7 +3909,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     }
     u32 ns_effective(u32 n) const;
     u32 adl_ns(u32 n) const {
-        while (n && nss_[n].inl && nss_[n].sym) n = nss_[n].parent;
+        while (n && nss_[n].inline_at(pos_) && nss_[n].sym) n = nss_[n].parent;
         return n;
     }
     u32 ns_depth(u32 n) const;
@@ -3997,7 +4001,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     }
     bool anonymous_namespace(u32 ns) const {
         for (; ns; ns = nss_[ns].parent)
-            if (!nss_[ns].sym || (tu_main_lines_ && interner().name(nss_[ns].sym).starts_with("(tu"))) return true;
+            if (!nss_[ns].sym) return true;
         return false;
     }
     void object_symbols();

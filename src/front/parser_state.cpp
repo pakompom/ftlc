@@ -326,7 +326,7 @@ u32 Parser::ranges_callee(u32 sym, u32 mapped) {
     auto names = [&](auto& self, u32 c, u32 ns, int depth) -> bool {
         for (u32 x = ns;; x = nss_[x].parent) {
             if (x == c) return true;
-            if (!x || !nss_[x].inl) break;
+            if (!x || !nss_[x].inline_at(pos_)) break;
         }
         if (depth > 8) return false;
         for (u32 u : nss_[c].usings)
@@ -607,7 +607,7 @@ const Entry* Parser::lookup_q(int q, u32 sym) const {
 }
 
 u32 Parser::ns_effective(u32 n) const {
-    while (n && nss_[n].inl) n = nss_[n].parent;
+    while (n && nss_[n].inline_at(pos_)) n = nss_[n].parent;
     return n;
 }
 
@@ -643,7 +643,7 @@ const Entry* Parser::lookup_in(u32 ns, u32 sym, bool via_using, NsSeen* seen) co
             continue;
         u32 n = st[i].ns;
         bool via_unnamed = false;
-        while (n != ns && n && nss_[n].inl) via_unnamed |= nss_[n].sym == 0, n = nss_[n].parent;
+        while (n != ns && n && nss_[n].inline_at(pos_)) via_unnamed |= nss_[n].sym == 0, n = nss_[n].parent;
         if (n != ns) continue;
         if (!via_unnamed) return &st[i];
         if (!unnamed) unnamed = &st[i];
@@ -711,7 +711,7 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local) const
     }
     for (usize i = st.size(); i-- > 0;) {
         const Entry& x = st[i];
-        if (chain_only && x.ns && x.depth == 0 && !nss_[x.ns].inl && !encloses(x.ns, cur_ns_)) continue;
+        if (chain_only && x.ns && x.depth == 0 && !nss_[x.ns].inline_at(pos_) && !encloses(x.ns, cur_ns_)) continue;
         if (x.depth != 0 && local) *local = true;
         if (type_lookup_hides(x)) continue;
         if (x.depth != 0) {
@@ -1257,7 +1257,7 @@ u32 Parser::usings_before(usize pos) const {
 }
 
 const Entry* Parser::lookup_ns_memo(const Vec<Entry>& st, u32 sym) const {
-    if (pos_ >= demand_from_ || !block_usings_.empty() || view_filter_) [[unlikely]]
+    if (pos_ < tu_start_ || pos_ >= demand_from_ || !block_usings_.empty() || view_filter_) [[unlikely]]
         return lookup_ns(st, sym);
     u32 visible_usings = u32(user_using_pos_.size());
     if (visible_usings && user_using_pos_.back() > pos_ && !using_visible(user_using_pos_.back()))
