@@ -6,7 +6,10 @@ inline int reset() { return value<true>(42); }
 template<int N> struct Count {};
 template<class T> struct Tag {};
 struct Scale {
+    template<class T> static int width();
     template<int N, int M = 9> int product();
     template<int N> int apply(const Count<N>&);
     template<template<class> class F, int N> int apply(Count<N>, int);
 };
+template<int N> int factor(int);
+template<> int factor<3>(int);

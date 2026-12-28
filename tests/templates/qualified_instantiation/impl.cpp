@@ -11,3 +11,8 @@ template<template<class> class F, int N> int Scale::apply(Count<N>, int x) { ret
 template int Scale::apply(const Count<3>&);
 // The first argument selects the overload, the second is deduced.
 template int Scale::apply<Tag>(Count<3>, int);
+
+// An explicit instantiation can precede its definition in the same file.
+template int Scale::width<int>();
+template<class T> int Scale::width() { return sizeof(T); }
+template<> int factor<3>(int x) { return 3 * x; }

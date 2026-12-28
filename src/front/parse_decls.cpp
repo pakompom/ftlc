@@ -5972,7 +5972,9 @@ void Parser::top_level() {
                         for (auto* td = static_cast<TemplateDef*>(te->p); td; td = td->next) tds.push_back(td);
                     if (tds.empty()) return false;
                     for (TemplateDef* td : tds) {
-                        if (td->is_class || td->is_var || td->is_alias || (td->fwd_decl && !td->def)) continue;
+                        // The definition may follow an explicit instantiation.
+                        // parse_lazy_body attaches it after the rest of the unit.
+                        if (td->is_class || td->is_var || td->is_alias) continue;
                         Vec<TArg> got;
                         if (softly([&] {
                             if (qualified_args) pos_ = qualified_args, got = parse_template_arg_list(td);
@@ -6532,6 +6534,7 @@ void Parser::top_level() {
                     if (inst && inst != f && !inst->body && !inst->lazy && !inst->link && inst->tmpl_inst) inst->link = f;
                     inst = f, ++td->func_epoch, forget_func_hits();
                     f->tmpl_inst = true;
+                    f->spec_declared = !in_runtime();
                     f->inst_of = td;
                     if (td->deleted) kept_specs_.insert(f);
                     if (any_of(f->defaults, [](u32 d) { return d != 0; })) {
@@ -7561,8 +7564,10 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     ty = complete_array(ty, init);
     if (cxx() && !ds.is_typedef) check_abstract(ty, name, loc);
     const Entry* prev = own ? nullptr : lookup(name);
+    // A private variable can shadow a prelude name, never replace its
+    // definition or inherit its external linkage, even with the same type.
     if (prev && prev->rt && !in_runtime() && prev->kind == EntryKind::Var
-        && !same_type(Types::unqual(static_cast<Var*>(prev->p)->ty), Types::unqual(ty)))
+        && (decl_internal_ || !same_type(Types::unqual(static_cast<Var*>(prev->p)->ty), Types::unqual(ty))))
         prev = nullptr;
     Var* g;
     bool fresh = false;
