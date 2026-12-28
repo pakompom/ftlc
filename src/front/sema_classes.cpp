@@ -5872,7 +5872,15 @@ Expr* Parser::construct_impl(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc,
     };
     for (Func* m : cls->sd->methods)
         if (m->is_ctor) ctors.push_back(m);
-    if (!cls->sd->member_templates.empty()) add_member_templates(cls, cls->sd->name, args, ctors, false);
+    // An exact non-template copy or move beats converting constructors and templates.
+    // Probing those candidates can recursively request the very trait being computed.
+    if (copy && args[0]->ty->sd == cls->sd && any_of(ctors, [&](Func* m) {
+            if (m->req_pos || (implicit && m->is_explicit) || special_member_kind(cls->sd, m) == SpecialMember::None) return false;
+            Type* p = m->ty->params[m->hidden];
+            return p->rref == is_rvalue(args[0]) && cv_through(p) == arg_obj_cv(args[0]);
+        }))
+        erase_if(ctors, [&](Func* m) { return special_member_kind(cls->sd, m) == SpecialMember::None; });
+    else if (!cls->sd->member_templates.empty()) add_member_templates(cls, cls->sd->name, args, ctors, false);
     if (Type* ib = cls->sd->inherit_ctors; ib && ib->is_struct() && !ctors.empty() && !args.empty() && !copy && cxx()) {
         Vec<Func*> inh;
         for (Func* m : ib->sd->methods)
