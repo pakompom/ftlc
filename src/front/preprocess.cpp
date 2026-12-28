@@ -4053,7 +4053,18 @@ struct Preprocessor {
     u32 cur_file = 0;
     bool in_args = false;
     Vec<u8> once;
-    Vec<u32> guards;
+    // A wrapping #ifndef lets us skip a file if its symbol is defined.
+    // Sharing a read also needs the matching #define inside the wrapper.
+    struct ReadGuard {
+        u32 skip = ~0u, sym = 0;
+        bool plain = false, looked = false, closing_rest = false;
+    };
+    Vec<ReadGuard> read_guards;
+    ReadGuard& guard_info(u32 file) {
+        u32 id = program_files->id[file];
+        if (read_guards.size() <= id) read_guards.resize(program_files->id_file.size());
+        return read_guards[id];
+    }
     Vec<Vec<Token>> late, late_builtin;
     TokenSpan file_span(u32 f) {
         usize n = program_files->tok_begin.size() - 1;
@@ -4176,7 +4187,6 @@ struct Preprocessor {
         share = pf->share;
         all = in;
         once.assign(pf->first_line.size(), 0);
-        guards.assign(pf->first_line.size(), ~u32{0});
         pf->order.clear(), pf->out_at.clear();
         if (!pf->units.empty()) {
             apart = !trial && units_apart();
@@ -4243,31 +4253,46 @@ struct Preprocessor {
         program_files->out_at.push_back(u32(dst->size()));
     }
     u32 guard_of(u32 f) {
-        if (guards[f] != ~u32{0}) return guards[f];
+        auto& guard = guard_info(f);
+        if (guard.skip != ~u32{0}) return guard.skip;
         static const u32 s_if = static_name("if"), s_ifdef = static_name("ifdef"),
                          s_ifndef = static_name("ifndef"), s_endif = static_name("endif"),
                          s_else = static_name("else"), s_elif = static_name("elif"),
                          s_elifdef = static_name("elifdef"), s_elifndef = static_name("elifndef");
         TokenSpan s = file_span(f);
-        guards[f] = 0;
+        guard.skip = 0;
         usize lead = 0;
         while (lead + 1 < s.size() && s[lead].kind == Tok::Hash && s[lead + 1].line_start) ++lead;
-        s = TokenSpan(&s[lead], s.size() - lead);
-        if (s.size() < 4 || s[0].kind != Tok::Hash || name_sym(s[1]) != s_ifndef || s[2].kind != Tok::Ident
-            || !(s[3].line_start || s[3].kind == Tok::Eof))
+        // Find a whole group with no alternate branch. Skip only a literal
+        // #if 0, not an expression beginning with zero, before a real guard.
+        auto end_group = [&](usize begin) {
+            int depth = 1;
+            for (usize k = begin + 2; k + 1 < s.size(); ++k) {
+                if (s[k].kind != Tok::Hash || !s[k].line_start || s[k + 1].line_start) continue;
+                u32 n = name_sym(s[k + 1]);
+                if (n == s_if || n == s_ifdef || n == s_ifndef) ++depth;
+                else if (n == s_endif && --depth == 0) return k + 2;
+                else if (depth == 1 && (n == s_else || n == s_elif || n == s_elifdef || n == s_elifndef)) break;
+            }
+            return s.size();
+        };
+        usize first = lead;
+        while (lead + 3 < s.size() && s[lead].kind == Tok::Hash && name_sym(s[lead + 1]) == s_if
+               && s[lead + 2].kind == Tok::IntLit && !s[lead + 2].line_start && s[lead + 2].ival == 0
+               && s[lead + 3].line_start)
+            lead = end_group(lead);
+        if (lead + 3 >= s.size() || s[lead].kind != Tok::Hash || name_sym(s[lead + 1]) != s_ifndef
+            || s[lead + 2].kind != Tok::Ident || !(s[lead + 3].line_start || s[lead + 3].kind == Tok::Eof))
             return 0;
-        int depth = 0;
-        usize k = 0;
-        for (; k + 1 < s.size(); ++k) {
-            if (s[k].kind != Tok::Hash || !s[k].line_start || s[k + 1].line_start) continue;
-            u32 n = name_sym(s[k + 1]);
-            if (n == s_if || n == s_ifdef || n == s_ifndef) ++depth;
-            else if (n == s_endif && --depth == 0) break;
-            else if (depth == 1 && (n == s_else || n == s_elif || n == s_elifdef || n == s_elifndef)) return 0;
-        }
-        for (k += 2; k < s.size() && s[k].kind != Tok::Eof && !s[k].line_start; ++k) {}
-        if (k < s.size() && s[k].kind == Tok::Eof) guards[f] = s[2].sym;
-        return guards[f];
+        usize k = end_group(lead);
+        while (k < s.size() && s[k].kind != Tok::Eof && !s[k].line_start) ++k;
+        if (k >= s.size() || s[k].kind != Tok::Eof) return 0;
+        guard.skip = s[lead + 2].sym;
+        if (first != lead && s[lead + 3].kind == Tok::Hash && lead + 5 < s.size()
+            && name_sym(s[lead + 4]) == static_name("define") && s[lead + 5].kind == Tok::Ident
+            && s[lead + 5].sym == guard.skip)
+            guard.sym = guard.skip, guard.plain = guard.looked = true;
+        return guard.skip;
     }
     void include_program_file(SrcLoc loc) {
         auto f = i32(in[i].ival);
@@ -4302,9 +4327,10 @@ struct Preprocessor {
         auto file = u32(f);
         program_files->taken.push_back({loc.line, file});
         u32 twin = program_files->id_file[program_files->id[file]];
-        once.resize(program_files->id_file.size()), guards.resize(program_files->id.size(), ~u32{0});
+        once.resize(program_files->id_file.size());
         if (sharing() && !shared_include(file, twin)) return;
-        if (once[program_files->id[file]] || (guard_of(twin) && macros.contains(guards[twin]))) return;
+        if (once[program_files->id[file]]) return;
+        if (u32 guard = guard_of(twin); guard && macros.contains(guard)) return;
         if (frames.size() >= 200) fatal(loc, "#include nested too deeply (200 levels)");
         if (sharing()) open_read(file);
         frames.push_back({in, i, cur_file, open_ifs.size(), std::move(own)});
@@ -4769,14 +4795,19 @@ struct Preprocessor {
         }
         --replaying;
     }
-    struct Dep {
-        u32 sym;
-        u32 via;
-        String value;
-    };
+    // Many parent headers depend on the same macro name and value.
+    // Intern the pair once and keep the include path specific to each read.
+    struct MacroTest { u32 sym; String value; };
+    struct Dep { u32 test, via; };
+    Vec<MacroTest> macro_tests;
+    UnorderedMap<u32, StringMap<u32>> test_ids;
+    u32 intern_test(u32 sym, const String& value) {
+        auto [it, fresh] = test_ids[sym].try_emplace(value, u32(macro_tests.size()));
+        if (fresh) macro_tests.push_back({sym, value});
+        return it->second;
+    }
     struct FileRead {
         Vec<u32> ctx;
-        Vec<Dep> deps;
         u32 n;
         Vec<u32> own;
     };
@@ -4804,7 +4835,7 @@ struct Preprocessor {
         UnorderedSet<u32> defined, expanded;
         IdSet included;
         Vec<Dep> deps;
-        UnorderedMap<u64, Vec<String>> dep_keys;
+        UnorderedSet<u64> dep_keys;
         u32 n, log_from;
         usize frame, cond;
         Vec<u32> ctx;
@@ -4858,11 +4889,17 @@ struct Preprocessor {
         for (const Frame& f : frames) g += guarded(f.file);
         return open_ifs.size() - min(g, open_ifs.size());
     }
-    void note_dep(u32 sym, const String& value, u32 via = 0) {
+    void note_dep(u32 sym, const String& value) {
+        if (open_reads.empty()) return;
         u32 d = sym < def_read.size() ? def_read[sym] : 0;
-        if (u32 m = d & ~text_bit; m && !via && m != open_reads.back().n && value != "\x01" && value != "\x03")
+        if (u32 m = d & ~text_bit; m && m != open_reads.back().n && value != "\x01" && value != "\x03")
             if (auto [at, fresh] = used_at.try_emplace(u64{m} << 32 | sym, 0); fresh || used_from[m][at->second].value != value)
                 at->second = u32(used_from[m].size()), used_from[m].push_back({String(value), sym, serial_of(sym)});
+        record_dep(intern_test(sym, value), 0);
+    }
+    void record_dep(u32 id, u32 via) {
+        u32 sym = macro_tests[id].sym;
+        u32 d = sym < def_read.size() ? def_read[sym] : 0;
         auto own = [&](const OpenRead& r) {
             u32 seen = 0;
             for (u32 a = d & ~text_bit; a; a = read_parent[a])
@@ -4877,12 +4914,14 @@ struct Preprocessor {
             OpenRead& r = open_reads[k];
             u32 o = r.defined.contains(sym) ? ~0u : own(r);
             if (o == ~0u) return;
-            bool cond = o && !via && !value.starts_with('\x06');
+            // The counter depends on the enclosing read. A conditional
+            // test applies only when its originating header was read.
+            bool cond = o && !via && !macro_tests[id].value.starts_with('\x06');
             u32 w = cond ? o : via;
-            Vec<String>& noted = r.dep_keys[u64{sym} << 32 | w];
-            String v = sym == builtin_syms[BCounter] ? std::to_string(r.counter) : cond ? "\x06" + value : value;
-            if (std::ranges::contains(noted, v)) return;
-            noted.push_back(v), r.deps.push_back({sym, w, v});
+            u32 test = sym == builtin_syms[BCounter] ? intern_test(sym, std::to_string(r.counter))
+                     : cond ? intern_test(sym, "\x06" + macro_tests[id].value) : id;
+            if (!r.dep_keys.insert(u64{test} << 32 | w).second) return;
+            r.deps.push_back({test, w});
             if (!via) via = r.n;
         }
     }
@@ -4944,11 +4983,12 @@ struct Preprocessor {
     }
     bool deps_hold(const Vec<Dep>& deps, u32 n) const {
         return std::ranges::all_of(deps, [&](const Dep& d) {
-            bool cond = d.value.starts_with('\x06'), has = d.via && unit_read_of.of(read_file[d.via]);
+            const auto& [sym, value] = macro_tests[d.test];
+            bool cond = value.starts_with('\x06'), has = d.via && unit_read_of.of(read_file[d.via]);
             if (cond ? !has : has && !branch_guarded(read_file[d.via])) return true;
-            String v = d.sym == builtin_syms[BCounter] ? std::to_string(next_counter) : value_of(d.sym);
-            StringView want = StringView(d.value).substr(cond);
-            if (want == "\x03") return v == "\x01" || v == first_value(n, d.sym);
+            String v = sym == builtin_syms[BCounter] ? std::to_string(next_counter) : value_of(sym);
+            StringView want = StringView(value).substr(cond);
+            if (want == "\x03") return v == "\x01" || v == first_value(n, sym);
             return v == want || (want == "\x02" && v != "\x01");
         });
     }
@@ -5108,7 +5148,7 @@ struct Preprocessor {
         if (!open_reads.empty()) reads_inside[open_reads.back().n].push_back(n);
         have_read(n);
         if (auto d = open_reads.empty() ? read_deps.end() : read_deps.find(n); d != read_deps.end())
-            for (const Dep& e : d->second) note_dep(e.sym, e.value, e.via ? e.via : n);
+            for (const Dep& e : d->second) record_dep(e.test, e.via ? e.via : n);
         bool top = cond_now() == 0;
         if (!open_reads.empty() && top) read_nested[open_reads.back().n].push_back(n);
         ++share_stamp;
@@ -5144,15 +5184,9 @@ struct Preprocessor {
     Vec<u32> share_seen;
     u32 share_stamp = 0;
     Vec<u32> include_ctx;
-    struct ReadGuard {
-        u32 sym = 0;
-        bool plain = false, looked = false, closing_rest = false;
-    };
-    Vec<ReadGuard> read_guards;
     ReadGuard& read_guard_of(u32 file) {
         u32 id = program_files->id[file];
-        if (read_guards.size() <= id) read_guards.resize(program_files->id_file.size());
-        ReadGuard& g = read_guards[id];
+        ReadGuard& g = guard_info(file);
         if (!g.looked) {
             g.looked = true;
             String n =
@@ -5167,7 +5201,8 @@ struct Preprocessor {
         for (OpenRead& r : open_reads)
             if (r.kept && n < r.n)
                 r.kept = none_of(d->second, [&](const Dep& e) {
-                    return e.sym != read_guard_sym[n] && r.defined.contains(e.sym) && !deps_hold({e}, n);
+                    u32 sym = macro_tests[e.test].sym;
+                    return sym != read_guard_sym[n] && r.defined.contains(sym) && !deps_hold({e}, n);
                 });
     }
     bool shared_include(u32 file, u32 twin) {
@@ -5180,18 +5215,19 @@ struct Preprocessor {
             }
         if (program_files->id[cur_file] == id) return true;
         for (OpenRead& r : open_reads) r.included.insert(id);
+        u32 skip_guard = guard_of(twin);
         ReadGuard& rg = read_guard_of(file);
         u32 g = rg.plain ? rg.sym : 0, bg = rg.plain ? 0 : rg.sym;
         bool po = has_pragma_once(file);
         bool reread = g && !po && !is_defined(g);
         if (reread) once[id] = 0;
-        bool skip = once[id] || (guard_of(twin) && macros.contains(guards[twin]));
+        bool skip = once[id] || (skip_guard && macros.contains(skip_guard));
         include_ctx = ns_context();
         u32 same = 0;
         if (!skip && (g || po || bg))
             if (auto it = file_reads.find(id); it != file_reads.end())
                 for (const FileRead& r : it->second)
-                    if (r.ctx == include_ctx && deps_hold(r.deps, r.n) && nested_hold(r.n) && plain_hold(r.n)
+                    if (r.ctx == include_ctx && deps_hold(read_deps[r.n], r.n) && nested_hold(r.n) && plain_hold(r.n)
                         && own_hold(r.own)) {
                         same = r.n;
                         break;
@@ -5288,7 +5324,7 @@ struct Preprocessor {
         OpenRead r = std::move(open_reads.back());
         open_reads.pop_back();
         reads[r.n] = {r.log_from, u32(read_log.size())};
-        read_deps[r.n] = r.deps;
+        read_deps[r.n] = std::move(r.deps);
         Vec<u32> inside;
         if (auto it = reads_inside.find(r.n); it != reads_inside.end())
             for (u32 c : it->second) {
@@ -5307,10 +5343,11 @@ struct Preprocessor {
         if (!own.empty()) own_inside[r.n] = own;
         if (!inside.empty()) used_inside[r.n] = std::move(inside);
         Vec<FileRead>& fr = file_reads[read_file[r.n]];
-        if (fr.size() < 32 && r.kept) fr.push_back({std::move(r.ctx), std::move(r.deps), r.n, std::move(own)});
+        if (fr.size() < 32 && r.kept) fr.push_back({std::move(r.ctx), r.n, std::move(own)});
     }
     bool sharing() const { return share && (!unit_langs || (*unit_langs)[unit]); }
     void end_sharing() {
+        macro_tests.clear(), test_ids.clear();
         file_reads.clear(), read_deps.clear(), read_nested.clear(), reads_inside.clear(), read_guards.clear();
         read_order.clear();
         used_from.clear(), used_at.clear(), used_inside.clear(), same_value.clear(), plain_in.clear();

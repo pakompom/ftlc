@@ -49,6 +49,14 @@ def test_guarded_includes(compiler, work):
     check(compiler, work, ["main.cpp"], 1, "")
 
 
+def test_guard_replay(compiler, work):
+    inputs = ["first.cpp", "main.cpp"]
+    check(compiler, work, inputs, 2, "11 11 22\n")
+    first = work / "first.cpp"
+    first.write_text(first.read_text().replace("MODE 1", "MODE 2"))
+    check(compiler, work, inputs, 1, "22 11 22\n")
+
+
 def test_scanned_lines(compiler, work):
     # Dense newlines exhaust byte-sized counters. Keep the final include
     # unaligned and beyond the first parallel lexer chunk.
