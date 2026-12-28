@@ -8704,10 +8704,11 @@ void append_relocator(String& text, LinkImage& img, Module& m) {
 void append_dynamic_start(String& text, LinkImage& img, Function* start) {
     Asm a;
     u32 base = u32(text.size());
-    // libc calls this as main(argc, argv). The kernel argument block is
-    // still at argv - 1. Keep libc's frame intact, align the call stack
-    // and provide argv[0] at rsp+8 for the CPU gate's diagnostic.
+    // libc calls this as main(argc, argv, environ). A DSO constructor
+    // may already have replaced environ, so keep it separately from the
+    // kernel argument block. The CPU gate expects argv[0] at rsp+8.
     a.lea(R12, Mem{RSI, NoReg, 1, -8});
+    a.mov_rr(R13, RDX, true);
     a.push(RDI), a.push_m(Mem{RSI}), a.push(RDI);
     usize resume = a.jmp();
     a.patch32(resume, img.dynamic_entry - u32(base + resume + 4));
@@ -8769,14 +8770,9 @@ static void emit_start(Image& img, Module& m, bool stack_protector) {
     if (m.native_object) {
         stack = R12;
         img.a.mov_rr(stack, RSP, true);
+        img.a.mov_rm(RDI, Mem{stack}, false);
+        img.a.lea(R13, Mem{stack, RDI, 8, 16});
         img.link.dynamic_entry = u32(img.a.pos());
-        // Other translation units can observe the environment even if the
-        // one containing main never used it.
-        for (const char* name : {"environ", "__ftl_envp"})
-            if (none_of(m.globals, [&](const Global& g) { return g.name == name; })) {
-                Global& g = m.globals.emplace_back();
-                g.name = name, g.size = 8, g.external = g.is_runtime = true;
-            }
     }
 #endif
     constexpr StringView gate = "__ftl_cpu_gate";
@@ -8792,18 +8788,20 @@ static void emit_start(Image& img, Module& m, bool stack_protector) {
     img.a.alu_rr(Alu::Xor, RBP, RBP, false);
     img.a.mov_rm(RDI, Mem{stack}, false);
     img.a.lea(RSI, Mem{stack, NoReg, 1, 8});
-    for (usize g = 0; g < m.globals.size(); ++g)
-        if (m.globals[g].name == "environ" || m.globals[g].name == "__ftl_envp") {
-            img.a.lea(RDX, Mem{stack, RDI, 8, 16});
-            if (img.link.pie) {
-                address(RAX, i32(g));
-                img.a.mov_mr(Mem{RAX, NoReg, 1, 0}, RDX, 8);
-                continue;
-            }
+    auto store_env = [&](i32 g, Reg r) {
+        if (g < 0) return;
+        if (r == RDX) img.a.lea(RDX, Mem{stack, RDI, 8, 16});
+        if (img.link.pie) {
+            address(RAX, g);
+            img.a.mov_mr(Mem{RAX}, r, 8);
+        } else {
             img.a.last_abs_disp = SIZE_MAX;
-            img.a.mov_mr(Mem{NoReg, NoReg, 1, 0}, RDX, 8);
-            img.add_abs({u32(img.a.last_abs_disp), i32(g), 0, false});
+            img.a.mov_mr(Mem{NoReg}, r, 8);
+            img.add_abs({u32(img.a.last_abs_disp), g, 0, false});
         }
+    };
+    store_env(entry_env_global(m, "__ftl_envp"), RDX);
+    store_env(entry_env_global(m, "environ"), m.native_object ? R13 : RDX);
     if (stack_protector)
         if (Function* f = find_function(m, "__ftl_ssp_init")) img.add_call(img.a.call(), f);
     if (stack_protector || m.native_object) {
@@ -8813,7 +8811,8 @@ static void emit_start(Image& img, Module& m, bool stack_protector) {
         img.a.mov_rm(RDI, Mem{stack}, false);
         img.a.lea(RSI, Mem{stack, NoReg, 1, 8});
     }
-    img.a.lea(RDX, Mem{stack, RDI, 8, 16});
+    if (m.native_object) img.a.mov_rr(RDX, R13, true);
+    else img.a.lea(RDX, Mem{stack, RDI, 8, 16});
     if (m.main) img.add_call(img.a.call(), m.main);
     img.a.mov_rr(RDI, RAX, false);
     img.add_call(img.a.call(), exit_fn);

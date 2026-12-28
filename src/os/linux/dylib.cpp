@@ -1,31 +1,19 @@
 // MIT License, see LICENSE
 // Copyright (c) 2026 Rysana, Inc.
 
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
 namespace Ftl::Backend::Native {
-struct Node;
-using Definitions = UnorderedMap<StringView, Node*>;
 
 // Read only the ELF link interface. Lookups use the library's own hash
 // table, avoiding both loading it into the compiler and building a second
 // index of every exported name on each edit.
 struct Dylib {
-    StringView file, soname, syms, names, versions, buckets, chains;
+    LibraryFile mapping;
+    StringView soname, syms, names, versions, buckets, chains;
+    Vec<StringView> version_names;
     u32 first = 0;
 
-    Dylib(const String& path, bool by_name) {
-        int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        struct stat st{};
-        if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || !st.st_size)
-            fatal("cannot read shared library '{}'", path);
-        void* p = mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-        close(fd);
-        if (p == MAP_FAILED) fatal("cannot map shared library '{}'", path);
-        file = StringView(static_cast<const char*>(p), st.st_size);
+    Dylib(const String& path, bool by_name) : mapping(path) {
+        StringView file = mapping.bytes;
         auto bad = [&] { fatal("invalid ELF shared library '{}'", path); };
         if (file.size() < 64 || !file.starts_with("\177ELF\2\1") || get_le<u16>(file, 16) != 3) bad();
         if (get_le<u16>(file, 18) != arch_info.elf_machine) fatal("'{}' is not a {} library", path, target_name());
@@ -37,18 +25,33 @@ struct Dylib {
             if (pos > file.size() || size > file.size() - pos) bad();
             return file.substr(pos, size);
         };
-        StringView dynamic, hash;
+        StringView dynamic, hash, defs;
         for (usize i = 1; i < count; ++i) {
             usize at = off + 64 * i;
             switch (get_le<u32>(file, at + 4)) {
                 case 6: dynamic = section(i); break;
                 case 11: syms = section(i), names = section(get_le<u32>(file, at + 40)); break;
+                case 0x6ffffffd: defs = section(i); break; // SHT_GNU_verdef
                 case 0x6fffffff: versions = section(i); break; // SHT_GNU_versym
                 case 0x6ffffff6: hash = section(i); break; // SHT_GNU_HASH
             }
         }
         if (syms.empty() || syms.size() % 24 || names.empty() || names.back() ||
             (!versions.empty() && versions.size() / 2 < syms.size() / 24)) bad();
+        // Version indices are local to the DSO. The first Verdaux names
+        // the definition, any others are its parents.
+        while (!defs.empty()) {
+            if (defs.size() < 20) bad();
+            u16 index = get_le<u16>(defs, 4);
+            usize aux = get_le<u32>(defs, 12), next = get_le<u32>(defs, 16);
+            if (aux < 20 || aux + 8 > defs.size() || next > defs.size() || (next && next < aux + 8)) bad();
+            u32 pos = get_le<u32>(defs, aux);
+            if (pos >= names.size() || !names[pos]) bad();
+            if (version_names.size() <= index) version_names.resize(index + 1);
+            version_names[index] = names.data() + pos;
+            if (!next) break;
+            defs.remove_prefix(next);
+        }
         // Without DT_SONAME the loader gets either the literal operand
         // or, for -lfoo, a search name independent of the build directory.
         soname = path;
@@ -69,9 +72,8 @@ struct Dylib {
             chains = hash.substr(b + n * 4);
         }
     }
-    ~Dylib() { munmap(const_cast<char*>(file.data()), file.size()); }
 
-    bool lookup(StringView name, u32 hash, u32& size) const {
+    bool lookup(StringView name, u32 hash, u32& size, LinkImage::DylibId& id) const {
         // Older DSOs without GNU hash are uncommon. Their .dynsym still
         // lists the public definitions in an order-independent format.
         usize i = buckets.empty() ? 1 : get_le<u32>(buckets, hash % (buckets.size() / 4) * 4);
@@ -88,8 +90,14 @@ struct Dylib {
             if (pos >= names.size() || !get_le<u16>(syms, at + 6) || !(u8(syms[at + 4]) >> 4)) continue;
             u8 visibility = syms[at + 5] & 3;
             if (visibility == 1 || visibility == 2) continue;
-            if (!versions.empty() && (get_le<u16>(versions, i * 2) & 0x8000)) continue;
+            u16 version = versions.empty() ? 1 : get_le<u16>(versions, i * 2);
+            if (version & 0x8000) continue;
             if (name != StringView(names.data() + pos)) continue;
+            if (version > 1) {
+                if (version >= version_names.size() || version_names[version].empty())
+                    fatal("missing version definition for '{}' in '{}'", name, soname);
+                id.versions.emplace_back(name, version_names[version]);
+            }
             u8 type = syms[at + 4] & 15;
             if (type == 6) fatal("importing thread-local '{}' is unsupported", name);
             u64 n = get_le<u64>(syms, at + 16);
@@ -111,7 +119,7 @@ struct Dylibs {
         for (const auto& input : paths) {
             auto lib = std::make_unique<Dylib>(input.path, input.by_name);
             if (any_of(ids, [&](const auto& id) { return id.name == lib->soname; })) continue;
-            ids.push_back({lib->soname});
+            ids.push_back({lib->soname, {}});
             files.push_back(std::move(lib));
         }
     }
@@ -119,8 +127,8 @@ struct Dylibs {
     StringView lookup(StringView name, const Definitions&) {
         u32 hash = 5381;
         for (u8 c : name) hash = hash * 33 + c;
-        for (const auto& file : files)
-            if (file->lookup(name, hash, data_size)) return file->soname;
+        for (usize i = 0; i < files.size(); ++i)
+            if (files[i]->lookup(name, hash, data_size, ids[i])) return ids[i].name;
         return {};
     }
 };

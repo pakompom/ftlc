@@ -48,7 +48,8 @@ struct SymbolData {
     u64 ro_addr;
     usize relro_off, relro_size;
     u64 relro_addr;
-    usize dynamic_size;
+    usize dynamic_size, interp_off;
+    u64 tls_start, tls_size, tls_align, protected_size;
     const Vec<u64>* glob_addr;
     const Vec<u8>* glob_live;
     const Dynamic* dyn;
@@ -125,71 +126,71 @@ struct SymbolData {
         put(bytes.data(), bytes.size());
     }
     String shstr(1, '\0');
-    auto shname = [&](const char* n) {
-        u32 at = u32(shstr.size());
-        shstr += n;
-        shstr += '\0';
-        return at;
-    };
-    usize shstr_off = base + tail.size();
-    u32 n_text = shname(".text"), n_data = shname(".data"), n_bss = shname(".bss"), n_sym = shname(".symtab"),
-        n_str = shname(".strtab"), n_ro = shname(".rodata");
-    u32 n_relro = sd.relro_size ? shname(".data.rel.ro") : 0, n_dynamic = sd.dynamic_size ? shname(".dynamic") : 0;
-    u32 n_dynstr = sd.dynamic_size ? shname(".dynstr") : 0;
-#if defined(FTL_OS_LINUX)
-    Vec<u32> dyn_names;
-    if (sd.dyn)
-        for (const char* name : {".dynstr", ".dynsym", ".hash", ".rela.dyn", ".dynamic", ".got", ".plt"})
-            dyn_names.push_back(shname(name));
-#endif
-    Vec<u32> n_dwarf;
-    for (auto& d : dwarf) n_dwarf.push_back(shname(d.first));
-    u32 n_shstr = shname(".shstrtab");
-    put(shstr.data(), shstr.size());
     pad(8);
     usize sh_off = base + tail.size();
-    auto sh = [&](u32 name, u32 type, u64 flags, u64 addr, u64 off, u64 size, u32 link, u32 info, u64 align,
+    u16 shnum = 0;
+    auto sh = [&](const char* name, u32 type, u64 flags, u64 addr, u64 off, u64 size, u32 link, u32 info, u64 align,
                   u64 entsize) {
-        put_v(name, type, flags, addr, off, size, link, info, align, entsize);
+        ++shnum;
+        u32 index = name ? u32(shstr.size()) : 0;
+        if (name) shstr += name, shstr += '\0';
+        put_v(index, type, flags, addr, off, size, link, info, align, entsize);
     };
-    sh(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    sh(n_text, 1, 6, image_base + text_off, text_off, img.code_size, 0, 0, img.code_align, 0);
-    usize data_size = sd.data_size - sd.dynamic_size;
-    sh(n_data, 1, 3, sd.data_addr, sd.data_off, data_size - (sd.dynamic_size ? 8 : 0), 0, 0, 8, 0);
-    sh(n_bss, 8, 3, sd.data_addr + sd.data_size, sd.data_off + sd.data_size, sd.bss_end - sd.data_size, 0, 0, 8,
-       0);
-    sh(n_sym, 2, 0, 0, sym_off, sym_size, ShStrtab, n_local, 8, 24);
-    sh(n_str, 3, 0, 0, str_off, strtab.size(), 0, 0, 1, 0);
-    sh(n_ro, 1, 2, sd.ro_addr, sd.ro_off, sd.ro_size, 0, 0, 8, 0);
+    sh(nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    sh(".text", 1, 6, image_base + text_off, text_off, img.code_size, 0, 0, img.code_align, 0);
+    usize data_size = sd.tls_size ? sd.tls_start - sd.data_addr : sd.data_size - sd.dynamic_size;
+    sh(".data", 1, 3, sd.data_addr, sd.data_off, data_size - (sd.dynamic_size ? 8 : 0), 0, 0, 8, 0);
+    sh(".bss", 8, 3, sd.data_addr + sd.data_size, sd.data_off + sd.data_size, sd.bss_end - sd.data_size, 0, 0, 8, 0);
+    sh(".symtab", 2, 0, 0, sym_off, sym_size, ShStrtab, n_local, 8, 24);
+    sh(".strtab", 3, 0, 0, str_off, strtab.size(), 0, 0, 1, 0);
+    sh(".rodata", 1, 2, sd.ro_addr, sd.ro_off, sd.ro_size, 0, 0, 8, 0);
     usize relro_skip = 0;
 #if defined(FTL_OS_LINUX)
     if (sd.dyn) relro_skip = sd.dyn->dynamic + sd.dyn->size - sd.relro_addr;
 #endif
     if (sd.relro_size)
-        sh(n_relro, 1, 3, sd.relro_addr + relro_skip, sd.relro_off + relro_skip, sd.relro_size - relro_skip, 0, 0, 8, 0);
+        sh(".data.rel.ro", 1, 3, sd.relro_addr + relro_skip, sd.relro_off + relro_skip, sd.relro_size - relro_skip, 0, 0, 8, 0);
     if (sd.dynamic_size) {
-        u32 dynstr = ShRelro + (sd.relro_size != 0);
-        sh(n_dynstr, 3, 2, sd.data_addr + data_size - 8, sd.data_off + data_size - 8, 1, 0, 0, 1, 0);
-        sh(n_dynamic, 6, 3, sd.data_addr + data_size, sd.data_off + data_size, sd.dynamic_size, dynstr, 0, 8, 16);
+        u32 dynstr = shnum;
+        sh(".dynstr", 3, 2, sd.data_addr + data_size - 8, sd.data_off + data_size - 8, 1, 0, 0, 1, 0);
+        sh(".dynamic", 6, 3, sd.data_addr + data_size, sd.data_off + data_size, sd.dynamic_size, dynstr, 0, 8, 16);
     }
-    u16 shnum = u16(8 + (sd.relro_size != 0) + 2 * (sd.dynamic_size != 0) + dwarf.size());
 #if defined(FTL_OS_LINUX)
     if (const Dynamic* d = sd.dyn) {
-        u32 str = ShRelro + 1, sym = str + 1;
+        u32 str = shnum, sym = str + 1;
         auto off = [&](u64 address) { return sd.relro_off + address - sd.relro_addr; };
-        sh(dyn_names[0], 3, 2, d->str, off(d->str), d->str_size, 0, 0, 1, 0);
-        sh(dyn_names[1], 11, 2, d->sym, off(d->sym), d->str - d->sym, str, 1, 8, 24);
-        sh(dyn_names[2], 5, 2, d->hash, off(d->hash), d->sym - d->hash, sym, 0, 4, 4);
-        sh(dyn_names[3], 4, 2, d->rela, off(d->rela), d->dynamic - d->rela, sym, 0, 8, 24);
-        sh(dyn_names[4], 6, 3, d->dynamic, off(d->dynamic), d->size, str, 0, 8, 16);
-        sh(dyn_names[5], 1, 3, d->got, off(d->got), d->hash - d->got, 0, 0, 8, 8);
+        sh(".dynstr", 3, 2, d->str, off(d->str), d->str_size, 0, 0, 1, 0);
+        sh(".dynsym", 11, 2, d->sym, off(d->sym), d->str - d->sym, str, 1, 8, 24);
+        sh(".hash", 5, 2, d->hash, off(d->hash), d->sym - d->hash, sym, 0, 4, 4);
+        sh(".rela.dyn", 4, 2, d->rela, off(d->rela), d->dynamic - d->rela, sym, 0, 8, 24);
+        sh(".dynamic", 6, 3, d->dynamic, off(d->dynamic), d->size, str, 0, 8, 16);
+        sh(".got", 1, 3, d->got, off(d->got), d->hash - d->got, 0, 0, 8, 8);
         usize plt = text_off + img.code_size;
-        sh(dyn_names[6], 1, 6, image_base + plt, plt, d->plt.size(), 0, 0, target_function_align, d->stub);
-        shnum += u16(dyn_names.size());
+        sh(".plt", 1, 6, image_base + plt, plt, d->plt.size(), 0, 0, target_function_align, d->stub);
+        if (d->needs) {
+            sh(".gnu.version", 0x6fffffff, 2, d->versym, off(d->versym), 2 * (1 + d->symbols.size()), sym, 0, 2, 2);
+            sh(".gnu.version_r", 0x6ffffffe, 2, d->verneed, off(d->verneed), d->rela - d->verneed, str, d->needs, 8, 0);
+        }
+        // strip and objcopy reconstruct program headers from allocatable
+        // sections. Describe the interpreter and the exact TLS template,
+        // keeping FTLC's own thread block outside the loader's TLS image.
+        sh(".interp", 1, 2, image_base + sd.interp_off, sd.interp_off, d->interpreter.size() + 1, 0, 0, 1, 0);
+        if (sd.tls_size) {
+            usize end = sd.tls_start + sd.tls_size - sd.data_addr;
+            sh(".tdata", 1, 0x403, sd.tls_start, sd.data_off + data_size, sd.tls_size, 0, 0, sd.tls_align, 0);
+            sh(".data.ftlc", 1, 3, sd.data_addr + end, sd.data_off + end, sd.data_size - end, 0, 0, 8, 0);
+        }
+        if (sd.protected_size > sd.relro_size)
+            sh(".relro_padding", 8, 3, sd.relro_addr + sd.relro_size, sd.relro_off + sd.relro_size,
+               sd.protected_size - sd.relro_size, 0, 0, 1, 0);
     }
 #endif
-    for (usize k = 0; k < dwarf.size(); ++k) sh(n_dwarf[k], 1, 0, 0, dwarf_off[k], dwarf[k].second.size(), 0, 0, 1, 0);
-    sh(n_shstr, 3, 0, 0, shstr_off, shstr.size(), 0, 0, 1, 0);
+    for (usize k = 0; k < dwarf.size(); ++k)
+        sh(dwarf[k].first, 1, 0, 0, dwarf_off[k], dwarf[k].second.size(), 0, 0, 1, 0);
+    // Write section names last so each section is described exactly once.
+    constexpr char names[] = ".shstrtab";
+    sh(names, 3, 0, 0, base + tail.size() + 64, shstr.size() + sizeof(names), 0, 0, 1, 0);
+    put(shstr.data(), shstr.size());
     auto patch = [&](usize at, auto v) { std::memcpy(&head[at], &v, sizeof v); };
     patch(40, u64{sh_off}), patch(58, u16{64});
     patch(60, shnum), patch(62, u16(shnum - 1));
@@ -627,7 +628,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     if (syms)
         append_symbols(out, tail, data_off + data.size(), img, m,
                        {image_base, text_off, data_off, data.size(), max<usize>(bss, data.size()), data_addr, ro_off,
-                        ro.size(), ro_addr, relro_off, relro.size(), relro_addr, dynamic_size, &glob_addr, &glob_live, dyn.get()});
+                        ro.size(), ro_addr, relro_off, relro.size(), relro_addr, dynamic_size, interp_at,
+                        tls_start, host_tls ? tls_size : 0, tls_align, protected_size, &glob_addr, &glob_live, dyn.get()});
     const u8 pad[16] = {};
     auto bytes = [](const void* p, usize n) { return StringView(static_cast<const char*>(p), n); };
     write_output_file(path,

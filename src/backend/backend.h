@@ -165,7 +165,11 @@ struct LinkImage {
 #if defined(FTL_NATIVE_LINK)
     struct DylibId {
         StringView name;
+#if defined(FTL_OS_LINUX)
+        Vec<Pair<StringView, StringView>> versions; // live import name, default version
+#else
         u32 current = 0x10000, compat = 0x10000;
+#endif
     };
     Span<const DylibId> dylib_ids;
     Span<const String> rpaths;
@@ -188,6 +192,17 @@ inline i32 add_tcb_global(IR::Module& m) {
     tcb.size = 64, tcb.align = 64, tcb.zero = false;
     tcb.data.assign(64, 0);
     m.globals.push_back(std::move(tcb));
+    return i32(m.globals.size() - 1);
+}
+
+// Only the entry unit receives envp. Another unit can use either pointer
+// even if this one never pulled its declaration out of the runtime image.
+inline i32 entry_env_global(IR::Module& m, const char* name) {
+    for (usize i = 0; i < m.globals.size(); ++i)
+        if (m.globals[i].name == name) return i32(i);
+    if (!m.native_object) return -1;
+    IR::Global& g = m.globals.emplace_back();
+    g.name = name, g.size = 8, g.external = g.is_runtime = true;
     return i32(m.globals.size() - 1);
 }
 

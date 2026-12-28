@@ -4842,14 +4842,6 @@ void Executable::begin(IR::Module& m) {
     // nor the direction from the thread pointer is known until link time.
     tls_bound = m.native_object ? ~u64{0} : 64;
     if (no_entry) return;
-    // The runtime is loaded on demand. Its only use of the environment
-    // may live in another object, but only this entry stub receives envp.
-    if (m.native_object)
-        for (const char* name : {"environ", "__ftl_envp"})
-            if (none_of(m.globals, [&](const Global& g) { return g.name == name; })) {
-                Global& g = m.globals.emplace_back();
-                g.name = name, g.size = 8, g.external = g.is_runtime = true;
-            }
     if (!m.native_object)
         for (const IR::Global& g : m.globals)
             if (g.tls) tls_bound += u64{g.size} + g.align;
@@ -4870,11 +4862,22 @@ void Executable::begin(IR::Module& m) {
         // __libc_start_main already supplies argc, argv and envp here.
         s_->dynamic_entry = u32(a.pos());
     }
-    for (usize g = 0; g < m.globals.size(); ++g)
-        if (m.globals[g].name == "environ" || m.globals[g].name == "__ftl_envp") {
-            mov_addr(a, s_->entry.data, T0, i32(g), false, false);
-            a.ins(ldst_uimm(3, 0, false, 2, T0, 0));
-        }
+    if (i32 g = entry_env_global(m, "environ"); g >= 0) {
+        mov_addr(a, s_->entry.data, T0, g, false, false);
+        a.ins(ldst_uimm(3, 0, false, 2, T0, 0));
+    }
+    // The auxiliary vector follows the original kernel environment.
+    // A library initializer can already have replaced libc's environ.
+    u32 initial = 2;
+    if (target_os_linux && m.native_object) {
+        a.ins(add_reg(1, T1, 1, X0, 0, 3));
+        a.ins(add_imm(1, T1, T1, 8));
+        initial = T1;
+    }
+    if (i32 g = entry_env_global(m, "__ftl_envp"); g >= 0) {
+        mov_addr(a, s_->entry.data, T0, g, false, false);
+        a.ins(ldst_uimm(3, 0, false, initial, T0, 0));
+    }
     if constexpr (target_os_macos) {
         mov_addr(a, s_->entry.data, X0, s_->tcb, false, false);
         for (u32 k = 0; k < 2; ++k) a.ins(mov_reg(1, 1 + k, 19 + k));
@@ -4883,7 +4886,7 @@ void Executable::begin(IR::Module& m) {
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, k, 19 + k));
     }
     if (!a64_lse) {
-        a.ins(mov_reg(1, 3, 2));
+        a.ins(mov_reg(1, 3, initial));
         a.ins(ldst_post(3, 1, false, 4, 3, 8));
         a.ins(cbnz(1, 4, -4));
         a.ins(ldstp(true, false, 1, 4, 5, 3, 16));

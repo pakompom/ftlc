@@ -7,7 +7,7 @@
 struct Dynamic {
     static constexpr StringView interpreter = target_is_x64 ? "/lib64/ld-linux-x86-64.so.2" : "/lib/ld-linux-aarch64.so.1";
     static constexpr usize stub = target_is_x64 ? 6 : 12;
-    enum Kind { Call, Copy, Hook, Export };
+    enum Kind { Call, Copy, Hook, ExportData };
     struct Symbol {
         StringView name;
         Kind kind;
@@ -18,6 +18,8 @@ struct Dynamic {
     String plt;
     usize calls = 0, exports = 0;
     u64 got = 0, hash = 0, sym = 0, str = 0, str_size = 0, rela = 0, dynamic = 0, size = 0;
+    u64 versym = 0, verneed = 0;
+    u32 needs = 0;
     bool tls = false;
 
     Dynamic(LinkImage& img, Module& m, const Vec<u8>& live) {
@@ -44,6 +46,13 @@ struct Dynamic {
             constexpr StringView prefix = "__ftl_linux_";
             if (g.name.starts_with(prefix) && g.size == 8)
                 symbols.push_back({StringView(g.name).substr(prefix.size()), Hook, i});
+            // glibc writes __environ, while user code reads its public
+            // alias environ. Give both the same slot, including before main.
+            if (g.name == "environ" && g.size == 8 && g.zero && !g.tls) {
+                symbols.push_back({"__environ", ExportData, i});
+                symbols.push_back({"environ", ExportData, i});
+                exports += 2;
+            }
             if (g.name == "__ftl_threaded" && g.size == 4) {
                 g.zero = false;
                 g.data.assign(4, 0), g.data[0] = 1;
@@ -52,8 +61,6 @@ struct Dynamic {
             for (auto& r : g.relocs) relative.push_back({i, r.offset});
             if (tls_info(g)) relative.push_back({i, 0}), relative.push_back({i, 16});
         }
-        exports = m.host_exports.size();
-        for (auto& [f, name] : m.host_exports) symbols.push_back({name, Export, u32(f->text_pos)});
     }
 
     // Reserve all linker tables before laying out writable data. Only the
@@ -100,20 +107,25 @@ struct Dynamic {
         while (here() % 8) buf.push_back(0);
         sym = here();
         buf.resize(buf.size() + 24 * n);
-        for (u32 i = 1; i < n; ++i) {
-            const Symbol& s = symbols[i - 1];
+        auto elf_hash = [](StringView name) {
             u32 h = 0;
-            for (u8 c : s.name) {
+            for (u8 c : name) {
                 h = (h << 4) + c;
                 h = (h ^ ((h & 0xf0000000) >> 24)) & 0x0fffffff;
             }
+            return h;
+        };
+        for (u32 i = 1; i < n; ++i) {
+            const Symbol& s = symbols[i - 1];
+            u32 h = elf_hash(s.name);
             words[2 + buckets + i] = exchange(words[2 + h % buckets], i);
             u32 name = intern(s.name);
             auto* p = &buf[sym - base + i * 24];
             std::memcpy(p, &name, 4);
-            p[4] = s.kind == Copy ? 0x11 : 0x12; // GLOBAL + OBJECT/FUNC
-            p[6] = s.kind == Export ? 1 : s.kind == Copy ? 3 : 0; // .text, .bss or SHN_UNDEF
-            if (s.kind == Call || s.kind == Export) {
+            bool data = s.kind == Copy || s.kind == ExportData;
+            p[4] = data ? 0x11 : 0x12; // GLOBAL + OBJECT/FUNC
+            p[6] = data ? 3 : 0; // .bss or SHN_UNDEF
+            if (s.kind == Call) {
                 u64 value = text + s.target;
                 std::memcpy(p + 8, &value, 8);
             }
@@ -121,9 +133,32 @@ struct Dynamic {
         std::memcpy(&buf[hash - base], words.data(), words.size() * 4);
         Vec<u32> needed;
         bool libc = false;
+        // For an unversioned reference ld.so can bind the oldest ABI,
+        // even though our lookup selected the default (foo@@VERSION).
+        // Assign one executable-local index per (library, version) pair.
+        UnorderedMap<StringView, u16> indices;
+        Vec<u32> records;
+        u16 next = 2; // 0 is local, 1 is unversioned
+        usize previous = 0;
         for (auto& lib : img.dylib_ids) {
             needed.push_back(intern(lib.name));
             libc |= lib.name == "libc.so.6";
+            if (lib.versions.empty()) continue;
+            usize start = records.size();
+            if (needs++) records[previous + 3] = u32(start - previous) * 4;
+            previous = start;
+            records.insert(records.end(), {1, needed.back(), 16, 0}); // Elf64_Verneed
+            UnorderedMap<StringView, u16> local;
+            for (auto [name, version] : lib.versions) {
+                auto [it, fresh] = local.try_emplace(version, next);
+                if (fresh) {
+                    if (next >= 0x7fff) fatal("too many imported symbol versions");
+                    records[start] += 1 << 16; // vn_cnt
+                    records.insert(records.end(), {elf_hash(version), u32(next++) << 16, intern(version), 16});
+                }
+                indices.emplace(name, it->second);
+            }
+            records.back() = 0; // final Elf64_Vernaux.vna_next
         }
         if (!libc) needed.push_back(intern("libc.so.6"));
         String search;
@@ -134,6 +169,20 @@ struct Dynamic {
         u32 runpath = search.empty() ? 0 : intern(search);
         str = here(), str_size = strings.size();
         buf.insert(buf.end(), strings.begin(), strings.end());
+        if (needs) {
+            if (here() % 2) buf.push_back(0);
+            versym = here();
+            buf.resize(buf.size() + 2 * n);
+            for (u32 i = 1; i < n; ++i) {
+                auto it = indices.find(symbols[i - 1].name);
+                u16 v = it == indices.end() ? 1 : it->second;
+                std::memcpy(&buf[versym - base + 2 * i], &v, 2);
+            }
+            while (here() % 8) buf.push_back(0);
+            verneed = here();
+            buf.resize(buf.size() + 4 * records.size());
+            std::memcpy(&buf[verneed - base], records.data(), 4 * records.size());
+        }
         while (here() % 8) buf.push_back(0);
         rela = here();
         buf.resize(buf.size() + 24 * (relative.size() + symbols.size() - exports));
@@ -141,6 +190,7 @@ struct Dynamic {
         for (u32 lib : needed) put(1, lib); // DT_NEEDED
         if (runpath) put(29, runpath); // DT_RUNPATH
         put(4, hash), put(5, str), put(6, sym), put(10, str_size), put(11, 24);
+        if (needs) put(0x6ffffff0, versym), put(0x6ffffffe, verneed), put(0x6fffffff, needs);
         put(7, rela), put(8, dynamic - rela), put(9, 24);
         put(21, 0); // DT_DEBUG: ld.so provides the loaded library list to debuggers.
         put(30, 8), put(0x6ffffffb, img.pie ? 0x08000001 : 1); // BIND_NOW, DF_1_PIE
@@ -166,11 +216,11 @@ struct Dynamic {
             u64 info = u64(i + 1) << 32;
             if (s.kind == Call) fix(slot, info | (target_is_x64 ? 7 : 1026)), slot += 8;
             else if (s.kind == Hook) fix(addr[s.target], info | (target_is_x64 ? 6 : 1025));
-            else if (s.kind == Copy) {
+            else {
                 u8* entry = at(sym + (i + 1) * 24);
                 u64 size = m.globals[s.target].size;
                 std::memcpy(entry + 8, &addr[s.target], 8), std::memcpy(entry + 16, &size, 8);
-                fix(addr[s.target], info | (target_is_x64 ? 5 : 1024));
+                if (s.kind == Copy) fix(addr[s.target], info | (target_is_x64 ? 5 : 1024));
             }
         }
     }

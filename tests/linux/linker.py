@@ -1,6 +1,43 @@
 import subprocess
 
 
+def test_strip(compiler, work):
+    # Binutils rebuilds the interpreter and TLS segments from sections.
+    (work / "client.c").write_text("""
+_Thread_local volatile int state = 17;
+int main(void) { return state != 17; }
+""")
+    subprocess.run([compiler, "--separate", "-g", "-pie", "client.c", "-ldl", "-o", "client"],
+                   cwd=work, check=True)
+    subprocess.run(["strip", "-o", "stripped", "client"], cwd=work, check=True)
+    subprocess.run(["./stripped"], cwd=work, check=True)
+
+
+def test_versioned_imports(compiler, work):
+    # An unversioned ELF reference can resolve to the compatibility ABI
+    # even when the static link selected the default (@@) definition.
+    (work / "versions.map").write_text("V1 {}; V2 {} V1; V3 {} V2;")
+    (work / "library.c").write_text("""
+int old_read(void) { return 1; }
+int new_read(void) { return 2; }
+int old_value = 10, new_value = 30;
+__asm__(".symver old_read,query@V1");
+__asm__(".symver new_read,query@@V2");
+__asm__(".symver old_value,value@V1");
+__asm__(".symver new_value,value@@V3");
+""")
+    (work / "main.c").write_text("""
+extern int query(void), value;
+int main(void) { return query() != 2 || value != 30; }
+""")
+    subprocess.run(["cc", "-shared", "-fPIC", "library.c", "-Wl,--version-script,versions.map",
+                    "-o", "libversions.so"], cwd=work, check=True)
+    for flags in ([], ["--separate", "-pie", "-g"]):
+        subprocess.run([compiler, *flags, "main.c", "-L.", "-lversions", "-Wl,-rpath,$ORIGIN", "-o", "app"],
+                       cwd=work, check=True)
+        subprocess.run(["./app"], cwd=work, check=True)
+
+
 def test_static_pie(compiler, work):
     # Only the linker knows that the initializer and both pointers survive.
     # Exercise its startup relocator with no system library or loader.

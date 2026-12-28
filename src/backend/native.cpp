@@ -6,6 +6,35 @@
 // calls and addresses are still symbolic. Keep each body's relocations
 // together so an unused definition never pulls in its dependencies.
 #include "backend/backend.h"
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace Ftl::Backend::Native {
+struct Node;
+using Definitions = UnorderedMap<StringView, Node*>;
+
+// Each library owns the mapping backing its symbol and install-name
+// views until the executable has been written.
+struct LibraryFile {
+    StringView bytes;
+    explicit LibraryFile(const String& path) {
+        int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        struct stat st{};
+        if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || !st.st_size)
+            fatal("cannot read dynamic library '{}'", path);
+        void* p = mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+        close(fd);
+        if (p == MAP_FAILED) fatal("cannot map dynamic library '{}'", path);
+        bytes = StringView(static_cast<const char*>(p), st.st_size);
+    }
+    LibraryFile(const LibraryFile&) = delete;
+    LibraryFile& operator=(const LibraryFile&) = delete;
+    ~LibraryFile() { munmap(const_cast<char*>(bytes.data()), bytes.size()); }
+};
+}
+
 #if defined(FTL_OS_MACOS)
 #include "os/macos/dylib.cpp"
 #else
@@ -17,7 +46,7 @@ namespace Ftl::Backend::Native {
 using namespace IR;
 
 // Never mix instruction sets or platform ABIs in a cache or archive.
-constexpr StringView magic = target_os_macos ? "FTLC-A10" : target_is_x64 ? "FTLC-X01" : "FTLC-L01";
+constexpr StringView magic = target_os_macos ? "FTLC-A10" : target_is_x64 ? "FTLC-X02" : "FTLC-L02";
 constexpr usize header_size = target_os_linux ? 32 : 24;
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {

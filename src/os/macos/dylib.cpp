@@ -1,41 +1,25 @@
 // MIT License, see LICENSE
 // Copyright (c) 2026 Rysana, Inc.
 
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
 // Read the link interface, never load the library into the compiler. A
 // large binary is cheap on an edit: only its load commands and the paths
 // to requested names in dyld's export trie have to be paged in.
 namespace Ftl::Backend::Native {
 
-struct Node;
-using Definitions = UnorderedMap<StringView, Node*>;
-
 struct Dylib {
+    LibraryFile mapping;
     String path;
     usize provider;
     LinkImage::DylibId id;
-    StringView mapping, trie, pending;
+    StringView trie, pending;
     UnorderedSet<StringView> symbols;
     Vec<StringView> reexports;
 
-    Dylib(const String& input, usize ordinal) : path(input), provider(ordinal) {
-        int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        struct stat st{};
-        if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || !st.st_size)
-            fatal("cannot read dynamic library '{}'", path);
-        void* p = mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-        close(fd);
-        if (p == MAP_FAILED) fatal("cannot map dynamic library '{}'", path);
-        mapping = StringView(static_cast<const char*>(p), st.st_size);
-        if (path.ends_with(".tbd")) stub(mapping);
-        else binary(mapping);
+    Dylib(const String& input, usize ordinal) : mapping(input), path(input), provider(ordinal) {
+        if (path.ends_with(".tbd")) stub(mapping.bytes);
+        else binary(mapping.bytes);
         if (id.name.empty()) bad();
     }
-    ~Dylib() { munmap(const_cast<char*>(mapping.data()), mapping.size()); }
     [[noreturn]] void bad() const { fatal("invalid dynamic library '{}'", path); }
     [[noreturn]] void wrong_target() const { fatal("'{}' does not contain a macOS arm64 library", path); }
 
