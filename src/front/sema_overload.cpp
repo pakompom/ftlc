@@ -3679,7 +3679,9 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
         }
     };
     auto named_eff = [&](u32 k) {
-        while (k && nss_[k].inl && (nss_[k].sym || (unqualified && nss_[k].parent && !encloses(k))))
+        // An unnamed namespace acts as a using-directive in its parent,
+        // including the global namespace. Inside it, local names still hide.
+        while (k && nss_[k].inl && (nss_[k].sym || (unqualified && !encloses(k))))
             k = nss_[k].parent;
         return k;
     };
@@ -3726,9 +3728,17 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
             nominated.push_back(common(cur_ns_, ens));
         }
     }
-    StringView q = (!inline_nss_ && nominated.empty()) || e->rt ? StringView()
-        : interner().name(e->kind == EntryKind::Func ? static_cast<Func*>(e->p)->name : static_cast<TemplateDef*>(e->p)->name);
-    if (u32 n = q.empty() ? 0 : interner().intern(q.substr(q.rfind(':') + 1)); n && n < table_.size())
+    u32 n = 0;
+    if ((inline_nss_ || !nominated.empty()) && !e->rt) {
+        n = e->kind == EntryKind::Func ? static_cast<Func*>(e->p)->name : static_cast<TemplateDef*>(e->p)->name;
+        // Only namespaced functions carry a qualified name. Reuse the
+        // symbol directly for global calls and template lookup.
+        if (ens && e->kind == EntryKind::Func) {
+            StringView q = interner().name(n);
+            n = interner().intern(q.substr(q.rfind(':') + 1));
+        }
+    }
+    if (n && n < table_.size())
         for (usize i = 0; i < table_[n].size(); ++i)
             if (const Entry& o = table_[n][i]; o.depth == 0 && (!o.rt || user_in(o)) && o.ns != ens
                 && (named_eff(o.ns) == named_eff(ens) || contains(nominated, o.ns))) {

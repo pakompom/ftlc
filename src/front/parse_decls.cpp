@@ -5969,7 +5969,7 @@ void Parser::top_level() {
             if (!found) {
                 nss_.push_back({0, cur_ns_, true, {}, {}, toks_[pos_ - 1].loc()});
                 found = u32(nss_.size() - 1);
-                inline_nss_ |= cur_ns_ != 0;
+                inline_nss_ = true;
             }
             cur_ns_ = found;
         }
