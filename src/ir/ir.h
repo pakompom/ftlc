@@ -413,6 +413,7 @@ struct DarwinArg {
     bool sign = false;
     Ty lane = Ty::None;
     u8 payload = 0;
+    u8 small_vector_lanes = 0; // Logical elements in a standalone vector smaller than a D register.
     bool hfa() const { return lane == Ty::F32 || lane == Ty::F64; }
     // Darwin places named HFAs as consecutive floating-point lanes even
     // when the source record has stronger alignment in memory.

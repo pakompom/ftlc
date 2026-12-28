@@ -12,9 +12,9 @@ namespace Ftl::Backend::Native {
 
 using namespace IR;
 
-// A08 fixes the calling convention outside D/Q widths and caps vector
-// alignment at 16. Mixing versions can change both registers and field offsets.
-constexpr StringView magic = "FTLC-A08";
+// A09 uses Darwin's 4-byte argument slots and native result registers
+// for vectors smaller than 64 bits. Earlier objects can disagree on both.
+constexpr StringView magic = "FTLC-A09";
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,

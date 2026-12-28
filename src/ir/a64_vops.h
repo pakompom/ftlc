@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #pragma once
+#include <bit>
 #include "support/common.h"
 
 namespace Ftl::IR::Neon {
@@ -13,6 +14,10 @@ constexpr u32 fmla = 0x4E20CC00, fmls = 0x4EA0CC00, fp64 = 1u << 22;
 constexpr u32 orr = 0x4EA01C00, bsl = 0x6E601C00, bit = 0x6EA01C00, bif = 0x6EE01C00;
 constexpr u32 sshl = 0x4E204400, neg = 0x6E20B800, unsigned_bit = 1u << 29, int_size = 3u << 22;
 constexpr bool is_shift(u32 op) { return (op & ~(unsigned_bit | int_size)) == sshl; }
+
+// Width in bytes of the narrower element, in either direction.
+constexpr u32 ushll(u32 bytes) { return 0x2F00A400 | (bytes * 8) << 16; }
+constexpr u32 xtn(u32 bytes) { return 0x0E212800 | u32(std::countr_zero(bytes)) << 22; }
 
 // Indexed multiply splits the byte offset across H and L. The precision
 // bit is shared with the all-lanes form.

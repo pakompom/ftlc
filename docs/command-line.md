@@ -85,9 +85,9 @@ compiler. Ordinary FTLC source objects, Apple object files and static archives, 
 available in whole-program builds.
 
 After upgrading the compiler, rebuild separately managed `.o` files and archives. The driver
-invalidates its own cache automatically. The current `FTLC-A08` objects use the corrected
-[Darwin vector calling convention](targets/a64-macos.md#neon-intrinsics) and 16-byte alignment
-for wide vectors. The linker rejects older versions to avoid mixing calling conventions.
+invalidates its own cache automatically. The current `FTLC-A09` objects use the
+[Darwin vector calling convention](targets/a64-macos.md#neon-intrinsics) for small vectors
+as well. The linker rejects older versions to avoid mixing calling conventions.
 Archive members are selected by symbol references. Pass a constructor-only object directly
 if it must always participate in startup.
 

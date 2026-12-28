@@ -264,7 +264,9 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
                             if (x->op >= Op::SExt8 && x->op <= Op::ZExt16)
                                 return leaves(x->op <= Op::ZExt8, x->op == Op::SExt8 || x->op == Op::SExt16);
                             bool narrow_mem = x->mem == Ty::I8 || x->mem == Ty::I16;
-                            if (x->op == Op::Arg || x->op == Op::Call)
+                            // A return register or a bitcast from the SIMD bank can
+                            // contain arbitrary bits above the byte or halfword stored.
+                            if (x->op == Op::Arg || x->op == Op::Call || x->op == Op::CallHi || x->op == Op::Bitcast)
                                 return !narrow_mem || leaves(x->mem == Ty::I8, x->mem_signed);
                             if (x->op == Op::Load) return narrow_mem && leaves(x->mem == Ty::I8, x->mem_signed);
                             if (x->op == Op::Mul) return true;

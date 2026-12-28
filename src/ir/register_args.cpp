@@ -3,6 +3,7 @@
 
 #include "ir/passes.h"
 
+#include "ir/a64_vops.h"
 #include "ir/util.h"
 #include "ir/x86_vops.h"
 
@@ -360,11 +361,47 @@ void pass_in_registers(Module& m) {
 
 namespace {
 
+// Keep small vectors packed in memory, even when a native call uses
+// wider registers. Only the low bits of each result lane are significant.
+void darwin_small_vector(IRBuilder b, DarwinArg a, Inst* base, Inst** words, bool load) {
+    if (a.lane == Ty::I32) {
+        Ty mem = a.count == 1 ? int_ty_of_width(a.payload) : Ty::I8;
+        for (u32 j = 0; j < a.count; ++j) {
+            Inst* p = b.offset(base, j);
+            if (load) words[j] = b.load(Ty::I32, mem, p);
+            else b.store(mem, p, words[j]);
+        }
+        return;
+    }
+
+    // Two or four lanes fill a D register. For example, uchar4 returns
+    // in the low bytes of four halfwords. A single lane needs only a
+    // bitwise move to or from s0, even when it holds an integer.
+    u32 n = a.small_vector_lanes, packed = a.payload / n, wide = n == 1 ? packed : 8 / n;
+    Ty mem = int_ty_of_width(a.payload);
+    if (load) {
+        Inst* v = b.make(Op::Bitcast, Ty::F32, {b.load(Ty::I32, mem, base)});
+        for (u32 w = packed; w < wide; w *= 2) {
+            v = b.make(Op::VOp, Ty::F64, {v});
+            set_imm(v, Neon::ushll(w));
+        }
+        words[0] = v;
+    } else {
+        Inst* v = words[0];
+        for (u32 w = wide; w > packed; w /= 2) {
+            v = b.make(Op::VOp, Ty::F32, {v});
+            set_imm(v, Neon::xtn(w / 2));
+        }
+        b.store(mem, base, b.make(Op::Bitcast, Ty::I32, {v}));
+    }
+}
+
 // Each side of the ABI boundary sees an ordinary FTLC address for a
 // by-value record up to this pass. Marshal that address to the same lanes
 // for incoming arguments and outgoing results, and vice versa. A short
 // last word must not read or overwrite adjacent bytes in the user's object.
 void darwin_lanes(IRBuilder b, DarwinArg a, Inst* base, Inst** words, bool load) {
+    if (a.small_vector_lanes) return darwin_small_vector(b, a, base, words, load);
     u32 width = ty_size(a.lane);
     for (u32 j = 0; j < a.count; ++j) {
         u32 offset = j * width;
