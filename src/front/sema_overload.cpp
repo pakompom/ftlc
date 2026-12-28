@@ -2433,7 +2433,9 @@ bool Parser::narrow_by_class(const Vec<Func*>& cands, const Vec<Expr*>& args, Ve
         Type* p = f->ty->params.size() > at && !(i ? f->is_static && f->cls : has_this(f)) ? f->ty->params[at] : nullptr;
         Type* c = p && !p->mem_of && !p->nullp ? unref(p) : nullptr;
         if (c && !f->runtime && (c->is_enum || to_class(c))) return Types::unqual(c);
-        const MethodIndex* bits = c && c->is_struct() ? conversion_bits(c->sd) : nullptr;
+        // The built-in string and vector use struct storage, but conv_seq
+        // handles their library bases and constructors outside MethodIndex.
+        const MethodIndex* bits = c && c->is_class() ? conversion_bits(c->sd) : nullptr;
         return bits && bits->closed && !is_rt_scalar(c) && !is_function_wrapper(c) ? c : any;
     };
     auto takes = [&](Func* f, usize i) {
