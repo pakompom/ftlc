@@ -1,6 +1,29 @@
 import subprocess
 
-from separate_support import check
+from separate_support import check, macos, only
+
+
+@only(not macos)
+def test_system_includes(compiler, work):
+    # Duplicate search paths must not shadow the built-in stdio.h, even
+    # when written as a symlink. The source name itself contains ".so.".
+    (work / "system").symlink_to("/usr/include")
+    (work / "after").mkdir()
+    (work / "after/stdio.h").write_text("#error system header was shadowed\n")
+    (work / "plugin.so.c").write_text('#include <stdio.h>\nint main(void) { puts("ok"); }\n')
+    check(compiler, work, ["-Isystem", "-idirafter", "after", "plugin.so.c"], 1, "ok\n")
+
+    # Ordinary -c replays includes at link time. A link command without
+    # -nostdinc must preserve the original source's restricted search.
+    (work / "unit.c").write_text("""
+#if __has_include(<./stdio.h>)
+#error host headers are disabled for this input
+#endif
+int main(void) { return 0; }
+""")
+    subprocess.run([compiler, "-nostdinc", "-c", "unit.c"], cwd=work, check=True)
+    subprocess.run([compiler, "unit.o", "-o", "app"], cwd=work, check=True)
+    subprocess.run(["./app"], cwd=work, check=True)
 
 
 def test_guarded_includes(compiler, work):

@@ -120,6 +120,13 @@ inline constexpr bool target_runs_here = target_os_windows;
 #else
 inline constexpr bool target_runs_here = target_os_linux;
 #endif
+#if defined(__x86_64__)
+inline constexpr bool native_target = target_is_x64 && target_runs_here;
+#elif defined(__aarch64__)
+inline constexpr bool native_target = arch_info.arch == Arch::A64 && target_runs_here;
+#else
+inline constexpr bool native_target = false;
+#endif
 
 inline constexpr bool target_has_x86_vector_ops = per_arch(true, false, false);
 inline constexpr bool target_has_neon = per_arch(false, true, false);

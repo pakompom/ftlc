@@ -220,6 +220,16 @@ struct LinkLibrary {
     enum Kind { Named, File, Framework } kind = Named;
 };
 
+// Recognize versioned libraries while leaving names like plugin.so.cpp alone.
+static bool elf_library_path(StringView s) {
+    s.remove_prefix(s.rfind('/') + 1);
+    if (s.ends_with(".so")) return true;
+    usize p = s.rfind(".so.");
+    if (p == StringView::npos) return false;
+    s.remove_prefix(p + 4);
+    return !s.empty() && s.find_first_not_of("0123456789.") == StringView::npos;
+}
+
 struct Options {
     const char* input = nullptr;
     Vec<const char*> inputs;
@@ -251,7 +261,7 @@ struct Options {
     String profile, pgo_train, live;
     int opt_level = 0;
     u32 quote_count = 0;
-    u32 system_from = 0;
+    u32 system_from = 0, builtin_from = Ftl::target_os_linux && Ftl::native_target ? 0u : ~0u;
     bool level_default = false;
     bool deps_only = false;
     Lang lang = Lang::ByExtension;
@@ -267,7 +277,6 @@ struct Options {
     bool gnu89_inline = false;
     bool compile_only = false;
     bool separate = false;
-    bool system_headers = true;
     bool syntax_only = false;
     u8 test_crash = 0;
     bool preprocess = false;
@@ -395,14 +404,7 @@ void list_plugins() {
     }
 }
 
-#if defined(__x86_64__)
-constexpr bool cross_compiler = !(Ftl::target_is_x64 && Ftl::target_runs_here);
-#elif defined(__aarch64__)
-constexpr bool cross_compiler = !(Ftl::arch_info.arch == Ftl::Arch::A64 && Ftl::target_runs_here);
-#else
-constexpr bool cross_compiler = true;
-#endif
-String program_name() { return cross_compiler ? "ftlc-" + Ftl::target_name() : String("ftlc"); }
+String program_name() { return Ftl::native_target ? String("ftlc") : "ftlc-" + Ftl::target_name(); }
 
 constexpr Pair<const char*, const char*> help_topics[] = {
     {"output",
@@ -1059,7 +1061,7 @@ Options parse_args(int argc, char** argv) {
         }
         else if (!Ftl::target_os_unix && wasm_feature_option(a)) continue;
         else if ((a == "-Xlinker" || a == "-Xassembler") && i + 1 < argc) ++i;
-        else if (a == "-nostdinc") o.system_headers = false;
+        else if (a == "-nostdinc") o.builtin_from = ~0u;
         else if (a == "-nostdinc++" || a == "-save-temps") continue;
         else if ((a.starts_with("-l") || a.starts_with("-L")) && (a.size() > 2 || i + 1 < argc)) {
             String v = a.size() > 2 ? a.substr(2) : String(argv[++i]);
@@ -1363,7 +1365,7 @@ Options parse_args(int argc, char** argv) {
         if (!Ftl::target_is_x64 && (o.input_langs[k] >= Options::Lang::Asm || (by_ext && asm_extension(base))))
             Ftl::fatal("'%s': assembly source files are supported on x86-64 only (this ftlc targets %s)", o.inputs[k],
                        Ftl::target_name().c_str());
-        if (by_ext && (base.ends_with(".so") || base.contains(".so.") || base.ends_with(".dylib")))
+        if (by_ext && (elf_library_path(base) || base.ends_with(".dylib")))
             Ftl::fatal("'%s': FTLC does not support shared libraries", o.inputs[k]);
     }
     for (const String* out : {&o.output, &o.dep_file, &o.facts})
@@ -1381,9 +1383,15 @@ Options parse_args(int argc, char** argv) {
             struct stat s{};
             return stat(d.c_str(), &s) == 0 ? Pair<u64, u64>{s.st_dev, s.st_ino} : Pair<u64, u64>{~0ull, 0};
         };
-        usize sys_at = o.include_dirs.size() - o.system_dirs.size() - o.after_dirs.size();
+        usize after_at = o.include_dirs.size() - o.after_dirs.size(), sys_at = after_at - o.system_dirs.size();
         Vec<Pair<u64, u64>> ids, seen;
         for (const String& d : o.include_dirs) ids.push_back(id(d));
+#if defined(FTL_OS_LINUX)
+        // A symlink or an extra slash must not promote a system directory
+        // ahead of FTLC's own headers. Skip the stats when there is no -I.
+        if (o.builtin_from != ~0u && !ids.empty())
+            for (const char* d : linux_includes) seen.push_back(id(d));
+#endif
         usize nq = o.quote_count;
         Vec<String> kept;
         for (usize k = 0; k < nq; ++k)
@@ -1391,18 +1399,15 @@ Options parse_args(int argc, char** argv) {
                                           && !(k + 1 == nq && nq < ids.size() && ids[k] == ids[nq])))
                 kept.push_back(std::move(o.include_dirs[k]));
         o.quote_count = u32(kept.size()), o.system_from = o.quote_count;
+        if (o.builtin_from != ~0u) o.builtin_from = o.quote_count;
         for (usize k = nq; k < o.include_dirs.size(); ++k) {
-#if defined(FTL_OS_LINUX)
-            // Repeating a default include directory must not move glibc
-            // in front of the built-in headers.
-            if (o.system_headers && contains(linux_includes, StringView(o.include_dirs[k]))) continue;
-#endif
             bool none = ids[k].first == ~0ull;
             if (!none && (contains(seen, ids[k])
                           || (k < sys_at && std::find(ids.begin() + sys_at, ids.end(), ids[k]) != ids.end())))
                 continue;
             seen.push_back(ids[k]), kept.push_back(std::move(o.include_dirs[k]));
             if (k < sys_at) o.system_from = u32(kept.size());
+            if (o.builtin_from != ~0u && k < after_at) o.builtin_from = u32(kept.size());
         }
         o.include_dirs = std::move(kept);
     }
@@ -1614,7 +1619,7 @@ bool needs_header_search(StringView src, const Vec<usize>& offsets) {
 #elif defined(FTL_OS_LINUX)
         if (k < src.size())
             if (usize end = src.find('>', k); end != StringView::npos &&
-                linux_system_header(src.substr(k + 1, end - k - 1))) return true;
+                Ftl::native_target && !Ftl::builtin_header(src.substr(k + 1, end - k - 1), true, true)) return true;
 #endif
     }
     return false;
@@ -1988,7 +1993,7 @@ struct Unit {
     String defs, undefs;
     bool c_before_c23 = false, gnu89_inline = false, zmm = false;
     u8 contracts = 0;
-    u32 quote_count = 0;
+    u32 quote_count = 0, builtin_from = ~0u;
     int opt_level = 0;
     bool fresh = false;
     i8 x87_long_double = 0;
@@ -2199,6 +2204,7 @@ Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* d
         for (const String& d : opt.include_dirs) u.include_dirs.push_back(absolute_spelling(d));
     for (const String& d : opt.embed_dirs) u.embed_dirs.push_back(absolute_spelling(d));
     u.quote_count = opt.quote_count;
+    u.builtin_from = opt.builtin_from;
     Options::Lang lang = input_lang(opt, in, k);
     u.cxx = lang == Options::Lang::Cxx;
     if (lang >= Options::Lang::Asm)
@@ -2244,6 +2250,7 @@ String serialize_unit(const Unit& u) {
                                + std::to_string(u.x87_long_double) + (u.zmm ? "1" : "0"));
     for (const auto& [from, to] : u.macro_prefix_map) put_field(out, "pmfrom", from), put_field(out, "pmto", to);
     if (u.quote_count) put_field(out, "quotedirs", std::to_string(u.quote_count));
+    if (u.builtin_from != ~0u) put_field(out, "builtinfrom", std::to_string(u.builtin_from));
     put_field(out, "predefs", u.predefs);
     for (const String& h : u.headers) put_field(out, "header", h);
     put_field(out, "defs", u.defs), put_field(out, "undefs", u.undefs);
@@ -2292,6 +2299,7 @@ bool deserialize_unit(StringView in, Unit& u) {
         } else if (key == "pmfrom") u.macro_prefix_map.push_back({std::move(v), ""});
         else if (key == "pmto" && !u.macro_prefix_map.empty()) u.macro_prefix_map.back().second = std::move(v);
         else if (key == "quotedirs") u.quote_count = u32(std::atoi(v.c_str()));
+        else if (key == "builtinfrom") u.builtin_from = u32(std::atoi(v.c_str()));
         else if (key == "predefs") u.predefs = std::move(v);
         else if (key == "source") u.src = std::move(v);
         else if (key == "header") u.headers.push_back(std::move(v));
@@ -2498,20 +2506,20 @@ bool pull_units(const Vec<Unit>& units, IncludePlan& plan, Vec<u8>& main_lines) 
     for (usize k = 0; k < units.size(); ++k) {
         const Unit& u = units[k];
         own[k] = u.predefs;
-        IncludePlan::Search search{{u.include_dirs, u.quote_count}, u.embed_dirs, u.cxx};
+        IncludePlan::Search search{{u.include_dirs, u.quote_count, u.builtin_from}, u.embed_dirs, u.cxx};
         usize s = 0;
         while (s < plan.searches.size() && plan.searches[s] != search) ++s;
         unit_search.push_back(u32(s));
         if (s == plan.searches.size()) plan.searches.push_back(std::move(search));
         String forced = take_forced_includes(own[k]);
-        IncludeFiles inc{u.include_dirs, u.quote_count};
+        if (!forced.empty()) {
+            IncludeFiles inc{plan.searches[s].include};
 #if defined(FTL_OS_MACOS)
-        inc.darwin = plan.files->darwin;
-#elif defined(FTL_OS_LINUX)
-        inc.system_headers = plan.files->system_headers;
+            inc.darwin = plan.files->darwin;
 #endif
-        resolve_forced(forced, inc, u.cxx);
-        own[k] += forced;
+            resolve_forced(forced, inc, u.cxx);
+            own[k] += forced;
+        }
         String target = isa_predefs(pragma_target_isa(u.src, u.isa, u.scan.pragmas));
         auto t = std::ranges::find(targets, target);
         if (t == targets.end()) targets.push_back(std::move(target)), t = targets.end() - 1;
@@ -2622,7 +2630,7 @@ struct ProviderPass {
                 ub = ue;
                 continue;
             }
-            dirs = units && unit < units->size() ? &(*units)[unit].include_dirs : &x->dirs;
+            dirs = units && unit < units->size() ? &(*units)[unit].include_dirs : &x->include.dirs;
             unit_plugins.clear();
             usize lits = l.plugin_uses.size();
             Vec<Ftl::Token> head, body;
@@ -3069,11 +3077,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (opt.live.empty()) enable_arena_chunk_prefault();
     front_end_cache_group(true);
     Vec<u8> main_lines, foreign_main_lines;
-    IncludeFiles inc{opt.include_dirs, opt.quote_count};
+    IncludeFiles inc{{opt.include_dirs, opt.quote_count, opt.builtin_from}};
 #if defined(FTL_OS_MACOS)
     inc.darwin = &opt.headers;
-#elif defined(FTL_OS_LINUX)
-    inc.system_headers = opt.system_headers;
 #endif
     diag_set_system_dirs(Vec<String>(opt.include_dirs.begin() + opt.system_from, opt.include_dirs.end()));
     Vec<String> deps;

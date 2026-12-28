@@ -27,10 +27,7 @@ static bool shared_library_path(StringView s) {
     return s.substr(start, p - start) == s.substr(s.rfind('/') + 1);
 }
 #else
-static bool shared_library_path(StringView s) {
-    s.remove_prefix(s.rfind('/') + 1);
-    return s.ends_with(".so") || s.contains(".so.");
-}
+static bool shared_library_path(StringView s) { return elf_library_path(s); }
 #endif
 
 // dyld rejects duplicate LC_RPATH load commands.

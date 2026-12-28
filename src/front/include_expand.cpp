@@ -172,12 +172,7 @@ String file_id(const String& path, usize* size = nullptr) {
 bool file_exists(const String& path) { return !file_id(path).empty(); }
 
 #if defined(FTL_OS_LINUX)
-// FTLC supplies libc and the C++ standard library. Only look in the
-// distribution's include directories for headers outside that set.
-static bool linux_system_header(StringView name) {
-    return Ftl::target_runs_here && !Ftl::builtin_header(name, true, true);
-}
-static constexpr StringView linux_includes[] = {
+static constexpr const char* linux_includes[] = {
     "/usr/local/include",
     Ftl::target_is_x64 ? "/usr/include/x86_64-linux-gnu" : "/usr/include/aarch64-linux-gnu",
     "/usr/include"
@@ -201,15 +196,29 @@ struct DarwinHeaders {
 };
 #endif
 
-struct IncludeFiles {
+struct IncludePath {
     Vec<String> dirs;
     usize quote_dirs = 0;
+    // User -I/-isystem directories can override FTLC's headers. The
+    // distribution's headers and -idirafter only fill gaps in the prelude.
+    u32 builtin_from = ~0u;
+    IncludePath() = default;
+    IncludePath(const Vec<String>& paths, usize quote, u32 from)
+        : dirs(paths), quote_dirs(quote), builtin_from(from) {
+#if defined(FTL_OS_LINUX)
+        if (from <= dirs.size())
+            dirs.insert(dirs.begin() + from, std::begin(linux_includes), std::end(linux_includes));
+#endif
+    }
+    bool operator==(const IncludePath&) const = default;
+};
+
+struct IncludeFiles {
+    IncludePath include;
     UnorderedMap<String, String> exists_cache{};
     UnorderedMap<String, String> canon_cache{};
 #if defined(FTL_OS_MACOS)
     const DarwinHeaders* darwin = nullptr;
-#elif defined(FTL_OS_LINUX)
-    bool system_headers = true;
 #endif
     UnorderedMap<String, usize> sizes{};
     struct DirNames {
@@ -241,16 +250,19 @@ struct IncludeFiles {
         return d.listed && !d.names.contains(first);
     }
     String resolve_include(StringView name, bool angle, const String& dir, int from = -1, int* at = nullptr) {
+        const auto& [dirs, quote_dirs, builtin_from] = include;
         String n(name);
         if (at) *at = -1;
         if (n.empty()) return "";
         if (n[0] == '/') return exists(n) ? n : "";
         if (!angle && from < 0)
             if (String path = dir + n; exists(path)) return path;
+        usize end = dirs.size();
+        if (builtin_from < end && Ftl::builtin_header(n, true, true)) end = builtin_from;
         String first;
-        if (dirs.size() > 1 && !Ftl::Track::on() && none_of(n, [](char c) { return u8(c) >= 0x80; }))
+        if (end > 1 && !Ftl::Track::on() && none_of(n, [](char c) { return u8(c) >= 0x80; }))
             first = folded(name.substr(0, name.find('/')));
-        for (usize k = max(usize(max(from, 0)), angle ? quote_dirs : 0); k < dirs.size(); ++k)
+        for (usize k = max(usize(max(from, 0)), angle ? quote_dirs : 0); k < end; ++k)
             if (String path = dirs[k] + "/" + n; !absent(dirs[k], first) && exists(path)) {
                 if (at) *at = int(k);
                 return path;
@@ -268,17 +280,6 @@ struct IncludeFiles {
             if (!darwin->sdk.empty()) {
                 String path = darwin->sdk + "/usr/include/" + n;
                 if (exists(path)) return path;
-            }
-        }
-#elif defined(FTL_OS_LINUX)
-        if (system_headers && linux_system_header(n)) {
-            usize k = dirs.size();
-            for (StringView d : linux_includes) {
-                if (int(k++) < from) continue;
-                String path = String(d) + "/" + n;
-                if (!exists(path)) continue;
-                if (at) *at = int(k - 1);
-                return path;
             }
         }
 #endif
@@ -638,7 +639,7 @@ struct IncludePlan : Ftl::ProgramFiles {
     // A source object carries its own search order. Two reads of the same
     // header can embed different files, even when their -I paths agree.
     struct Search {
-        Pair<Vec<String>, usize> include;
+        IncludePath include;
         Vec<String> embed;
         bool cxx;
         bool operator==(const Search&) const = default;
@@ -650,7 +651,7 @@ struct IncludePlan : Ftl::ProgramFiles {
     u32 search_now = 0;
     IncludeFiles& search(u32 f) {
         if (searches.size() > 1 && search_of[f] != search_now)
-            search_now = search_of[f], std::tie(files->dirs, files->quote_dirs) = searches[search_now].include;
+            search_now = search_of[f], files->include = searches[search_now].include;
         return *files;
     }
     String key(const String& found, u32 s) const { return searches.size() > 1 ? found + '\n' + std::to_string(s) : found; }
@@ -820,7 +821,7 @@ struct IncludePlan : Ftl::ProgramFiles {
     }
     bool build_units(const Vec<String>& targets, const Vec<Ftl::ProgramFiles::UnitFiles>& us,
                      const Vec<Pair<StringView, StringView>>& roots, const Vec<u32>& unit_search) {
-        std::tie(files->dirs, files->quote_dirs) = searches[0].include;
+        files->include = searches[0].include;
         usize total = 0;
         for (const String& t : targets) total += t.size() + 4;
         for (auto [a, b] : roots) total += a.size() + b.size() + 4;
