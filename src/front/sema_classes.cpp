@@ -2666,6 +2666,12 @@ Type* Parser::class_body(Type* st, u32 name) {
             expect(Tok::Semi);
             continue;
         }
+        // A later definition inherits inline even when the specifier only
+        // appeared here, before the return type (or on a special member).
+        auto member_attrs = [&](Func* f) {
+            declaration_attrs(f, member_from);
+            f->declared_inline |= is_inline;
+        };
         bool is_dtor = is(Tok::Tilde);
         usize ck = 1;
         if (cxx() && peek().kind == Tok::Ident && peek().sym == ctor_name && peek(1).kind == Tok::Lt && sd->tmpl) {
@@ -2697,7 +2703,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             bool ne = last_noexcept_, strict = last_noexcept_strict_;
             if (is_dtor && !last_noexcept_spec_) ne = strict = implicit_nx_dtor = true;
             Func* f = make_method(st, is_dtor ? S_dtor : name, fty, params, false);
-            declaration_attrs(f, member_from);
+            member_attrs(f);
             f->is_noexcept = ne;
             f->strict_noexcept = strict;
             f->is_ctor = !is_dtor;
@@ -2813,7 +2819,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             bool xobj = explicit_this_ && !params.empty() && params[0] == explicit_this_;
             explicit_this_ = nullptr;
             Func* f = make_method(st, n, fty, params, xobj);
-            declaration_attrs(f, member_from);
+            member_attrs(f);
             f->strict_noexcept = last_noexcept_strict_ && !in_runtime();
             if (!in_runtime()) f->constexpr_kind = is_consteval ? 3 : is_constexpr ? 2 : 1;
             f->xobj = xobj;
@@ -2852,6 +2858,7 @@ Type* Parser::class_body(Type* st, u32 name) {
         // A friend specifier can follow the return type. Keep the token order
         // intact for comparison with the same class in another translation unit.
         is_friend |= ds.is_friend;
+        is_inline |= ds.is_inline;
         if (is(Tok::Semi) && ds.ty && ds.ty->is_struct() && interner().name(ds.ty->sd->name) == "__anon_struct") {
             next();
             end_bits();
@@ -3015,7 +3022,8 @@ Type* Parser::class_body(Type* st, u32 name) {
                     Func* f = declare_func(fname, ft, dloc, params);
                     if (last_contracts_) [[unlikely]] declare_contracts(f, last_contracts_, params, redeclares(f, dloc));
                     if (deferred_rp && f) f->req_pos = u32(deferred_rp), deferred_constraints_[f] = {deferred_rp, params, 0, st};
-                    declaration_attrs(f, member_from);
+                    member_attrs(f);
+                    f->inline_friend |= is_inline;
                     add_friend(sd, fname);
                     if (prog_.funcs.size() > known) f->hidden_in = st;
                     else if (f && f->hidden_in && f->hidden_in != st) f->hidden_in = nullptr;
@@ -3043,8 +3051,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 Func* f = make_method(st, fname, ft, params, is_static || ds.is_static || xobj || alloc_op);
                 f->strict_noexcept = last_noexcept_strict_ && !in_runtime();
                 if (nx_at) defer_nx(f, st, nx_at, params);
-                declaration_attrs(f, member_from);
-                if (ds.is_inline) f->declared_inline = true;
+                member_attrs(f);
                 if (!in_runtime())
                     f->constexpr_kind = max<u8>(
                         f->constexpr_kind, is_consteval || ds.is_consteval ? 3 : is_constexpr || ds.is_constexpr ? 2 : 1
@@ -3102,7 +3109,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 };
                 auto add_static = [&] {
                     if (g->external) {
-                        g->weak = is_inline || ds.is_inline || is_constexpr || ds.is_constexpr || init;
+                        g->weak = is_inline || is_constexpr || ds.is_constexpr || init;
                         g->undefined = !g->weak;
                     }
                     prog_.globals.push_back(g);
@@ -3111,7 +3118,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     // The initializer's full-expression ends inside the guard.
                     // Only the unit that built its temporaries may destroy them.
                     if (dyn) global_temps(tm, dloc);
-                    if (init || is_inline || ds.is_inline)
+                    if (init || is_inline)
                         static_dtor_only(g, static_objs_.size(), dloc, lazy_inst, false);
                     if (parse_setup.native_object) guard_shared_init(g, code, dloc);
                 };
@@ -3192,7 +3199,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                         || any_of(e->args(), [&](Expr* x) { return self(self, x, false); });
                 };
                 restore_scope();
-                bool constant = is_constexpr || ds.is_constexpr || (g->is_const && !is_inline && !ds.is_inline);
+                bool constant = is_constexpr || ds.is_constexpr || (g->is_const && !is_inline);
                 if (init && constant && named && reads_self(reads_self, init, false))
                     fatal(dloc, "the value of '{}' is used in its own initializer", String(interner().name(g->name)));
                 if (init) placeholder_declarator(ft, dloc);
@@ -3288,7 +3295,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     }
                 }
                 Expr* dflt = !init ? default_class_array_init(ft, dloc) : nullptr;
-                if (!init && (is_inline || ds.is_inline) && cxx() && !fn_ && !in_runtime()
+                if (!init && is_inline && cxx() && !fn_ && !in_runtime()
                     && ((ft->is_class() && needs_construction(ft)) || dflt)) {
                     fn_ = global_init_func();
                     Vec<Expr*> none;

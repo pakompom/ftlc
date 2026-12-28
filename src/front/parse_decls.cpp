@@ -6259,7 +6259,12 @@ void Parser::top_level() {
             Optional<Override<Func*>> target;
             if (attrs.init_prio) target.emplace(global_init_, priority_init(init_order(attrs.init_prio)));
             note_section(g, ds.from, pos_);
-            static_member_definition(g, dloc);
+            // This definition can supply inline for the first time. Emit one
+            // initializer in a merged program, or a guarded one per object.
+            bool inl = ds.is_inline || (ds.is_constexpr && !ds.is_constinit);
+            if (g->external && inl) g->weak = true;
+            if (tu_main_lines_ && inl && !inline_var_defined_.insert(g).second) pos_ = initializer_end(pos_);
+            else static_member_definition(g, dloc);
             pop_scope();
             cur_class_ = sv_cls;
             fn_ = nullptr;
@@ -6492,8 +6497,10 @@ void Parser::top_level() {
                     }
                 }
                 if (f->body || (f->lazy && !cxx() && !f->runtime)) {
+                    // A repeated class body is reused as a whole. Its inline
+                    // friend declarations do not run again in each unit.
                     bool inl = ds.is_inline
-                        || (cxx() && (ds.is_constexpr || ds.is_consteval || f->inline_unit == tu_count_ + 1));
+                        || (cxx() && (ds.is_constexpr || ds.is_consteval || f->inline_friend || f->inline_unit == tu_count_ + 1));
                     if (tu_main_lines_) tu_redefinition(f, inl, dloc);
                     if (!(tu_main_lines_ && inl && (f->declared_inline || f->constexpr_kind >= 2))) {
                         if (!diag_quiet() && f->loc.line) diag_secondary(f->loc, 0, "first defined here");

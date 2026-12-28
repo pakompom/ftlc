@@ -718,6 +718,7 @@ struct Func {
     bool queued = false;
     bool body_use = false;
     bool declared_inline = false;
+    bool inline_friend = false;
     u32 inline_unit = 0;
     u32 c_ext_unit = 0;
     bool inline_out_of_class = false;
