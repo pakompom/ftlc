@@ -1322,9 +1322,12 @@ struct Preprocessor {
     void give_seq() { --seq_depth; }
     usize i = 0;
     u32 sym_va_args, sym_line, sym_file, sym_defined;
-    enum { BCounter, BDate, BTime, BAssert, BHasCAttr, BHasCppAttr, BPragma, BHasAttr, BBaseFile, BIncludeLevel,
-           BHasBuiltin };
-    u32 builtin_syms[BHasBuiltin + 1];
+    enum { BCounter, BDate, BTime, BAssert, BPragma, BBaseFile, BIncludeLevel, BHasCAttr, BHasCppAttr, BHasAttr,
+           BHasBuiltin, BHasFeature, BHasExtension };
+    static constexpr const char* builtin_names[] = {"__COUNTER__", "__DATE__", "__TIME__", "assert", "_Pragma",
+        "__BASE_FILE__", "__INCLUDE_LEVEL__", "__has_c_attribute", "__has_cpp_attribute", "__has_attribute",
+        "__has_builtin", "__has_feature", "__has_extension"};
+    u32 builtin_syms[std::size(builtin_names)];
     static i64 include_level(u32 at) {
         const Vec<LineMapEntry>* map = lex_options.line_map;
         const char* df = diag_file();
@@ -1423,12 +1426,7 @@ struct Preprocessor {
             }
         }
         kw_macros = macros.contains(kw_marker);
-        for (usize k = 0; k <= BHasBuiltin; ++k) {
-            static const char* const names[] = {"__COUNTER__", "__DATE__", "__TIME__", "assert", "__has_c_attribute",
-                                                "__has_cpp_attribute", "_Pragma", "__has_attribute", "__BASE_FILE__",
-                                                "__INCLUDE_LEVEL__", "__has_builtin"};
-            builtin_syms[k] = interner().intern(names[k]);
-        }
+        for (usize k = 0; k < std::size(builtin_names); ++k) builtin_syms[k] = interner().intern(builtin_names[k]);
         if (in.size() > macros.size()) {
             use_filter = true;
             macros.for_each_name([&](u32 sym) { note_macro(sym); });
@@ -1532,6 +1530,8 @@ struct Preprocessor {
                 "__ATOMIC_RELAXED", "__ATOMIC_CONSUME", "__ATOMIC_ACQUIRE", "__ATOMIC_RELEASE", "__ATOMIC_ACQ_REL",
                 "__ATOMIC_SEQ_CST", "__STDC_ENDIAN_LITTLE__", "__STDC_ENDIAN_BIG__", "__STDC_ENDIAN_NATIVE__"};
             for (const char* n : names) r.insert(interner().intern(n));
+            // A feature query can appear in an expression even in a file without directives.
+            for (usize k = BHasCAttr; k < std::size(builtin_names); ++k) r.insert(interner().intern(builtin_names[k]));
             if constexpr (target_os_macos)
                 for (const char* n : {"__BEGIN_DECLS", "__END_DECLS"}) r.insert(interner().intern(n));
             for (auto& [n, v] : cxx_feature_macros) r.insert(interner().intern(n));
@@ -3703,7 +3703,7 @@ struct Preprocessor {
             return pragma_push_pop(seq, k);
         }
         if ((t.sym == builtin_syms[BHasCAttr] || t.sym == builtin_syms[BHasCppAttr] || t.sym == builtin_syms[BHasAttr]
-             || t.sym == builtin_syms[BHasBuiltin])
+             || t.sym == builtin_syms[BHasBuiltin] || t.sym == builtin_syms[BHasFeature] || t.sym == builtin_syms[BHasExtension])
             && t.kind == Tok::Ident && k + 3 < seq.size()
             && seq[k + 1].kind == Tok::LParen && (seq[k + 2].kind == Tok::Ident || is_keyword(seq[k + 2].kind))) {
             String arg(interner().name(name_sym(seq[k + 2])));
@@ -3713,8 +3713,9 @@ struct Preprocessor {
             if (seq[e].kind == Tok::RParen) {
                 Token v = t;
                 v.kind = Tok::IntLit;
-                v.suffix = SufLong;
                 v.ival = query_value(interner().name(t.sym), arg, false);
+                // Only attribute revision dates carry L. A pasted boolean must spell 0 or 1.
+                v.suffix = v.ival > 1 ? SufLong : 0;
                 dst->push_back(v);
                 k = e;
                 return true;
