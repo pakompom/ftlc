@@ -1175,11 +1175,16 @@ class FullUnroller {
             while (a->op == Op::Add && (a->ops[1]->is_const() || const_per_copy[a->ops[1]])) a = a->ops[0];
             return a->op == Op::Alloca && a->imm <= 64;
         };
+        // A recursive walk can have an exception exit after every child.
+        // For small fixed counts, let the side-exit budget decide whether
+        // to specialize the indices. SideExits keeps each call's own check.
+        bool small_fixed_trip = trip <= 4 && !c.down && !c.at_most && !c.walk;
         for (Block* x : body)
             for (Inst* i : x->insts) {
                 if (i->op == Op::Phi || is_terminator(i->op)) continue;
                 if ((c.side_exits || down) && (i->op == Op::Call || i->op == Op::Syscall)
-                    && x->terminator()->op != Op::Unreachable)
+                    && x->terminator()->op != Op::Unreachable
+                    && !(small_fixed_trip && i->op == Op::Call && i->callee == &f_))
                     return 0;
                 raw += copies[x];
                 calls |= i->op == Op::Call;

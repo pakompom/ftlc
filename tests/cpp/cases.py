@@ -16,6 +16,14 @@ test_namespace_visibility = Program("provider.cpp", "main.cpp")
 test_header_overloads = Program("left.cpp", "main.cpp", "check.c")
 
 
+def test_recursive_loop(compiler, work):
+    check(compiler, work, ["walk.cpp"], 1, "")
+    # An exception edge must survive unrolling each child call.
+    ir = subprocess.check_output([compiler, "-O3", "--emit-ir", "walk.cpp"], cwd=work, text=True)
+    walk = ir.split("func walk(", 1)[1].split("\n}", 1)[0]
+    assert walk.count("Call @walk ") == 4, walk
+
+
 def test_callbacks(compiler, work):
     # A signal-only unit and a pthread unit must share the right runtime state.
     # snprintf must not capture the printf from the other translation unit.
