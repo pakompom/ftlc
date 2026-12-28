@@ -2,9 +2,9 @@
 
 ## Build this fork
 
-On Apple silicon, [build from source](build.md#apple-silicon). Use the resulting
+Build from source on [Linux](build.md#linux) or [Apple silicon](build.md#apple-silicon). Use the resulting
 `build/ftlc` wherever the examples below say `ftlc`. For a multi-file project,
-try [incremental builds](command-line.md#iterating-on-apple-silicon).
+try [incremental builds](command-line.md#incremental-builds).
 
 ## First compile
 

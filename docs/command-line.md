@@ -22,7 +22,8 @@ ftlc -MD -MF dep.d main.c   # make dependencies (also -MMD -MT -MP)
 ```
 
 `-lm`, `-lpthread`, `-lstdc++` use the bundled runtime. For other libraries, add their
-sources or an FTLC archive. On [Apple silicon](targets/a64-macos.md) this fork also accepts
+sources, an FTLC archive or a [Linux shared library](#linux-shared-libraries).
+On [Apple silicon](targets/a64-macos.md) this fork also accepts
 `-Ldir -lname`, `-Fdir -framework Name`, and paths to dylibs, framework binaries and SDK
 `.tbd` files. Use `-iframework dir` for headers alone. `-isysroot dir` selects the SDK
 and takes precedence over `SDKROOT`. Pass runtime paths with `-Wl,-rpath,path` or
@@ -36,9 +37,43 @@ FTLC searches these in command-line order after the normal include paths. Each s
 retains its own search order. The compiler cache tracks missing candidates too, so adding a
 file in an earlier directory can invalidate a result. A make depfile only lists files found.
 
-## Iterating on Apple silicon
+## Linux shared libraries
 
-For a program made of independent C or C++ files, repeat the same command after each edit.
+On x86-64 and arm64 Linux, both build modes can call C interfaces in ELF
+shared libraries. Install the development packages for the headers and
+the unversioned `.so` search names. For an SDL2 and OpenGL program, run
+
+```sh
+ftlc -O3 main.cpp renderer.cpp $(pkg-config --cflags --libs sdl2 gl) -o game
+ftlc --separate -O3 --time main.cpp renderer.cpp $(pkg-config --cflags --libs sdl2 gl) -o game
+ftlc --separate main.c -Llib -lengine -Wl,-rpath,'$ORIGIN/lib' -o app
+```
+
+FTLC keeps its bundled standard headers. For other headers a native build
+also searches `/usr/local/include`, the target's multiarch include directory
+and `/usr/include`. Use `-nostdinc` to skip this fallback. Use `-L` for
+link-time lookup, and `-Wl,-rpath,...` for the loader's RUNPATH. Direct paths
+such as `./libengine.so.1` work too. A library's SONAME takes precedence.
+
+The linker reads the library's dynamic symbol table and resolves references
+after selecting definitions from the program and FTLC archives. It emits
+the ELF executable directly. The system loader initializes shared libraries
+and thread-local storage. Link with `-ldl` for `dlopen` and `dlsym` when no
+other shared library is needed. Use `-static` to require a standalone link.
+For a position-independent executable use `-pie`. If compiling separate
+objects first, pass `-fPIE`, `-fPIC` or `-pie` to each `--separate -c` command.
+
+The hosted runtime targets glibc 2.34 or newer. Use ordinary C arguments,
+plain records and callbacks. Keep C++ objects, exceptions, `FILE *`, allocator
+ownership, pthread handles and `va_list` within their originating runtime.
+Outgoing variadic calls support promoted scalar arguments up to eight bytes.
+Do not pass a variadic FTLC callback to host code. Importing another library's
+TLS variables or protected data, GNU linker scripts, foreign object files and
+producing shared libraries are unsupported.
+
+## Incremental builds
+
+On Linux and arm64 macOS, repeat the same command after each edit to a multi-file program.
 
 ```sh
 ftlc --separate -O3 -j 10 --time main.cpp physics.cpp sound.c -o app
@@ -47,7 +82,7 @@ ftlc --separate -O3 -j 10 --time main.cpp physics.cpp sound.c -o app
 Each invocation starts a fresh process. For several sources, the first build writes optimized objects
 and a dependency graph to `app.ftlc/`. Later builds check source files, headers, include search results
 and compilation options. A source-only command with unchanged inputs and output skips linking too.
-Replacing a dylib at the same path or switching its symlink triggers a relink without rebuilding callers.
+Replacing a shared library at the same path or switching its symlink triggers a relink without rebuilding callers.
 One changed file gets all the compiler workers. On large source-only links the reader resolves names in
 unchanged objects during compilation. Input order still determines which weak definition wins and
 the order of equal-priority initializers. A changed header rebuilds its users in parallel.
@@ -79,15 +114,15 @@ ftlc --separate main.cpp sound.c -L. -lphysics -o app
 ```
 
 For CMake, use a fresh build directory with `"-DCMAKE_C_COMPILER=ftlc;--separate"` and
-`"-DCMAKE_CXX_COMPILER=ftlc;--separate"`. Apple `ar` and `ranlib` can store these objects.
+`"-DCMAKE_CXX_COMPILER=ftlc;--separate"`. GNU and Apple `ar` can store these objects.
 Only FTLC's separate linker understands their code and relocations. Build all members with the same
-compiler. Ordinary FTLC source objects, Apple object files and static archives, assembly, plugins and PGO are unsupported.
+compiler. Ordinary FTLC source objects, other compilers' objects and archives, assembly, plugins and PGO are unsupported.
 `-g` keeps function and global names and source line tables. Type information is
 available in whole-program builds.
 
 After upgrading the compiler, rebuild separately managed `.o` files and archives. The driver
-invalidates its own cache automatically. The 0.5.0 merge changed relocation
-numbers, so the linker uses `FTLC-A10` and rejects older objects.
+invalidates its own cache automatically. Separate objects have target-specific
+format tags. The linker rejects incompatible versions and targets.
 Archive members are selected by symbol references. Pass a constructor-only object directly
 if it must always participate in startup.
 
@@ -96,9 +131,10 @@ the bundled runtime. This applies to ordinary calls, including dynamic `printf` 
 FTLC can expand literal formats directly into operations with no public function call. Replacing
 `printf` therefore cannot intercept every formatted write.
 
-On AArch64, explicit builtins such as `__builtin_fmaf` and small constant-size
+On AArch64 and x86-64, explicit builtins such as `__builtin_fmaf` and small constant-size
 `__builtin_memcpy` calls can compile directly to instructions in either mode.
-For native objects, including builds that link a dylib, `-fbuiltin` also lets FTLC
+On x86-64 the chosen CPU must support the operation. For native objects,
+including builds that link a shared library, `-fbuiltin` also lets FTLC
 assume standard behavior for ordinary calls to `fma`, `sqrt`, `fabs`, `floor`,
 `ceil`, `trunc` and their float variants, plus `memcpy`, `memmove`, `memset`,
 `memcmp`, `strlen`, `strcmp` and `strncmp`. Leave it off if another object
@@ -120,7 +156,7 @@ The object defining `malloc` supplies the matching storage routines at link time
 that object does not require recompiling current callers. Rebuild pre-upgrade objects and archives
 so their old allocation code cannot bypass that choice.
 
-For a unity build, an experimental session can keep one completed parse in memory.
+On arm64 macOS, an experimental session can keep a completed unity parse in memory.
 
 ```sh
 ftlc -w -O3 --live=physics.cpp unity.cpp -o app

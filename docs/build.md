@@ -59,10 +59,42 @@ as whole programs at `-O3` and individual objects at `-Odev`, plus one
 weight 1. This profile optimizes FTLC itself. It has no effect on the
 default optimization flags of programs compiled with it.
 
+## Linux
+
+On x86-64 or arm64, use Bash and a C++23 toolchain. This bootstrap uses
+Clang to build the tools and a first compiler. FTLC then builds
+the optimized compiler. Clang 20 or newer is recommended. Clang 18 can
+crash generating code for recursive lambdas on arm64.
+
+```sh
+(
+  set -e
+  case $(uname -m) in
+    x86_64) target=x64-linux; arch=(-DFTL_ARCH_X64) ;;
+    aarch64) target=a64-linux; arch=(-DFTL_ARCH_A64 -fsigned-char) ;;
+    *) exit 1 ;;
+  esac
+  mkdir -p build/gen
+  flags=(-std=c++23 -DFTL_OS_LINUX "${arch[@]}" -Isrc -Ibuild/gen)
+  "${CXX:-clang++}" "${flags[@]}" -O0 src/tools/mkembed.cpp -o build/mkembed
+  build/mkembed src build/gen "$target"
+  "${CXX:-clang++}" "${flags[@]}" -O0 src/tools/mkimage.cpp -o build/mkimage
+  build/mkimage build/gen/libimage.bin build/gen/libimage_embed.cpp
+  "${CXX:-clang++}" "${flags[@]}" -O0 src/unity.cpp -o build/stage0
+  build/stage0 "${flags[@]}" -O3 src/unity.cpp -o build/ftlc
+  build/ftlc --version
+)
+```
+
+With an existing native FTLC, set `CXX=ftlc` before running the block.
+For linking system libraries, see [Linux shared libraries](command-line.md#linux-shared-libraries).
+
 ## Regression tests
 
-On Apple silicon, use Python 3.8 or later and the Xcode command line tools. Clang builds
-independent libraries to exercise the system calling convention. The tests
+Use Python 3.8 or later. On Linux, install `cc`, GNU binutils and the libc
+development headers. On Apple silicon, use the Xcode command line tools.
+The host C compiler builds independent libraries to exercise the system
+calling convention. The tests
 compile and run small programs and check their output across edits. Cases
 run in parallel, each with a fresh working directory and cache. Edits within
 one case always run in order.
@@ -73,7 +105,8 @@ python3 -B tests/separate.py build/ftlc -j8 driver templates
 python3 -B tests/separate.py build/ftlc driver.header_search
 ```
 
-The groups are `driver`, `memory`, `runtime`, `templates`, `cpp` and `macos`.
+The shared groups are `driver`, `memory`, `runtime`, `templates`, `cpp` and `native`.
+The runner also selects the matching `linux` or `macos` cases.
 Use the `group.case` name printed on failure to rerun a single case.
 The runner overlaps the macOS launch checks on newly linked executables.
 It defaults to two workers per logical CPU, capped at 18. Use `-j1` for

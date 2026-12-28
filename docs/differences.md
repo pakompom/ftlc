@@ -7,10 +7,11 @@ does not support gives one error (the few noted below throw at run time instead)
 
 ## Building
 
-- The output is one executable. Linux executables are static. On [Apple silicon](targets/a64-macos.md)
-  this fork can link dylibs and frameworks and use `dlopen` at run time.
+- The output is one executable. Linux executables are static by default.
+  The fork also links [Linux shared libraries](command-line.md#linux-shared-libraries)
+  and [Apple dylibs and frameworks](targets/a64-macos.md).
 - Object files and static archives must come from FTLC. Add source files for other static libraries.
-- The default build compiles all source files together. On Apple silicon `--separate` compiles
+- The default build compiles all source files together. On Linux and Apple silicon `--separate` compiles
   independent translation units and reuses them across edits.
 - A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty; `__has_include` gives 0.
 - `-f` options are a fixed list: an unknown one is an error. `-ffast-math` has no effect.
@@ -19,8 +20,9 @@ does not support gives one error (the few noted below throw at run time instead)
   all source units to opt in. `-frounding-math` disables contraction. Explicit FMA is unaffected.
 - `-fno-exceptions` disables C++ exception handling. `-fno-rtti` has no effect.
 - Any `-mavx512*` flag enables AVX-512 F, BW, DQ and VL together.
-- Executables load at a fixed address on Linux unless linked with `-pie` (also `-static-pie`, `-Wl,-pie`), which
-  makes a static PIE, loaded at a random address. `-fPIE` and `-fPIC` alone only define the macros. On Windows the
+- Executables load at a fixed address on Linux unless linked with `-pie` (also `-static-pie`, `-Wl,-pie`).
+  For `--separate -c`, `-fPIE` and `-fPIC` produce code suitable for a later `-pie` link.
+  Otherwise these flags alone only define the macros. On Windows the
   address is fixed; macOS programs are always position independent. On Linux the stack and the heap are always
   randomized. With `-pie`, x86-64 asm that uses an absolute address (`$sym`, `sym(,%rax,8)`) is an error: use `sym(%rip)`.
   `-D_FORTIFY_SOURCE` and `-D_GLIBCXX_ASSERTIONS` have no effect. `-fhardened` turns on heap checks and stack
@@ -41,7 +43,7 @@ does not support gives one error (the few noted below throw at run time instead)
 - `_BitInt` is at most 128 bits.
 - No single object of 4 GiB or more (`malloc` has no limit).
 - In C++, `offsetof(S, a[n])` needs a constant `n`.
-- On Apple silicon, separate objects and programs linked against dylibs or using `dlsym` or `dladdr`
+- On Linux and Apple silicon, separate objects and programs linked against shared libraries
   use real function addresses. In the closed whole-program mode, function pointers can hold small
   numeric identifiers. Assembly that calls through one of these identifiers, or puts one on a
   new stack as a return address (hand-written fiber switches), crashes. Call the function by name from a

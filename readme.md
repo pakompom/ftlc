@@ -2,15 +2,19 @@
 
 An experimental fork of [FTLC 0.5.1](https://github.com/rysana-os/ftlc/tree/0.5.1),
 a C23 and C++23 compiler with its own runtime and standard libraries. This fork
-focuses on building, running and debugging multi-file programs on Apple silicon.
+focuses on multi-file programs on Apple silicon and x86-64 and arm64 Linux.
 The default build still optimizes all sources together at `-O3`.
 
 ## What this fork adds
 
-- **[Incremental builds](docs/command-line.md#iterating-on-apple-silicon).**
-  On arm64 macOS, `--separate` compiles each translation unit to machine code
+- **[Incremental builds](docs/command-line.md#incremental-builds).**
+  On Linux and arm64 macOS, `--separate` compiles each translation unit to machine code
   and reuses unchanged objects across runs. No daemon is needed. For large
   source files it can also reuse individual functions after inlining.
+- **[Linux shared libraries](docs/command-line.md#linux-shared-libraries).**
+  Both modes can link ELF shared libraries such as SDL and OpenGL and call
+  into them through C interfaces. The linker handles startup, callbacks,
+  thread-local storage and PIE. Programs with no external library remain static.
 - **[Native macOS libraries](docs/targets/a64-macos.md#calling-native-libraries-in-this-fork).**
   Both whole-program and separate builds can call dylibs and frameworks through
   C interfaces. Use `-L`, `-l` and `-framework` at link time or `dlopen` and
@@ -35,10 +39,11 @@ The default build still optimizes all sources together at `-O3`.
   Use `-S` on a whole-program build to inspect the generated instructions
   with Apple's command line tools.
 
-## Try it on Apple silicon
+## Try it
 
-[Build with an existing FTLC](docs/build.md#apple-silicon) or
-[bootstrap with Homebrew LLVM](docs/build.md#optional-native-clang-build).
+Follow the [Linux bootstrap](docs/build.md#linux) or build on Apple silicon
+with [an existing FTLC](docs/build.md#apple-silicon) or
+[Homebrew LLVM](docs/build.md#optional-native-clang-build).
 Check for `pakompom fork` in the output of `--version`. The upstream installer
 and `ftlc upgrade` install upstream releases.
 
@@ -60,17 +65,17 @@ Watch the compiled count drop from `2/2` to `1/2` to `0/2`. The first run
 prints `1`. The second rebuilds only `value.c`, relinks and prints `2`. The
 third skips the link and prints `2` again. The cache is in `app.ftlc/`.
 
-## Choosing a build mode on macOS
+## Choosing a build mode
 
 - **Default** keeps cross-file inlining. Try it for release builds, clean
   builds or after changing a widely used header.
 - **`--separate`** trades cross-file inlining for faster local edits. Pass it
   at both compile and link time. You can use `ar` to package these objects.
   Rebuild your own objects and archives when switching compiler versions.
-- **`--live=<file>`** keeps a parsed unity build in memory for repeated
+- **`--live=<file>`** on arm64 macOS keeps a parsed unity build in memory for repeated
   function edits. This experimental mode cannot link dynamic libraries.
 
-FTLC produces executables. It cannot produce dylibs or link objects and
+FTLC produces executables. It cannot produce shared libraries or link objects and
 static archives from other compilers. Keep C++ containers, exceptions and
 `FILE *` on their own side of a native library boundary.
 
