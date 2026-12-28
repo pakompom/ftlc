@@ -670,6 +670,7 @@ LexResult::AttrRec Parser::attrs_in(usize from, usize to) const {
             continue;
         r.at = it->at;
         r.fn |= it->fn;
+        r.transparent_union |= it->transparent_union;
         if (it->visibility) r.visibility = it->visibility;
         r.align = max(r.align, it->align);
         r.nonnull |= it->nonnull;

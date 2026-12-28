@@ -1426,6 +1426,24 @@ Expr* Parser::convert_arg(Expr* e, Type* to) {
         if (base->is_class()) {
             bool same = e->ty->is_class() && (e->ty->sd == base->sd || is_base_of(base, e->ty, nullptr));
             if (same && e->ty->sd != base->sd) check_base_access(base, e->ty, e->loc);
+            // A GNU transparent union uses the first member's calling convention.
+            // Limit the conversion to one-word GP unions where that also matches
+            // the existing record ABI, including when passed on the stack.
+            if (!same && !cxx() && to->copy_in && base->sd->transparent_union && base->size == target_ptr_size
+                && base->align == target_ptr_size && std::ranges::all_of(base->sd->fields, [](const Field& f) {
+                    return !f.bit_width && f.ty->size == target_ptr_size && (f.ty->is_ptr() || f.ty->is_integer());
+                })) {
+                Expr* val = decay(e);
+                for (const Field& f : base->sd->fields) {
+                    if (!c_types_compatible(f.ty, val->ty)
+                        && !(f.ty->is_ptr() && (null_ptr_const(val)
+                            || (val->ty->is_ptr() && (f.ty->base == void_type || val->ty->base == void_type)))))
+                        continue;
+                    Var* tmp = new_temp(base, e->loc);
+                    Expr* dst = var_ref(tmp, e->loc);
+                    return comma(assign(member(dst, f), val), addr_of(dst));
+                }
+            }
             if (!same && !to->copy_in && e->ty->is_class() && cxx())
                 if (Expr* p = class_ref_conversion(e, to, true)) return p;
             if (!same && is_i128(base) && e->kind != ExprKind::InitList && (e->ty->is_arith() || e->ty->is_enum || is_i128(e->ty)))

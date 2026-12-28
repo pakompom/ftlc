@@ -476,6 +476,8 @@ Type* Parser::declarator(DeclSpec& ds, u32* name, Vec<Var*>* params, bool direct
     spec_cv_ = ds.cv;
     last_contracts_ = 0;
     Type* t = declarator(ds.ty, name, params, direct_init);
+    if (!cxx() && ds.is_typedef && t->is_struct() && t->sd->is_union && !lx_.attrs.empty())
+        t->sd->transparent_union |= attrs_in(ds.from, pos_).transparent_union;
     if (contract_words_) [[unlikely]]
         declarator_contracts(t, name, ds.is_typedef);
     if (exchange(memptr_cv_taken_, false) && ds.is_const) {

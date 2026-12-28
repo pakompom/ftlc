@@ -568,6 +568,8 @@ DeclSpec Parser::decl_spec() {
     DeclSpec ds;
     if (!lone_keyword(ds) && !lone_type_name(ds)) ds = decl_spec_impl();
     ds.from = u32(start);
+    if (!cxx() && !ds.is_typedef && ds.ty && ds.ty->is_struct() && ds.ty->sd->is_union && !lx_.attrs.empty())
+        ds.ty->sd->transparent_union |= attrs_in(start, pos_).transparent_union;
     if (ds.ty && ds.ty->is_struct() && ds.ty->sd->deprecated) [[unlikely]]
         warn_deprecated_use(ds.ty, start);
     auto function_declarator = [&] {

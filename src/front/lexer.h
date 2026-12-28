@@ -213,7 +213,7 @@ struct LexResult {
     struct AttrRec {
         u32 at = 0;
         u16 fn = 0;
-        bool cls = false;
+        bool cls : 1 = false, transparent_union : 1 = false;
         enum Visibility : u8 { Unspecified, Default, Hidden } visibility = Unspecified;
         u32 align = 0;
         u32 init_prio = 0;

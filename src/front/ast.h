@@ -263,7 +263,7 @@ struct StructDef {
     bool shadows_lib : 1 = false, coro_closure : 1 = false, default_eq : 1 = false, deleted_members : 1 = false;
     bool no_implicit_eq : 1 = false, constrained_default : 1 = false, packed_layout : 1 = false, unpacked_member : 1 = false;
     bool const_fields : 1 = false, virtual_fns : 1 = false, has_objects : 1 = false, fn_wrapper : 1 = false;
-    bool in_synth_cat = false;
+    bool in_synth_cat = false, transparent_union = false;
     u8 default_cmp = 0, default_cmp_by_value = 0;
     i8 default_cmp_cat = -1;
     u8 pragma_pack = 0;

@@ -5,6 +5,7 @@ from separate_support import Program, arm64, check, disassembly
 
 
 test_shared_indices = Program("index.c")
+test_transparent_union = Program("main.c")
 test_constant_copies = Program("copy.cpp")
 test_vector_pairs = Program("pairs.c")
 test_libc_varargs = Program("formats.cpp", "formats_impl.c")
