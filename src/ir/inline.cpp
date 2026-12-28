@@ -255,10 +255,25 @@ struct LocalDominators {
     }
 };
 
-static u32 repeated_values(const Function& f) {
+static u32 repeated_values(const Function& f, const Inst* call = nullptr) {
+    // The write summary can isolate a single output in the caller's frame.
+    // Estimate input reuse across those stores without changing alias facts.
+    // Actual load elimination still depends on alias analysis after inlining.
+    const Inst* result = nullptr;
+    if (call) {
+        if (f.writes_other || !std::has_single_bit(f.written_params)) return 0;
+        result = call->ops[std::countr_zero(f.written_params)];
+        if (result->op != Op::Alloca || result->imm <= 8 || result->imm > split_local_max) return 0;
+    }
     for (const Block* b : f.blocks)
-        for (const Inst* i : b->insts)
+        for (const Inst* i : b->insts) {
+            if (result && i->op == Op::Store) continue;
+            if (result && i->op == Op::Load) {
+                const Inst* p = base_offset(i->ops[0]).base;
+                if (p->op != Op::Arg || local_base(call->ops[p->imm]) == result) return 0;
+            }
             if (i != b->insts.back() && has_side_effects(i->op) && !is_noreturn_call(i)) return 0;
+        }
     InstMap<i32> rep(f, -1);
     UnorderedMap<u64, const Inst*> seen;
     LocalDominators doms{f};
@@ -274,6 +289,7 @@ static u32 repeated_values(const Function& f) {
         return true;
     };
     u32 n = 0;
+    bool reused_load = false;
     for (const Block* b : f.blocks) {
         bool cold = any_of(b->insts, noreturn_call);
         for (const Inst* i : b->insts) {
@@ -289,10 +305,11 @@ static u32 repeated_values(const Function& f) {
                 continue;
             }
             rep[i] = it->second->id;
+            reused_load |= load;
             n += !cold && !i->is_const() && i->op != Op::FConst;
         }
     }
-    return n;
+    return call && !reused_load ? 0 : n;
 }
 
 u32 code_size(const Function& f, bool registers = true) {
@@ -2296,6 +2313,14 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     && local_sites[gi] <= local_copies && !g->tmpl_inst && !g->in_class && !recursive[gi] && !g->is_runtime
                     && !site_cold())
                     ok = true;
+                // Use the local-argument budget for straight-line helpers
+                // with repeated input loads. Keep charging the original gs
+                // against caller growth in case the loads don't fold.
+                if (!ok && !vector_only && gs <= single_site_limit && size < cap && !recursive[gi]
+                    && g->declared_inline && !g->is_runtime && g->blocks.size() == 1 && !site_cold()) {
+                    u32 saved = repeated_values(*g, c);
+                    ok = saved && gs <= loop_hinted_limit + saved;
+                }
                 if (!ok && !vector_only && (g->declared_inline || vector_code(g, true))
                     && gs <= (few_trip_calls.contains(c) ? few_trips_limit : loop_hinted_limit) && size < cap
                     && !recursive[gi] && in_loop.contains(c) && !site_cold())
