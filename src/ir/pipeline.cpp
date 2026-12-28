@@ -800,7 +800,8 @@ static u64 facts_key(const Function& f) {
     auto bytes = [&h](const auto& v) { h.field({reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0])}); };
     bytes(f.params), bytes(f.no_capture), bytes(f.restrict_params), bytes(f.deref_params), bytes(f.switch_weights);
     if (f.darwin) {
-        h.add_u64(u64(f.darwin->sret) | u64(f.darwin->variadic) << 1 | u64(f.darwin->result.count) << 2);
+        h.add_u64(u64(f.darwin->sret) | u64(f.darwin->variadic) << 1 | u64(f.darwin->result.count) << 2
+                  | u64(f.darwin->forwards_varargs) << 8);
         bytes(f.darwin->args);
     }
     h.add_u64(f.written_params).add_u64(f.asm_impossible_at).add_u64(u64(f.next_id));

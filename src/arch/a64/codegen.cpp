@@ -378,14 +378,23 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (pack->op == Op::Alloca) return {pack->id, offset, u32(pack->imm) - offset};
         fatal("cannot determine size of variadic arguments in '{}'", codegen_fn);
     }
+    // A native virtual dispatcher only adjusts 'this' and jumps to the
+    // vtable entry. Its named stack arguments and uncounted variadic tail
+    // are already in the right places once we restore the incoming SP.
+    bool forwards_varargs(const Inst* c) const {
+        return f_.darwin && f_.darwin->forwards_varargs && c->callee->dispatch_arg >= 0;
+    }
     u32 outgoing(const Inst* c) const {
+        if (forwards_varargs(c)) return 0;
         ArgLayout layout(*c->callee, mod_.native_object);
         for (usize k = 0; k + layout.variadic() < c->ops.size(); ++k)
             layout.take(k, c->ops[k]->ty);
         return layout.variadic() ? layout.varargs_at() + vararg_pack(c->ops.back()).bytes : layout.stack;
     }
     bool tail_call(const Inst* c) const {
-        if (c->op != Op::Call || !may_tail_ || !c->block) return false;
+        if (c->op != Op::Call) return false;
+        if (forwards_varargs(c)) return true;
+        if (!may_tail_ || !c->block) return false;
         const Vec<Inst*>& v = c->block->insts;
         usize k = v.size();
         while (k > 0 && v[k - 1]->dead) --k;
@@ -1731,6 +1740,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         save_before_call(i);
         Vec<PMove> moves;
         ArgLayout layout(*i->callee, mod_.native_object);
+        bool forward = forwards_varargs(i);
         for (usize k = 0; k + layout.variadic() < i->ops.size(); ++k) {
             Inst* o = i->ops[k];
             ArgLocation a = layout.take(k, o->ty);
@@ -1738,10 +1748,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 moves.push_back({a.reg, loc_of(o), o});
                 continue;
             }
+            if (forward) continue;
             bool fp = in_v(o->ty);
             mem_access(std::countr_zero(a.width), 0, fp, fp ? F(o, FS0) : R(o, S0), SP, a.offset);
         }
-        if (layout.variadic()) {
+        if (layout.variadic() && !forward) {
             VarargPack pack = vararg_pack(i->ops.back());
             for (u32 off = 0; off < pack.bytes; off += 8) {
                 mem_access(3, 1, false, S0, SP, alloca_off_[pack.id] + pack.offset + off);

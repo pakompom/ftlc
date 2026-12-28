@@ -307,6 +307,7 @@ void darwin_signature(const Func& src, Function& f) {
         })) return;
     auto& d = *(f.darwin = arena().make<DarwinABI>());
     d.variadic = va;
+    d.forwards_varargs = va && src.dispatch_of && src.dispatch_of->vslot >= 0;
     if (result) {
         d.result = darwin_aggregate(src.ty->base, true);
         d.sret = !d.result.count;
@@ -774,8 +775,10 @@ class Lowerer {
         // Only a private function can use body-dependent register promotion.
         // The other end of an escaped call may be a cached object or an
         // external library. On Darwin fix that ABI from its declaration.
-        bool private_abi = !prog_.native_object || (!f->external && !prog_.function_addresses.contains(f)
-            && !prog_.host_names.contains(f) && f->body);
+        // A variadic virtual thunk has to preserve the caller's stack. Use
+        // the method ABI even for a thunk whose address never escapes.
+        bool private_abi = !prog_.native_object || (!f->external && !(f->dispatch_of && f->va)
+            && !prog_.function_addresses.contains(f) && !prog_.host_names.contains(f) && f->body);
         if (private_abi && f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
             irf->reg_ret = target_is_x64 && (f->attrs & FnAttr::Naked) ? sysv_ret_pieces(f->ty->base, irf->ret_pieces)

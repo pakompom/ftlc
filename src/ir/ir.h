@@ -422,6 +422,7 @@ struct DarwinArg {
 struct DarwinABI {
     Vec<DarwinArg> args;
     bool sret = false, variadic = false;
+    bool forwards_varargs = false;
     bool expand = false;
     DarwinArg result;
 };

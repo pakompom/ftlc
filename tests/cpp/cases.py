@@ -6,6 +6,7 @@ from separate_support import Program, check
 test_direct_init_with_casts = Program("casts.cpp")
 test_conditional_base = Program("-std=c++20", "choose.cpp")
 test_virtuals = Program("main.cpp", "make.cpp", expected="destroyed\n")
+test_variadic_virtual = Program("-O0", "call.cpp", "main.cpp")
 test_function_values = Program("-std=c++20", "values.cpp")
 test_probed_vtable = Program("table.cpp")
 test_library_base_rank = Program("rank.cpp")
