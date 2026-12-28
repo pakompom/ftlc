@@ -1,5 +1,9 @@
 # Changes
 
+## 0.5.1 (2026-12-28)
+
+- Various bug fixes and performance improvements.
+
 ## 0.5.0 (2026-12-28)
 
 - Static position-independent executables with `-pie`.

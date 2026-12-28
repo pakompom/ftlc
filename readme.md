@@ -1,6 +1,6 @@
 # pakompom/ftlc
 
-An experimental fork of [FTLC 0.5.0](https://github.com/rysana-os/ftlc/tree/0.5.0),
+An experimental fork of [FTLC 0.5.1](https://github.com/rysana-os/ftlc/tree/0.5.1),
 a C23 and C++23 compiler with its own runtime and standard libraries. This fork
 focuses on building, running and debugging multi-file programs on Apple silicon.
 The default build still optimizes all sources together at `-O3`.

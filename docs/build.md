@@ -3,7 +3,7 @@
 ## Apple silicon
 
 Use an existing arm64 macOS `ftlc` as the bootstrap compiler. These commands
-work with [upstream 0.5.0](https://github.com/rysana-os/ftlc/releases/tag/0.5.0).
+work with [upstream 0.5.1](https://github.com/rysana-os/ftlc/releases/tag/0.5.1).
 Run them from the checkout in zsh or Bash. The result is `build/ftlc`, which
 leaves the bootstrap compiler in place.
 

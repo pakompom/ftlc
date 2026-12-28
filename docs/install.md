@@ -15,7 +15,7 @@ irm https://ftlc.sh/install.ps1 | iex   # Windows (PowerShell): in %LOCALAPPDATA
 ```
 
 ```sh
-ftlc upgrade   # the newest release (ftlc upgrade 0.5.0: that version)
+ftlc upgrade   # the newest release (ftlc upgrade 0.5.1: that version)
 ```
 
 ```sh
