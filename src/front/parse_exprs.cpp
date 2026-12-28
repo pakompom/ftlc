@@ -1811,7 +1811,9 @@ Expr* Parser::unary_full() {
                 next();
                 return exchange(co_ret_val_, nullptr);
             }
-            if (exc_active_ && is_ident(S_throw)) {
+            if (cxx() && !lex_options.exceptions && is_ident(S_throw) && !in_runtime())
+                fatal(loc, "cannot use 'throw' with -fno-exceptions");
+            if (exc_active_ && lex_options.exceptions && is_ident(S_throw)) {
                 next();
                 return throw_expr(loc);
             }
@@ -4982,9 +4984,10 @@ Expr* Parser::primary_full() {
     }
     if (cxx() && (name == "uncaught_exceptions" || name == "uncaught_exception") && peek(1).kind == Tok::LParen
         && !(e && !e->rt)) {
-        init_exceptions();
         next();
         parse_args();
+        if (!lex_options.exceptions) return int_lit(0, name == "uncaught_exceptions" ? int_type : bool_type, loc);
+        init_exceptions();
         Expr* v = bin(ExprKind::Add, int_type, var_ref(exc_active_, loc), var_ref(exc_parked_, loc));
         static const u32 sym_cancel = interner().intern("__ftl_co_cancel_t");
         if (const Entry* ce = lookup_in(0, sym_cancel); ce && ce->kind == EntryKind::Type) {

@@ -250,6 +250,7 @@ Expr* Parser::throw_expr(SrcLoc loc) {
 }
 
 Stmt* Parser::try_stmt(SrcLoc loc, Vec<Stmt*>* prefix, bool rethrow, const TryParts* made) {
+    if (!lex_options.exceptions && !in_runtime() && !made) fatal(loc, "cannot use 'try' with -fno-exceptions");
     init_exceptions();
     prog_.has_handlers = true;
     Stmt* t = mk_stmt(StmtKind::Try, loc);
@@ -720,7 +721,7 @@ void Parser::finish_exceptions() {
         collect_calls(graph[i].first->body, graph[i].second, filter, has_coro_ ? nullptr : &t);
         if (!t.empty()) tries.push_back({i, std::move(t)});
     };
-    if (parse_setup.native_object)
+    if (parse_setup.native_object && lex_options.exceptions)
         for (Func* f : prog_.funcs) {
             if (f->body || f->runtime || f->link || f->is_noexcept) continue;
             // A C-linkage declaration can name C++ code in another object.

@@ -1625,6 +1625,10 @@ struct Preprocessor {
     }
     void predefine_flags() {
         if (x87_long_double) int_macro("__FTL_X87_LONG_DOUBLE", 1);
+        if (lex_options.cxx && !lex_options.exceptions) {
+            macros.erase(interner().intern("__EXCEPTIONS"));
+            macros.erase(interner().intern("__cpp_exceptions"));
+        }
         if (!lex_options.cxx && gnu89_inline) {
             macros.erase(interner().intern("__GNUC_STDC_INLINE__"));
             int_macro("__GNUC_GNU_INLINE__", 1);
@@ -2125,6 +2129,7 @@ struct Preprocessor {
                 "c_static_assert", "c_thread_local"};
             r = lex_options.cxx ? std::ranges::contains(cxx_features, StringView(arg))
                                 : std::ranges::contains(c_features, StringView(arg));
+            if (arg == "cxx_exceptions" && !lex_options.exceptions) r = false;
         } else if (q == "__has_attribute") {
             r = known_gnu_attribute(attr_plain_name(arg));
         }

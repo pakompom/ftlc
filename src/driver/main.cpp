@@ -201,6 +201,7 @@ struct LinkFlags {
     bool rounding_math = false;
     bool fp_contract = false;
     bool builtin = false;
+    bool exceptions = true;
     bool unsigned_char = !Ftl::arch_info.char_signed;
     bool debug = false;
     bool ssp = false, ssp_strong = false, ssp_all = false;
@@ -442,6 +443,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-fwrapv\tsigned overflow wraps around\n"
      "-ffp-contract=fast\tallow fused scalar multiply-adds on AArch64\n"
      "-fbuiltin\tassume standard math, memory and string operations in native objects\n"
+     "-fno-exceptions\tdisable C++ exception handling and reject throw and try\n"
      "-fno-strict-aliasing\taccesses through other types may alias\n"
      "-fstrict-std\tgive libstdc++'s hash values and glibc's random\n"
      "\tnumber sequence (the standard leaves both open)\n"
@@ -815,7 +817,7 @@ constexpr AcceptedOption accepted_f_options[] = {
     {"-f[no-]fast-math"}, {"-f[no-]finite-math-only"}, {"-f[no-]signed-zeros"}, {"-f[no-]associative-math"},
     {"-f[no-]reciprocal-math"}, {"-f[no-]unsafe-math-optimizations"}, {"-f[no-]math-errno"},
     {"-f[no-]trapping-math"}, {"-fexcess-precision=*"},
-    {"-f[no-]exceptions"}, {"-f[no-]rtti"}, {"-f[no-]asynchronous-unwind-tables"}, {"-f[no-]unwind-tables"},
+    {"-f[no-]rtti"}, {"-f[no-]asynchronous-unwind-tables"}, {"-f[no-]unwind-tables"},
     {"-f[no-]threadsafe-statics"}, {"-fconcepts"}, {"-fcoroutines"}, {"-fno-short-enums"}, {"-fhosted"},
     {"-fcontracts-client-check=none"}, {"-fcontracts-definition-check=on"}, {"-f[no-]contract-checks-outlined"},
     {"-f[no-]contract-disable-optimized-checks"}, {"-f[no-]contracts-conservative-ipa"},
@@ -1047,7 +1049,7 @@ Options parse_args(int argc, char** argv) {
                  || f_switch("strict-overflow", o.link.wrapv, false) || f_switch("rounding-math", o.link.rounding_math)
                  || f_switch("unsigned-char", o.link.unsigned_char) || f_switch("signed-char", o.link.unsigned_char, false)
                  || f_switch("builtin", o.link.builtin) || f_switch("gnu89-inline", o.gnu89_inline)
-                 || f_switch("common", o.link.common)) {
+                 || f_switch("exceptions", o.link.exceptions) || f_switch("common", o.link.common)) {
         } else if (a == "-fstack-protector" || a == "-fstack-protector-strong" || a == "-fstack-protector-all"
                    || a == "-fno-stack-protector") {
             ssp_given = true;
@@ -1928,7 +1930,7 @@ constexpr LinkFlagField link_flag_fields[] = {
     {"uchar", &LinkFlags::unsigned_char, false}, {"debug", &LinkFlags::debug, false},
     {"ssp", &LinkFlags::ssp, false},             {"sspstrong", &LinkFlags::ssp_strong, false},
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
-    {"common", &LinkFlags::common, false},
+    {"common", &LinkFlags::common, false},       {"noexc", &LinkFlags::exceptions, true},
     {"fp", &LinkFlags::frame_pointer, false},
 };
 
@@ -1938,6 +1940,7 @@ void code_flags(const Options& opt) {
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
     Ftl::rounding_math = l.rounding_math;
+    Ftl::lex_options.exceptions = l.exceptions;
 }
 
 bool runtime_library(StringView n) {
@@ -3043,6 +3046,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         // only when all units agree on rounding and library semantics.
         opt.link.fp_contract = std::ranges::all_of(*units, [](const Unit& u) { return u.link.fp_contract; });
         opt.link.builtin = std::ranges::all_of(*units, [](const Unit& u) { return u.link.builtin; });
+        opt.link.exceptions = std::ranges::any_of(*units, [](const Unit& u) { return u.cxx && u.link.exceptions; });
         code_flags(opt);
         opt.input = (u0.shown.empty() ? u0.path : u0.shown).c_str();
         every_header = !pull_units(*units, plan, main_lines);

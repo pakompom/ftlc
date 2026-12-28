@@ -333,6 +333,7 @@ void put_utf8(String& out, u32 cp);
 u32 decode_utf8(const char*& p, const char* end);
 struct LexOptions {
     bool cxx = false;
+    bool exceptions = true;
     bool strict_std = false;
     bool optimize = false;
     bool optimize_size = false;

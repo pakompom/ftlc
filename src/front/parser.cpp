@@ -47,7 +47,8 @@ void Parser::bind_allocators() {
 Program Parser::run() {
     // Even a file without a throw or catch can have an exceptional edge
     // through a call into another unit. Keep its cleanup paths available.
-    if (parse_setup.native_object && cxx()) has_exc_ = prog_.has_handlers = true;
+    if (!lex_options.exceptions) has_exc_ = prog_.has_handlers = false;
+    else if (parse_setup.native_object && cxx()) has_exc_ = prog_.has_handlers = true;
     if (has_exc_) init_exceptions();
     install_diag_context();
     while (peek().kind != Tok::Eof) {

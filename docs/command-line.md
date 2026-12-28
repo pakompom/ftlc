@@ -105,6 +105,14 @@ assume standard behavior for ordinary calls to `fma`, `sqrt`, `fabs`, `floor`,
 replaces these functions. `-fno-builtin` cancels this option. It does not
 disable explicit builtins or inlining of known whole-program definitions.
 
+C++ exception handling is enabled by default. In separate builds, a call into
+another object may throw even when the caller contains no `throw` or `catch`.
+Use `-fno-exceptions` when exceptions cannot cross those calls. FTLC omits
+exception checks and unwind cleanups, keeps normal destruction, rejects
+explicit `throw` and `try`, and disables the exception feature macros.
+`-fexceptions` restores the default. Whole-program builds use exception
+handling if any C++ input requires it.
+
 Global C++ allocation and deallocation replacements can live in another source or archive.
 The native linker resolves them even for callers that only saw the implicit declarations.
 When a project supplies `malloc` and `free`, its allocator also serves the bundled library.

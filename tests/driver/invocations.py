@@ -4,6 +4,18 @@ import subprocess
 from separate_support import check
 
 
+def test_exception_mode(compiler, work):
+    sources = ["main.cpp", "call.cpp"]
+    check(compiler, work, ["-fno-exceptions", *sources], 2, "off\n")
+    check(compiler, work, ["-fno-exceptions", *sources], 0, "off\n")
+    check(compiler, work, ["-fno-exceptions", "-fexceptions", *sources], 2, "on\n")
+    for statement in ("throw 1;", "try {} catch (...) {}"):
+        (work / "bad.cpp").write_text("int main() { " + statement + " }")
+        result = subprocess.run([compiler, "-fno-exceptions", "-fsyntax-only", "bad.cpp"],
+                                cwd=work, text=True, capture_output=True)
+        assert result.returncode and "-fno-exceptions" in result.stderr, result
+
+
 def test_run_from_path(compiler, work):
     # A Clang-built host has no /proc/self/exe. "run" must still find
     # itself, even when argv[0] contains no directory.

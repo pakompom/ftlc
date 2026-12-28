@@ -17,7 +17,7 @@ does not support gives one error (the few noted below throw at run time instead)
 - On AArch64, `-ffp-contract=fast` allows a scalar multiply and add or subtract to round once,
   even across statements. Other modes keep separate rounding. Whole-program builds require
   all source units to opt in. `-frounding-math` disables contraction. Explicit FMA is unaffected.
-- `-fno-exceptions` and `-fno-rtti` have no effect.
+- `-fno-exceptions` disables C++ exception handling. `-fno-rtti` has no effect.
 - Any `-mavx512*` flag enables AVX-512 F, BW, DQ and VL together.
 - On Linux and Windows executables load at a fixed address (no PIE); on Linux the stack and the heap are still
   randomized. `-D_FORTIFY_SOURCE` and `-D_GLIBCXX_ASSERTIONS` have no effect. `-fhardened` turns on heap checks,
