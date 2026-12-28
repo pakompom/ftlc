@@ -9,6 +9,7 @@ test_constant_copies = Program("copy.cpp")
 test_vector_pairs = Program("pairs.c")
 test_libc_varargs = Program("formats.cpp", "formats_impl.c")
 test_container_deallocation = Program("release.cpp")
+test_stack_pointer = Program("stack.c") if arm64 else None
 
 
 def test_paired_updates(compiler, work):
