@@ -1,10 +1,6 @@
 # Start here
 
-## Build this fork
-
-Build from source on [Linux](build.md#linux) or [Apple silicon](build.md#apple-silicon). Use the resulting
-`build/ftlc` wherever the examples below say `ftlc`. For a multi-file project,
-try [incremental builds](command-line.md#incremental-builds).
+[Build this fork](build.md) and use the resulting `build/ftlc` wherever the examples say `ftlc`.
 
 ## First compile
 
@@ -31,9 +27,8 @@ This compiles and runs it; an unchanged file is not compiled again. A file whose
 ## Four things to know
 
 - `ftlc` optimizes by default (as `-O3`). Use `-O0` (or `-g` alone) for a debug build.
-- The executable includes FTLC's C and C++ libraries. On Apple silicon it can also
-  [link dylibs and frameworks](targets/a64-macos.md). For other dependencies,
-  compile their sources with the program.
+- See [libraries](command-line.md#libraries) for dependencies and [incremental builds](command-line.md#incremental-builds)
+  for multi-file edits.
 - On x86-64 the programs it builds target Haswell (2013) by default: add `-march=x86-64` to run them on any
   x86-64 CPU.
 - FTLC can be extended: a [plugin](plugins.md) turns a data file, a query or a small language into C++ while
@@ -45,5 +40,5 @@ This compiles and runs it; an unchanged file is not compiled again. A file whose
 - [How FTLC differs from GCC and Clang](differences.md): read before porting a project.
 - [Diagnostics, warnings and fixes](diagnostics.md)
 - [Library additions](library.md): FTLC's own headers and names, beyond the standard.
-- [Targets](targets.md), [plugins](plugins.md), [install, upgrade, remove](install.md), [build from source](build.md)
+- [Targets](targets.md), [plugins](plugins.md), [upstream installer](install.md)
 - [For coding agents](agents.md), [changes](changes.md)

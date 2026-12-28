@@ -7,24 +7,15 @@ does not support gives one error (the few noted below throw at run time instead)
 
 ## Building
 
-- The output is one executable. Linux executables are static by default.
-  The fork also links [Linux shared libraries](command-line.md#linux-shared-libraries)
-  and [Apple dylibs and frameworks](targets/a64-macos.md).
-- Object files and static archives must come from FTLC. Add source files for other static libraries.
-- The default build compiles all source files together. On Linux and Apple silicon `--separate` compiles
-  independent translation units and reuses them across edits.
+- The default build optimizes all inputs together. See [incremental builds](command-line.md#incremental-builds)
+  for per-file machine code and [libraries](command-line.md#libraries) for supported link inputs.
 - A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty; `__has_include` gives 0.
 - `-f` options are a fixed list: an unknown one is an error. `-ffast-math` has no effect.
-- On AArch64, `-ffp-contract=fast` allows a scalar multiply and add or subtract to round once,
-  even across statements. Other modes keep separate rounding. Whole-program builds require
-  all source units to opt in. `-frounding-math` disables contraction. Explicit FMA is unaffected.
-- `-fno-exceptions` disables C++ exception handling. `-fno-rtti` has no effect.
+- `-fno-rtti` has no effect. See [optimization options](command-line.md#speed) for floating-point contraction and exceptions.
 - Any `-mavx512*` flag enables AVX-512 F, BW, DQ and VL together.
-- Executables load at a fixed address on Linux unless linked with `-pie` (also `-static-pie`, `-Wl,-pie`).
-  For `--separate -c`, `-fPIE` and `-fPIC` produce code suitable for a later `-pie` link.
-  Otherwise these flags alone only define the macros. On Windows the
-  address is fixed; macOS programs are always position independent. On Linux the stack and the heap are always
-  randomized. With `-pie`, x86-64 asm that uses an absolute address (`$sym`, `sym(,%rax,8)`) is an error: use `sym(%rip)`.
+- Linux executables load at a fixed address unless linked with [`-pie`](command-line.md#linux-shared-libraries).
+  Windows uses a fixed address and macOS is always position independent. On Linux the stack and heap are always
+  randomized. With `-pie`, use RIP-relative x86-64 assembly (`sym(%rip)`) for global addresses.
   `-D_FORTIFY_SOURCE` and `-D_GLIBCXX_ASSERTIONS` have no effect. `-fhardened` turns on heap checks and stack
   canaries on x86-64 (not `-pie`); other targets warn and go without canaries.
 - Without `-g` an executable has no symbol table and no unwind tables: `nm` and debuggers see no function names.
@@ -80,6 +71,9 @@ does not support gives one error (the few noted below throw at run time instead)
   must be movable. Their node handle types differ, too. GCC rejects most such calls.
 - Out of memory, `new` throws `std::bad_alloc` only inside a `try` block of the same function; elsewhere, and in
   containers and strings, the program stops.
+- Project definitions of C functions such as `getopt_long` and `strnlen` take precedence over the runtime.
+  Literal `printf` and `scanf` formats can expand directly, bypassing a replacement function.
+- Global C++ allocation and deallocation replacements can come from another source or FTLC archive.
 - Containers, strings, `std::make_shared` and `std::function` do not call a replaced `operator new`.
 - A program that defines its own `malloc` and `free` gets the library's allocations through them too.
   If the replacement heap cannot satisfy an `aligned_alloc` request, FTLC releases that block and

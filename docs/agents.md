@@ -34,10 +34,9 @@ code can also be the program's own (128 + n for signal n).
 
 ## What breaks generated code
 
-1. On Apple silicon this fork accepts [dylibs and frameworks](targets/a64-macos.md)
-   through C interfaces in the default and `--separate` modes. Other compilers'
-   objects and static archives require rebuilding from source.
-2. `error: FTLC does not support <feature>` (`std::wregex`, OpenMP, shared libraries, `-fsanitize=address`):
+1. For a prebuilt dependency, check [library support](command-line.md#libraries).
+   Rebuild foreign objects and static archives from source.
+2. `error: FTLC does not support <feature>` (`std::wregex`, OpenMP, shared library output, `-fsanitize=address`):
    change the code, do not retry with flags. Named locales and POSIX `std::regex` grammars compile and throw at
    run time.
 3. An unknown `-f` option is an error: drop it.
