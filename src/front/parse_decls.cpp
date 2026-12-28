@@ -27,10 +27,12 @@ namespace Ftl {
     }
 }
 
-bool Parser::char_array_from_string(Type* t, Expr* e) {
-    if (t->kind != TypeKind::Array || !t->base->is_integer() || t->base->size != 1 || t->count <= 0) return false;
+bool Parser::char_array_from_string(Type* t, Expr* e) const {
+    if (t->kind != TypeKind::Array || !t->base->is_integer() || t->count <= 0) return false;
     if (e->kind == ExprKind::InitList && e->args().size() == 1) e = e->args()[0];
-    return e->kind == ExprKind::Str;
+    // Wide literals use constant arrays. Like byte strings, each literal
+    // initializes a whole row before brace elision groups scalar elements.
+    return t->base->size == 1 ? e->kind == ExprKind::Str : as_wide_string_var(e) != nullptr;
 }
 
 namespace {
@@ -8178,7 +8180,7 @@ Expr* Parser::elided_init(Type* t, Expr* list, usize& i) {
         && t->sd->user_class)
         return ++i, a;
     if (!elision_aggregate(t) || a->kind == ExprKind::InitList || a->kind == ExprKind::Desig
-        || (a->kind == ExprKind::Str && t->kind == TypeKind::Array && t->base->is_integer())
+        || char_array_from_string(t, a)
         || (a->ty->is_struct() && t->is_struct() && (a->ty->sd == t->sd || is_base_of(t, a->ty, nullptr)))
         || (cxx() && a->ty->is_struct() && a->ty->sd && t->is_class() && a->ty->sd != t->sd
             && converts_by_function(a, t))) {

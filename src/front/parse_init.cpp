@@ -361,12 +361,6 @@ void Parser::fill_aggregate(Type* ty, Expr* r, Vec<Expr*>& L, usize& li, bool br
             ++li;
             continue;
         }
-        if (st->kind == TypeKind::Array && st->base->is_integer() && st->base->size > 1)
-            if (Expr* w = as_wide_string_var(e)) {
-                set_slot(r, cur++, check_init(st, wide_string_elements(st, w)));
-                ++li;
-                continue;
-            }
         if (!paren && elides(st, e)) {
             Expr* old = cur < r->args().size() ? r->args()[cur] : nullptr;
             Expr* sub = old && old->kind == ExprKind::InitList ? old : mk(ExprKind::InitList, st, e->loc);
@@ -427,7 +421,7 @@ bool Parser::elides(Type* st, Expr* e) {
         // A scalar initializes the whole extended vector. Only explicit
         // braces around the vector itself introduce a list of lanes.
         && !(e->ty->is_arith() && is_ext_vector(st))
-        && !(e->kind == ExprKind::Str && st->kind == TypeKind::Array && st->base->is_integer())
+        && !char_array_from_string(st, e)
         && !(
             e->ty->is_class() && st->is_class()
             && ((!cxx() && c_types_compatible(e->ty, st)) || e->ty->sd == st->sd || is_base_of(st, e->ty, nullptr))
@@ -492,8 +486,7 @@ void Parser::apply_desig(Type* ty, Expr* r, Expr* d, Vec<Expr*>* L, usize* li) {
         set_slot(r, i, sub);
         return;
     }
-    if (L && elides(st, d->a)
-        && !(st->kind == TypeKind::Array && st->base->is_integer() && as_wide_string_var(d->a))) {
+    if (L && elides(st, d->a)) {
         Expr* top = (*L)[*li];
         (*L)[*li] = d->a;
         usize before = *li;

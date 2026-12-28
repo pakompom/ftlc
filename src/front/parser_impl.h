@@ -5833,7 +5833,7 @@ class Parser {
     Expr* aggregate_init(Expr* obj, Expr* list);
     void paren_subaggregate(Type* t, Expr* a, Expr* list);
     bool unique_object_reps(Type* t, int depth);
-    static bool char_array_from_string(Type* t, Expr* e);
+    bool char_array_from_string(Type* t, Expr* e) const;
     Expr* elided_init(Type* t, Expr* list, usize& i);
     Expr* elide_elements(Type* at, Expr* list);
     bool elision_aggregate(Type* t);
