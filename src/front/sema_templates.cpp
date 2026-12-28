@@ -334,11 +334,17 @@ void Parser::skip_template_arg(const TemplateDef* td) {
 TemplateDef* Parser::parse_template_header() {
     auto nearer_concept = [&](u32 s) {
         if (!is_concept_sym(s) || peek(1).kind == Tok::ColonColon) return false;
+        usize end;
+        if (constrained_placeholder_end(&end)) return false; // C auto N is a value parameter.
         const ConceptDef* cd = concept_named(s, pos_);
         int r = cd ? ns_rank(cd->ns) : -1;
         if (r < 0) return false;
+        // is_type_start also recognizes built-in spellings with no entry
+        // (function) and prelude classes in the global table (std::span).
+        // Neither hides a visible user concept, even at global scope.
         const Entry* e = lookup(s);
-        return e && e->depth == 0 && e->kind != EntryKind::Namespace && ns_rank(e->ns) > r;
+        return !e || (e->depth == 0 && e->kind != EntryKind::Namespace
+                      && ((e->rt && !in_runtime()) || ns_rank(e->ns) > r));
     };
     next();
     usize lt = pos_;
@@ -445,7 +451,8 @@ TemplateDef* Parser::parse_template_header() {
                 usize k = past_qualifier_ids(pos_);
                 if (toks_[k].kind == Tok::Ident && is_concept_sym(toks_[k].sym)) {
                     usize e = toks_[k + 1].kind == Tok::Lt ? angle_end(k + 1) : k + 1;
-                    if (e && toks_[e].kind == Tok::KwAuto) p.constraint_pos = pos_, p.type_pos = e;
+                    // Parse the placeholder itself, without looking up the constraint as a type again.
+                    if (e && toks_[e].kind == Tok::KwAuto) p.constraint_pos = pos_, p.type_pos = pos_ = e;
                 }
             }
             if (is(Tok::Ident) && any_of(td->params, [&](const TParamDef& q) {
