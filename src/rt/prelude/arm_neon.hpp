@@ -24,7 +24,8 @@ typedef double float64_t;
   typedef struct V { _Alignas(16) T __ftl_v[N]; } V; \
   inline V vld1q_##S(const T* p) { V r; __builtin_ftl_vmov(&r, p); return r; } \
   inline void vst1q_##S(T* p, V a) { __builtin_ftl_vmov(p, &a); } \
-  inline V vdupq_n_##S(T x) { V r; SPLAT(sizeof(T), &r, x); return r; }
+  inline V vdupq_n_##S(T x) { V r; SPLAT(sizeof(T), &r, x); return r; } \
+  inline V vmovq_n_##S(T x) { return vdupq_n_##S(x); }
 __FTLN_TYPE(u8, uint8x16_t, uint8_t, 16, __builtin_ftl_vsplat)
 __FTLN_TYPE(s8, int8x16_t, int8_t, 16, __builtin_ftl_vsplat)
 __FTLN_TYPE(u16, uint16x8_t, uint16_t, 8, __builtin_ftl_vsplat)
@@ -87,6 +88,7 @@ __FTLN_GROUPS(s64, int64x2, int64_t)
   __FTLN_PERMUTE(S, V, U, size) \
   __FTLN_CMP(S, V, U, 0x6E208C00L | size, 0x4E203400L | size | uns, 0x4E203C00L | size | uns) \
   __FTLN_BIN(vaddq_##S, V, V, 0x4E208400L | size) \
+  __FTLN_BIN(vpaddq_##S, V, V, 0x4E20BC00L | size) \
   __FTLN_BIN(vsubq_##S, V, V, 0x6E208400L | size) \
   __FTLN_BIN(vqaddq_##S, V, V, 0x4E200C00L | size | uns) \
   __FTLN_BIN(vqsubq_##S, V, V, 0x4E202C00L | size | uns) \
@@ -181,6 +183,7 @@ __FTLN_BIN(vpaddq_f64, float64x2_t, float64x2_t, 0x6E60D400L)
 #define __FTLN_OUT64 (1L << 33)
 #define __FTLN_HALF(S, Q, D, T, N) \
   typedef struct D { _Alignas(8) T __ftl_v[N]; } D; \
+  typedef D __ftln_d_##S; \
   inline D vld1_##S(const T* p) { D d; __builtin_ftl_vmovd(&d, p); return d; } \
   inline void vst1_##S(T* p, D d) { __builtin_ftl_vmovd(p, &d); } \
   __FTLN_UN(vget_low_##S, D, Q, 0x5E080400L | __FTLN_OUT64) \
@@ -233,10 +236,11 @@ __FTLN_REDUCE(f32, float32x4_t, float, __builtin_ftl_vnredf, 0x6E300000L)
 __FTLN_REDUCE(f64, float64x2_t, double, __builtin_ftl_vnredd, 0x7E700000L)
 #undef __FTLN_REDUCE
 
-// Reinterpretation only changes the type, so all source/destination
-// pairs lower to the same vector copy.
+// The D aliases let both widths share the same source/destination table.
+// Keep the moves width-specific so a D cast reads exactly eight bytes.
 #define __FTLN_CAST(S, V, D, R) \
-  inline R vreinterpretq_##D##_##S(V a) { R r; __builtin_ftl_vmov(&r, &a); return r; }
+  inline R vreinterpretq_##D##_##S(V a) { R r; __builtin_ftl_vmov(&r, &a); return r; } \
+  inline __ftln_d_##D vreinterpret_##D##_##S(__ftln_d_##S a) { __ftln_d_##D r; __builtin_ftl_vmovd(&r, &a); return r; }
 #define __FTLN_CASTS(S, V) \
   __FTLN_CAST(S, V, u8, uint8x16_t) __FTLN_CAST(S, V, s8, int8x16_t) \
   __FTLN_CAST(S, V, u16, uint16x8_t) __FTLN_CAST(S, V, s16, int16x8_t) \

@@ -50,5 +50,11 @@ int main(int argc, char **argv) {
     vst1q_u32(moved, vreinterpretq_u32_f32(vcombine_f32(vget_high_f32(v), vget_low_f32(v))));
     for (int i = 0; i < 4; ++i)
         if (moved[i] != raw[i ^ 2]) return 6;
+
+    // ADDP halves come from different inputs, with wrapping at each lane.
+    uint8x16_t pairs = vpaddq_u8(vcombine_u8(vld1_u8(x), vld1_u8(x)),
+                                 vreinterpretq_u8_u16(vmovq_n_u16(0xff01 + argc)));
+    if (vgetq_lane_u8(pairs, 1) != 3) return 7;
+    if (vget_lane_u64(vreinterpret_u64_u8(vget_high_u8(pairs)), 0) != 0x0101010101010101ULL) return 8;
     return 0;
 }
