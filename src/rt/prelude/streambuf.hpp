@@ -856,7 +856,7 @@ template <class C, class Tr = char_traits<C>> class __ftl_ustring_view {
     return npos;
   }
   friend constexpr bool operator==(__ftl_ustring_view a, __ftl_ustring_view b) {
-    return a.n_ == b.n_ && a.compare(b) == 0;
+    return a.n_ == b.n_ && (a.n_ == 0 || Tr::compare(a.p_, b.p_, a.n_) == 0);
   }
   friend constexpr bool operator!=(__ftl_ustring_view a, __ftl_ustring_view b) { return !(a == b); }
   friend unsigned long __ftl_hash(__ftl_ustring_view v) {

@@ -1,7 +1,17 @@
+import subprocess
+
 from separate_support import Program, check, disassembly
 
 
 test_static_order = Program("during.cpp", "between.cpp", expected="+1 +2 top -2 +3 late -3 between -1 ")
+
+
+def test_view_equality(compiler, work):
+    check(compiler, work, ["views.cpp"], 1, "")
+    # Comparing against a known empty view should require only its peer's length.
+    ir = subprocess.check_output([compiler, "-O3", "--emit-ir", "views.cpp"], cwd=work, text=True)
+    empty = ir.split("func is_empty(", 1)[1].split("\n}", 1)[0]
+    assert "Call @" not in empty, empty
 
 
 def test_fp_contract(compiler, work):
