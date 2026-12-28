@@ -94,6 +94,9 @@ FILE* open_wmemstream(int** bufp, unsigned long* sizep) {
   return f;
 }
 int clearenv(void) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) return __ftl_env_status(__ftl_linux_clearenv());
+#endif
   environ = 0;
   return 0;
 }
@@ -927,15 +930,38 @@ char* dlerror(void) { return __darwin_dlerror(); }
 int dladdr(const void* addr, Dl_info* info) { return __darwin_dladdr(addr, info); }
 #else
 static int __ftl_dl_failed;
-void* dlopen(const char* file, int mode) { return __ftl_dl_failed = 1, (void*)0; }
-void* dlsym(void* handle, const char* name) { return __ftl_dl_failed = 1, (void*)0; }
-int dlclose(void* handle) { return __ftl_dl_failed = 1, -1; }
+void* dlopen(const char* file, int mode) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) return __ftl_linux_dlopen(file, mode);
+#endif
+  return __ftl_dl_failed = 1, (void*)0;
+}
+void* dlsym(void* handle, const char* name) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) return __ftl_linux_dlsym(handle, name);
+#endif
+  return __ftl_dl_failed = 1, (void*)0;
+}
+int dlclose(void* handle) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) return __ftl_linux_dlclose(handle);
+#endif
+  return __ftl_dl_failed = 1, -1;
+}
 char* dlerror(void) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) return __ftl_linux_dlerror();
+#endif
   int failed = __ftl_dl_failed;
   __ftl_dl_failed = 0;
   return failed ? "FTLC does not support dynamic loading" : 0;
 }
-int dladdr(const void* addr, Dl_info* info) { return 0; }
+int dladdr(const void* addr, Dl_info* info) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) return __ftl_linux_dladdr(addr, info);
+#endif
+  return 0;
+}
 #endif
 #if !defined(__x86_64__)
 void* memset(void* d, int c, unsigned long n) {

@@ -179,14 +179,24 @@ struct __ftl_thread {
   void* (*fn)(void*);
   void* arg;
   void* result;
-  char* map;
-  long map_size;
+  // The freestanding runtime owns a stack mapping. For an ELF host
+  // pthread, use the same space for its handle and thread pointer.
+  union { char* map; void* host_tp; };
+  union { long map_size; unsigned long host; };
   struct __ftl_thread* next_dead;
   unsigned long sigmask;
 };
 __thread struct __ftl_thread* __ftl_self_thread;
 struct __ftl_thread __ftl_main_thread = {-1};
 #define __FTL_HANDLE(t) ((t) ? (t) : &__ftl_main_thread)
+// The freestanding control block is rounded down to the image's TLS
+// alignment, which can exceed its size when a thread_local is over-aligned.
+void* __ftl_thread_tp(void* h) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) return ((struct __ftl_thread*)h)->host_tp;
+#endif
+  return (void*)(((long)h - 64) & -__ftl_tls_info[3]);
+}
 __thread int __ftl_tid;
 void __ftl_thread_main(struct __ftl_thread* t);
 void __ftl_thread_exit(void* r);
@@ -204,6 +214,9 @@ void __ftl_thread_detach(struct __ftl_thread* t) {
     return;
   }
   t->detached = 1;
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) __ftl_linux_pthread_detach(t->host);
+#endif
   t->next_dead = __ftl_detached;
   __ftl_detached = t;
   __ftl_spin_unlock(&__ftl_detached_lock);
@@ -322,6 +335,9 @@ int pthread_key_delete(pthread_key_t k) {
 int pthread_setspecific(pthread_key_t k, const void* v) {
   unsigned n = k & 1023;
   if (!k || __ftl_key_cur[n] != k) return 22;
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED && v) __ftl_foreign_attach();
+#endif
   __ftl_key_vals[n] = (void*)v;
   __ftl_key_of[n] = k;
   return 0;
@@ -425,7 +441,12 @@ int pthread_detach(pthread_t t) {
   __ftl_thread_detach((struct __ftl_thread*)t);
   return 0;
 }
-pthread_t pthread_self(void) { return (pthread_t)__FTL_HANDLE(__ftl_self_thread); }
+pthread_t pthread_self(void) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED && !__ftl_self_thread) __ftl_foreign_attach();
+#endif
+  return (pthread_t)__FTL_HANDLE(__ftl_self_thread);
+}
 int pthread_equal(pthread_t a, pthread_t b) { return a == b; }
 void __ftl_cleanup_unwind(void);
 void pthread_exit(void* r) {
@@ -572,7 +593,21 @@ int pthread_getattr_np(pthread_t t, pthread_attr_t* a) {
   if (h == &__ftl_main_thread) {
     a->__r[0] = 0;
     __ftl_main_stack(&lo, &hi);
-  } else lo = (long)h->map + 4096, hi = (long)h->map + h->map_size;
+  } else {
+#ifdef __FTL_HOSTED
+    if (__FTL_HOSTED) {
+      long attr[8];
+      int e = __ftl_linux_pthread_getattr_np(h->host, attr);
+      if (e) return e;
+      void* base;
+      unsigned long size;
+      e = __ftl_linux_pthread_attr_getstack(attr, &base, &size);
+      __ftl_linux_pthread_attr_destroy(attr);
+      return e ? e : pthread_attr_setstack(a, base, size);
+    }
+#endif
+    lo = (long)h->map + 4096, hi = (long)h->map + h->map_size;
+  }
   a->__stack = hi > lo ? hi - lo : __ftl_thread_stack;
   a->__r[1] = lo + a->__stack;
   return 0;

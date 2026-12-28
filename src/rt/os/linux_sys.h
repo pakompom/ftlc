@@ -1,6 +1,36 @@
 // MIT License, see LICENSE
 // Copyright (c) 2026 Rysana, Inc.
 
+// A native object can be linked either way. Only a dynamically linked
+// executable binds the __ftl_linux_* slots to the corresponding libc names.
+// The written gate discards these paths in closed, static programs.
+void (*volatile __ftl_linux_exit)(int);
+void* (*volatile __ftl_linux_dlopen)(const char*, int);
+void* (*volatile __ftl_linux_dlsym)(void*, const char*);
+int (*volatile __ftl_linux_dlclose)(void*);
+char* (*volatile __ftl_linux_dlerror)(void);
+int (*volatile __ftl_linux_dladdr)(const void*, void*);
+char* (*volatile __ftl_linux_getenv)(const char*);
+int (*volatile __ftl_linux_setenv)(const char*, const char*, int);
+int (*volatile __ftl_linux_unsetenv)(const char*);
+int (*volatile __ftl_linux_putenv)(char*);
+int (*volatile __ftl_linux_clearenv)(void);
+int* (*volatile __ftl_linux___errno_location)(void);
+int (*volatile __ftl_linux_pthread_create)(unsigned long*, void*, void* (*)(void*), void*);
+void (*volatile __ftl_linux_pthread_exit)(void*);
+int (*volatile __ftl_linux_pthread_join)(unsigned long, void**);
+int (*volatile __ftl_linux_pthread_detach)(unsigned long);
+unsigned long (*volatile __ftl_linux_pthread_self)(void);
+int (*volatile __ftl_linux_pthread_key_create)(unsigned*, void (*)(void*));
+int (*volatile __ftl_linux_pthread_setspecific)(unsigned, const void*);
+int (*volatile __ftl_linux_pthread_getattr_np)(unsigned long, void*);
+int (*volatile __ftl_linux_pthread_attr_init)(void*);
+int (*volatile __ftl_linux_pthread_attr_destroy)(void*);
+int (*volatile __ftl_linux_pthread_attr_getstack)(void*, void**, unsigned long*);
+int (*volatile __ftl_linux_pthread_attr_setstacksize)(void*, unsigned long);
+#define __FTL_HOSTED (__builtin_ftl_written(__ftl_linux_exit) && __ftl_linux_exit)
+void __ftl_foreign_attach(void);
+
 #if defined(__x86_64__)
 #define __FTL_NR_ARCH(x64, a64) x64
 #define __FTL_STAT_MODE_WORD 6

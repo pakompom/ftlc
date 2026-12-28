@@ -201,6 +201,9 @@ long __ftl_owner_block_left;
 int __ftl_orphans;
 struct __ftl_owner* __ftl_me_get(void) {
   if (__ftl_me) return __ftl_me;
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) __ftl_foreign_attach();
+#endif
   __FTL_SPARE_LOCK();
   struct __ftl_owner* o = __ftl_dead_owners;
   if (o) {

@@ -1161,10 +1161,9 @@ template <class F, class... A> void* __ftl_thread_start_bound(F&& f, A&&... a) {
   using B = __ftl_bound<decay_t<F>, decay_t<A>...>;
   return __ftl_thread_start_body(new __ftl_thread_fn<B>(0, static_cast<F&&>(f), static_cast<A&&>(a)...));
 }
-inline void* __ftl_tp_of(void* h) { return (char*)h - 64; }
 inline void __ftl_join_check(void* h, bool join) {
   if (!h) __ftl_throw_sys(22);
-  if (join && __ftl_tp_of(h) == __ftl_self_tp()) __ftl_throw_sys(35);
+  if (join && __ftl_thread_tp(h) == __ftl_self_tp()) __ftl_throw_sys(35);
 }
 #define __FTL_THREAD_JOIN                                                                                              \
   bool joinable() const noexcept { return __h != nullptr; }                                                            \
@@ -1178,7 +1177,7 @@ inline void __ftl_join_check(void* h, bool join) {
     __ftl_thread_detach(__h);                                                                                          \
     __h = nullptr;                                                                                                     \
   }                                                                                                                    \
-  id get_id() const noexcept { return id(__h ? (long)__ftl_tp_of(__h) : 0); }                                         \
+  id get_id() const noexcept { return id(__h ? (long)__ftl_thread_tp(__h) : 0); }                                     \
   using native_handle_type = void*;                                                                                    \
   native_handle_type native_handle() { return __h; }                                                                   \
   static unsigned hardware_concurrency() noexcept { return __ftl_hw_threads(); }

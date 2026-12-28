@@ -131,6 +131,9 @@ static void __ftl_pop_dtor(struct __ftl_dtor** top) {
 }
 __thread struct __ftl_dtor* __ftl_tls_top;
 void __ftl_thread_atexit(struct __ftl_dtor* r, void (*destroy)(void)) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) __ftl_foreign_attach();
+#endif
   __ftl_push_dtor(&__ftl_tls_top, r, destroy);
 }
 void __ftl_run_thread_dtors(void) {
@@ -251,6 +254,9 @@ void __ftl_exit(int code) {
   // libSystem. Only normal termination runs those after FTLC cleanup.
   __darwin_exit(code);
 #else
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) __ftl_linux_exit(code);
+#endif
   __builtin_syscall(__FTL_NR_exit_group, code);
 #endif
 }

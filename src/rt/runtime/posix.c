@@ -353,7 +353,18 @@ long __ftl_sysret(long r) {
   if (r < 0 && r > -4096) { errno = (int)-r; return -1; }
   return r;
 }
+#ifdef __FTL_HOSTED
+// Sharing the initial envp is insufficient. Either runtime can reallocate
+// the vector when an application or library sets an environment variable.
+static int __ftl_env_status(int r) {
+  if (r) errno = *__ftl_linux___errno_location();
+  return r;
+}
+#endif
 char* getenv(const char* name) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) return __ftl_linux_getenv(name);
+#endif
   long nl = strlen(name);
   for (char** e = environ; e && *e; e++)
     if (**e == *name && strncmp(*e, name, nl) == 0 && (*e)[nl] == '=') return *e + nl + 1;
@@ -369,6 +380,9 @@ static void env_drop(const char* name, long nl) {
   if (environ) environ[n] = 0;
 }
 int unsetenv(const char* name) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) return __ftl_env_status(__ftl_linux_unsetenv(name));
+#endif
   const char* end = strchrnul(name, '=');
   if (end == name || *end) { errno = 22; return -1; }
   env_drop(name, end - name);
@@ -388,6 +402,9 @@ static int env_put(char* entry, long nl) {
   return 0;
 }
 int setenv(const char* name, const char* value, int overwrite) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) return __ftl_env_status(__ftl_linux_setenv(name, value, overwrite));
+#endif
   const char* end = strchrnul(name, '=');
   if (end == name || *end) { errno = 22; return -1; }
   if (!overwrite && getenv(name)) return 0;
@@ -400,6 +417,9 @@ int setenv(const char* name, const char* value, int overwrite) {
   return env_put(entry, nl);
 }
 int putenv(char* entry) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED) return __ftl_env_status(__ftl_linux_putenv(entry));
+#endif
   char* eq = strchr(entry, '=');
   if (!eq) return unsetenv(entry);
   if (eq == entry) { errno = 22; return -1; }
