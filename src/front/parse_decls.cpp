@@ -5986,11 +5986,19 @@ void Parser::top_level() {
                     }
                     return true;
                 });
-                for (auto& [td, got] : picks)
-                    if (Func* f = instantiate_func(td, got); f && same_visible_params(f, ty)) {
-                        publish(f);
-                        break;
+                // Prefer a matching definition to a forward declaration
+                // of a different overload (for example T versus T*).
+                for (bool forward : {false, true}) {
+                    for (auto& [td, got] : picks) {
+                        if ((td->fwd_decl && !td->def) != forward) continue;
+                        if (Func* f = instantiate_func(td, got); f && same_visible_params(f, ty)) {
+                            publish(f);
+                            made = true;
+                            break;
+                        }
                     }
+                    if (made) break;
+                }
                 if (overloaded && picks.empty()) {
                     usize lp = ov_end ? ov_end : at, params = 0;
                     while (toks_[lp].kind != Tok::LParen && toks_[lp].kind != Tok::Semi && toks_[lp].kind != Tok::Eof) ++lp;
@@ -6436,10 +6444,17 @@ void Parser::top_level() {
             }
             add_sret_param(ty, params, ds.ty);
             u32 decl_name = name;
-            if (spec_pending_ && spec_td_ && !spec_args_.empty())
-                decl_name = interner().intern(
-                    String(interner().name(name)) + "<" + targ_key(template_args(spec_td_, spec_args_)) + ">"
-                );
+            String spec_key;
+            if (spec_pending_ && !spec_td_ && !spec_args_.empty())
+                if (const Entry* te = lookup(name); te && te->kind == EntryKind::Template)
+                    spec_td_ = static_cast<TemplateDef*>(te->p);
+            if (spec_pending_ && spec_td_ && !spec_args_.empty()) {
+                // Use the same unit identity for an explicit specialization
+                // as instantiate_func uses when looking up a call.
+                spec_key = specialization_key(spec_td_, template_args(spec_td_, spec_args_));
+                decl_name = interner().intern(String(interner().name(name)) + "<" + spec_key + ">");
+                if (private_template(spec_td_)) ds.is_static = true;
+            }
             if (cxx() && is(Tok::Assign) && is_ident(S_delete, 1)) {
                 if (last_contracts_) fatal(toks_[last_contracts_].loc(), "a deleted function cannot have contract specifiers");
                 if (!spec_pending_ && !in_runtime() && depth() == 0 && !lookup_in(cur_ns_, name, false)
@@ -6457,12 +6472,9 @@ void Parser::top_level() {
                     if (tu_main_lines_ && depth() == 0) unit_edit(UnitEdit::Deleted, name, d, 0, dloc);
                 } else if (spec_pending_ && !in_runtime()) {
                     TemplateDef* td = spec_td_;
-                    if (!td)
-                        if (const Entry* te = lookup(name); te && te->kind == EntryKind::Template)
-                            td = static_cast<TemplateDef*>(te->p);
                     if (td && !spec_args_.empty()) {
                         Func* f = declare_func(decl_name, ty, dloc, params);
-                        td->func_inst[targ_key(template_args(td, spec_args_))] = f, ++td->func_epoch, forget_func_hits();
+                        td->func_inst[spec_key] = f, ++td->func_epoch, forget_func_hits();
                         f->tmpl_inst = true;
                         deleted_specs_.insert(f);
                         deleted_templates_ = true;
@@ -6525,12 +6537,8 @@ void Parser::top_level() {
             if (spec_pending_) {
                 spec_pending_ = false;
                 TemplateDef* td = spec_td_;
-                if (!td) {
-                    const Entry* te = lookup(name);
-                    if (te && te->kind == EntryKind::Template) td = static_cast<TemplateDef*>(te->p);
-                }
                 if (td && !spec_args_.empty()) {
-                    Func*& inst = td->func_inst[targ_key(template_args(td, spec_args_))];
+                    Func*& inst = td->func_inst[spec_key];
                     if (inst && inst != f && !inst->body && !inst->lazy && !inst->link && inst->tmpl_inst) inst->link = f;
                     inst = f, ++td->func_epoch, forget_func_hits();
                     f->tmpl_inst = true;

@@ -15,4 +15,6 @@ template int Scale::apply<Tag>(Count<3>, int);
 // An explicit instantiation can precede its definition in the same file.
 template int Scale::width<int>();
 template<class T> int Scale::width() { return sizeof(T); }
+template<class T> int Scale::kind(T*) { return 7; }
+template int Scale::kind(int*);
 template<> int factor<3>(int x) { return 3 * x; }
