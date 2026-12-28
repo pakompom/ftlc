@@ -2642,7 +2642,8 @@ Type* Parser::class_body(Type* st, u32 name) {
             usize k = is(Tok::KwConst) || is(Tok::KwVolatile);
             usize c = k + 2 + is_ident(S_final, k + 2);
             bool nested = cxx() && (peek(k).kind == Tok::KwStruct || peek(k).kind == Tok::KwClass || is_ident(S_union, k))
-                && peek(k + 1).kind == Tok::Ident && peek(c).kind == Tok::Colon && peek(c + 1).kind != Tok::Colon;
+                && peek(k + 1).kind == Tok::Ident
+                && (peek(c).kind == Tok::LBrace || (peek(c).kind == Tok::Colon && peek(c + 1).kind != Tok::Colon));
             if (nested) nested_outer_ = st;
             DeclSpec tds = decl_spec();
             if (nested) {

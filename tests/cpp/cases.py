@@ -18,6 +18,7 @@ test_wide_rows = Program("rows.cpp")
 test_namespace_visibility = Program("provider.cpp", "main.cpp")
 test_header_overloads = Program("left.cpp", "main.cpp", "check.c")
 test_typedef_linkage = Program("impl.cpp", "main.cpp")
+test_typedef_declarators = Program("types.cpp")
 
 
 def test_recursive_loop(compiler, work):

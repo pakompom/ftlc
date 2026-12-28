@@ -2814,7 +2814,10 @@ bool Parser::list_is_parameter_decls(usize k) {
         }
         if (peek(j).kind != Tok::RParen) return false;
         Tok after = peek(j + 1).kind;
-        return after == Tok::Semi || after == Tok::Comma;
+        // A typedef followed by (name) looks like a functional cast.
+        // A definition or exception specification ends that ambiguity.
+        return after == Tok::Semi || after == Tok::Comma || after == Tok::LBrace || after == Tok::LazyBody
+            || after == Tok::KwNoexcept;
     }
 }
 
