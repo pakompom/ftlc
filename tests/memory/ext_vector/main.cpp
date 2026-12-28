@@ -75,4 +75,11 @@ int main(int argc, char **) {
     float4 columns[] = {++i, 4.0f};
     static_assert(sizeof(columns) == 2 * sizeof(float4));
     if (i != 3 || columns[0].w != 3 || columns[1].y != 4) return 17;
+
+    // A bool broadcast is a mask. A scalar in arithmetic still promotes to int.
+    int4 enabled = argc > 0, disabled = argc < 0;
+    int4 chosen = enabled ? 11 : 99;
+    int4 product = chosen * (argc > 0);
+    constexpr Mask all = true;
+    if (enabled.y != -1 || disabled.x || chosen.z != 11 || product.w != 11 || all.x != ~0u) return 18;
 }

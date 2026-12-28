@@ -1087,7 +1087,11 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
     if (to->is_struct() || e->ty->is_struct()) {
         if (e->ty->is_arith() && is_ext_vector(to)) {
             SrcLoc loc = e->loc;
-            Expr* x = cast(rvalue(e), to->base);
+            // Clang sign-extends a bool splat from one bit. Do this before
+            // conversion to the lane type so true also sets an unsigned mask's sign bit.
+            Expr* x = rvalue(e);
+            if (x->ty->kind == TypeKind::Bool) x = un(ExprKind::Neg, int_type, cast(x, int_type));
+            x = cast(x, to->base);
             if (fold_wide()) {
                 Expr* list = mk(ExprKind::InitList, void_type, loc);
                 list->args().resize(usize(to->count), x);

@@ -16,7 +16,10 @@ void shuffle(float4 *out, const float4 *input, float scale) {
     float4 pair = scale + row.step;
     float4 copy = *input;
     copy.zw = pair.xy;
-    out[3] = copy;
+    // A C comparison yields int, while a stored _Bool broadcasts as a mask.
+    _Bool active = scale > 0;
+    int4 flags = active;
+    out[3] = flags ? copy : *input;
 
 #ifdef INVALID_WRITE
     out[0].xx = input->xy;
