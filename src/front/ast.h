@@ -441,6 +441,7 @@ struct Var {
     bool global : 1 = false, tls : 1 = false, tls_dyn : 1 = false, weak_undef : 1 = false;
     bool undefined : 1 = false, external : 1 = false, runtime : 1 = false, weak : 1 = false;
     bool type_tag : 1 = false, lazy_guard : 1 = false;
+    bool c_export : 1 = false, extern_c : 1 = false;
     bool addr_taken = false;
     bool written = false;
     bool referenced = false;
@@ -692,6 +693,7 @@ struct Func {
     bool runtime : 1 = false, user_def : 1 = false, c_runtime : 1 = false, hides_rt : 1 = false;
     bool referenced : 1 = false, extern_c : 1 = false, body_errors : 1 = false, own_entry : 1 = false;
     bool source_decl : 1 = false, external : 1 = false, mergeable : 1 = false;
+    bool c_export : 1 = false;
     // A user definition in another object may override this runtime body.
     bool replaceable : 1 = false;
     // Live updates retain the AST for lookup but import code from another unit.

@@ -172,6 +172,10 @@ struct LinkImage {
 #endif
     };
     Span<const DylibId> dylib_ids;
+#if defined(FTL_OS_MACOS)
+    DylibId dylib_output{};
+    Vec<Pair<i32, String>> data_exports;
+#endif
     Span<const String> rpaths;
     StringView interpreter;
 #endif
@@ -256,6 +260,9 @@ struct NativeOptions {
     Span<const String> rpaths;
     StringView interpreter;
     bool pie = false;
+#if defined(FTL_OS_MACOS)
+    LinkImage::DylibId dylib_output{};
+#endif
 };
 class NativeLink {
     Unique<Native::Index> index;

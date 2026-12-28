@@ -4820,7 +4820,7 @@ void Executable::begin(IR::Module& m) {
     s_->tcb = add_tcb_global(m);
     // The main object's startup code owns the Darwin pthread key. A TU
     // with TLS references need not have loaded the startup prelude.
-    bool no_entry = m.native_object && !m.main;
+    bool no_entry = m.native_object && !m.main && !m.dylib_entry;
     if (no_entry && target_os_macos && any_of(m.globals, &Global::tls) && tls_slot_index(m) < 0) {
         Global& slot = m.globals.emplace_back();
         slot.name = "__ftl_tls_slot", slot.size = 8, slot.external = slot.undefined = true;
@@ -4846,14 +4846,20 @@ void Executable::begin(IR::Module& m) {
         for (const IR::Global& g : m.globals)
             if (g.tls) tls_bound += u64{g.size} + g.align;
     if constexpr (target_os_macos) {
-        for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
+        if (m.dylib_entry) {
+            // dyld calls an initializer as an ordinary function.
+            a.ins(ldstp(false, false, 3, FP, LR, SP, -16));
+            a.ins(mov_sp(FP, SP));
+        } else for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
     } else {
         mov_addr(a, s_->entry.data, T0, s_->tcb, false, false);
         if (opts_.pie) a.ins(ldst_uimm(3, 0, false, T0, T0, 0));
         a.ins(msr_tpidr(T0));
     }
-    a.ins(movz(1, FP, 0));
-    a.ins(movz(1, LR, 0));
+    if (!m.dylib_entry) {
+        a.ins(movz(1, FP, 0));
+        a.ins(movz(1, LR, 0));
+    }
     if constexpr (!target_os_macos) {
         a.ins(ldst_uimm(3, 1, false, X0, SP, 0));
         a.ins(add_imm(1, 1, SP, 8));
@@ -4879,6 +4885,16 @@ void Executable::begin(IR::Module& m) {
         a.ins(ldst_uimm(3, 0, false, initial, T0, 0));
     }
     if constexpr (target_os_macos) {
+        if (m.dylib_entry) {
+            a.ins(mov_reg(1, 2, 1));
+            a.ins(mov_reg(1, 1, X0));
+            mov_addr(a, s_->entry.data, X0, s_->tcb, false, false);
+            emit_call(s_->entry, find_function(m, "__ftl_dylib_init"));
+            s_->startup_at = u32(a.pos()); // Linker inserts ordered constructors here.
+            a.ins(ldstp(true, false, 1, FP, LR, SP, 16));
+            a.ins(ret());
+            return;
+        }
         mov_addr(a, s_->entry.data, X0, s_->tcb, false, false);
         for (u32 k = 0; k < 2; ++k) a.ins(mov_reg(1, 1 + k, 19 + k));
         emit_call(s_->entry, find_function(m, String(target_start_hook).c_str()));

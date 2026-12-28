@@ -33,8 +33,8 @@ file in an earlier directory can invalidate a result. A make depfile only lists 
 ## Libraries
 
 `-lm`, `-lpthread` and `-lstdc++` use the bundled runtime. Compile other static
-dependencies from source or use FTLC objects and archives. FTLC produces
-executables and cannot link another compiler's objects or static archives.
+dependencies from source or use FTLC objects and archives. FTLC cannot link
+another compiler's objects or static archives.
 
 On Linux and Apple silicon, both build modes can call C interfaces in shared
 libraries. Use `-Ldir -lname` or pass a library path. Add runtime search paths
@@ -70,12 +70,20 @@ ftlc --separate main.c -Llib -lengine -Wl,-rpath,'$ORIGIN/lib' -o app
 
 ```sh
 ftlc main.cpp -I"$(brew --prefix sdl3)/include" -L"$(brew --prefix sdl3)/lib" -lSDL3 -framework OpenGL -o game
+ftlc --separate -dynamiclib api.cpp impl.cpp -install_name @rpath/libexample.dylib -o libexample.dylib
 ```
 
 Pass a dylib, framework binary or SDK `.tbd` file directly, or use `-Fdir -framework Name`.
 `-iframework dir` adds headers only. `-isysroot dir` overrides `SDKROOT`.
 For an install name starting with `@rpath/`, add a search path such as
 `-Wl,-rpath,@executable_path/../Frameworks`. See [Darwin ABI details](targets/a64-macos.md).
+
+`-dynamiclib` (also `-shared`) builds a signed dylib in either mode. The install
+name defaults to the output path. Use `-current_version` and `-compatibility_version`
+for versioned libraries. External C functions and non-TLS data are public by
+default. Use `extern "C"` in C++ and `-fvisibility=hidden` with
+`__attribute__((visibility("default")))` to export just your API. Finish callbacks
+and join threads using the library before `dlclose`.
 
 ## Incremental builds
 

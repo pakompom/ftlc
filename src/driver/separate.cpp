@@ -211,14 +211,16 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     // Avoid a library build for small programs. Explicit -c objects remain
     // self-contained and never require the cache directory at link time.
     usize sources = count_if(opt.inputs, [](const char* s) { return !is_object_path(s); });
-    bool shared = sources >= 8;
+    // A dylib has no main unit. Its initializer belongs to the single
+    // runtime object even for links consisting only of prebuilt inputs.
+    bool shared = sources >= 8 || opt.dylib;
     // Explicit objects have a stable position just like cached sources.
     // Archives need member selection and thin members can change separately.
     bool fixed_inputs = std::ranges::all_of(opt.libs, [](const auto& lib) { return runtime_library(lib.name); })
         && none_of(opt.inputs, [](StringView path) { return path.ends_with(".a"); });
     // A single closed unit can use ordinary whole-program optimization.
     // Plugin emitters can produce additional outputs outside this index.
-    bool standalone = fixed_inputs && sources == 1 && opt.inputs.size() == 1 && opt.dylibs.empty()
+    bool standalone = !opt.dylib && fixed_inputs && sources == 1 && opt.inputs.size() == 1 && opt.dylibs.empty()
         && opt.rpaths.empty() && Plugin::all().empty();
     Config cfg = config(cache_flag == 0 ? 0 : 1);
     // Explicit object links do not consume or update the source graph.

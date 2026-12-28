@@ -847,6 +847,33 @@ __attribute__((noinline)) void __ftl_host_attach(void) {
 }
 // The backend replaces this body with a register-preserving slow path.
 __attribute__((noinline)) void __ftl_tls_enter(void) { __ftl_host_attach(); }
+// dlclose can run on a different thread from dlopen. Retire that thread's
+// callback state first, then use the image's original block for finalizers.
+static void __ftl_dylib_finish(void* tcb) {
+  struct __ftl_thread* t = __ftl_foreign_once ? (struct __ftl_thread*)__darwin_pthread_getspecific(__ftl_foreign_key) : 0;
+  if (t) {
+    // Calling foreign_detach would clear the TLS slot before the
+    // compiler's post-call exception check. Switch directly instead.
+    __ftl_thread_destruct();
+    __ftl_thread_release();
+  }
+  if (__darwin_pthread_setspecific(__ftl_tls_key, tcb)) __darwin__exit(134);
+  if (t) __darwin_munmap(t->map, (unsigned long)t->map_size);
+  __ftl_thread_destruct();
+  __ftl_process_finish(0);
+  __ftl_thread_release();
+  // The foreign key's destructor points into this image. Both keys must
+  // be retired before unmapping it, including on repeated load/unload.
+  if (__ftl_foreign_once) __darwin_pthread_key_delete(__ftl_foreign_key);
+  __darwin_pthread_key_delete(__ftl_tls_key);
+}
+void __ftl_dylib_init(char* tcb, int argc, char** argv) {
+  __ftl_host_init(tcb, argc, argv);
+  __ftl_threaded = 1; // The host can already have other running threads.
+  // dyld finalizes the image's __TEXT range on dlclose. Use our local
+  // callback as the DSO token, before any constructors run.
+  if (__darwin___cxa_atexit(__ftl_dylib_finish, tcb, (void*)__ftl_dylib_finish)) __darwin__exit(134);
+}
 __attribute__((noinline)) long __ftl_clone(long stack, char*, int* ptid, int*, char*, struct __ftl_thread* t) {
   long attr[8], th;
   unsigned long size = ((unsigned long)stack + 16383) & ~16383UL;

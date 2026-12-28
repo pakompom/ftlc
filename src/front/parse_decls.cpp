@@ -6525,6 +6525,7 @@ void Parser::top_level() {
                 LexResult::AttrRec a = lx_.attrs.empty() ? LexResult::AttrRec{} : attrs_in(ds.from, pos_);
                 Override alias(decl_alias_, a.fn & FnAttr::Weak ? 0 : a.alias);
                 f = declare_func(decl_name, ty, dloc, params);
+                if (a.visibility && parse_setup.native_object) note_visibility(f, a);
             }
             if (last_contracts_) [[unlikely]]
                 declare_contracts(f, last_contracts_, params, redeclares(f, dloc));
@@ -6612,6 +6613,8 @@ void Parser::top_level() {
                     skip_braces();
                     return;
                 }
+                if (target_os_macos && parse_setup.native_object && !in_runtime() && (!cxx() || f->extern_c))
+                    f->c_export = public_symbol(f);
                 if (incomplete_param_decls_ && cxx() && !f->runtime && !in_runtime() && !in_template_code()
                     && warn_on(Warn::IncompleteParameter))
                     incomplete_params(f, dloc);
@@ -7664,6 +7667,11 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         if (weak_definition() || pragma_weak(name)) g->weak_undef = true;
         else g->undefined = true;
     } else if (g->undefined && weak_definition()) g->undefined = false, g->weak_undef = true;
+    if (target_os_macos && g->external && !g->runtime) {
+        if (user_extern_c_) g->extern_c = true;
+        if (var_attrs_->visibility) note_visibility(g, *var_attrs_);
+        if ((!cxx() || g->extern_c) && (!ds.is_extern || init || paren)) g->c_export = public_symbol(g);
+    }
     if (weak_definition() || pragma_weak(name)) made_weak(g);
     if (tu_main_lines_ && ds.is_inline && cxx() && (!ds.is_extern || init || paren)) inline_var_defined_.insert(g);
     if (cxx() && ty->kind == TypeKind::Ref) {

@@ -3195,6 +3195,22 @@ class Parser : TokenCursor, ParseState, SoftState {
     void inline_friend_read(StructDef* sd, SrcLoc loc);
     bool tu_var_definition(Var* g, SrcLoc loc, bool no_init);
     bool weak_definition() const;
+    // Only the defining unit decides visibility. A prototype can supply
+    // its annotation in that unit, including through a shared header.
+    struct Visibility { usize unit; u32 line; bool visible; };
+    UnorderedMap<const void*, Visibility> visibility_;
+    void note_visibility(const void* decl, const LexResult::AttrRec& a) {
+        visibility_[decl] = {tu_count_, toks_[a.at].loc().line, a.visibility == LexResult::AttrRec::Default};
+    }
+    bool public_symbol(const void* decl) const {
+        if (!visibility_.empty()) {
+            auto it = visibility_.find(decl);
+            if (it != visibility_.end() && (it->second.unit == tu_count_ || unit_has_read_of(it->second.line)))
+                return it->second.visible;
+        }
+        auto units = parse_setup.unit_hidden;
+        return !(tu_count_ < units.size() ? units[tu_count_] : parse_setup.default_hidden);
+    }
     bool weak_attr_ahead() const;
     UnorderedMap<const void*, Pair<usize, u32>> weak_unit_;
     bool weak_in_unit(const void* e) const {

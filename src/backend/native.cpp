@@ -46,12 +46,12 @@ namespace Ftl::Backend::Native {
 using namespace IR;
 
 // Never mix instruction sets or platform ABIs in a cache or archive.
-constexpr StringView magic = target_os_macos ? "FTLC-A10" : target_is_x64 ? "FTLC-X02" : "FTLC-L02";
+constexpr StringView magic = target_os_macos ? "FTLC-A11" : target_is_x64 ? "FTLC-X02" : "FTLC-L02";
 constexpr usize header_size = target_os_linux ? 32 : 24;
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
-    Import = 128, Export = 256, Entry = 512, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384,
+    Import = 128, Export = 256, Entry = 512, CExport = 1024, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384,
     Fallback = 32768, Callback = 65536, Cxx = 131072
 };
 struct Symbol {
@@ -90,6 +90,7 @@ void write(const char* path, LinkImage& img, Module& m) {
         if (!fresh) return it->second;
         u32 flags = Code;
         if (f->callback) flags |= Callback;
+        if (f->c_export) flags |= CExport;
         if (f->external || f->undefined) flags |= External;
         // The signal-only entry omits the thread trampoline. Its local
         // specialization cannot serve a different unit's pthread_create.
@@ -139,6 +140,7 @@ void write(const char* path, LinkImage& img, Module& m) {
         if (g.is_runtime) flags |= Weak | Fallback;
         else if (g.weak) flags |= Weak;
         if (g.tls) flags |= Tls;
+        if (g.c_export && !g.undefined && !g.tls) flags |= CExport;
         if (g.type_tag) flags |= TypeTag;
         if (i32(k) == img.tcb) flags = Tcb;
         n = symbol(flags, g.name);
@@ -171,8 +173,8 @@ void write(const char* path, LinkImage& img, Module& m) {
         s.first = first, s.count = u32(edges.size()) - first;
     };
     // Codegen appends functions in module order. The first range is the
-    // synthetic process entry; only the unit defining main has one.
-    u32 from = 0, n = m.main ? symbol(Code | Entry, {}) : ~0u;
+    // synthetic process entry or dyld initializer, if present.
+    u32 from = 0, n = m.main || m.dylib_entry ? symbol(Code | Entry, {}) : ~0u;
     for (Function* f : m.funcs) {
         if (f->text_pos < 0) continue;
         if (n != ~0u) body(n, from, u32(f->text_pos));
@@ -388,6 +390,10 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeOpt
     Vec<Node*> live;
     Module m;
     LinkImage img;
+#if defined(FTL_OS_MACOS)
+    img.dylib_output = options.dylib_output;
+    bool dylib = !img.dylib_output.name.empty();
+#endif
     img.pie = options.pie;
     if (img.pie)
         for (const Unit& u : objects)
@@ -509,7 +515,7 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeOpt
     // --live partitions a closed program after parsing. It has no native
     // callback ABI and does not request the foreign-thread runtime.
     auto attach = defs.find("__ftl_tls_enter");
-    bool callbacks = attach != defs.end() && (foreign || !options.dylibs.empty() || defs.contains("__darwin_dlsym"));
+    bool callbacks = attach != defs.end() && (dylib || foreign || !libs.ids.empty() || defs.contains("__darwin_dlsym"));
     Node* slot = nullptr;
     auto address = [&](Node* n) {
         if (n->fn && n->fn->text_pos != n->pos) return n->fn;
@@ -555,6 +561,18 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeOpt
             place(n);
             m.host_exports.push_back({address(n), String(n->name())});
         }
+#if defined(FTL_OS_MACOS)
+    // Only the winning definition is public. Reuse the callback veneer for
+    // dlsym and &f, leaving ordinary calls inside the image direct.
+    if (dylib) for (auto& [name, n] : defs) {
+        if (!(n->sym.flags & CExport)) continue;
+        if (!n->live) place(n);
+        if (n->sym.flags & Code) {
+            n->sym.flags |= Export;
+            m.host_exports.push_back({address(n), String(name)});
+        } else img.data_exports.push_back({n->index, String(name)});
+    }
+#endif
     for (usize i = 0; i < live.size(); ++i) {
         Node* n = live[i];
         for (u32 k = 0; k < n->sym.count; ++k) {

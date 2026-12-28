@@ -537,6 +537,7 @@ class Lowerer {
                 gl.undefined = g->undefined || g->weak_undef;
                 gl.external = g->external || gl.undefined;
                 gl.is_runtime = g->runtime;
+                gl.c_export = g->c_export;
                 gl.weak = g->weak || g->weak_undef;
                 if (g->weak_undef && !g->tls) sh.weak_slots.emplace(g->id, 0);
                 gl.type_tag = g->type_tag;
@@ -867,6 +868,9 @@ class Lowerer {
         Function* irf = arena().make<Function>();
         irf->name = String(interner().name(f->link_name ? f->link_name : f->name));
         irf->external = f->external;
+        // FTLC's internal C++ object keys are not platform ABI names.
+        // Preserve C linkage in every native object for a later -shared link.
+        irf->c_export = f->c_export && f->external && f->body && !prog_.host_names.contains(f);
         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));

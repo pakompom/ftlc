@@ -132,7 +132,10 @@ Program Parser::run() {
     prog_.native_object = parse_setup.native_object;
     // A runtime object's public entry points must survive local inlining.
     for (StringView name : parse_setup.runtime_exports) function_symbol(rt(name));
-    if (!prog_.native_object || any_of(prog_.funcs, [](const Func* f) {
+    if (parse_setup.dylib_entry) {
+        function_symbol(rt("__ftl_dylib_init"));
+        if (parse_setup.runtime_exports.empty()) function_symbol(rt("__ftl_tls_enter"));
+    } else if (!prog_.native_object || any_of(prog_.funcs, [](const Func* f) {
             return !f->runtime && f->body && interner().name(f->name) == "main";
         })) {
         prog_.roots.push_back(rt(HookId::rt_exit));
@@ -253,6 +256,7 @@ Program Parser::run() {
     }
     for (Func* f : prog_.funcs)
         if (!f->runtime && f->body && interner().name(f->name) == "main") prog_.main = f;
+    if (prog_.main && parse_setup.dylib_entry) fatal("a dylib cannot define 'main'");
     if (!prog_.main && !tu_main_lines_ && !parse_setup.main_optional) fatal("no definition of 'main'");
     if (prog_.native_object) object_symbols();
     std::erase(prog_.globals, nullptr);
@@ -279,7 +283,7 @@ Parser::Linkage Parser::linkage(const Func* f) const {
     if (!f || f->dispatcher || f->fp_thunk || f->dispatch_of()) return Linkage::Local;
     if (f->runtime && !f->user_def) return !cxx() || f->c_runtime ? Linkage::External : Linkage::Local;
     if ((f->attrs & FnAttr::Internal) || anonymous_namespace(f->ns)) return Linkage::Local;
-    if (!cxx() || f == prog_.main || f->extern_c) {
+    if (!cxx() || f == prog_.main || f->extern_c || f->c_linkage == 1) {
         if (f->body && !f->c_ext_unit() && !f->declared_inline && f != prog_.main && !f->extern_c) return Linkage::Local;
         return f->declared_inline && !f->c_ext_unit() ? Linkage::Shared : Linkage::External;
     }
@@ -303,7 +307,10 @@ String Parser::object_key(const Func* f) {
         if (f->name == hook(HookId::rt_scanf)) return "scanf";
         if (!cxx() || f->c_runtime) return String(interner().name(f->name));
     }
-    if (f->extern_c && !(f->attrs & FnAttr::Internal)) return String(last_name(interner().name(f->name)));
+    // At whole-program link time cxx() describes the combined program.
+    // Imports from a C translation unit still use their plain C names.
+    if ((f->extern_c || f->c_linkage == 1) && !(f->attrs & FnAttr::Internal))
+        return String(last_name(interner().name(f->name)));
     if (!cxx() || f == prog_.main) return String(interner().name(f->name));
     // Keep local-type discriminators out of the source name used for
     // diagnostics and __PRETTY_FUNCTION__. Only the key needs them.
@@ -515,6 +522,13 @@ static u64 nonnull_bits(const Vec<Token>& t, usize i, StringView n) {
     return bits;
 }
 static constexpr StringView host_name_attrs[] = {"import_module", "import_name", "export_name"};
+static void visibility_attr(const LexResult& lx, usize i, LexResult::AttrRec::Visibility& visibility) {
+    const auto& t = lx.tokens;
+    if (i + 2 >= t.size() || t[i + 1].kind != Tok::LParen || t[i + 2].kind != Tok::StrLit) return;
+    StringView name = lx.strings[t[i + 2].str];
+    if (name == "hidden" || name == "internal") visibility = LexResult::AttrRec::Hidden;
+    if (name == "default") visibility = LexResult::AttrRec::Default;
+}
 static void host_name_attr(const LexResult& lx, usize i, StringView a, u32* host) {
     const Vec<Token>& t = lx.tokens;
     if (i + 2 < t.size() && t[i + 1].kind == Tok::LParen && t[i + 2].kind == Tok::StrLit)
@@ -1125,6 +1139,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             i64 mode_bytes = 0;
             u32 init_fn[2] = {};
             u32 alias_of = 0, section = 0;
+            auto visibility = LexResult::AttrRec::Unspecified;
             u32 host[3] = {};
             u32 init_prio = 0;
             int d = 0;
@@ -1184,6 +1199,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     if (i + 2 < t.size() && t[i + 2].kind == Tok::StrLit && (a == "alias" || a == "section"))
                         (a == "alias" ? alias_of : section) = interner().intern(lx.strings[t[i + 2].str]) + 1;
                     if constexpr (target_has_host_names) host_name_attr(lx, i, a, host);
+                    if (target_os_macos && a == "visibility") visibility_attr(lx, i, visibility);
                     if (a == "init_priority" && i + 3 < t.size()
                         && t[i + 1].kind == Tok::LParen && t[i + 2].kind == Tok::IntLit && t[i + 3].kind == Tok::RParen) {
                         check_init_priority(t[i + 2]);
@@ -1210,6 +1226,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             } while (i < t.size() && t[i].kind != Tok::Eof && (d > 0 || t[i - 1].kind != Tok::RParen));
             bool class_head = is_class_head();
             LexResult::AttrRec rec{.fn = fattrs,
+                                   .visibility = visibility,
                                    .init_prio = init_prio, .alias = alias_of, .section = section, .format = format,
                                    .init_fn = {init_fn[0], init_fn[1]}, .nonnull = nonnull};
             rec.isa = target_isa;
@@ -1293,7 +1310,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 place_vector_size(t, from, w, i, at, vsize, vmark);
             }
             if (!class_head
-                && (rec.fn || rec.isa || rec.align || rec.init_prio || rec.alias || rec.section || rec.format || rec.nonnull
+                && (rec.fn || rec.isa || rec.align || rec.init_prio || rec.alias || rec.section || rec.format || rec.nonnull || visibility
                     || init_fn[0] || init_fn[1] || host[0] || host[1] || host[2])) {
                 rec.at = u32(w);
                 lx.attrs.push_back(rec);
@@ -1450,6 +1467,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 Vec<Token> align_arg;
                 String msg;
                 u32 alias_of = 0, section = 0;
+                auto visibility = LexResult::AttrRec::Unspecified;
                 u32 host[3] = {};
                 u32 hint = 0;
                 for (usize k = i + 2, d = 0; k < j; d += nesting(t[k++].kind)) {
@@ -1458,6 +1476,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     if (t[k].kind != Tok::Ident) continue;
                     u32 sym = t[k].sym;
                     StringView a = interner().name(sym);
+                    if (target_os_macos && attr_plain_name(a) == "visibility") visibility_attr(lx, k, visibility);
                     if (sym == sym_likely || sym == sym_unlikely) hint = sym;
                     lx.may_alias |= is_may_alias(sym);
                     if (sym == sym_ai || sym == sym_ai2) fattrs |= FnAttr::AlwaysInline;
@@ -1510,7 +1529,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 if (!cleanup_fn.empty()) place_cleanup(cleanup_at, cleanup_fn, j + 2);
                 bool class_head = is_class_head();
                 LexResult::AttrRec rec{.fn = fattrs,
-                                       .cls = class_head, .init_prio = init_prio, .alias = alias_of,
+                                       .cls = class_head, .visibility = visibility, .init_prio = init_prio, .alias = alias_of,
                                        .section = section, .init_fn = {init_fn[0], init_fn[1]}};
                 rec.isa = target_isa;
                 if (class_head) rec.fn &= FnAttr::NoDiscard | FnAttr::Deprecated;
@@ -1565,7 +1584,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 i = j + 2;
                 if (aligned) place_aligned(t[i - 1], align_arg, false, i, rec.align);
                 if (rec.fn || rec.isa || rec.align || rec.init_prio || rec.alias || rec.section || init_fn[0] || init_fn[1]
-                    || host[0] || host[1] || host[2]) {
+                    || visibility || host[0] || host[1] || host[2]) {
                     rec.at = u32(w);
                     lx.attrs.push_back(rec);
                     lx.sections |= rec.section != 0;

@@ -558,6 +558,7 @@ struct Function {
     bool calls_setjmp = false;
     bool never_entered = false;
     bool weak_inline : 1 = false;
+    bool c_export : 1 = false;
     bool no_popcnt : 1 = false;
     bool exc_entry_clear = false;
     bool keeps_exc_flag = false;
@@ -875,6 +876,7 @@ struct Global {
     bool is_runtime = false;
     bool weak = false;
     bool type_tag = false;
+    bool c_export = false;
     Function* function = nullptr; // Symbol alias used by address relocations. No storage.
     struct Reloc {
         u32 offset;
@@ -903,6 +905,7 @@ struct Module {
     Vec<Function*> funcs;
     Vec<Function*> native_aggregates;
     bool native_object = false;
+    bool dylib_entry = false;
     String* object_bytes = nullptr;
     Unique<UnorderedMap<const Function*, Vec<AsmFix>>> asm_fixes;
     Vec<Global> globals;

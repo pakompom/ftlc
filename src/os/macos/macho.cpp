@@ -19,7 +19,6 @@ using namespace IR;
 
 namespace {
 
-constexpr u64 image_base = 0x100000000;
 constexpr u64 page = os_info.max_page;
 constexpr usize headers_size = 4096;
 constexpr usize stub_size = 12, sign_page = 4096;
@@ -127,7 +126,7 @@ usize signature_size(usize file_size, StringView ident) {
 }
 void put_be32(String& o, u32 v) { put_le(o, std::byteswap(v)); }
 void put_be64(String& o, u64 v) { put_le(o, std::byteswap(v)); }
-String signature(StringView file, StringView ident, u64 text_size, Vec<Array<u8, 32>>& hashes) {
+String signature(StringView file, StringView ident, u64 text_size, bool main_binary, Vec<Array<u8, 32>>& hashes) {
     usize pages = hashes.size(), hash_off = 88 + ident.size() + 1, cd_size = hash_off + 32 * pages;
     String o;
     for (u32 v : {0xfade0cc0u, u32(20 + cd_size), 1u, 0u, 20u}) put_be32(o, v);
@@ -136,7 +135,7 @@ String signature(StringView file, StringView ident, u64 text_size, Vec<Array<u8,
         put_be32(o, v);
     o += "\x20\x02", o += '\0', o += '\x0c';
     for (int k = 0; k < 4; ++k) put_be32(o, 0);
-    for (u64 v : {u64{0}, u64{0}, text_size, u64{1}}) put_be64(o, v);
+    for (u64 v : {u64{0}, u64{0}, text_size, u64{main_binary}}) put_be64(o, v);
     o += ident, o += '\0';
     for (const auto& h : hashes) o.append(reinterpret_cast<const char*>(h.data()), h.size());
     return o;
@@ -146,6 +145,9 @@ String signature(StringView file, StringView ident, u64 text_size, Vec<Array<u8,
 
 void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     if (m.native_object) return Native::write(path, img, m);
+    const auto& output = img.dylib_output;
+    const bool dylib = !output.name.empty();
+    const u64 image_base = dylib ? 0 : 0x100000000;
     Vec<u8> glob_live(m.globals.size(), 0), str_live(m.strings.size(), 0);
     Vec<i32> work;
     auto live = [&](bool is_string, i32 k) {
@@ -181,6 +183,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         if (r.kind != RelocKind::A64Call26) live(r.is_string, r.index);
         else add_import(r.func);
     }
+    for (const auto& [k, name] : img.data_exports) live(false, k);
     // Only named calls need branch stubs. A pointer to an import uses
     // the actual address, so it compares equal to a pointer from dlsym.
     usize calls = imports.size();
@@ -190,6 +193,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     // Only legacy import_module attributes use bare framework names.
     if (libraries.size() > 253) fatal("too many dynamic libraries for Mach-O two-level ordinals");
     String loads;
+    if (dylib) put_string_command(loads, 0xd, {1, output.current, output.compat}, output.name); // LC_ID_DYLIB
     for (usize k = 0; k < libraries.size(); ++k) {
         auto [l, current, compat] = libraries[k];
         if (k < explicit_count || l.contains('/')) put_string_command(loads, 0xc, {2, current, compat}, l);
@@ -233,6 +237,11 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     u64 got = con.addr;
     con.data.resize(imports.size() * 8, 0);
     put_globals(con, Const);
+    // dyld calls the entry after fixing up the image. Keep the pointer at
+    // the end so neither the GOT nor the constants need a split section.
+    if (dylib) con.align(8);
+    u64 init = con.end();
+    if (dylib) con.data.resize(con.data.size() + 8);
     Bytes data{round_page(con.end())};
     put_globals(data, Data);
     u32 tls_align = 64;
@@ -277,18 +286,22 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         if (const Function* f = m.globals[i].function)
             glob_addr[i] = f->text_pos >= 0 ? text_addr + u64(f->text_pos)
                                            : got + import_index.at(f) * 8;
-    String bind = "\x51\x72"; // BIND_TYPE_POINTER, __DATA_CONST at offset 0.
+    // Without __PAGEZERO both data segments are one ordinal earlier.
+    const u8 con_segment = dylib ? 1 : 2;
+    String bind = "\x51"; // BIND_TYPE_POINTER
+    bind += char(0x70 | con_segment);
     put_uleb(bind, 0);
     for (const auto& i : imports) put_bind(bind, i);
     auto imported = [&](i32 k) { return k >= 0 && m.globals[k].undefined && m.globals[k].function; };
     auto bind_pointer = [&](u64 at, const Global::Reloc& r) {
-        bind += at < data.addr ? '\x72' : '\x73';
+        bind += char(0x70 | (con_segment + (at >= data.addr)));
         put_uleb(bind, at - (at < data.addr ? con.addr : data.addr));
         bind += '\x60', put_sleb(bind, r.addend);
         put_bind(bind, imports[import_index.at(m.globals[r.global_index].function)]);
     };
     Vec<u64> pointers;
     auto pointer = [&](u64 at, u64 v) { (at < data.addr ? con : data).set(at, v), pointers.push_back(at); };
+    if (dylib) pointer(init, text_addr + img.entry);
     pointer(tcb, tcb);
     for (usize i = 0; i < m.globals.size(); ++i) {
         const auto& g = m.globals[i];
@@ -377,8 +390,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     }
 
     Vec<Segment> segs;
-    auto off_of = [](u64 addr) { return addr - image_base; };
-    segs.push_back({.name = "__PAGEZERO", .vm_size = image_base});
+    auto off_of = [&](u64 addr) { return addr - image_base; };
+    if (!dylib) segs.push_back({.name = "__PAGEZERO", .vm_size = image_base});
     segs.push_back(
         {.name = "__TEXT",
          .addr = image_base,
@@ -394,7 +407,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     segs.push_back(
         {"__DATA_CONST", con.addr, data.addr - con.addr, off_of(con.addr), data.addr - con.addr, 3, 0x10, {}}
     );
-    segs.back().sections = {{"__const", con.addr, con.data.size(), off_of(con.addr), 3}};
+    segs.back().sections = {{"__const", con.addr, init - con.addr, off_of(con.addr), 3}};
+    if (dylib) segs.back().sections.push_back({"__mod_init_func", init, 8, off_of(init), 3, 9});
     segs.push_back(
         {"__DATA",
          data.addr,
@@ -441,7 +455,12 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         append_shown_name(shown, name);
         symbol(shown, 0x0e, section, 0, addr), ++n_local;
     };
-    enum : u8 { InText = 1, InStubs = 2, InTextConst = 3, InDataConst = 4, InData = 5, InBss = 6 };
+    enum : u8 { InText = 1, InStubs = 2, InTextConst = 3, InDataConst = 4 };
+    const u8 in_data = dylib ? 6 : 5;
+    auto section = [&](usize i) -> u8 {
+        return m.globals[i].zero ? in_data + 1 : place[i] == Text ? InTextConst
+            : place[i] == Const ? InDataConst : in_data;
+    };
     if (img.debug || img.symbols || debug_env().syms)
         for (const Function* f : m.funcs)
             if (f->text_pos >= 0) local(f->name, InText, text_addr + u64(f->text_pos));
@@ -452,19 +471,19 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         for (usize i = 0; i < m.globals.size(); ++i) {
             const Global& g = m.globals[i];
             if (!glob_live[i] || g.tls || g.name.empty() || g.name[0] == '.') continue;
-            local(
-                g.name,
-                g.zero                  ? InBss
-                    : place[i] == Text  ? InTextConst
-                    : place[i] == Const ? InDataConst
-                                        : InData,
-                glob_addr[i]
-            );
+            local(g.name, section(i), glob_addr[i]);
         }
-    for (const Import& i : imports) symbol(i.symbol, 1, 0, u16(i.library << 8), 0);
+    // dyld looks up exports in the trie. Tools reading the symbol table
+    // expect external definitions grouped between locals and imports.
     Vec<Pair<String, u64>> exported;
-    for (const auto& [f, name] : m.host_exports)
-        exported.push_back({"_" + name, text_off + u64(f->text_pos)});
+    auto publish = [&](const String& name, u8 sect, u64 addr) {
+        exported.push_back({"_" + name, off_of(addr)});
+        if (dylib) symbol(exported.back().first, 0x0f, sect, 0, addr);
+    };
+    for (const auto& [f, name] : m.host_exports) publish(name, InText, text_addr + u64(f->text_pos));
+    for (const auto& [k, name] : img.data_exports) publish(name, section(k), glob_addr[k]);
+    u32 n_exports = dylib ? u32(exported.size()) : 0;
+    for (const Import& i : imports) symbol(i.symbol, 1, 0, u16(i.library << 8), 0);
     sort(exported);
     String exports;
     if (!exported.empty()) put_export_node(exports, exported, 0);
@@ -510,18 +529,20 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         {0x80000022, 48, rebase_off, u32(rebase.size()), bind_off, u32(bind.size()), 0, 0, 0,
          0, exports_off, u32(exports.size())}
     );
-    words({2, 24, sym_off, n_local + n_imports, str_off, u32(strings.size())});
-    words({0xb, 80, 0, n_local, n_local, 0, n_local, n_imports, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
-    put_string_command(lc, 0xe, {}, "/usr/lib/dyld");
+    u32 first_import = n_local + n_exports;
+    words({2, 24, sym_off, first_import + n_imports, str_off, u32(strings.size())});
+    words({0xb, 80, 0, n_local, n_local, n_exports, first_import, n_imports, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    if (!dylib) put_string_command(lc, 0xe, {}, "/usr/lib/dyld");
     usize uuid = 32 + lc.size() + 8;
     words({0x1b, 24, 0, 0, 0, 0});
     words({0x32, 24, 1, min_macos, sdk_macos, 0});
-    words({0x80000028, 24, u32(text_off), 0, 0, 0});
+    if (!dylib) words({0x80000028, 24, u32(text_off), 0, 0, 0});
     lc += loads;
     words({0x1d, 16, u32(sign_off), u32(sign_size)});
-    u32 n_commands = u32(segs.size() + libraries.size() + img.rpaths.size()) + 8;
+    u32 n_commands = u32(segs.size() + libraries.size() + img.rpaths.size()) + (dylib ? 7 : 8);
     String head;
-    for (u32 v : {0xfeedfacfu, 0x0100000cu, 0u, 2u, n_commands, u32(lc.size()), 0x200085u, 0u})
+    for (u32 v : {0xfeedfacfu, 0x0100000cu, 0u, dylib ? 6u : 2u, n_commands, u32(lc.size()),
+                  dylib ? 0x100085u : 0x200085u, 0u})
         put_le(head, v);
     head += lc;
     if (head.size() > text_off) fatal("internal: the Mach-O load commands take %zu bytes", head.size());
@@ -553,7 +574,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     id[8] = u8((id[8] & 0x3F) | 0x80);
     file.replace(uuid, 16, reinterpret_cast<const char*>(id.data()), 16);
     hash_page(0);
-    String sign = signature(file, ident, con.addr - image_base, hashes);
+    String sign = signature(file, ident, con.addr - image_base, !dylib, hashes);
     sign.resize(sign_size, '\0');
     write_output_file(path, {file, sign}, true);
 }

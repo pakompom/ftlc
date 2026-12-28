@@ -2,7 +2,7 @@
 
 Experimental: macOS 11 or later on Apple silicon (no Intel Macs, no iOS).
 
-- Output is a signed Mach-O executable. See [linking dylibs and frameworks](../command-line.md#apple-silicon).
+- Output is a signed Mach-O executable or dylib. See [linking on Apple silicon](../command-line.md#apple-silicon).
 - `int64_t` is `long` (Apple uses `long long`). `long double` is 8 bytes.
 - `-S` uses Xcode's `objdump`. Use `-o -` to print the listing.
 - `-g` supports LLDB function and source breakpoints. Local variable locations are unavailable.

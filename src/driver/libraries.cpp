@@ -35,6 +35,35 @@ static void add_rpath(Options& o, const String& path) {
     if (!contains(o.rpaths, path)) o.rpaths.push_back(path);
 }
 
+#if defined(FTL_OS_MACOS)
+static bool dylib_option(StringView flag) {
+    return flag == "-install_name" || flag == "-current_version" || flag == "-compatibility_version";
+}
+
+static void set_dylib_option(Options& o, StringView flag, const String& arg) {
+    if (arg.empty()) option_error("empty argument to '%s'", String(flag).c_str());
+    if (flag == "-install_name") {
+        o.install_name = arg;
+        return;
+    }
+    // Mach-O packs major.minor.patch in 16:8:8 bits.
+    u32 version = 0;
+    usize at = 0;
+    for (int shift = 16;; shift -= 8) {
+        u32 part = 0;
+        usize start = at;
+        while (at < arg.size() && arg[at] >= '0' && arg[at] <= '9') {
+            part = 10 * part + (arg[at++] - '0');
+            if (part > (shift == 16 ? 65535u : 255u)) option_error("invalid dylib version '%s'", arg.c_str());
+        }
+        version |= part << shift;
+        if (at > start && at == arg.size()) break;
+        if (!shift || at == start || arg[at++] != '.') option_error("invalid dylib version '%s'", arg.c_str());
+    }
+    (flag == "-current_version" ? o.current_version : o.compatibility_version) = version;
+}
+#endif
+
 // Accept the same sequence of linker arguments whether grouped after -Wl,
 // or passed one at a time by a build system using -Xlinker.
 static void native_link_option(Options& o, String& pending, const String& arg) {
@@ -43,6 +72,7 @@ static void native_link_option(Options& o, String& pending, const String& arg) {
         else if (pending == "-l") o.libs.push_back({o.inputs.size(), arg});
         else if (pending == "-L") o.lib_dirs.push_back(arg);
 #if defined(FTL_OS_MACOS)
+        else if (dylib_option(pending)) set_dylib_option(o, pending, arg);
         else if (pending == "-framework") o.libs.push_back({o.inputs.size(), arg, LinkLibrary::Framework});
         else if (pending == "-syslibroot") o.headers.sdk = arg;
         else if (pending == "-F") o.headers.frameworks.push_back(arg);
@@ -59,6 +89,10 @@ static void native_link_option(Options& o, String& pending, const String& arg) {
     else if (arg == "-dynamic-linker" || arg == "--dynamic-linker") pending = arg;
     else if (arg.starts_with("-dynamic-linker=") || arg.starts_with("--dynamic-linker="))
         o.interpreter = arg.substr(arg.find('=') + 1);
+#endif
+#if defined(FTL_OS_MACOS)
+    else if (arg == "-dylib" || arg == "-shared") o.dylib = true;
+    else if (dylib_option(arg)) pending = arg;
 #endif
     else if (shared_library_path(arg)) o.libs.push_back({o.inputs.size(), arg, LinkLibrary::File});
     else if (arg == "-shared" || arg == "--shared" || arg == "-Bshareable")

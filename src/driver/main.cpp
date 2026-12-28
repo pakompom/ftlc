@@ -202,6 +202,7 @@ struct LinkFlags {
     bool rounding_math = false;
     bool fp_contract = false;
     bool builtin = false;
+    bool hidden = false;
     bool exceptions = true;
     bool unsigned_char = !Ftl::arch_info.char_signed;
     bool debug = false;
@@ -234,15 +235,25 @@ struct Options {
     Vec<String> lib_dirs;
     Vec<String> exports;
     Vec<LinkLibrary> libs;
+    bool dylib = false;
 #if defined(FTL_OS_MACOS)
     DarwinHeaders headers;
+    String install_name;
+    u32 current_version = 0, compatibility_version = 0;
 #endif
 #if defined(FTL_NATIVE_LINK)
     bool static_link = false;
     Vec<Ftl::Backend::LibraryPath> dylibs;
     Vec<String> rpaths;
     String interpreter;
-    Ftl::Backend::NativeOptions native_options() const { return {dylibs, rpaths, interpreter, link.pie}; }
+    Ftl::Backend::NativeOptions native_options() const {
+        Ftl::Backend::NativeOptions n{dylibs, rpaths, interpreter, link.pie};
+#if defined(FTL_OS_MACOS)
+        if (dylib) n.dylib_output = {install_name.empty() ? StringView(output) : StringView(install_name),
+                                     current_version, compatibility_version};
+#endif
+        return n;
+    }
 #endif
     String dep_file, dep_target;
     String output = Ftl::target_os_windows ? "a.exe" : "a.out";
@@ -419,6 +430,9 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-MD, -MMD\talso write make dependencies (.d), as gcc does\n"
      "-MF -MT -MQ -MP\tthe dependency file's name, targets, phony rules\n"
 #if defined(FTL_OS_MACOS)
+     "-dynamiclib, -shared\tbuild a dylib exporting C functions and data\n"
+     "-install_name <name>\tset the dylib's install name (default: output path)\n"
+     "-fvisibility=hidden\texport only explicitly visible dylib symbols\n"
      "-l<name>, -L<dir>\tlink a dylib or FTLC archive from <dir>\n"
      "-framework <name>, -F<dir>\tlink an Apple framework, add a framework search path\n"
      "-isysroot <dir>\tuse the SDK under <dir> for headers and library stubs\n"
@@ -874,7 +888,8 @@ bool takes_value(StringView a) {
         || a == "--color" || a == "--colour" || a == "-Xlinker" || a == "-Xassembler" || a == "--param"
         || a == "--pgo-train" || a == "--embed-directory"
         || (Ftl::target_os_macos && (a == "-arch" || a == "-isysroot" || a == "-F" || a == "-framework"
-                                   || a == "-iframework" || a == "-rpath" || a == "--sysroot"));
+                                   || a == "-iframework" || a == "-rpath" || a == "--sysroot"
+                                   || a == "-install_name" || a == "-current_version" || a == "-compatibility_version"));
 }
 
 int asm_extension(StringView path) {
@@ -995,6 +1010,10 @@ Options parse_args(int argc, char** argv) {
                 option_error("'-arch %s': this ftlc builds arm64 programs only", argv[i]);
         }
 #if defined(FTL_OS_MACOS)
+        else if (a == "-dynamiclib" || a == "-shared") o.dylib = true;
+        else if (dylib_option(a) && i + 1 < argc) set_dylib_option(o, a, argv[++i]);
+        else if (a == "-fvisibility=hidden" || a == "-fvisibility=internal") o.link.hidden = true;
+        else if (a == "-fvisibility=default") o.link.hidden = false;
         else if ((a == "-isysroot" || a == "--sysroot") && i + 1 < argc) o.headers.sdk = argv[++i];
         else if (a.starts_with("--sysroot=") || (a.starts_with("-isysroot") && a.size() > 9))
             o.headers.sdk = a.substr(a[1] == '-' || a[9] == '=' ? 10 : 9);
@@ -1298,7 +1317,7 @@ Options parse_args(int argc, char** argv) {
             while (++i < argc) o.inputs.push_back(argv[i]), o.input_langs.push_back(o.lang);
         else if (a == "--param" && i + 1 < argc) ++i;
         else if (a.starts_with("--param=")) continue;
-        else if (a == "-shared" || (Ftl::target_os_macos && a == "-dynamiclib"))
+        else if (a == "-shared")
             option_error("'%s': FTLC does not produce shared libraries",
                          a.c_str());
         else if (a == "-pg" || a == "--coverage")
@@ -2020,6 +2039,7 @@ constexpr LinkFlagField link_flag_fields[] = {
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
     {"common", &LinkFlags::common, false},       {"noexc", &LinkFlags::exceptions, true},
     {"fp", &LinkFlags::frame_pointer, false},
+    {"hidden", &LinkFlags::hidden, false},
 };
 
 void code_flags(const Options& opt) {
@@ -3097,7 +3117,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     bool cxx = false;
     bool mixed = false;
     bool deferred = false;
-    Vec<u8> unit_langs, unit_common, unit_contracts;
+    Vec<u8> unit_langs, unit_common, unit_contracts, unit_hidden;
     String main_text;
     bool hygiene = false;
     bool every_header = false;
@@ -3135,6 +3155,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                 Ftl::fatal("'%s' and '%s' disagree on -fgnu89-inline: FTLC links all C units with one inline rule",
                            name(u), name(*first_c));
             unit_langs.push_back(u.cxx), unit_common.push_back(u.link.common), unit_contracts.push_back(u.contracts);
+            if (Ftl::target_os_macos) unit_hidden.push_back(u.link.hidden);
             cxx |= u.cxx;
             opt.opt_level = max(opt.opt_level, u.opt_level);
             u.scan = scan_text(u.src, false);
@@ -3421,13 +3442,17 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             return std::any_of(lx.tokens.begin() + user_start, lx.tokens.end(),
                                [&](const Token& t) { return t.kind == Tok::Ident && t.sym == id; });
         };
-        native_link = !opt.dylibs.empty() || !opt.rpaths.empty() || (target_os_macos && (mentions("dlsym") || mentions("dladdr")));
+        native_link = opt.dylib || !opt.dylibs.empty() || !opt.rpaths.empty()
+            || (target_os_macos && (mentions("dlsym") || mentions("dladdr")));
         if (native_link && !opt.live.empty()) fatal("--live does not support dynamic linking");
         native_object |= native_link;
     }
 #endif
     parse_setup.native_object = native_object;
-    parse_setup.main_optional = opt.assembly || object || opt.reactor;
+    parse_setup.unit_hidden = unit_hidden;
+    parse_setup.default_hidden = opt.link.hidden;
+    parse_setup.main_optional = opt.assembly || object || opt.reactor || opt.dylib;
+    parse_setup.dylib_entry = opt.dylib && !opt.assembly && (!object || !parse_setup.runtime_exports.empty());
     Program prog = parse(lx, user_start, cxx);
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
     if (Edit::phase == Edit::First) opt.time_json = opt.time_phases = false;
@@ -3534,6 +3559,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
 #endif
     IR::Module mod = IR::lower(prog, lo);
+    mod.dylib_entry = parse_setup.dylib_entry;
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
     if (Edit::active()) Edit::lowered(prog, mod);
 #endif
