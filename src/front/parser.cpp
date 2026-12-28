@@ -1663,6 +1663,9 @@ void Parser::end_translation_unit() {
         for (Func* m : poly_classes_[i]->sd->methods) {
             const TemplateDef* td = poly_classes_[i]->sd->tmpl;
             if (!m->is_virtual || m->body) continue;
+            // An implicit destructor has no definition point in this file.
+            // Its member types may stay incomplete until an object exists.
+            if (m->implicit && !poly_classes_[i]->sd->has_objects) continue;
             if (i >= poly_unit_start_ && m->lazy && (td ? constructed(poly_classes_[i]) : !m->runtime && in_tu_main(m->loc)))
                 lazy_queue_.push_back(m);
             else if (td && !m->lazy && !m->queued && any_of(td->members, [&](const TemplateDef* d) {
