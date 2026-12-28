@@ -228,7 +228,11 @@ struct Options {
     Vec<LinkLibrary> libs;
 #if defined(FTL_OS_MACOS)
     DarwinHeaders headers;
-    Vec<String> dylibs, rpaths;
+#endif
+#if defined(FTL_NATIVE_LINK)
+    bool static_link = false;
+    Vec<Ftl::Backend::LibraryPath> dylibs;
+    Vec<String> rpaths;
 #endif
     String dep_file, dep_target;
     String output = Ftl::target_os_windows ? "a.exe" : "a.out";
@@ -263,6 +267,7 @@ struct Options {
     bool gnu89_inline = false;
     bool compile_only = false;
     bool separate = false;
+    bool system_headers = true;
     bool syntax_only = false;
     u8 test_crash = 0;
     bool preprocess = false;
@@ -284,8 +289,8 @@ struct Options {
     enum class Pgo : u8 { None, Generate, Use } pgo = Pgo::None;
 };
 
-#if defined(FTL_OS_MACOS)
-#include "driver/darwin.cpp"
+#if defined(FTL_NATIVE_LINK)
+#include "driver/libraries.cpp"
 #endif
 
 static void wasm_link_options(Options& o, const String& a, Vec<String>& warnings) {
@@ -416,6 +421,11 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-framework <name>, -F<dir>\tlink an Apple framework, add a framework search path\n"
      "-isysroot <dir>\tuse the SDK under <dir> for headers and library stubs\n"
      "-Wl,-rpath,<path>\tadd a runtime library search path\n"
+#elif defined(FTL_OS_LINUX)
+     "-l<name>, -L<dir>\tlink a shared library or FTLC archive from <dir>\n"
+     "-Wl,-rpath,<path>\tadd a runtime library search path\n"
+     "-static\tuse only FTLC archives and the built-in runtime\n"
+     "-pie\tload the program at a random address\n"
 #else
      "-l<name>, -L<dir>\tlink lib<name>.a, made by ftlc, from <dir>; -lm,\n"
      "\t-lpthread, -lstdc++ need nothing\n"
@@ -423,7 +433,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-static, -s\thave no effect: FTLC's programs are static\n"
      "-pie\tload the program at a random address (Linux)\n"
 #endif
-     "--separate\tcache machine code per file under <output>.ftlc (arm64 macOS)\n"
+     "--separate\tcache machine code per file under <output>.ftlc (Linux, arm64 macOS)\n"
      "--live=<file>\tkeep one unity parse for interactive body edits (arm64 macOS)\n"
      "-Odev\tlocal optimization for edit builds (experimental)\n"
      "--cache\treuse the results of unchanged compiles\n"
@@ -881,7 +891,7 @@ bool is_object_path(StringView p) {
 
 Options parse_args(int argc, char** argv) {
     Options o;
-#if defined(FTL_OS_MACOS)
+#if defined(FTL_NATIVE_LINK)
     String pending_link_option;
 #endif
     IsaState isa;
@@ -926,8 +936,8 @@ Options parse_args(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strncmp(argv[i], "--std=", 6) == 0) ++argv[i];
         if (argv[i][0] != '-') {
-#if defined(FTL_OS_MACOS)
-            if (o.lang == Options::Lang::ByExtension && darwin_library_path(argv[i])) {
+#if defined(FTL_NATIVE_LINK)
+            if (o.lang == Options::Lang::ByExtension && shared_library_path(argv[i])) {
                 o.libs.push_back({o.inputs.size(), argv[i], LinkLibrary::File});
                 continue;
             }
@@ -936,7 +946,7 @@ Options parse_args(int argc, char** argv) {
             continue;
         }
         String a = argv[i];
-        if ((!Ftl::target_os_unix || Ftl::target_can_pie) && a == "-Xlinker" && i + 1 < argc) a = "-Wl," + String(argv[++i]);
+        if (!Ftl::target_os_unix && a == "-Xlinker" && i + 1 < argc) a = "-Wl," + String(argv[++i]);
         auto f_switch = [&a](StringView name, bool& flag, bool on = true) {
             StringView r = StringView(a).substr(min<usize>(2, a.size()));
             bool no = r.starts_with("no-");
@@ -992,11 +1002,15 @@ Options parse_args(int argc, char** argv) {
         else if (a == "-iframework" && i + 1 < argc) o.headers.header_frameworks.push_back(argv[++i]);
         else if (a.starts_with("-F") && (a.size() > 2 || i + 1 < argc))
             o.headers.frameworks.push_back(a.size() == 2 ? String(argv[++i]) : a.substr(2));
-        else if (a == "-Xlinker" && i + 1 < argc) darwin_link_option(o, pending_link_option, argv[++i]);
+#elif defined(FTL_OS_LINUX)
+        else if (a == "-static" || a == "-static-pie") o.static_link = true, o.link.pie |= a == "-static-pie";
+#endif
+#if defined(FTL_NATIVE_LINK)
+        else if (a == "-Xlinker" && i + 1 < argc) native_link_option(o, pending_link_option, argv[++i]);
         else if (a.starts_with("-Wl,")) {
             for (usize at = 4, end; at < a.size(); at = end + 1) {
                 end = min(a.find(',', at), a.size());
-                darwin_link_option(o, pending_link_option, a.substr(at, end - at));
+                native_link_option(o, pending_link_option, a.substr(at, end - at));
             }
         }
 #endif
@@ -1028,8 +1042,6 @@ Options parse_args(int argc, char** argv) {
             for (usize at = 4, e, v; a[2] == 'l' && at < a.size(); at = e + 1) {
                 e = min(a.find(',', at), a.size()), v = at + 2;
                 StringView flag = StringView(a).substr(at, e - at);
-                if (Ftl::target_can_pie && (flag == "-pie" || flag == "--pie" || flag == "-static-pie" || flag == "-pic-executable" || flag == "--pic-executable")) o.link.pie = true;
-                if (Ftl::target_can_pie && (flag == "-no-pie" || flag == "--no-pie")) o.link.pie = false;
                 if (flag == "-shared" || flag == "--shared" || flag == "-Bshareable")
                     option_error("'%s': FTLC does not support shared libraries (it writes static executables)", a.c_str());
                 if (e == v && e < a.size() && (flag == "-l" || flag == "-L" || flag == "-z")) v = e + 1, e = min(a.find(',', v), a.size());
@@ -1047,7 +1059,8 @@ Options parse_args(int argc, char** argv) {
         }
         else if (!Ftl::target_os_unix && wasm_feature_option(a)) continue;
         else if ((a == "-Xlinker" || a == "-Xassembler") && i + 1 < argc) ++i;
-        else if (a == "-nostdinc" || a == "-nostdinc++" || a == "-save-temps") continue;
+        else if (a == "-nostdinc") o.system_headers = false;
+        else if (a == "-nostdinc++" || a == "-save-temps") continue;
         else if ((a.starts_with("-l") || a.starts_with("-L")) && (a.size() > 2 || i + 1 < argc)) {
             String v = a.size() > 2 ? a.substr(2) : String(argv[++i]);
             if (a[1] == 'L') o.lib_dirs.push_back(std::move(v));
@@ -1312,6 +1325,9 @@ Options parse_args(int argc, char** argv) {
     if (o.link.wrapv) Ftl::sanitize.checks &= ~(Ftl::SanSignedOverflow | Ftl::SanShiftBase);
     else if (trapv) Ftl::sanitize.checks |= Ftl::SanSignedOverflow, Ftl::sanitize.abort |= Ftl::SanSignedOverflow;
     if (o.link.hardened && !ssp_given) o.link.ssp_strong = true;
+    // Build systems usually pass -fPIE only on the compile step and -pie
+    // on the final link. Separate .o files already contain machine code.
+    if (Ftl::target_os_linux && o.separate && o.compile_only && o.pic) o.link.pie = true;
     if (!pic_option.empty() && !o.link.pie && !Ftl::target_os_macos)
         note_no_effect(pic_option + (Ftl::target_can_pie ? " only defines its macros: -pie makes a position-independent executable"
                                                          : " has no effect: FTLC's executables load at a fixed address"));
@@ -1332,8 +1348,10 @@ Options parse_args(int argc, char** argv) {
         print_version(o.inputs.empty() ? stdout : stderr);
         if (o.inputs.empty()) std::exit(0);
     }
-#if defined(FTL_OS_MACOS)
+#if defined(FTL_NATIVE_LINK)
     if (!pending_link_option.empty()) option_error("missing argument to '%s'", pending_link_option.c_str());
+#endif
+#if defined(FTL_OS_MACOS)
     darwin_sdk(o.headers);
 #endif
     if (o.inputs.empty()) usage("no input files", nullptr, true);
@@ -1374,6 +1392,11 @@ Options parse_args(int argc, char** argv) {
                 kept.push_back(std::move(o.include_dirs[k]));
         o.quote_count = u32(kept.size()), o.system_from = o.quote_count;
         for (usize k = nq; k < o.include_dirs.size(); ++k) {
+#if defined(FTL_OS_LINUX)
+            // Repeating a default include directory must not move glibc
+            // in front of the built-in headers.
+            if (o.system_headers && contains(linux_includes, StringView(o.include_dirs[k]))) continue;
+#endif
             bool none = ids[k].first == ~0ull;
             if (!none && (contains(seen, ids[k])
                           || (k < sys_at && std::find(ids.begin() + sys_at, ids.end(), ids[k]) != ids.end())))
@@ -1588,6 +1611,10 @@ bool needs_header_search(StringView src, const Vec<usize>& offsets) {
         if (k < src.size())
             if (usize end = src.find('>', k); end != StringView::npos &&
                 DarwinHeaders::sdk_header(src.substr(k + 1, end - k - 1))) return true;
+#elif defined(FTL_OS_LINUX)
+        if (k < src.size())
+            if (usize end = src.find('>', k); end != StringView::npos &&
+                linux_system_header(src.substr(k + 1, end - k - 1))) return true;
 #endif
     }
     return false;
@@ -2480,6 +2507,8 @@ bool pull_units(const Vec<Unit>& units, IncludePlan& plan, Vec<u8>& main_lines) 
         IncludeFiles inc{u.include_dirs, u.quote_count};
 #if defined(FTL_OS_MACOS)
         inc.darwin = plan.files->darwin;
+#elif defined(FTL_OS_LINUX)
+        inc.system_headers = plan.files->system_headers;
 #endif
         resolve_forced(forced, inc, u.cxx);
         own[k] += forced;
@@ -3043,6 +3072,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     IncludeFiles inc{opt.include_dirs, opt.quote_count};
 #if defined(FTL_OS_MACOS)
     inc.darwin = &opt.headers;
+#elif defined(FTL_OS_LINUX)
+    inc.system_headers = opt.system_headers;
 #endif
     diag_set_system_dirs(Vec<String>(opt.include_dirs.begin() + opt.system_from, opt.include_dirs.end()));
     Vec<String> deps;
@@ -3369,7 +3400,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Plugin::whole_program = !object;
     // A standalone --separate source already contains the complete link.
     bool native_object = opt.separate && object;
-#if defined(FTL_OS_MACOS)
+#if defined(FTL_NATIVE_LINK)
     // dlsym returns real code addresses and dladdr consumes them, even
     // without a -l flag. Select the representation before parsing &f.
     bool native_link = false;
@@ -3382,7 +3413,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             return std::any_of(lx.tokens.begin() + user_start, lx.tokens.end(),
                                [&](const Token& t) { return t.kind == Tok::Ident && t.sym == id; });
         };
-        native_link = !opt.dylibs.empty() || !opt.rpaths.empty() || mentions("dlsym") || mentions("dladdr");
+        native_link = !opt.dylibs.empty() || !opt.rpaths.empty() || (target_os_macos && (mentions("dlsym") || mentions("dladdr")));
         if (native_link && !opt.live.empty()) fatal("--live does not support dynamic linking");
         native_object |= native_link;
     }
@@ -3636,19 +3667,21 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (cache_session) cache_session->inputs_done();
     String exe_bytes;
     if (cache_session) Ftl::output_copy = &exe_bytes;
-#if defined(FTL_OS_MACOS)
+#if defined(FTL_NATIVE_LINK)
     // The ordinary source-object workflow can keep its single combined
     // parse. Feed its final image to the same binder as --separate.
     String native_bytes;
     if (native_link) mod.object_bytes = &native_bytes;
 #endif
     exe.write(object ? object : opt.output.c_str());
-#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+#if defined(FTL_NATIVE_LINK)
     if (native_link) {
         Backend::NativeLink linker;
-        linker.dylibs = opt.dylibs, linker.rpaths = opt.rpaths;
+        linker.dylibs = opt.dylibs, linker.rpaths = opt.rpaths, linker.pie = opt.link.pie;
         linker.write(opt.output.c_str(), {native_bytes});
     }
+#endif
+#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
     if (Edit::active() && !Edit::finish(opt.output.c_str())) Edit::refresh("new call target");
 #endif
     Ftl::output_copy = nullptr;
@@ -3917,15 +3950,15 @@ int main_on_large_stack(int argc, char** argv) {
         opt.dep_target = make_quote(source_stem(opt.input) + ".o");
     Hash128 separate_key;
     if (opt.separate) {
-#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+#if defined(FTL_NATIVE_LINK)
         Separate::check(opt);
         if (!opt.compile_only) {
-            darwin_libraries(opt);
+            native_libraries(opt);
             return Separate::build(opt, wp.argc, wp.argv, cache_flag);
         }
         if (cache_flag != 0) separate_key = Separate::command_key(opt, wp.argc, wp.argv);
 #else
-        fatal("--separate is available for macOS arm64");
+        fatal("--separate requires Linux or arm64 macOS");
 #endif
     }
     if (!opt.live.empty()) {
@@ -4190,7 +4223,7 @@ int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
             units.push_back(unit_from_source(opt, in));
             opt.input = in;
             if (sources.size() > 1) catch_crashes({in});
-#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+#if defined(FTL_NATIVE_LINK)
             if (separate_key != Hash128{}) {
                 FunctionPack pack;
                 return Separate::compile_unit(opt, &units, out.c_str(), BuildCache::config(1),
@@ -4210,8 +4243,8 @@ int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
         }
         return status;
     }
-#if defined(FTL_OS_MACOS)
-    if (!opt.assembly) darwin_libraries(opt);
+#if defined(FTL_NATIVE_LINK)
+    if (!opt.assembly) native_libraries(opt);
 #endif
     Vec<Vec<Unit>> lib_units(opt.libs.size());
     Vec<String> lib_paths(opt.libs.size());

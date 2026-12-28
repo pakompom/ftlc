@@ -124,7 +124,9 @@ struct Image {
     u64 fold_hash_ = 0;
     Function* fold_into(Function* f, const FuncCode& fc, const Vec<i32>& pooled) {
         fold_words_.resize(fold_from_);
-        if (link.debug || link.symbols || !f->fnptr_table.empty() || f->align > 16 || !fc.asm_calls.empty())
+        // The native writer slices the image at each symbol's entry.
+        // A second name at an earlier position would overlap other bodies.
+        if (mod->native_object || link.debug || link.symbols || !f->fnptr_table.empty() || f->align > 16 || !fc.asm_calls.empty())
             return nullptr;
         u64 h = 0;
         auto put = [&](u64 v) {
@@ -179,11 +181,16 @@ struct Image {
         }
         if (!f->fnptr_table.empty()) append_table(f);
         const usize entry_align = fc.line_aligned ? 64 : optimize && !fc.never ? 16 : 1;
-        while (a.pos() & (entry_align - 1)) a.byte(0x90);
-        if (fc.line_aligned) link.code_align = max<u32>(link.code_align, 64);
-        if (f->align > 16) {
-            while ((a.pos() + fc.entry) % f->align) a.byte(0x90);
-            link.code_align = max(link.code_align, f->align);
+        if (mod->native_object) {
+            // Placement and padding happen once, in final reachability order.
+            f->align = max(f->align, u32(entry_align));
+        } else {
+            while (a.pos() & (entry_align - 1)) a.byte(0x90);
+            if (fc.line_aligned) link.code_align = max<u32>(link.code_align, 64);
+            if (f->align > 16) {
+                while ((a.pos() + fc.entry) % f->align) a.byte(0x90);
+                link.code_align = max(link.code_align, f->align);
+            }
         }
         usize base = a.pos();
         f->text_pos = i64(base + fc.entry);
@@ -8629,18 +8636,17 @@ static usize emit_cpu_check(Asm& a, u64 isa, StringView& msg) {
     return at + c.disp;
 }
 
-static void emit_relocate(Image& img) {
-    const StartFixups need = start_fixups(img.link, *img.mod);
-    const u32 align = image_align(*img.mod);
+static void emit_relocate(Asm& a, LinkImage& link, const Module& m, u32 base) {
+    const StartFixups need = start_fixups(link, m);
+    const u32 align = image_align(m);
     if (!need.relocates() && align <= os_info.max_page) return;
-    img.link.entry = u32(img.a.pos());
+    link.entry = base + u32(a.pos());
     static_assert(pie_align_message.size() < 90);
-    Asm& a = img.a;
     auto mark = [&](Reg r, ImageMark k) {
         a.rip_rel = true;
         a.lea(r, Mem{NoReg, NoReg, 1, 0});
         a.rip_rel = false;
-        img.link.relocs.push_back({u32(a.last_abs_disp), RelocKind::ImageMark, false, i32(k)});
+        link.relocs.push_back({base + u32(a.last_abs_disp), RelocKind::ImageMark, false, i32(k)});
     };
     auto code = [&](InitList<u8> bytes) {
         for (u8 b : bytes) a.byte(b);
@@ -8683,10 +8689,49 @@ static void emit_relocate(Image& img) {
         });
     }
     usize start = a.jmp();
-    a.patch32(start, u32(0 - i64(start + 4)));
+    a.patch32(start, u32(0 - i64(base + start + 4)));
 }
 
-static void emit_start(Image& img, const Module& m, bool stack_protector) {
+#if defined(FTL_OS_LINUX)
+// A PIE's relocation tables depend on the *linked* set of live globals.
+// Generate just the stub here without copying the linked program into Asm.
+void append_relocator(String& text, LinkImage& img, Module& m) {
+    Asm a;
+    emit_relocate(a, img, m, u32(text.size()));
+    if (!a.code.empty()) text.append(reinterpret_cast<const char*>(a.code.data()), a.code.size());
+}
+
+void append_dynamic_start(String& text, LinkImage& img, Function* start) {
+    Asm a;
+    u32 base = u32(text.size());
+    // libc calls this as main(argc, argv). The kernel argument block is
+    // still at argv - 1. Keep libc's frame intact, align the call stack
+    // and provide argv[0] at rsp+8 for the CPU gate's diagnostic.
+    a.lea(R12, Mem{RSI, NoReg, 1, -8});
+    a.push(RDI), a.push_m(Mem{RSI}), a.push(RDI);
+    usize resume = a.jmp();
+    a.patch32(resume, img.dynamic_entry - u32(base + resume + 4));
+
+    // __libc_start_main(main, argc, argv, 0, 0, rtld_fini, stack_end).
+    // The dynamic loader supplies rtld_fini in RDX and owns FS from here on.
+    img.entry = base + u32(a.pos());
+    a.alu_rr(Alu::Xor, RBP, RBP, false);
+    a.mov_rr(R9, RDX, true);
+    a.mov_rm(RSI, Mem{RSP}, false);
+    a.lea(RDX, Mem{RSP, NoReg, 1, 8});
+    a.alu_rr(Alu::Xor, RCX, RCX, false);
+    a.alu_rr(Alu::Xor, R8, R8, false);
+    a.push_imm(0), a.push(RSP);
+    a.rip_rel = true;
+    a.lea(RDI, Mem{});
+    a.patch32(a.last_abs_disp, u32(0 - i64(a.pos())));
+    img.relocs.push_back({base + u32(a.call()), RelocKind::CallRel32, false, -1, 0, start});
+    a.ud2();
+    text.append(reinterpret_cast<const char*>(a.code.data()), a.code.size());
+}
+#endif
+
+static void emit_start(Image& img, Module& m, bool stack_protector) {
     Function* exit_fn = find_function(m, "__ftl_exit");
     if constexpr (target_os_windows) {
         for (u8 b : {0x48, 0x83, 0xEC, 0x28, 0xDB, 0xE3, 0xBF})
@@ -8719,6 +8764,21 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
     }
     img.a.mov_r_i32(RAX, 158);
     img.a.syscall();
+    Reg stack = RSP;
+#if defined(FTL_OS_LINUX)
+    if (m.native_object) {
+        stack = R12;
+        img.a.mov_rr(stack, RSP, true);
+        img.link.dynamic_entry = u32(img.a.pos());
+        // Other translation units can observe the environment even if the
+        // one containing main never used it.
+        for (const char* name : {"environ", "__ftl_envp"})
+            if (none_of(m.globals, [&](const Global& g) { return g.name == name; })) {
+                Global& g = m.globals.emplace_back();
+                g.name = name, g.size = 8, g.external = g.is_runtime = true;
+            }
+    }
+#endif
     constexpr StringView gate = "__ftl_cpu_gate";
     bool own_gate = false;
     for (Function* f : m.funcs)
@@ -8730,11 +8790,11 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
     StringView msg;
     usize msg_disp = own_gate ? SIZE_MAX : emit_cpu_check(img.a, m.isa & isa_haswell, msg);
     img.a.alu_rr(Alu::Xor, RBP, RBP, false);
-    img.a.mov_rm(RDI, Mem{RSP, NoReg, 1, 0}, false);
-    img.a.lea(RSI, Mem{RSP, NoReg, 1, 8});
+    img.a.mov_rm(RDI, Mem{stack}, false);
+    img.a.lea(RSI, Mem{stack, NoReg, 1, 8});
     for (usize g = 0; g < m.globals.size(); ++g)
         if (m.globals[g].name == "environ" || m.globals[g].name == "__ftl_envp") {
-            img.a.lea(RDX, Mem{RSP, RDI, 8, 16});
+            img.a.lea(RDX, Mem{stack, RDI, 8, 16});
             if (img.link.pie) {
                 address(RAX, i32(g));
                 img.a.mov_mr(Mem{RAX, NoReg, 1, 0}, RDX, 8);
@@ -8744,17 +8804,28 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
             img.a.mov_mr(Mem{NoReg, NoReg, 1, 0}, RDX, 8);
             img.add_abs({u32(img.a.last_abs_disp), i32(g), 0, false});
         }
-    if (stack_protector) {
+    if (stack_protector)
         if (Function* f = find_function(m, "__ftl_ssp_init")) img.add_call(img.a.call(), f);
-        img.a.mov_rm(RDI, Mem{RSP, NoReg, 1, 0}, false);
-        img.a.lea(RSI, Mem{RSP, NoReg, 1, 8});
+    if (stack_protector || m.native_object) {
+        // The native linker inserts constructor calls here. They can
+        // overwrite all three argument registers, even for an empty main.
+        img.link.startup_at = u32(img.a.pos());
+        img.a.mov_rm(RDI, Mem{stack}, false);
+        img.a.lea(RSI, Mem{stack, NoReg, 1, 8});
     }
-    img.a.lea(RDX, Mem{RSP, RDI, 8, 16});
+    img.a.lea(RDX, Mem{stack, RDI, 8, 16});
     if (m.main) img.add_call(img.a.call(), m.main);
     img.a.mov_rr(RDI, RAX, false);
     img.add_call(img.a.call(), exit_fn);
     img.a.ud2();
     if (msg_disp != SIZE_MAX) {
+        if (m.native_object) {
+            // Constructor insertion would invalidate a precomputed
+            // displacement across the entry stub.
+            img.link.relocs.push_back({u32(msg_disp), RelocKind::Rel32, true, i32(m.strings.size())});
+            m.strings.emplace_back(msg);
+            return;
+        }
         img.a.patch32(msg_disp, u32(img.a.here() - msg_disp - 4));
         std::memcpy(img.a.code.tail(msg.size()), msg.data(), msg.size()), img.a.code.commit(msg.size());
     }
@@ -9119,10 +9190,10 @@ void Executable::write(const char* path) {
     img.a.code.reserve(code);
     prefault(img.a.code.data() + img.a.code.size(), img.a.code.capacity() - img.a.code.size());
     img.link.relocs.reserve(relocs);
-    emit_start(img, m, opts_.stack_protector != 0);
+    if (!m.native_object || m.main) emit_start(img, m, opts_.stack_protector != 0);
     img.link.debug = opts_.debug, img.link.input = opts_.input, img.link.cxx = opts_.cxx;
     img.link.symbols = opts_.symbols;
-    if (opts_.debug) {
+    if (opts_.debug && !m.native_object) {
         FuncDebug d;
         d.end = u32(img.a.code.size());
         d.has_cfi = d.outermost = true;
@@ -9142,7 +9213,7 @@ void Executable::write(const char* path) {
 #if defined(FTL_OS_WINDOWS)
     append_host_thunks(img, m);
 #endif
-    if (img.link.pie) emit_relocate(img);
+    if (img.link.pie && !m.native_object) emit_relocate(img.a, img.link, m, 0);
     img.link.code = img.a.code.data(), img.link.code_size = img.a.code.size();
     write_executable(path, img.link, m);
 }

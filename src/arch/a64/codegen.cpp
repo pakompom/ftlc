@@ -4751,7 +4751,7 @@ void generate(Function* f, const Module& m, FuncCode& out, bool optimized, bool 
 struct ExecutableState {
     FuncCode entry;
     i32 tcb = -1;
-    u32 startup_at = 0;
+    u32 startup_at = 0, dynamic_entry = 0;
     MemoContext memo_context;
     i32 tls_slot = -1;
 };
@@ -4829,6 +4829,18 @@ void Executable::begin(IR::Module& m) {
         s_->memo_context = memo_context(m, memo_inputs);
         if (target_os_macos) s_->tls_slot = tls_slot_index(m);
     }
+    // Atomics in any unit use the same CPU feature bit initialized by
+    // the entry unit. A unit need not itself contain main or an atomic.
+    if (!a64_lse) {
+        IR::Global lse;
+        lse.name = "__ftl_lse", lse.size = 4, lse.align = 4;
+        lse.external = lse.is_runtime = m.native_object;
+        lse_global = i32(m.globals.size());
+        m.globals.push_back(std::move(lse));
+    }
+    // With other objects still to come neither the size of the TLS block
+    // nor the direction from the thread pointer is known until link time.
+    tls_bound = m.native_object ? ~u64{0} : 64;
     if (no_entry) return;
     // The runtime is loaded on demand. Its only use of the environment
     // may live in another object, but only this entry stub receives envp.
@@ -4838,15 +4850,9 @@ void Executable::begin(IR::Module& m) {
                 Global& g = m.globals.emplace_back();
                 g.name = name, g.size = 8, g.external = g.is_runtime = true;
             }
-    tls_bound = 64;
-    for (const IR::Global& g : m.globals)
-        if (g.tls) tls_bound += u64{g.size} + g.align;
-    if (!a64_lse) {
-        IR::Global lse;
-        lse.name = "__ftl_lse", lse.size = 4, lse.align = 4;
-        lse_global = i32(m.globals.size());
-        m.globals.push_back(std::move(lse));
-    }
+    if (!m.native_object)
+        for (const IR::Global& g : m.globals)
+            if (g.tls) tls_bound += u64{g.size} + g.align;
     if constexpr (target_os_macos) {
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
     } else {
@@ -4861,6 +4867,8 @@ void Executable::begin(IR::Module& m) {
         a.ins(add_imm(1, 1, SP, 8));
         a.ins(add_reg(1, 2, 1, X0, 0, 3));
         a.ins(add_imm(1, 2, 2, 8));
+        // __libc_start_main already supplies argc, argv and envp here.
+        s_->dynamic_entry = u32(a.pos());
     }
     for (usize g = 0; g < m.globals.size(); ++g)
         if (m.globals[g].name == "environ" || m.globals[g].name == "__ftl_envp") {
@@ -4885,6 +4893,11 @@ void Executable::begin(IR::Module& m) {
         a.ins(ubfm(0, 5, 5, 8, 8));
         mov_addr(a, s_->entry.data, T0, lse_global, false, false);
         a.ins(ldst_uimm(2, 0, false, 5, T0, 0));
+    }
+    if (!target_os_macos && m.native_object) {
+        for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
+        s_->startup_at = u32(a.pos());
+        for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, k, 19 + k));
     }
     emit_call(s_->entry, m.main);
     if (exit_fn) emit_call(s_->entry, exit_fn);
@@ -5064,11 +5077,51 @@ Executable::CodeFacts Executable::code_facts(const IR::Function& f) {
     return {u32(static_cast<const FuncCode*>(f.code)->a.pos()), 0, 0};
 }
 
+#if defined(FTL_OS_LINUX)
+// At process entry x0 holds the loader's finalizer. Register it with
+// libc and let libc call the common startup code with normal C arguments.
+void append_dynamic_start(String& text, LinkImage& img, Function* start) {
+    img.branches.before(text, 10 * 4, 4);
+    u32 main = u32(text.size());
+    put_le(text, b(0));
+    img.branches.patch(text.data(), main, img.dynamic_entry);
+    img.entry = u32(text.size());
+    auto emit = [&](u32 word) { put_le(text, word); };
+    emit(mov_reg(1, 5, X0));
+    emit(adr(X0, i64(main) - i64(text.size())));
+    emit(ldst_uimm(3, 1, false, 1, SP, 0));
+    emit(add_imm(1, 2, SP, 8));
+    emit(movz(1, 3, 0));
+    emit(movz(1, 4, 0));
+    emit(add_imm(1, 6, SP, 0));
+    img.relocs.push_back({u32(text.size()), RelocKind::A64Call26, false, -1, 0, start});
+    emit(bl(0));
+    emit(brk0());
+}
+
+void append_relocator(String& text, LinkImage& img, Module& m) {
+    u32 align = 4096;
+    for (const auto& g : m.globals) align = max(align, g.align);
+    StartFixups need = start_fixups(img, m);
+    if (!need.relocates() && align <= 4096) return;
+    FuncCode stub;
+    emit_relocate(stub, need, align);
+    img.branches.before(text, stub.a.pos() + 4, 4);
+    img.entry = u32(text.size());
+    text.append(reinterpret_cast<const char*>(stub.a.code.data()), stub.a.pos());
+    u32 back = u32(text.size());
+    put_le(text, b(0));
+    img.branches.patch(text.data(), back, 0);
+    for (const auto& r : stub.data) img.relocs.push_back({img.entry + r.at, r.kind, false, r.index});
+}
+#endif
+
 void Executable::write(const char* path) {
     IR::Module& m = *m_;
     LinkImage link;
     link.tcb = s_->tcb;
     link.startup_at = s_->startup_at;
+    link.dynamic_entry = s_->dynamic_entry;
     link.debug = opts_.debug, link.input = opts_.input, link.cxx = opts_.cxx;
     link.symbols = opts_.symbols;
     link.pie = opts_.pie;
@@ -5104,11 +5157,9 @@ void Executable::write(const char* path) {
         if (fc.a.code.empty()) continue;
         u32 al = max<u32>(16, m.funcs[k]->align);
         link.code_align = max(link.code_align, al);
-#if defined(FTL_OS_MACOS)
         // Native objects are reordered by the final link. Only the final
         // placement can determine which calls cross a branch island.
         if (!m.native_object) link.branches.before(text, fc.a.pos(), al);
-#endif
         while (text.size() % (al / 4)) text.push_back(nop());
         usize base = text.size() * 4;
         m.funcs[k]->text_pos = i64(base);
@@ -5123,7 +5174,7 @@ void Executable::write(const char* path) {
         for (auto [at, to] : fc.code_words)
             link.relocs.push_back({u32(base + at), RelocKind::Abs32Code, false, -1, i64(base + to)});
     }
-    if (!target_os_macos && opts_.pie) {
+    if (!target_os_macos && opts_.pie && !m.native_object) {
         u32 align = 4096;
         for (const auto& g : m.globals) align = max(align, g.align);
         if (StartFixups need = start_fixups(link, m); need.relocates() || align > 4096) {

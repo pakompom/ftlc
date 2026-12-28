@@ -1,4 +1,4 @@
-#include "os/macos/branches.h"
+#include "arch/a64/branches.h"
 
 using namespace Ftl;
 [[noreturn]] void Ftl::fatal(const char*) { std::abort(); }
@@ -13,7 +13,7 @@ template <class T> struct Cursor {
 };
 
 template <class T> int exercise() {
-    Backend::DarwinBranches branches;
+    Backend::A64Branches branches;
     Cursor<T> text;
     for (int i = 0; i < 10; ++i) {
         branches.before(text, 32 << 20, 16);

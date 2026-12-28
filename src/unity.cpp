@@ -116,6 +116,9 @@
 #include "arch/wasm/locals.cpp"
 #include "arch/wasm/codegen.cpp"
 #endif
+#if defined(FTL_NATIVE_LINK)
+#include "backend/native.cpp"
+#endif
 #if defined(FTL_OS_LINUX) || defined(FTL_OS_WINDOWS)
 #include "os/dwarf.cpp"
 #include "os/linux/elf.cpp"

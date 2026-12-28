@@ -267,7 +267,7 @@ inline bool unchanged(const Track::Entry& e) {
     return observe(e) == StringView(e.value).substr(0, at);
 }
 
-#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+#if defined(FTL_NATIVE_LINK)
 // These checks must complete before the driver knows whether it will fork
 // multiple compiler processes. Join their threads here. Starting the shared
 // codegen pool before a fork would strand its workers in the parent.

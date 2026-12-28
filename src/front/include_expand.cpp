@@ -171,7 +171,18 @@ String file_id(const String& path, usize* size = nullptr) {
 }
 bool file_exists(const String& path) { return !file_id(path).empty(); }
 
-#if defined(FTL_OS_MACOS)
+#if defined(FTL_OS_LINUX)
+// FTLC supplies libc and the C++ standard library. Only look in the
+// distribution's include directories for headers outside that set.
+static bool linux_system_header(StringView name) {
+    return Ftl::target_runs_here && !Ftl::builtin_header(name, true, true);
+}
+static constexpr StringView linux_includes[] = {
+    "/usr/local/include",
+    Ftl::target_is_x64 ? "/usr/include/x86_64-linux-gnu" : "/usr/include/aarch64-linux-gnu",
+    "/usr/include"
+};
+#elif defined(FTL_OS_MACOS)
 // FTLC supplies libc itself. Searching SDK/usr/include as an ordinary -I
 // directory would shadow that library with incompatible system types.
 struct DarwinHeaders {
@@ -197,6 +208,8 @@ struct IncludeFiles {
     UnorderedMap<String, String> canon_cache{};
 #if defined(FTL_OS_MACOS)
     const DarwinHeaders* darwin = nullptr;
+#elif defined(FTL_OS_LINUX)
+    bool system_headers = true;
 #endif
     UnorderedMap<String, usize> sizes{};
     struct DirNames {
@@ -255,6 +268,17 @@ struct IncludeFiles {
             if (!darwin->sdk.empty()) {
                 String path = darwin->sdk + "/usr/include/" + n;
                 if (exists(path)) return path;
+            }
+        }
+#elif defined(FTL_OS_LINUX)
+        if (system_headers && linux_system_header(n)) {
+            usize k = dirs.size();
+            for (StringView d : linux_includes) {
+                if (int(k++) < from) continue;
+                String path = String(d) + "/" + n;
+                if (!exists(path)) continue;
+                if (at) *at = int(k - 1);
+                return path;
             }
         }
 #endif

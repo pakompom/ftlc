@@ -13,8 +13,6 @@ extern "C" unsigned char* CC_SHA256(const void*, unsigned, unsigned char*) __att
 #endif
 #endif
 
-#include "native.cpp"
-
 namespace Ftl::Backend {
 
 using namespace IR;

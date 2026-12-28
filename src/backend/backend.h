@@ -6,8 +6,8 @@
 
 #include "ir/passes.h"
 #include "support/hash.h"
-#if defined(FTL_OS_MACOS)
-#include "os/macos/branches.h"
+#if defined(FTL_ARCH_A64)
+#include "arch/a64/branches.h"
 #endif
 
 namespace Ftl::Backend {
@@ -147,7 +147,7 @@ struct LinkImage {
     u8* code = nullptr;
     usize code_size = 0;
     u32 code_align = 16, entry = 0;
-    u32 startup_at = 0;
+    u32 startup_at = 0, dynamic_entry = 0;
     Vec<Reloc> relocs;
     i32 tcb = -1;
     bool debug = false;
@@ -159,8 +159,10 @@ struct LinkImage {
     // At a separate link the original preprocessor line maps are gone.
     // Nonzero line IDs then index these resolved locations (one-based).
     Vec<Pair<const char*, u32>> sources;
-#if defined(FTL_OS_MACOS)
-    DarwinBranches branches;
+#if defined(FTL_ARCH_A64)
+    A64Branches branches;
+#endif
+#if defined(FTL_NATIVE_LINK)
     struct DylibId {
         StringView name;
         u32 current = 0x10000, compat = 0x10000;
@@ -217,13 +219,26 @@ struct StartFixups {
 };
 StartFixups start_fixups(const LinkImage& img, const IR::Module& m);
 void write_executable(const char* path, LinkImage& img, IR::Module& m);
-#if defined(FTL_OS_MACOS)
+#if defined(FTL_OS_LINUX)
+void append_relocator(String& text, LinkImage& img, IR::Module& m);
+void append_dynamic_start(String& text, LinkImage& img, IR::Function* start);
+#endif
+#if defined(FTL_NATIVE_LINK)
 void select_native_members(Vec<StringView>& units, const Vec<StringView>& members);
-namespace Native { struct Index; }
+namespace Native {
+struct Index;
+void write(const char* path, LinkImage& img, IR::Module& m);
+}
+struct LibraryPath {
+    String path;
+    bool by_name; // Without an ELF SONAME, -l records a basename and a file input records its path.
+};
 class NativeLink {
     Unique<Native::Index> index;
    public:
-    Vec<String> dylibs, rpaths;
+    Vec<LibraryPath> dylibs;
+    Vec<String> rpaths;
+    bool pie = false;
     NativeLink();
     ~NativeLink();
     // The source driver knows the link order before the dirty object

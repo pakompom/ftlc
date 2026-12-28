@@ -5,15 +5,20 @@
 // cache boundary is exactly LinkImage: local branches are already fixed,
 // calls and addresses are still symbolic. Keep each body's relocations
 // together so an unused definition never pulls in its dependencies.
-#include "arch/a64/a64_asm.h"
-#include "dylib.cpp"
+#include "backend/backend.h"
+#if defined(FTL_OS_MACOS)
+#include "os/macos/dylib.cpp"
+#else
+#include "os/linux/dylib.cpp"
+#endif
 
 namespace Ftl::Backend::Native {
 
 using namespace IR;
 
-// A10 uses the 0.5 relocation numbers, including a new A64PagePair tag.
-constexpr StringView magic = "FTLC-A10";
+// Never mix instruction sets or platform ABIs in a cache or archive.
+constexpr StringView magic = target_os_macos ? "FTLC-A10" : target_is_x64 ? "FTLC-X01" : "FTLC-L01";
+constexpr usize header_size = target_os_linux ? 32 : 24;
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
@@ -30,7 +35,7 @@ struct SourceLine {
     u32 at, file, line;
 };
 struct Edge {
-    u32 at, ref; // The high byte encodes the AArch64 fixup. Data references are pointers.
+    u32 at, ref; // High byte: RelocKind. Data references are pointers.
     i64 addend;
     u32 target() const { return ref & 0xffffff; }
     RelocKind kind() const { return RelocKind(ref >> 24); }
@@ -122,6 +127,13 @@ void write(const char* path, LinkImage& img, Module& m) {
         u32 first = u32(edges.size());
         while (r < img.relocs.size() && img.relocs[r].at < to) {
             const Reloc& ref = img.relocs[r++];
+            // Local labels in a switch table move with this body. An
+            // image mark, by contrast, belongs to the final executable.
+            if (ref.kind == RelocKind::Abs32Code || ref.kind == RelocKind::ImageMark) {
+                edges.push_back({ref.at - from, u32(ref.kind) << 24 | (u32(ref.index) & 0xffffff),
+                                 ref.addend - (ref.kind == RelocKind::Abs32Code ? from : 0)});
+                continue;
+            }
             u32 target = ref.func ? function(ref.func) : data(ref.is_string, ref.index);
             edges.push_back({ref.at - from, target | u32(ref.kind) << 24, ref.addend});
         }
@@ -190,13 +202,14 @@ void write(const char* path, LinkImage& img, Module& m) {
     String header(magic);
     put_le(header, u32(syms.size())), put_le(header, u32(edges.size()));
     put_le(header, u32(m.startup.size())), put_le(header, img.startup_at);
+    if constexpr (target_os_linux) put_le(header, img.dynamic_entry), put_le(header, u32(img.pie));
     for (auto [priority, f] : m.startup)
         put_le(header, priority), put_le(header, funcs.at(f));
     auto view = [](const auto& v) { return StringView(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0])); };
     if (m.object_bytes) {
         m.object_bytes->reserve(header.size() + view(syms).size() + view(edges).size() + bytes.size());
         for (StringView part : {StringView(header), view(syms), view(edges), StringView(bytes)}) *m.object_bytes += part;
-    } else {
+    } else if constexpr (target_os_macos) {
         // Apple's ar runs ranlib, which discards non-Mach-O members. Give it
         // a real MH_OBJECT with one private note, without inventing any ld symbols.
         String note;
@@ -205,7 +218,7 @@ void write(const char* path, LinkImage& img, Module& m) {
         put_le<u64>(note, note_size);
         put_le<u64>(note, header.size() + view(syms).size() + view(edges).size() + bytes.size());
         write_output_file(path, {note, header, view(syms), view(edges), bytes}, false);
-    }
+    } else write_output_file(path, {header, view(syms), view(edges), bytes}, false);
 }
 
 struct Unit;
@@ -244,20 +257,22 @@ struct Unit {
     Records<Edge> edges;
     Vec<Node*> nodes, exports;
     StringView bytes;
-    u32 ne, ni, startup_at;
+    u32 ne, ni, startup_at, dynamic_entry = 0;
+    bool pie = false;
     const char* read(StringView in) {
         if (in.size() >= note_size && get_le<u32>(in, 0) == 0xfeedfacfu && in.substr(40, 4) == "FTLC")
             in.remove_prefix(note_size);
-        if (!in.starts_with(magic) && in.starts_with("FTLC-A"))
-            return "incompatible FTLC object version, rebuild --separate objects and archives";
-        if (!in.starts_with(magic) || in.size() < 24) return "invalid native unit";
+        if (!in.starts_with(magic) && in.starts_with("FTLC-"))
+            return "incompatible FTLC object version or target, rebuild --separate objects and archives";
+        if (!in.starts_with(magic) || in.size() < header_size) return "invalid native unit";
         u32 ns = get_le<u32>(in, 8);
         ne = get_le<u32>(in, 12);
         ni = get_le<u32>(in, 16), startup_at = get_le<u32>(in, 20);
-        usize to_syms = 24 + ni * sizeof(Startup);
+        if constexpr (target_os_linux) dynamic_entry = get_le<u32>(in, 24), pie = get_le<u32>(in, 28);
+        usize to_syms = header_size + ni * sizeof(Startup);
         usize to_edges = to_syms + ns * sizeof(Symbol), end = to_edges + ne * sizeof(Edge);
         if (end > in.size()) return "truncated native unit";
-        startup.data = in.data() + 24;
+        startup.data = in.data() + header_size;
         syms.data = in.data() + to_syms, edges.data = in.data() + to_edges;
         bytes = in.substr(end);
         nodes.resize(ns, nullptr);
@@ -344,18 +359,28 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
     Vec<Node*> live;
     Module m;
     LinkImage img;
+    img.pie = options.pie;
+    if (img.pie)
+        for (const Unit& u : objects)
+            if (!u.pie) fatal("-pie requires --separate objects compiled with -pie");
     Dylibs libs(options.dylibs);
     img.dylib_ids = libs.ids;
     img.rpaths = options.rpaths;
     // Archive and source definitions have already won their names. Only
     // look up live unresolved references, once per coalesced symbol. The
-    // first matching library supplies dyld's two-level namespace ordinal.
+    // first matching library supplies the import.
     auto resolve = [&](Node* n) {
         StringView library = libs.lookup(n->name(), defs);
         if (library.empty()) return false;
         if (n->sym.flags & Tls) fatal("importing thread-local '{}' is unsupported", n->name());
         n->live = true;
         n->sym.flags = (n->sym.flags & ~Undefined) | Import;
+#if defined(FTL_OS_LINUX)
+        if (!(n->sym.flags & Code)) {
+            if (!libs.data_size) fatal("cannot create a copy relocation for imported data '{}'", n->name());
+            n->sym.size = libs.data_size;
+        }
+#endif
         Function* f = n->function();
         f->undefined = true, f->text_pos = -1;
         m.host_imports[f] = {String(library), String(n->name())};
@@ -387,7 +412,9 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
                 }
                 return;
             }
+#if defined(FTL_ARCH_A64)
             img.branches.before(text, s.size, s.align);
+#endif
             img.code_align = max(img.code_align, s.align);
             text.append((-text.size()) & (s.align - 1), '\0');
             n->pos = u32(text.size());
@@ -415,21 +442,36 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
         }
     };
     place(entry);
+    auto patch_call = [&](u32 at, u32 to, i64 addend = 0) {
+#if defined(FTL_ARCH_A64)
+        img.branches.patch(text.data(), at, to);
+#else
+        i64 disp = to + addend - i64(at + 4);
+        if (disp != i32(disp)) fatal("text too large for 32-bit calls");
+        i32 value = i32(disp);
+        std::memcpy(text.data() + at, &value, 4);
+#endif
+    };
     // Codegen marks the point after runtime setup and before restoring
     // main's arguments. Equal priorities retain link order.
+    constexpr u32 call_size = target_is_x64 ? 5 : 4;
+    const u32 inserted = u32(init.size() * call_size);
     if (!init.empty()) {
-        if (!insert_at || insert_at > text.size() || insert_at % 4) fatal("invalid native startup offset");
+        if (!insert_at || insert_at > text.size() || (!target_is_x64 && insert_at % 4))
+            fatal("invalid native startup offset");
         std::ranges::stable_sort(init, {}, &Pair<u32, Node*>::first);
-        text.insert(insert_at, 4 * init.size(), '\0');
+        text.insert(insert_at, inserted, '\0');
         for (usize k = 0; k < init.size(); ++k) {
             Node* n = init[k].second;
             if ((n->sym.flags & (Code | Undefined | Import)) != Code) fatal("invalid native initializer");
             place(n);
-            u32 at = insert_at + u32(k * 4);
-            text[at + 3] = char(0x94); // BL
-            img.branches.patch(text.data(), at, n->pos);
+            u32 at = insert_at + u32(k * call_size);
+            if constexpr (target_is_x64) text[at++] = char(0xe8); // CALL rel32
+            else text[at + 3] = char(0x94); // BL
+            patch_call(at, n->pos);
         }
     }
+#if defined(FTL_OS_MACOS)
     // A foreign pthread has no FTLC thread block until its first callback.
     // Guard the observable address once, never a direct call, virtual
     // dispatch or TLS load. All relocations for &f share the same address.
@@ -475,6 +517,9 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
         n->fn = fn; // Export and address relocations must agree.
         return fn;
     };
+#else
+    auto address = [](Node* n) { return n->function(); };
+#endif
     for (Unit& u : objects)
         for (Node* n : u.exports) {
             place(n);
@@ -484,7 +529,18 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
         Node* n = live[i];
         for (u32 k = 0; k < n->sym.count; ++k) {
             Edge r = n->unit->edges[n->sym.first + k];
-            bool pair = r.kind() == RelocKind::A64PagePair || r.kind() == RelocKind::A64MovTpOff32;
+            u32 at = n->pos + r.at;
+            if (n == entry && at >= insert_at) at += inserted;
+            if (r.kind() == RelocKind::Abs32Code || r.kind() == RelocKind::ImageMark) {
+                if (usize(r.at) + 4 > n->sym.size) fatal("invalid native relocation");
+                img.relocs.push_back({at, r.kind(), false, i32(r.target()),
+                                      r.addend + (r.kind() == RelocKind::Abs32Code ? n->pos : 0)});
+                continue;
+            }
+            bool pair = r.kind() == RelocKind::A64MovAbs32 || r.kind() == RelocKind::A64MovTpOff32;
+#if defined(FTL_OS_MACOS)
+            pair |= r.kind() == RelocKind::A64PagePair;
+#endif
             if (r.target() >= n->unit->nodes.size() || usize(r.at) + ((n->sym.flags & Code) && !pair ? 4 : 8) > n->sym.size)
                 fatal("invalid native relocation");
             Node* d = n->unit->get(r.target());
@@ -496,7 +552,8 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
                 }
             }
             bool str = d->sym.flags & Literal;
-            bool call = r.kind() == RelocKind::A64Call26;
+            bool call = (n->sym.flags & Code) && (r.kind() == RelocKind::A64Call26
+                || r.kind() == RelocKind::CallRel32 || r.kind() == RelocKind::CallRel32Off);
             // Both a function address and imported data denote symbols
             // without storage in this image. Mark the latter and imported
             // function pointers for dyld binding instead of local rebasing.
@@ -506,11 +563,10 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
                 Global& alias = m.globals.emplace_back();
                 alias.function = target;
                 alias.undefined = d->sym.flags & Import;
+                if (!(d->sym.flags & Code)) alias.size = d->sym.size;
             }
             if (n->sym.flags & Code) {
-                u32 at = n->pos + r.at;
-                if (n == entry && at >= insert_at) at += u32(init.size() * 4);
-                if (call && !(d->sym.flags & Import)) img.branches.patch(text.data(), at, d->pos);
+                if (call && !(d->sym.flags & Import)) patch_call(at, d->pos, r.addend);
                 else img.relocs.push_back({at, r.kind(), str, d->index, r.addend, call ? d->fn : nullptr});
             } else {
                 m.globals[n->index].relocs.push_back({r.at, str ? d->index : -1, str ? -1 : d->index, r.addend});
@@ -518,6 +574,17 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeLin
         }
     }
     if (img.tcb < 0) fatal("missing native entry thread block");
+#if defined(FTL_OS_LINUX)
+    // Only the final link knows whether the kernel or the dynamic loader
+    // will start the program. The latter already owns the thread pointer.
+    if (!img.dylib_ids.empty()) {
+        img.dynamic_entry = entry->unit->dynamic_entry;
+        Function* start = arena().make<Function>();
+        start->name = "__libc_start_main", start->undefined = true;
+        m.host_imports[start] = {"libc.so.6", start->name};
+        append_dynamic_start(text, img, start);
+    } else if (img.pie) append_relocator(text, img, m);
+#endif
     if (symbols) {
         img.cxx = false;
         for (Unit& u : objects) for (u32 i = 0; i < u.nodes.size(); ++i) {

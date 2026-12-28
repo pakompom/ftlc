@@ -33,6 +33,13 @@ Relative encode_relative(Vec<u64> at) {
     return out;
 }
 
+static bool tls_info(const Global& g) { return g.size == 40 && g.name == "__ftl_tls_info"; }
+
+struct Dynamic;
+#if defined(FTL_OS_LINUX)
+#include "dynamic.h"
+#endif
+
 struct SymbolData {
     u64 image_base;
     usize text_off, data_off, data_size, bss_end;
@@ -44,6 +51,7 @@ struct SymbolData {
     usize dynamic_size;
     const Vec<u64>* glob_addr;
     const Vec<u8>* glob_live;
+    const Dynamic* dyn;
 };
 [[maybe_unused]] void append_symbols(
     Vec<u8>& head, Vec<u8>& tail, usize base, LinkImage& img, const IR::Module& m, const SymbolData& sd
@@ -128,6 +136,12 @@ struct SymbolData {
         n_str = shname(".strtab"), n_ro = shname(".rodata");
     u32 n_relro = sd.relro_size ? shname(".data.rel.ro") : 0, n_dynamic = sd.dynamic_size ? shname(".dynamic") : 0;
     u32 n_dynstr = sd.dynamic_size ? shname(".dynstr") : 0;
+#if defined(FTL_OS_LINUX)
+    Vec<u32> dyn_names;
+    if (sd.dyn)
+        for (const char* name : {".dynstr", ".dynsym", ".hash", ".rela.dyn", ".dynamic", ".got", ".plt"})
+            dyn_names.push_back(shname(name));
+#endif
     Vec<u32> n_dwarf;
     for (auto& d : dwarf) n_dwarf.push_back(shname(d.first));
     u32 n_shstr = shname(".shstrtab");
@@ -147,15 +161,35 @@ struct SymbolData {
     sh(n_sym, 2, 0, 0, sym_off, sym_size, ShStrtab, n_local, 8, 24);
     sh(n_str, 3, 0, 0, str_off, strtab.size(), 0, 0, 1, 0);
     sh(n_ro, 1, 2, sd.ro_addr, sd.ro_off, sd.ro_size, 0, 0, 8, 0);
-    if (sd.relro_size) sh(n_relro, 1, 3, sd.relro_addr, sd.relro_off, sd.relro_size, 0, 0, 8, 0);
+    usize relro_skip = 0;
+#if defined(FTL_OS_LINUX)
+    if (sd.dyn) relro_skip = sd.dyn->dynamic + sd.dyn->size - sd.relro_addr;
+#endif
+    if (sd.relro_size)
+        sh(n_relro, 1, 3, sd.relro_addr + relro_skip, sd.relro_off + relro_skip, sd.relro_size - relro_skip, 0, 0, 8, 0);
     if (sd.dynamic_size) {
         u32 dynstr = ShRelro + (sd.relro_size != 0);
         sh(n_dynstr, 3, 2, sd.data_addr + data_size - 8, sd.data_off + data_size - 8, 1, 0, 0, 1, 0);
         sh(n_dynamic, 6, 3, sd.data_addr + data_size, sd.data_off + data_size, sd.dynamic_size, dynstr, 0, 8, 16);
     }
+    u16 shnum = u16(8 + (sd.relro_size != 0) + 2 * (sd.dynamic_size != 0) + dwarf.size());
+#if defined(FTL_OS_LINUX)
+    if (const Dynamic* d = sd.dyn) {
+        u32 str = ShRelro + 1, sym = str + 1;
+        auto off = [&](u64 address) { return sd.relro_off + address - sd.relro_addr; };
+        sh(dyn_names[0], 3, 2, d->str, off(d->str), d->str_size, 0, 0, 1, 0);
+        sh(dyn_names[1], 11, 2, d->sym, off(d->sym), d->str - d->sym, str, 1, 8, 24);
+        sh(dyn_names[2], 5, 2, d->hash, off(d->hash), d->sym - d->hash, sym, 0, 4, 4);
+        sh(dyn_names[3], 4, 2, d->rela, off(d->rela), d->dynamic - d->rela, sym, 0, 8, 24);
+        sh(dyn_names[4], 6, 3, d->dynamic, off(d->dynamic), d->size, str, 0, 8, 16);
+        sh(dyn_names[5], 1, 3, d->got, off(d->got), d->hash - d->got, 0, 0, 8, 8);
+        usize plt = text_off + img.code_size;
+        sh(dyn_names[6], 1, 6, image_base + plt, plt, d->plt.size(), 0, 0, target_function_align, d->stub);
+        shnum += u16(dyn_names.size());
+    }
+#endif
     for (usize k = 0; k < dwarf.size(); ++k) sh(n_dwarf[k], 1, 0, 0, dwarf_off[k], dwarf[k].second.size(), 0, 0, 1, 0);
     sh(n_shstr, 3, 0, 0, shstr_off, shstr.size(), 0, 0, 1, 0);
-    u16 shnum = u16(8 + (sd.relro_size != 0) + 2 * (sd.dynamic_size != 0) + dwarf.size());
     auto patch = [&](usize at, auto v) { std::memcpy(&head[at], &v, sizeof v); };
     patch(40, u64{sh_off}), patch(58, u16{64});
     patch(60, shnum), patch(62, u16(shnum - 1));
@@ -200,8 +234,6 @@ struct SymbolData {
     }
 }
 
-static bool tls_info(const Global& g) { return g.size == 40 && g.name == "__ftl_tls_info"; }
-
 StartFixups start_fixups(const LinkImage& img, const IR::Module& m) {
     StartFixups need;
     if (!img.pie) return need;
@@ -220,12 +252,33 @@ StartFixups start_fixups(const LinkImage& img, const IR::Module& m) {
 }
 
 void write_executable(const char* path, LinkImage& img, IR::Module& m) {
+#if defined(FTL_NATIVE_LINK)
+    if (m.native_object) return Native::write(path, img, m);
+#endif
+    Vec<u8> glob_live(m.globals.size(), 0), str_live(m.strings.size(), 0);
+    mark_live(img, m, glob_live, str_live);
+    StringView interpreter;
+    usize stubs = 0;
+    bool host_tls = false;
+#if defined(FTL_OS_LINUX)
+    Unique<Dynamic> dyn;
+    if (!img.dylib_ids.empty()) {
+        dyn = std::make_unique<Dynamic>(img, m, glob_live);
+        interpreter = dyn->interpreter;
+        stubs = dyn->calls * dyn->stub;
+        host_tls = dyn->tls;
+    }
+#endif
+    bool hosted = !interpreter.empty();
     const u64 image_base = img.pie ? 0 : fixed_image_base;
-    const StartFixups need = start_fixups(img, m);
-    const u16 headers = u16(4 + img.pie + need.relocates() + 2 * need.relro);
+    const StartFixups need = hosted ? StartFixups{} : start_fixups(img, m);
+    // A hosted process always needs PHDR, INTERP, DYNAMIC and the
+    // read-only-after-relocation segment pair, even without -pie.
+    const u16 headers = u16(4 + (hosted ? 5 + host_tls : img.pie + need.relocates() + 2 * need.relro));
     usize text_align = max<usize>(img.code_align, 16);
-    usize text_off = target_os_windows ? page : (64 + headers * 56 + text_align - 1) & ~(text_align - 1);
-    usize text_end = text_off + img.code_size;
+    usize interp_at = 64 + headers * 56;
+    usize text_off = target_os_windows ? page : (interp_at + interpreter.size() + hosted + text_align - 1) & ~(text_align - 1);
+    usize text_end = text_off + img.code_size + stubs;
     const u64 segment_align = img.pie ? image_align(m) : page;
     auto next_segment = [&](u64 prev_end, usize off) {
         return ((prev_end + segment_align - 1) & ~(segment_align - 1)) + (target_os_windows ? 0 : off & (segment_align - 1));
@@ -234,8 +287,6 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     u64 ro_addr = next_segment(image_base + text_end, ro_off);
     usize relro_off = 0, data_off = 0;
     u64 relro_addr = 0, data_addr = 0;
-    Vec<u8> glob_live(m.globals.size(), 0), str_live(m.strings.size(), 0);
-    mark_live(img, m, glob_live, str_live);
     enum : u8 { Data, Ro, Relro };
     Vec<u8> ro_glob(m.globals.size(), 0);
     for (usize i = 0; i < m.globals.size(); ++i)
@@ -269,6 +320,9 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         if (part == Relro) {
             relro_off = (ro_off + ro.size() + 15) & ~usize(15);
             relro_addr = next_segment(ro_addr + ro.size(), relro_off);
+#if defined(FTL_OS_LINUX)
+            if (dyn) dyn->layout(relro, relro_addr, image_base + text_off, img);
+#endif
             if (!img.pie) continue;
         } else if (part == Data) {
             data_off = (relro_off + relro.size() + 15) & ~usize(15);
@@ -346,6 +400,12 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         for (usize i = 0; i < m.globals.size(); ++i) {
             auto& g = m.globals[i];
             if (!g.zero || g.tls || !glob_live[i] || (g.size >= (1u << 20)) != (big == 1)) continue;
+            // A local function or import stub has a text address. Imported
+            // data instead needs storage for the loader's copy relocation.
+            if (g.function && g.function->text_pos >= 0) {
+                glob_addr[i] = image_base + text_off + u64(g.function->text_pos);
+                continue;
+            }
             bss = (data_addr + bss + g.align - 1) / g.align * g.align - data_addr;
             glob_addr[i] = data_addr + bss;
             bss += g.size;
@@ -367,6 +427,9 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             std::memcpy(image_at(glob_addr[i]), info, 40);
             break;
         }
+#if defined(FTL_OS_LINUX)
+    if (dyn) dyn->relocate(m, glob_addr, image_at);
+#endif
     if (need.relocates()) {
         auto put = [&, to = image_at(relr_addr)](auto... v) mutable { ((std::memcpy(to, &v, 8), to += 8), ...); };
         for (u64 v : relative.relr) put(v);
@@ -397,22 +460,25 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         if (v != i32(v)) fatal("{} too large for 32-bit addressing", what);
         patch32(at, u32(v));
     };
+    // Linux x86-64 uses TLS variant II (template below TP). On AArch64
+    // ld.so instead places the template after an aligned 16-byte TCB.
+    u64 tp = hosted && !target_is_x64 ? tls_start - tls_align : tcb_addr;
     for (const Reloc& r : img.relocs) {
         switch (r.kind) {
             case RelocKind::A64Call26: {
                 if (r.func->text_pos < 0 && r.func->undefined) break;
                 if (r.func->text_pos < 0) fatal("internal: call to unemitted function '{}'", r.func->name);
-                i64 off = r.func->text_pos - i64(r.at);
-                if (off >= (i64{1} << 27) || off < -(i64{1} << 27)) fatal("text too large for a64 branches");
-                patch_or(r.at, u32(off >> 2) & 0x3FFFFFF);
+#if defined(FTL_ARCH_A64)
+                img.branches.patch(img.code, r.at, u32(r.func->text_pos));
+#endif
                 break;
             }
             case RelocKind::A64MovAbs32:
             case RelocKind::A64MovTpOff32: {
                 u64 addr = (r.is_string ? str_addr[r.index] : glob_addr[r.index]) + u64(r.addend);
-                if (r.kind == RelocKind::A64MovTpOff32 && i64(addr - tcb_addr) != i32(addr - tcb_addr))
+                if (r.kind == RelocKind::A64MovTpOff32 && i64(addr - tp) != i32(addr - tp))
                     fatal("thread-local data too large for 32-bit addressing");
-                u32 v = r.kind == RelocKind::A64MovTpOff32 ? u32(addr - tcb_addr) : u32(addr);
+                u32 v = r.kind == RelocKind::A64MovTpOff32 ? u32(addr - tp) : u32(addr);
                 if (r.kind == RelocKind::A64MovAbs32 && addr > 0xffffffff) fatal("data segment too large for absolute addressing");
                 patch_or(r.at, (v & 0xFFFF) << 5);
                 patch_or(r.at + 4, (v >> 16) << 5);
@@ -532,30 +598,41 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     std::memcpy(out.data(), ident, 16);
     put(16, u16(img.pie ? 3 : 2), u16{arch_info.elf_machine}, u32{1}, u64{image_base + text_off + img.entry}, u64{64});
     put(52, u16{64}, u16{56}, headers);
-    constexpr u32 pt_load = 1, pt_dynamic = 2, pt_phdr = 6, pt_gnu_stack = 0x6474e551, pt_gnu_relro = 0x6474e552,
-                  pf_x = 1, pf_w = 2, pf_r = 4;
+    constexpr u32 pt_load = 1, pt_dynamic = 2, pt_interp = 3, pt_phdr = 6, pt_tls = 7,
+                  pt_gnu_stack = 0x6474e551, pt_gnu_relro = 0x6474e552, pf_x = 1, pf_w = 2, pf_r = 4;
     usize ph = 64;
     auto segment = [&](u32 type, u32 flags, u64 off, u64 addr, u64 file_size, u64 mem_size, u64 align) {
         put(ph, type, flags, off, addr, addr, file_size, mem_size, align);
         ph += 56;
     };
-    if (img.pie) segment(pt_phdr, pf_r, 64, 64, headers * 56, headers * 56, 8);
+    if (img.pie || hosted) segment(pt_phdr, pf_r, 64, image_base + 64, headers * 56, headers * 56, 8);
+    if (dyn) {
+        std::memcpy(out.data() + interp_at, interpreter.data(), interpreter.size());
+        segment(pt_interp, pf_r, interp_at, image_base + interp_at, interpreter.size() + 1, interpreter.size() + 1, 1);
+    }
     segment(pt_load, pf_r | pf_x, 0, image_base, text_end, text_end, segment_align);
     segment(pt_load, pf_r, ro_off, ro_addr, ro.size(), ro.size(), segment_align);
-    if (!relro.empty()) segment(pt_load, pf_r | pf_w, relro_off, relro_addr, relro.size(), relro.size(), segment_align);
+    // ld.so protects whole pages. Map padding up to the largest supported
+    // page boundary too, or on smaller-page kernels RELRO would span a hole.
+    u64 protected_size = relro.size();
+    if (hosted) protected_size += (-(relro_addr + protected_size)) & (page - 1);
+    if (!relro.empty()) segment(pt_load, pf_r | pf_w, relro_off, relro_addr, relro.size(), protected_size, segment_align);
     segment(pt_load, pf_r | pf_w, data_off, data_addr, data.size(), max<usize>(bss, 1), segment_align);
     if (dynamic_size)
         segment(pt_dynamic, pf_r | pf_w, data_off + (dynamic_addr - data_addr), dynamic_addr, dynamic_size, dynamic_size, 8);
-    if (!relro.empty()) segment(pt_gnu_relro, pf_r, relro_off, relro_addr, relro.size(), relro.size(), 1);
+    if (dyn) segment(pt_dynamic, pf_r | pf_w, relro_off + (dyn->dynamic - relro_addr), dyn->dynamic, dyn->size, dyn->size, 8);
+    if (host_tls) segment(pt_tls, pf_r, data_off + (tls_start - data_addr), tls_start, tls_size, tls_size, tls_align);
+    if (!relro.empty()) segment(pt_gnu_relro, pf_r, relro_off, relro_addr, relro.size(), protected_size, 1);
     segment(pt_gnu_stack, pf_r | pf_w, 0, 0, 0, 0, 16);
     if (syms)
         append_symbols(out, tail, data_off + data.size(), img, m,
                        {image_base, text_off, data_off, data.size(), max<usize>(bss, data.size()), data_addr, ro_off,
-                        ro.size(), ro_addr, relro_off, relro.size(), relro_addr, dynamic_size, &glob_addr, &glob_live});
+                        ro.size(), ro_addr, relro_off, relro.size(), relro_addr, dynamic_size, &glob_addr, &glob_live, dyn.get()});
     const u8 pad[16] = {};
     auto bytes = [](const void* p, usize n) { return StringView(static_cast<const char*>(p), n); };
     write_output_file(path,
-                      {bytes(out.data(), out.size()), bytes(img.code, img.code_size), bytes(pad, ro_off - text_end),
+                      {bytes(out.data(), out.size()), bytes(img.code, img.code_size), dyn ? StringView(dyn->plt) : StringView(),
+                       bytes(pad, ro_off - text_end),
                        bytes(ro.data(), ro.size()), bytes(pad, relro_off - ro_off - ro.size()),
                        bytes(relro.data(), relro.size()), bytes(pad, data_off - relro_off - relro.size()),
                        bytes(data.data(), data.size()), bytes(tail.data(), tail.size())},

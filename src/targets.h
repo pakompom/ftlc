@@ -14,6 +14,11 @@
 #define FTL_OS_LINUX 1
 #endif
 
+// Targets that can bind separately compiled LinkImages and host libraries.
+#if (defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)) || defined(FTL_OS_LINUX)
+#define FTL_NATIVE_LINK 1
+#endif
+
 namespace Ftl {
 
 enum class Arch : u8 { X64, A64, Wasm };

@@ -9,7 +9,7 @@ namespace Ftl::Backend {
 // B and BL reach [-128 MiB, 128 MiB). Native links resolve most calls while
 // appending code. Leave room between bodies so adding a relay never moves a
 // resolved address, a debug row or a branch inside a function.
-class DarwinBranches {
+class A64Branches {
     static constexpr u32 stride = 120u << 20, capacity = 256u << 10;
     struct Island {
         u32 next, end;
@@ -23,7 +23,7 @@ class DarwinBranches {
     // Choose the furthest reachable relay toward the destination. Check the
     // actual slot even on a hit: an earlier slot can be just out of reach
     // when branching backwards. Each relay is a B, preserving LR and all
-    // argument registers for calls, tail calls and jumps to dyld stubs.
+    // argument registers for calls, tail calls and jumps to import stubs.
     u32 relay(u8* code, u32 from, u32 to) {
         Island* best = nullptr;
         u32 dest = from;

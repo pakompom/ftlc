@@ -211,9 +211,9 @@ struct Dylibs {
     Vec<LinkImage::DylibId> ids;
     usize expanded = 0;
 
-    explicit Dylibs(const Vec<String>& paths) {
-        for (const String& path : paths) {
-            auto lib = std::make_unique<Dylib>(path, ids.size());
+    explicit Dylibs(const Vec<LibraryPath>& paths) {
+        for (const auto& input : paths) {
+            auto lib = std::make_unique<Dylib>(input.path, ids.size());
             if (any_of(ids, [&](const auto& id) { return id.name == lib->id.name; })) continue;
             ids.push_back(lib->id);
             files.push_back(std::move(lib));

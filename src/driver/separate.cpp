@@ -1,7 +1,7 @@
 // MIT License, see LICENSE
 // Copyright (c) 2026 Rysana, Inc.
 
-#if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
+#if defined(FTL_NATIVE_LINK)
 namespace Separate {
 using namespace Ftl;
 
@@ -123,10 +123,14 @@ static constexpr StringView runtime[] = {
     "__ftl_alloc", "__ftl_alloc_exc", "__ftl_node_take", "__ftl_node_alloc", "__ftl_node_free", "__ftl_vec_set_capacity",
     "__ftl_str_set_slow", "__ftl_str_copy_slow", "__ftl_str_append_slow", "__ftl_str_cat_slow", "__ftl_str_push_slow",
     "__ftl_vec_set_capacity_slow", "__ftl_alloc_aligned", "__ftl_put_str", "__ftl_fflush_all", "__ftl_put_fmt_f64",
-    "memcpy", "memset", "memmove", "__ftl_tls_enter"
+    "memcpy", "memset", "memmove",
+#if defined(FTL_OS_MACOS)
+    "__ftl_tls_enter"
+#endif
 };
 
 static Clock::time_point link(const Options& opt, Vec<String>& paths, Vec<String>& objects, Backend::NativeLink& linker) {
+    linker.pie = opt.link.pie;
     linker.dylibs = opt.dylibs;
     linker.rpaths = opt.rpaths;
     usize added = 0;
@@ -163,7 +167,10 @@ static Hash128 command_key(const Options& opt, int argc, char** argv, bool share
     String compiler = Track::stat_sig(Ftl::self_exe(), false);
     if (compiler.empty()) compiler = Track::stat_sig(argv[0], false);
     if (compiler.empty() || !uncached_variable().empty()) return {};
-    flags.field(current_dir()).field(compiler).field(opt.headers.sdk);
+    flags.field(current_dir()).field(compiler);
+#if defined(FTL_OS_MACOS)
+    flags.field(opt.headers.sdk);
+#endif
     if (const char* stamp = std::getenv("SOURCE_DATE_EPOCH")) flags.field(stamp);
     // parse_args retains the argv pointers. Do not let adding a translation
     // unit, reordering the link or changing -j invalidate every other object.
@@ -235,7 +242,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     // library relinks the program without recompiling any clients.
     auto link_stamp = [&] {
         String id = Track::stat_sig(opt.output.c_str(), false);
-        for (auto& path : opt.dylibs) id += "/" + Track::stat_sig(path.c_str(), false);
+        for (const auto& lib : opt.dylibs) id += "/" + Track::stat_sig(lib.path.c_str(), false);
         return id;
     };
     bool owned_link = reuse && source_only;
