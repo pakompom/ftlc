@@ -7094,15 +7094,11 @@ Type* Parser::overload_set_arg(Deduction& d, Type* pp, Expr* e) {
     Vec<Func*> set;
     if (auto o = overload_refs_.find(e); o != overload_refs_.end()) {
         set = o->second;
-    } else if (e->fn->next_overload) {
+    } else {
         for (Func* g = e->fn; g; g = g->next_overload) set.push_back(g);
         if (any_of(set, [](Func* g) { return !g->runtime; }))
             erase_if(set, [](Func* g) { return g->runtime; });
         if (set.size() == 1) return visible_func_type(set[0]);
-    } else {
-        collect_methods(e->fn->cls, e->fn->method, set);
-        erase_if(set, [](Func* g) { return !g->is_static; });
-        if (set.size() < 2) return visible_func_type(e->fn);
     }
     for (Func* g : set) {
         Deduction t = d;
@@ -7129,13 +7125,9 @@ int Parser::deduce_call_arg(Deduction& d, TemplateDef* td, Type* pp, Expr* e, De
                    return !t->runtime || (e->fn->runtime && !e->fn->c_runtime);
                }))
             return -1;
-        at = visible_func_type(e->fn), fn_lv = true;
-        bool listed = overload_refs_.contains(e);
-        if (e->fn->next_overload || listed || (e->fn->cls && e->fn->is_static && e->fn->cls->is_struct())) {
-            Type* only = overload_set_arg(d, pp, e);
-            if (!only || (!e->fn->next_overload && !listed && !same_type(only, visible_func_type(e->fn)))) return -1;
-            at = only;
-        }
+        fn_lv = true;
+        at = e->fn->next_overload || overload_refs_.contains(e) ? overload_set_arg(d, pp, e) : visible_func_type(e->fn);
+        if (!at) return -1;
     } else if (at->kind == TypeKind::Func) {
         fn_lv = true;
     } else if (auto m = mfp_overloads_.find(e); m != mfp_overloads_.end()) {
