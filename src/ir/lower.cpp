@@ -252,6 +252,64 @@ bool sysv_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out) {
     return true;
 }
 
+// A SysV record gets one register per eightbyte, except SSE/SSEUP which
+// shares one vector register. Reuse the naked return classifier. Its small
+// integer pieces name memory accesses, not separate argument registers.
+NativeArg sysv_aggregate(Type* t) {
+    SmallVec<Function::RetPiece, 2> pieces;
+    if (!sysv_ret_pieces(t, pieces)) return {};
+    NativeArg a{0, u8(min(t->align, 16u)), 1, false, Ty::None, u8(t->size)};
+    for (auto p : pieces) {
+        Ty lane = p.mem == Ty::F32 || p.mem == Ty::F64 || p.mem == Ty::V128 ? p.mem : Ty::I64;
+        if (p.offset < 8) a.lane = lane;
+        else a.second = lane, a.count = 2;
+    }
+    return a;
+}
+
+void sysv_signature(const Func& src, Function& f) {
+    const auto& ps = src.ty->params;
+    bool result = src.ty->base->is_aggregate() && !ps.empty() && ps[0]->is_ptr();
+    bool va = src.ty->variadic && (!src.cls || !src.runtime);
+    if (!va && !result && none_of(ps, [](const Type* t) { return t->kind == TypeKind::Ref && t->copy_in; })) return;
+    auto& d = *(f.native_abi = arena().make<NativeABI>());
+    d.variadic = va;
+    if (va && !src.va) f.params.push_back(Ty::I64);
+    if (result) {
+        d.result = sysv_aggregate(src.ty->base);
+        d.sret = !d.result.count;
+        d.expand = true;
+    }
+    d.args.reserve(f.params.size());
+    u32 gp = 0, fp = 0;
+    for (usize k = d.result.count != 0; k < f.params.size(); ++k) {
+        NativeArg a{0, 8, 1};
+        Type* p = k < ps.size() ? ps[k] : nullptr;
+        if (p && p->kind == TypeKind::Ref && p->copy_in && trivially_copyable(p->base)) {
+            Type* t = p->base;
+            NativeArg group = sysv_aggregate(t);
+            u32 n = 0;
+            for (u32 j = 0; j < group.count; ++j) n += group.lane_at(j) == Ty::I64;
+            // Either both banks have room or the entire object is passed
+            // on the stack, leaving both cursors intact for later scalars.
+            if (group.count && gp + n <= 6 && fp + group.count - n <= 8) {
+                a = group;
+                gp += n;
+                fp += a.count - n;
+                d.expand = true;
+            } else {
+                a.byval = t->size;
+                a.align = u8(max(8u, min(t->align, 16u)));
+            }
+        } else if (!(src.dispatcher && !src.body && !src.imported && k == src.fp_id)) {
+            if (f.params[k] == Ty::F32 || f.params[k] == Ty::F64 || f.params[k] == Ty::V128) fp = min(fp + 1, 8u);
+            else gp = min(gp + 1, 6u);
+        }
+        d.args.push_back(a);
+        if (a.count == 2) d.args.emplace_back();
+    }
+}
+
 bool reg_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out, u32 limit) {
     if (!t->is_struct() || t->size > limit || !trivially_copyable(t)) return false;
     if (t->is_short_vector()) {
@@ -271,11 +329,11 @@ bool reg_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out, u32 limit) {
     return true;
 }
 
-DarwinArg darwin_aggregate(Type* t, bool result = false) {
+NativeArg a64_aggregate(Type* t, bool result = false) {
     // Darwin packs every sub-64-bit vector argument into a single W slot.
     // Results follow the native lane layout instead. Three bytes are
     // scalarized into w0..w2, while power-of-two lane counts use v0.
-    if (t->size < 8)
+    if (target_os_macos && t->size < 8)
         if (const Type* lanes = t->a64_vector_lanes()) {
             u8 n = u8(lanes->count), size = u8(t->size);
             if (!result) return {4, 4, 1, false, Ty::I32, size, n};
@@ -283,40 +341,40 @@ DarwinArg darwin_aggregate(Type* t, bool result = false) {
             if (n == 1) return {4, 4, 1, false, Ty::F32, size, n};
             return {8, 8, 1, false, Ty::F64, size, n};
         }
-    const Type* member = darwin_record_lane(t);
+    const Type* member = a64_record_lane(t);
     if (!member) return {};
     Ty lane = member->is_struct() ? short_vector_ty(member) : mem_ty(member);
     u32 width = ty_size(lane), n = (t->size + width - 1) / width;
-    // Darwin rounds integer aggregates to complete words on the stack,
+    // AAPCS64 rounds integer aggregates to complete words on the stack,
     // even for a four-byte record. Keep the actual object extent too.
     return {u8(n * width), u8(max(width, min(16u, t->align))), u8(n), false, lane, u8(t->size)};
 }
 
-DarwinArg darwin_param(Type* p) {
+NativeArg a64_param(Type* p) {
     if (p->kind == TypeKind::Ref && p->copy_in)
-        if (DarwinArg a = darwin_aggregate(p->base); a.count) return a;
+        if (NativeArg a = a64_aggregate(p->base); a.count) return a;
     u8 size = u8(ty_size(mem_ty(p)));
     return {size, size, 1, p->is_integer() && !p->is_unsigned()};
 }
 
-void darwin_signature(const Func& src, Function& f) {
+void a64_signature(const Func& src, Function& f) {
     const auto& ps = src.ty->params;
     bool result = src.ty->base->is_aggregate() && !ps.empty() && ps[0]->is_ptr();
     bool va = src.ty->variadic && (!src.cls || !src.runtime);
     if (!va && !result && none_of(ps, [&](const Type* t) {
             return (t->kind == TypeKind::Ref && t->copy_in) || (ps.size() > 8 && t->is_integer() && t->size < 4);
         })) return;
-    auto& d = *(f.darwin = arena().make<DarwinABI>());
+    auto& d = *(f.native_abi = arena().make<NativeABI>());
     d.variadic = va;
-    d.forwards_varargs = va && src.dispatch_of() && src.dispatch_of()->vslot >= 0;
+    d.forwards_varargs = target_os_macos && va && src.dispatch_of() && src.dispatch_of()->vslot >= 0;
     if (result) {
-        d.result = darwin_aggregate(src.ty->base, true);
+        d.result = a64_aggregate(src.ty->base, true);
         d.sret = !d.result.count;
         d.expand = !d.sret;
     }
     d.args.reserve(ps.size() + va);
     for (usize k = d.result.count != 0; k < ps.size(); ++k) {
-        DarwinArg a = darwin_param(ps[k]);
+        NativeArg a = a64_param(ps[k]);
         d.expand |= a.payload != 0;
         d.args.push_back(a);
         for (u32 j = 1; j < a.count; ++j) d.args.emplace_back();
@@ -779,7 +837,7 @@ class Lowerer {
         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
         // Only a private function can use body-dependent register promotion.
         // The other end of an escaped call may be a cached object or an
-        // external library. On Darwin fix that ABI from its declaration.
+        // external library. Fix its ABI from the declaration alone.
         // A variadic virtual thunk has to preserve the caller's stack. Use
         // the method ABI even for a thunk whose address never escapes.
         bool private_abi = !prog_.native_object || (!f->external && !(f->dispatch_of() && f->va)
@@ -803,7 +861,8 @@ class Lowerer {
                         {static_cast<u8>(i), u8(max<u32>(p->align, 8)), rp});
             }
         if (f->va) irf->params.push_back(Ty::I64);
-        if (target_os_macos && !private_abi) darwin_signature(*f, *irf);
+        if (target_is_x64 && target_os_linux && !private_abi) sysv_signature(*f, *irf);
+        if (arch_info.arch == Arch::A64 && !private_abi) a64_signature(*f, *irf);
         // The parser can reuse a library declaration for a user body.
         // Folding strlen or memcmp by name would discard its effects.
         irf->is_runtime = f->runtime && !f->user_def;
@@ -888,15 +947,15 @@ class Lowerer {
                 symbol = arena().make<Function>();
                 symbol->name = irf->name, symbol->params = irf->params;
                 symbol->ret_ty = irf->ret_ty, symbol->ret_bool = irf->ret_bool;
-                symbol->darwin = irf->darwin;
+                symbol->native_abi = irf->native_abi;
                 symbol->external = symbol->undefined = true;
             }
             symbol->attrs = never_returns(irf) ? FnAttr::NoReturn : 0;
             symbol->is_runtime = false;
         }
-        if (irf->darwin && irf->darwin->expand) {
-            sh_.mod.darwin_aggregates.push_back(irf);
-            if (symbol != irf) sh_.mod.darwin_aggregates.push_back(symbol);
+        if (irf->native_abi && irf->native_abi->expand) {
+            sh_.mod.native_aggregates.push_back(irf);
+            if (symbol != irf) sh_.mod.native_aggregates.push_back(symbol);
         }
         slot.store(arena().make<LowerShared::Node>(LowerShared::Node{symbol, index}), std::memory_order_release);
         if (!f->body || f->imported) return symbol;
@@ -3438,7 +3497,7 @@ class Lowerer {
                     Inst* v = early.empty() ? value(a) : early[ai];
                     if (atomic_word_struct(a->ty) && a->kind != ExprKind::Call) v = atomic_struct_copy(a->ty, v);
                     usize k = c->ops.size();
-                    if (k == 0 && checked && (callee->reg_ret || (callee->darwin && callee->darwin->result.count))
+                    if (k == 0 && checked && (callee->reg_ret || (callee->native_abi && callee->native_abi->result.count))
                         && !fresh_temporary(a)) {
                         ret_dst = v;
                         v = ret_tmp = new_alloca(e->fn->ty->base->size, e->fn->ty->base->align);
@@ -3449,6 +3508,19 @@ class Lowerer {
                 }
                 for (usize k = c->ops.size(); e->fn->link && k < callee->params.size(); ++k)
                     c->ops.push_back(zero_of(callee->params[k]));
+                // Linux passes unnamed arguments in the ordinary register
+                // banks, while FTLC's va_list walks a contiguous pack. Read
+                // back the promoted values *after* evaluating it, so each
+                // expression runs once whichever definition wins the link.
+                if (target_os_linux && callee->native_abi && callee->native_abi->variadic && !e->fn->link)
+                    if (auto q = prog_.variadic_fp.find(e); q != prog_.variadic_fp.end()) {
+                        Inst* pack = c->ops.back();
+                        u32 at = 0;
+                        for (u8 fp : q->second) {
+                            c->ops.push_back(load(fp ? Types::double_type : Types::long_type, offset(pack, at)));
+                            at += 8;
+                        }
+                    }
                 if constexpr (target_has_host_names)
                     if (!prog_.native_object && e->fn->ty->variadic && !e->fn->body && args.size() > e->fn->ty->params.size()
                         && args.back()->kind == ExprKind::Comma && prog_.host_names.contains(e->fn)) {
@@ -3700,7 +3772,7 @@ u32 darwin_vararg_base(const Func& src) {
     const auto& ps = src.ty->params;
     for (usize k = src.ty->base->is_aggregate(); k < ps.size(); ++k) {
         if (src.dispatcher && k == src.fp_id) continue;
-        DarwinArg a = darwin_param(ps[k]);
+        NativeArg a = a64_param(ps[k]);
         bool fp = ps[k]->is_float() || a.hfa() || a.lane == Ty::V128;
         if (cursor.take_reg(fp, a.count, a.count) < 0) cursor.spill(a.bytes, a.stack_align());
     }

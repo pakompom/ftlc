@@ -280,7 +280,15 @@ Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
                 }
         args[i] = i < ps.size() ? convert_arg(args[i], ps[i]) : promote_vararg(args[i]);
     }
-    if (packs_varargs(f) && !unevaluated()) args = pack_varargs(std::move(args), *f, loc);
+    if (packs_varargs(f) && !unevaluated()) {
+        if (target_os_linux && parse_setup.native_object && !f->runtime && !f->body && args.size() > ps.size()
+            && std::all_of(args.begin() + ps.size(), args.end(),
+                           [](Expr* a) { return a->ty->is_scalar() && a->ty->size <= 8; })) {
+            auto& fp = prog_.variadic_fp[e];
+            for (usize i = ps.size(); i < args.size(); ++i) fp.push_back(args[i]->ty->is_float());
+        }
+        args = pack_varargs(std::move(args), *f, loc);
+    }
     if (e->b && !temps_.empty()) {
         note_exc_first();
         usize outer = 0, from = 0;

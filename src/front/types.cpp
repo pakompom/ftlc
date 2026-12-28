@@ -53,17 +53,17 @@ const Type* Type::a64_vector_lanes() const {
 // An HFA or HVA uses one SIMD register per member, including members of
 // nested arrays and records. All vectors are leaves, but only D and Q
 // vectors can form an HVA. A wider vector of doubles is never an HFA.
-static bool darwin_homogeneous(const Type* t, const Type*& lane) {
+static bool a64_homogeneous(const Type* t, const Type*& lane) {
     if (t->is_float() || t->a64_vector_lanes()) {
         if (t->is_struct() && t->size != 8 && t->size != 16) return false;
         if (!lane) lane = t;
         return lane->kind == t->kind && lane->size == t->size;
     }
-    if (t->kind == TypeKind::Array) return t->count > 0 && darwin_homogeneous(t->base, lane);
+    if (t->kind == TypeKind::Array) return t->count > 0 && a64_homogeneous(t->base, lane);
     if (!t->is_struct() || !t->sd || !t->size) return false;
     u32 end = 0;
     auto part = [&](Type* p, u32 offset) {
-        if (!p || offset > end || !darwin_homogeneous(p, lane)) return false;
+        if (!p || offset > end || !a64_homogeneous(p, lane)) return false;
         end = max(end, offset + p->size);
         return true;
     };
@@ -74,13 +74,13 @@ static bool darwin_homogeneous(const Type* t, const Type*& lane) {
     return end == t->size;
 }
 
-// Darwin uses the same classification for fixed arguments, return values
-// and the unnamed arguments on the stack. A large HFA or HVA travels
-// inline even though an ordinary record that size travels by address.
-const Type* darwin_record_lane(Type* t) {
+// AAPCS64 uses the same classification for fixed arguments and results.
+// A large HFA or HVA travels inline even though an ordinary record that
+// size travels by address. Darwin also uses this for unnamed arguments.
+const Type* a64_record_lane(Type* t) {
     if (!t->is_struct() || !t->sd || !t->size || t->size > 64 || !trivially_copyable(t)) return nullptr;
     const Type* lane = nullptr;
-    if (darwin_homogeneous(t, lane) && lane && t->size <= 4 * lane->size) return lane;
+    if (a64_homogeneous(t, lane) && lane && t->size <= 4 * lane->size) return lane;
     return t->size <= 16 ? Types::ulong_type : nullptr;
 }
 

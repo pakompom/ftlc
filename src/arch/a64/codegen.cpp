@@ -81,25 +81,34 @@ struct ArgLocation {
     bool sign = false;
 };
 struct ArgLayout : A64ArgCursor {
-    const DarwinABI* abi;
+    const NativeABI* abi;
     bool darwin;
     i32 indirect;
 
     ArgLayout(const Function& f, bool native)
-        : abi(f.darwin), darwin(target_os_macos && native),
+        : abi(f.native_abi), darwin(target_os_macos && native),
           indirect(native && f.undefined ? f.dispatch_arg : -1) {}
     u32 target() const { return abi && abi->sret ? T0 : X8; }
-    bool variadic() const { return abi && abi->variadic; }
+    bool variadic() const { return darwin && abi && abi->variadic; }
     ArgLocation take(usize k, Ty t) {
         // The indirect target is an IR operand, not a C argument. x8
         // belongs to the caller's result buffer on an indirect return.
         if (i32(k) == indirect) return {i32(target())};
         if (abi && abi->sret && !k) return {i32(X8)};
+        // Keep the FTLC va_list outside x0..x7 so the same call can
+        // supply ordinary variadic operands to a shared library.
+        if (target_os_linux && abi && abi->variadic && k + 1 == abi->args.size()) return {i32(T1)};
         bool fp = in_v(t);
-        const DarwinArg* a = abi && k < abi->args.size() ? &abi->args[k] : nullptr;
+        const NativeArg* a = abi && k < abi->args.size() ? &abi->args[k] : nullptr;
+        // AAPCS64 rounds the first GPR of a 16-byte aligned aggregate
+        // to an even register. Darwin permits starting in an odd one.
+        if (target_os_linux && !fp && a && a->align == 16) next[0] += next[0] & 1;
         if (i32 reg = take_reg(fp, a ? a->count : 1); reg >= 0) return {(fp ? V : 0) + reg};
-        u32 width = darwin || is_vec_ty(t) ? ty_size(t) : 8, align = width;
-        if (a && a->count) width = a->bytes / a->count, align = a->stack_align();
+        u32 width = ty_size(t), align = width;
+        if (a && a->count) width = a->bytes / a->count, align = darwin ? a->stack_align() : a->align;
+        // Linux rounds each *argument* to a doubleword. The continuation
+        // lanes of a spilled HFA are still consecutive floats in memory.
+        if (!darwin && (!a || a->count)) align = max(align, 8u);
         return {-1, spill(width, align), width, a && a->sign};
     }
 };
@@ -446,7 +455,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     // vtable entry. Its named stack arguments and uncounted variadic tail
     // are already in the right places once we restore the incoming SP.
     bool forwards_varargs(const Inst* c) const {
-        return f_.darwin && f_.darwin->forwards_varargs && c->callee->dispatch_arg >= 0;
+        return f_.native_abi && f_.native_abi->forwards_varargs && c->callee->dispatch_arg >= 0;
     }
     u32 outgoing(const Inst* c) const {
         if (forwards_varargs(c)) return 0;

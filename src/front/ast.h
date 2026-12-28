@@ -790,6 +790,9 @@ struct Program {
     bool threads_used = false;
     // Separate units need linkable addresses, not indices in one parser's dispatch table.
     UnorderedMap<Func*, Var*> function_addresses;
+    // At an open Linux call either a user definition or a shared library
+    // may win the link. Retain the register bank of each unnamed scalar.
+    UnorderedMap<const Expr*, Vec<u8>> variadic_fp;
     // Only constexpr calls and function template arguments need the
     // reverse lookup. Ordinary lowering uses the forward map directly.
     Func* address_target(const Var* symbol) const {
@@ -860,7 +863,7 @@ String ubsan_type_name(const Type* t, bool cxx);
 bool obj_vol(const Expr* e);
 bool points_to_vol(const Expr* p);
 bool trivially_copyable(Type* t);
-const Type* darwin_record_lane(Type* t); // Null for an indirect argument or result.
+const Type* a64_record_lane(Type* t); // Null for an indirect argument or result.
 namespace IR { u32 darwin_vararg_base(const Func& src); }
 
 }

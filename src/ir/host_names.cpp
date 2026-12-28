@@ -38,7 +38,7 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
         bool numbers =
             (f->ty->base->kind == TypeKind::Void || number(f->ty->base)) && std::ranges::all_of(f->ty->params, number);
         // Native object calls already have real function addresses and
-        // pass through the Darwin ABI lowering used by ordinary C symbols.
+        // use the same ABI lowering as ordinary C symbols.
         if (!mod.native_object && (f->va || !numbers))
             fatal(f->loc, "'{}' is imported or exported: its parameters and result must be numbers or pointers",
                   irf->name);
@@ -63,8 +63,8 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
             if (mod.native_object && f->va)
                 fatal(f->loc, "'{}': cannot forward variadic arguments through export_name", irf->name);
             Function* w = host_wrapper(irf, mod.native_object);
-            w->darwin = irf->darwin;
-            if (w->darwin && w->darwin->expand) mod.darwin_aggregates.push_back(w);
+            w->native_abi = irf->native_abi;
+            if (w->native_abi && w->native_abi->expand) mod.native_aggregates.push_back(w);
             mod.funcs.push_back(w);
             mod.host_exports.push_back({w, text(names[2])});
         }

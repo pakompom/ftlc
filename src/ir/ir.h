@@ -441,23 +441,28 @@ struct GlobalUses {
 // aggregate carries layout the scalar IR types alone cannot express.
 // The first lane of an aggregate owns the whole group, so register
 // exhaustion spills the entire value without splitting it at x7 or v7.
-struct DarwinArg {
+struct NativeArg {
     u8 bytes = 0, align = 0, count = 0;
     bool sign = false;
     Ty lane = Ty::None;
     u8 payload = 0;
     u8 small_vector_lanes = 0; // Logical elements in a standalone vector smaller than a D register.
+    // SysV can mix the register banks in one record. Stack records instead
+    // keep their single IR pointer, copied by value at the call site.
+    Ty second = Ty::None;
+    u32 byval = 0;
+    Ty lane_at(u32 j) const { return j && second != Ty::None ? second : lane; }
     bool hfa() const { return lane == Ty::F32 || lane == Ty::F64; }
     // Darwin places named HFAs as consecutive floating-point lanes even
     // when the source record has stronger alignment in memory.
     u32 stack_align() const { return hfa() ? ty_size(lane) : align; }
 };
-struct DarwinABI {
-    Vec<DarwinArg> args;
+struct NativeABI {
+    Vec<NativeArg> args;
     bool sret = false, variadic = false;
     bool forwards_varargs = false;
     bool expand = false;
-    DarwinArg result;
+    NativeArg result;
 };
 
 // The front end needs the first stack slot only for over-aligned
@@ -502,7 +507,7 @@ struct Function {
     ThinVec<u32> deref_params;
     u64 asm_impossible_at = 0;
     ThinVec<Ty> params;
-    DarwinABI* darwin = nullptr;
+    NativeABI* native_abi = nullptr;
     Vec<Block*> blocks;
     Vec<DomKid> dom_kids;
     Vec<BlockFreq> block_freq;
@@ -896,7 +901,7 @@ struct AsmFix {
 
 struct Module {
     Vec<Function*> funcs;
-    Vec<Function*> darwin_aggregates;
+    Vec<Function*> native_aggregates;
     bool native_object = false;
     String* object_bytes = nullptr;
     Unique<UnorderedMap<const Function*, Vec<AsmFix>>> asm_fixes;

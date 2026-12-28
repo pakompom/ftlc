@@ -367,7 +367,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
 
     void run() {
         if (dbg_) [[unlikely]] out_.dbg = std::make_unique<FuncDebug>();
-        for (int gi = 0, fi = 0; Ty t : f_.params) param_reg_.push_back(next_arg_reg(sse_arg(t), gi, fi));
+        CallArgs incoming(&f_);
+        for (Ty t : f_.params) param_reg_.push_back(incoming.take(t));
         compact_ids(f_);
         prepare();
         analyze();
@@ -1894,11 +1895,51 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return true;
     }
 
+    // An open dispatcher carries the actual function pointer as an extra
+    // operand. Keep it and FTLC's packed va_list outside the SysV banks.
+    // A native variadic call sends the pack in R10 and the same promoted
+    // scalars in ABI positions so either kind of definition can satisfy it.
+    struct CallArgs {
+        const NativeABI* abi;
+        int gi = 0, fi = 0, pos = 0, indirect;
+        u32 stack = 0, at = 0, byval = 0;
+        explicit CallArgs(const Function* f)
+            : abi(f ? f->native_abi : nullptr), indirect(target_os_linux && f && f->undefined ? f->dispatch_arg : -1) {}
+        bool variadic() const { return abi && abi->variadic; }
+        Reg target_reg() const { return indirect < 0 ? NoReg : variadic() ? RAX : R10; }
+        Reg take(Ty t) {
+            int k = pos++;
+            if (k == indirect) return target_reg();
+            if (variadic() && usize(k + 1) == abi->args.size()) return R10;
+            const NativeArg* a = abi && usize(k) < abi->args.size() ? &abi->args[k] : nullptr;
+            byval = a ? a->byval : 0;
+            if (!byval)
+                if (Reg r = next_arg_reg(sse_arg(t), gi, fi); r != NoReg) return r;
+            at = byval && a->align == 16 ? (stack + 15) & ~15u : stack;
+            stack = at + (byval ? (byval + 7) & ~7u : 8);
+            return NoReg;
+        }
+    };
+    void emit_callee(const CallArgs& args, Function* f, bool tail) {
+        Reg target = args.target_reg();
+        if (args.variadic()) {
+            // R11 is scratch during the moves and stack-protector check.
+            // Transfer the target only now, before setting SysV's %al.
+            if (target == RAX) {
+                a_.mov_rr(R11, target, true);
+                target = R11;
+            }
+            a_.mov_r_i32(RAX, args.fi);
+        }
+        if (target != NoReg) a_.rr({0xFF}, tail ? 4 : 2, target, false);
+        else out_.calls.push_back({tail ? a_.jmp() : a_.call(), f});
+    }
     static bool has_stack_args(const Inst* call) {
-        if (call->ops.size() <= 6) return false;
-        int gi = 0, fi = 0;
-        for (const Inst* o : call->ops) ++(sse_arg(o->ty) ? fi : gi);
-        return gi > 6 || fi > 8;
+        if (call->ops.size() <= 6 && !(call->callee && call->callee->native_abi)) return false;
+        CallArgs args(call->callee);
+        for (const Inst* o : call->ops)
+            if (args.take(o->ty) == NoReg) return true;
+        return false;
     }
     void compute_scratch_points() {
         scratch_points_.clear();
@@ -2094,9 +2135,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
             }
         }
         if (i->op == Op::Call) {
-            int gi = 0, fi = 0;
+            CallArgs args(i->callee);
             for (Inst* o : i->ops) {
-                i32 r = next_arg_reg(sse_arg(o->ty), gi, fi);
+                i32 r = args.take(o->ty);
                 if (r >= 0 && !skip_[o->id] && intervals_[o->id].fixed_hint < 0)
                     intervals_[o->id].fixed_hint = i8(r);
             }
@@ -2755,7 +2796,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return is_fp(second->ty) ? (fp ? XMM1 : XMM0) : fp ? RAX : RDX;
     }
     Inst* call_hi(Inst* c) const {
-        if (!c->callee || !c->callee->reg_ret) return nullptr;
+        if (!c->callee || (!c->callee->reg_ret && !native_multi_return(c->callee))) return nullptr;
         for (Inst* u : uses_[c->id])
             if (u->op == Op::CallHi) return u;
         return nullptr;
@@ -4340,23 +4381,52 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return m;
     }
 
+    // MEMORY-class arguments occupy the caller's stack area directly.
+    // Push high words first so ordinary stack arguments use the same path
+    // as before. Read only the live bytes of a partial last word.
+    void push_record(Inst* value, i32 size) {
+        move_to(RAX, value);
+        i32 end = size & ~7;
+        if (end < size) {
+            a_.alu_ri(Alu::Sub, RSP, 8, true);
+            i32 offset = 0;
+            for (i32 width : {4, 2, 1})
+                if (size & width) {
+                    Mem src{RAX, NoReg, 1, end + offset};
+                    if (width == 4) a_.mov_rm(R11, src, false);
+                    else a_.load_ext(R11, src, width, false, false);
+                    a_.mov_mr(Mem{RSP, NoReg, 1, offset}, R11, width);
+                    offset += width;
+                }
+        }
+        if (end <= 64) {
+            while (end) a_.push_m(Mem{RAX, NoReg, 1, end -= 8});
+        } else {
+            a_.lea(R11, Mem{RAX, NoReg, 1, end});
+            usize top = a_.pos();
+            a_.alu_ri(Alu::Sub, R11, 8, true);
+            a_.push_m(Mem{R11, NoReg, 1, 0});
+            a_.alu_rr(Alu::Cmp, R11, RAX, true);
+            usize back = a_.jcc(CNE);
+            a_.patch32(back, u32(i64(top) - i64(back + 4)));
+        }
+    }
+
     void emit_args() {
         Vec<Inst*> args;
         for (Inst* i : f_.blocks[0]->insts)
             if (i->op == Op::Arg) args.push_back(i);
         Vec<RegMove> rr;
-        int gi = 0, fi = 0, si = 0;
+        CallArgs incoming(&f_);
         Vec<Pair<Inst*, Reg>> to_spill;
         Vec<Pair<Inst*, i32>> from_stack;
         for (i64 k = 0; k < i64(f_.params.size()); ++k) {
-            bool fp = sse_arg(f_.params[k]);
-            Reg src = next_arg_reg(fp, gi, fi);
+            Reg src = incoming.take(f_.params[k]);
             Inst* arg = nullptr;
             for (Inst* x : args)
                 if (x->imm == k) arg = x;
             if (src == NoReg) {
-                if (arg && loc_[arg->id] != no_loc) from_stack.push_back({arg, 16 + 8 * si});
-                ++si;
+                if (arg && loc_[arg->id] != no_loc) from_stack.push_back({arg, 16 + i32(incoming.at)});
                 continue;
             }
             if (!arg || loc_[arg->id] == no_loc) continue;
@@ -4367,8 +4437,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
             }
         }
         for (auto& [arg, src] : to_spill) finish(arg, src);
-        RegMask held = 0, xheld = 0, xlate = 0;
-        for (int k = 0; k < gi; ++k) held |= RegMask{1} << sysv.int_args[k];
+        RegMask held = incoming.variadic() ? RegMask{1} << R10 : 0, xheld = 0, xlate = 0;
+        for (int k = 0; k < incoming.gi; ++k) held |= RegMask{1} << sysv.int_args[k];
         for (Inst* x : args)
             if (loc_[x->id] >= 0) {
                 held |= RegMask{1} << loc_[x->id];
@@ -4389,7 +4459,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
         reg_moves(rr, es, xheld, xlate);
         for (auto& [arg, off] : from_stack) {
             Reg d = dest(arg, es);
-            if (is_xmm(d)) a_.movsd_rm(d, frame_mem(off));
+            if (incoming.abi && incoming.abi->args[arg->imm].byval) a_.lea(d, frame_mem(off));
+            else if (is_xmm(d)) a_.movsd_rm(d, frame_mem(off));
             else a_.mov_rm(d, frame_mem(off), true);
             finish(arg, d);
         }
@@ -6838,9 +6909,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
     static RegMask arg_regs(const Inst* c) {
         RegMask m = 0;
         if (c->op == Op::Call) {
-            int gi = 0, fi = 0;
+            CallArgs args(c->callee);
             for (const Inst* o : c->ops)
-                if (Reg r = next_arg_reg(sse_arg(o->ty), gi, fi); r != NoReg) m |= RegMask{1} << r;
+                if (Reg r = args.take(o->ty); r != NoReg) m |= RegMask{1} << r;
         } else if (c->op == Op::Syscall && !is_inline_atomic_op(c)) {
             for (usize k = 0; k < c->ops.size() && k < std::size(syscall_regs); ++k) m |= RegMask{1} << syscall_regs[k];
         }
@@ -6936,7 +7007,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
     bool gpr2_saved_ = false;
     static Mem gpr2_park() { return red_zone(park_gpr2); }
     Reg scratch2() {
-        if (fast_tmp_ != NoReg || (cur_inst_ && owns_rax(cur_inst_))) return RAX;
+        if (fast_tmp_ != NoReg) return RAX;
+        if (cur_inst_ && owns_rax(cur_inst_))
+            if (cur_inst_->op != Op::Call || CallArgs(cur_inst_->callee).target_reg() != RAX) return RAX;
         if (tmp2_gpr_ == NoReg) tmp2_gpr_ = pick_gpr_tmp(NoReg, gpr2_park(), gpr2_saved_);
         return tmp2_gpr_;
     }
@@ -7871,6 +7944,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 return;
             }
             case Op::Call: {
+                CallArgs args(i->callee);
                 const ThinVec<Function*>& table = i->callee ? i->callee->fnptr_table : no_table_;
                 bool bound = !table.empty() && !i->callee->fnptr_unchecked;
                 Reg id = NoReg;
@@ -7878,8 +7952,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     id = next_arg_reg(sse_arg(i->ops[k]->ty), gi, fi);
                 if (tail_call(i)) {
                     Vec<Move> moves;
-                    int gi = 0, fi = 0;
-                    for (Inst* o : i->ops) moves.push_back({next_arg_reg(sse_arg(o->ty), gi, fi), o});
+                    for (Inst* o : i->ops) moves.push_back({args.take(o->ty), o});
                     parallel_move(moves);
                     release_tmps();
                     leave_avx();
@@ -7893,7 +7966,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                         if (dbg_) [[unlikely]] cfi_frame(framed_);
                         return;
                     }
-                    out_.calls.push_back({a_.jmp(), i->callee});
+                    emit_callee(args, i->callee, true);
                     if (dbg_) [[unlikely]] cfi_frame(framed_);
                     return;
                 }
@@ -7901,20 +7974,20 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 Vec<Move> moves = std::move(call_moves_);
                 moves.clear();
                 moves.reserve(i->ops.size());
-                Vec<Inst*> stack_args;
-                int gi = 0, fi = 0;
+                struct StackArg { Inst* value; u32 end, size; };
+                Vec<StackArg> stack_args;
                 for (Inst* o : i->ops) {
-                    if (Reg r = next_arg_reg(sse_arg(o->ty), gi, fi); r != NoReg) moves.push_back({r, o});
-                    else stack_args.push_back(o);
+                    if (Reg r = args.take(o->ty); r != NoReg) moves.push_back({r, o});
+                    else stack_args.push_back({o, args.stack, args.byval});
                 }
-                i32 stack_bytes = i32(stack_args.size()) * 8;
-                if (stack_args.size() % 2) {
-                    a_.alu_ri(Alu::Sub, RSP, 8, true);
-                    stack_bytes += 8;
-                }
+                u32 stack_bytes = (args.stack + 15) & ~15u, cursor = stack_bytes;
                 for (usize k = stack_args.size(); k-- > 0;) {
-                    Inst* o = stack_args[k];
-                    if (in_reg(o) && !is_xmm(reg_of(o))) {
+                    auto [o, end, size] = stack_args[k];
+                    if (cursor > end) a_.alu_ri(Alu::Sub, RSP, i32(cursor - end), true);
+                    cursor = end - (size ? (size + 7) & ~7u : 8);
+                    if (size) {
+                        push_record(o, i32(size));
+                    } else if (in_reg(o) && !is_xmm(reg_of(o))) {
                         a_.push(reg_of(o));
                     } else if (spilled(o)) {
                         a_.push_m(spill_mem(loc_[o->id]));
@@ -7940,7 +8013,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     dispatch(2, id, i->callee);
                     if (bound) a_.code[from - 1] = u8(a_.here() - from);
                 } else {
-                    out_.calls.push_back({a_.call(), i->callee});
+                    emit_callee(args, i->callee, false);
                 }
                 if (stack_bytes) a_.alu_ri(Alu::Add, RSP, stack_bytes, true);
                 load_pinned_masks();
