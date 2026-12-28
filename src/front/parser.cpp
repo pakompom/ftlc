@@ -761,6 +761,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
         return 0;
     };
     u32 sym_alignas_kw = cxx ? sym_alignas : sym_alignas2;
+    u32 sym_await = cxx ? interner().intern("co_await") : 0;
     u32 sym_may_alias = interner().intern("may_alias"), sym_may_alias2 = interner().intern("__may_alias__");
     auto is_may_alias = [&](u32 sym) { return sym == sym_may_alias || sym == sym_may_alias2; };
     if (usize n = t.size(), k = n - 2; n > from + 3 && t[n - 1].kind == Tok::Eof
@@ -1047,8 +1048,19 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
             if (i >= n) break;
             if (i == stop) continue;
         }
-        if (t[i].kind == Tok::Ident && t[i].sym == S_operator && i + 1 < t.size() && t[i + 1].kind == Tok::Ident)
+        if (t[i].kind == Tok::Ident && t[i].sym == S_operator && i + 1 < t.size() && t[i + 1].kind == Tok::Ident) {
             lx.alloc_op |= t[i + 1].sym == S_new || t[i + 1].sym == S_delete;
+            // Fold this two-token name while compacting the stream. Erasing
+            // it later moved the entire suffix and shifted every attribute
+            // once per declaration, including those from repeated headers.
+            if (cxx && t[i + 1].sym == sym_await) {
+                ++lx.await_ops;
+                t[i].sym = interner().intern("__ftl_op_co_await");
+                t[w++] = t[i];
+                i += 2;
+                continue;
+            }
+        }
         if ((!align_mark.empty() || packed_mark.sym)
             && (t[i].kind == Tok::LBrace || t[i].kind == Tok::Semi || (alias_mark && t[i].kind == Tok::Assign))) {
             bool body = t[i].kind == Tok::LBrace || t[i].kind == Tok::Assign;

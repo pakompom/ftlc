@@ -492,7 +492,6 @@ class TokenStream {
     void resize(usize n) { v_.resize(n), p_ = v_.data(); }
     void push_back(const Token& t) { v_.push_back(t), p_ = v_.data(); }
     template <class It> void append(It from, It to) { v_.insert(v_.end(), from, to), p_ = v_.data(); }
-    void erase(usize i) { v_.erase(v_.begin() + i); }
 };
 
 struct TokenCursor {
@@ -577,7 +576,8 @@ class Parser : TokenCursor, ParseState, SoftState {
         if (cxx) {
             u32 sym_aw = interner().intern("co_await"), sym_y = interner().intern("co_yield"),
                 sym_r = interner().intern("co_return");
-            usize co_words = 0;
+            usize co_words = lx.await_ops;
+            has_coro_ = has_op_co_await_ = co_words != 0;
             bool lib_words = lx.exc_coro_words != 3;
             const u8 words = lx.exc_coro_words == 1 ? 0 : lx.marks.words;
             const bool exc_words = words & (LexResult::WordThrow | (lib_words ? LexResult::WordExcLib : 0));
@@ -595,18 +595,8 @@ class Parser : TokenCursor, ParseState, SoftState {
                 if (toks_[i].sym - S_contract_assert <= S_pre - S_contract_assert) [[unlikely]]
                     contract_word(i, user_start);
                 if ((has_exc_ || contract_words_) && settled()) break;
-                if (toks_[i].sym == sym_aw || toks_[i].sym == sym_y || toks_[i].sym == sym_r) {
+                if (toks_[i].sym == sym_aw || toks_[i].sym == sym_y || toks_[i].sym == sym_r)
                     has_coro_ = true, ++co_words;
-                    if (toks_[i].sym == sym_aw && i > user_start && toks_[i - 1].kind == Tok::Ident
-                        && toks_[i - 1].sym == S_operator) {
-                        toks_[i - 1].sym = interner().intern("__ftl_op_co_await");
-                        has_op_co_await_ = true;
-                        toks_.erase(i);
-                        shift_token_tables(i, -1);
-                        peek_lim_ = 0;
-                        --i;
-                    }
-                }
             }
             if (has_coro_) has_exc_ = true, prog_.has_handlers = true;
             if (has_coro_) coro_room = 2 * (toks_.size() - user_start) + 512 * co_words;

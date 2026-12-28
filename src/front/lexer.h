@@ -308,6 +308,7 @@ struct LexResult {
     Vec<PluginAttr> plugin_attrs;
     bool plugin_attr_lists = false;
     bool alloc_op = false;
+    u32 await_ops = 0;
     bool restrict_forms = false;
     void (*providers)(void*, LexResult&, usize) = nullptr;
     void* providers_arg = nullptr;
