@@ -865,6 +865,7 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm) {
     if (included("link.h")) fn("ElfW(t) Elf64_##t\n");
     if (included("unistd.h")) {
         intm("_POSIX_TIMERS", 200809);
+        if constexpr (target_os_macos) text("_POSIX_THREAD_ATTR_STACKSIZE 200112L\n");
         text("_POSIX_VERSION 200809L\n_POSIX_THREADS 200809L\n_POSIX_MONOTONIC_CLOCK 0\n_XOPEN_VERSION 700\n");
     }
     if (included("limits.h") || included("climits"))

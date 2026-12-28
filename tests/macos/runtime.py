@@ -1,6 +1,9 @@
 import subprocess
 
-from separate_support import disassembly
+from separate_support import Program, disassembly
+
+
+test_thread_info = Program("thread.c")
 
 
 def test_tls_checks(compiler, work):

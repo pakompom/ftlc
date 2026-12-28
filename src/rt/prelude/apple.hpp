@@ -34,7 +34,8 @@ CCRNGStatus CCRandomGenerateBytes(void* b, unsigned long n) { arc4random_buf(b, 
 typedef unsigned mach_port_t, mach_port_name_t, task_t, task_name_t, thread_t, thread_act_t, semaphore_t, natural_t;
 typedef unsigned mach_msg_type_number_t, task_flavor_t;
 typedef int integer_t, policy_t, *task_info_t;
-typedef unsigned* thread_act_array_t;
+typedef thread_t* thread_array_t;
+typedef thread_act_t* thread_act_array_t;
 typedef unsigned long vm_address_t, vm_size_t, vm_offset_t, mach_vm_address_t, mach_vm_size_t;
 typedef struct { unsigned tv_sec; int tv_nsec; } mach_timespec_t;
 typedef struct { int seconds, microseconds; } time_value_t;

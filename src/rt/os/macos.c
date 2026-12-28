@@ -871,8 +871,21 @@ long __FTL_NR_exit(long code, long, long, long, long, long) {
   __FTL_NR_futex((long)tid, 1, 0x7fffffff, 0, 0, 0);
   __darwin_pthread_exit(0);
 }
+// FTLC handles point to runtime records. For the common self query Darwin
+// already has the native handle, so skip the round trip through a Mach ID.
+static long __ftl_mac_thread_handle(pthread_t t) {
+  return t == pthread_self() ? __darwin_pthread_self() : __ftl_mac_pthread(__ftl_thread_tid(t));
+}
+void* pthread_get_stackaddr_np(pthread_t t) {
+  long h = __ftl_mac_thread_handle(t);
+  return h ? __darwin_pthread_get_stackaddr_np(h) : 0;
+}
+unsigned long pthread_get_stacksize_np(pthread_t t) {
+  long h = __ftl_mac_thread_handle(t);
+  return h ? __darwin_pthread_get_stacksize_np(h) : 0;
+}
 int pthread_getattr_np(pthread_t t, pthread_attr_t* a) {
-  long h = __ftl_mac_pthread(__ftl_thread_tid(t));
+  long h = __ftl_mac_thread_handle(t);
   pthread_attr_init(a);
   if (!h) return 3;
   a->__stack = (long)__darwin_pthread_get_stacksize_np(h);
@@ -880,12 +893,12 @@ int pthread_getattr_np(pthread_t t, pthread_attr_t* a) {
   return 0;
 }
 int pthread_setname_np(const char* name) { return (int)__ftl_mac_errno(__darwin_pthread_setname_np(name)); }
-int pthread_getname_np(pthread_t t, char* buf, unsigned long n) { return (int)__ftl_mac_errno(__darwin_pthread_getname_np(__ftl_mac_pthread(__ftl_thread_tid(t)), buf, n)); }
+int pthread_getname_np(pthread_t t, char* buf, unsigned long n) { return (int)__ftl_mac_errno(__darwin_pthread_getname_np(__ftl_mac_thread_handle(t), buf, n)); }
 
 int _NSGetExecutablePath(char* buf, unsigned* n) { return __darwin__NSGetExecutablePath(buf, n); }
 unsigned long mach_absolute_time(void) { return __darwin_mach_absolute_time(); }
 int pthread_threadid_np(pthread_t t, unsigned long* id) {
-  return (int)__ftl_mac_errno(__darwin_pthread_threadid_np(t ? __ftl_mac_pthread(__ftl_thread_tid(t)) : 0, id));
+  return (int)__ftl_mac_errno(__darwin_pthread_threadid_np(t ? __ftl_mac_thread_handle(t) : 0, id));
 }
 int kqueue(void) { return (int)__ftl_sysret(__ftl_mac_ret(__darwin_kqueue())); }
 int __ftl_mac_kevent(int kq, const void* in, int n, void* out, int room, const void* wait) {
