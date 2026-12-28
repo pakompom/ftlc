@@ -623,10 +623,9 @@ bool Parser::using_visible(usize at) const {
         if (auto it = using_views_.find(at); it != using_views_.end() && it->second.first != tu_count_
             && !(it->second.second && reads_have((*parse_setup.unit_reads)[tu_count_], it->second.second)))
             return false;
-    if (at <= pos_ || class_inst_depth_ || (fn_ && fn_->inst_depth)) return true;
-    for (Type* c = cur_class_; c; c = c->sd->outer)
-        if (c->sd->tmpl) return true;
-    return false;
+    // Instantiation replays tokens at the definition. Later using-directives
+    // cannot add ordinary candidates there, even for dependent calls.
+    return at <= pos_;
 }
 
 const Entry* Parser::lookup_in(u32 ns, u32 sym, bool via_using, NsSeen* seen) const {

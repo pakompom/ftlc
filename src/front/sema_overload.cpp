@@ -3857,11 +3857,9 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
             if (!a) return 0u;
         }
     };
-    auto close = [&](Vec<u32> us) {
+    auto close = [&](Vec<u32>& us) {
         for (usize i = 0; i < us.size(); ++i)
-            for (u32 u : nss_[us[i]].usings)
-                if (!contains(us, u)) us.push_back(u);
-        return us;
+            append_usings(us[i], us);
     };
     for (u32 k = cur_ns_; unqualified && !e->rt && !e->depth; k = nss_[k].parent) {
         if (k == ens) {
@@ -3876,7 +3874,10 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
                 if (common(cur_ns_, u) == ens) nominated.push_back(u);
             break;
         }
-        if (Vec<u32> us = close(nss_[k].usings); contains(us, ens)) {
+        Vec<u32> us;
+        append_usings(k, us);
+        close(us);
+        if (contains(us, ens)) {
             nominated.insert(nominated.end(), us.begin(), us.end());
             nominated.push_back(common(k, ens));
         }
@@ -3884,7 +3885,8 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
     }
     if (Vec<u32> bu; !block_usings_.empty() && unqualified && !e->rt && !e->depth) {
         for (auto [d, u] : block_usings_) bu.push_back(u);
-        if (bu = close(std::move(bu)); contains(bu, ens)) {
+        close(bu);
+        if (contains(bu, ens)) {
             nominated.insert(nominated.end(), bu.begin(), bu.end());
             nominated.push_back(common(cur_ns_, ens));
         }
@@ -4408,6 +4410,12 @@ bool Parser::NoUserOp::same(const NoUserOp& o) const {
         && ty[1] == o.ty[1] && cls == o.cls && body == o.body;
 }
 
+void Parser::append_usings(u32 ns, Vec<u32>& out) const {
+    const auto& n = nss_[ns];
+    for (usize i = 0; i < n.usings.size(); ++i)
+        if (using_visible(n.using_pos[i]) && !contains(out, n.usings[i])) out.push_back(n.usings[i]);
+}
+
 Vec<Entry> Parser::directive_mates(u32 sym, const Entry* e) {
     Vec<Entry> more;
     if (!e || e->rt || !cxx() || in_runtime() || sym >= table_.size()
@@ -4416,14 +4424,11 @@ Vec<Entry> Parser::directive_mates(u32 sym, const Entry* e) {
         return more;
     Vec<u32> nom;
     for (u32 k = cur_ns_;; k = nss_[k].parent) {
-        for (usize i = 0; i < nss_[k].usings.size(); ++i)
-            if (using_visible(nss_[k].using_pos[i])) nom.push_back(nss_[k].usings[i]);
+        append_usings(k, nom);
         if (!k) break;
     }
     for (auto [d, u] : block_usings_) nom.push_back(u);
-    for (usize i = 0; i < nom.size(); ++i)
-        for (usize j = 0; j < nss_[nom[i]].usings.size(); ++j)
-            if (u32 u = nss_[nom[i]].usings[j]; !contains(nom, u)) nom.push_back(u);
+    for (usize i = 0; i < nom.size(); ++i) append_usings(nom[i], nom);
     auto nominated = [&](u32 n) { return contains(nom, n) || contains(nom, ns_effective(n)); };
     bool via = nominated(e->ns);
     u32 at = via ? ns_effective(e->ns) : 0;

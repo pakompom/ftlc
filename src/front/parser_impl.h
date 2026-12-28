@@ -3919,6 +3919,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     }
     u32 ns_depth(u32 n) const;
     bool using_visible(usize at) const;
+    void append_usings(u32 ns, Vec<u32>& out) const;
     bool encloses(u32 outer, u32 n) const {
         while (n != outer && n) n = nss_[n].parent;
         return n == outer;
