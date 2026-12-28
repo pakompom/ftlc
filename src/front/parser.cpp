@@ -1997,7 +1997,9 @@ void Parser::set_lang(bool cxx) {
         for (auto& [sym, e] : es) {
             auto& st = table_[sym];
             for (usize i = st.size(); i-- > 0;)
-                if (st[i].p == e.p && st[i].depth == 0 && st[i].kind == e.kind) {
+                // A using-declaration shares the library declaration pointer
+                // but must survive a temporary switch to the other language.
+                if (st[i].rt && st[i].p == e.p && st[i].depth == 0 && st[i].kind == e.kind) {
                     st.erase(st.begin() + i);
                     break;
                 }
