@@ -248,6 +248,9 @@ static void* __ftl_par_worker(void* p) {
   for (int g = (int)(long)p;;) {
     while (__FTL_LOAD4(&__ftl_par_gen) == g) __ftl_futex_wait(&__ftl_par_gen, g);
     g = __FTL_LOAD4(&__ftl_par_gen);
+#ifdef __FTL_HOSTED
+    if (!__FTL_LOAD4(&__ftl_par_workers)) return 0;
+#endif
     __FTL_XADD4(&__ftl_par_users, 1);
     __ftl_par_job* j = (__ftl_par_job*)__FTL_LOADP(&__ftl_par_cur);
     if (j) __ftl_par_take(j);
@@ -255,6 +258,17 @@ static void* __ftl_par_worker(void* p) {
   }
   return 0;
 }
+#ifdef __FTL_HOSTED
+// Idle pool workers also count as live threads to libc. Once main
+// has called pthread_exit, run subsequent parallel jobs on the caller.
+static void __ftl_par_stop(void) {
+  __ftl_mutex_lock(&__ftl_par_lock);
+  __FTL_STORE4(&__ftl_par_workers, 0);
+  __FTL_XADD4(&__ftl_par_gen, 1);
+  __ftl_futex_wake(&__ftl_par_gen, 0x7fffffff);
+  __ftl_mutex_unlock(&__ftl_par_lock);
+}
+#endif
 int __ftl_par_threads(void) {
   if (__ftl_par_inside) return 1;
   if (__FTL_LOAD4(&__ftl_par_workers) < 0) {
@@ -267,7 +281,10 @@ int __ftl_par_threads(void) {
       int w = 0;
       while (w < n - 1 && w < 255 && __ftl_thread_create(__ftl_par_worker, (void*)(long)__ftl_par_gen, 0, 0)) w++;
       extern int __ftl_live_threads;
-      __FTL_XADD4(&__ftl_live_threads, -w);
+#ifdef __FTL_HOSTED
+      if (!__FTL_HOSTED)
+#endif
+        __FTL_XADD4(&__ftl_live_threads, -w);
       __FTL_STORE4(&__ftl_par_workers, w);
     }
     __ftl_mutex_unlock(&__ftl_par_lock);
@@ -430,9 +447,24 @@ int pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*f)(void*), voi
   if (a && a->__detach) __ftl_thread_detach(h);
   return 0;
 }
+#ifdef __FTL_HOSTED
+// Only libc knows when all host TLS destructors have finished. Keep the
+// FTLC handle on timeout or error so a subsequent join can still succeed.
+static int __ftl_host_joined(struct __ftl_thread* h, int error) {
+  if (!error) free(h);
+  return error;
+}
+static int __ftl_host_join(struct __ftl_thread* h, void** res) {
+  return __ftl_host_joined(h, __ftl_linux_pthread_join(h->host, res));
+}
+#endif
 int pthread_join(pthread_t t, void** res) {
   if (t == pthread_self()) return EDEADLK;
-  void* r = __ftl_thread_join((struct __ftl_thread*)t);
+  struct __ftl_thread* h = (struct __ftl_thread*)t;
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED && h != &__ftl_main_thread) return __ftl_host_join(h, res);
+#endif
+  void* r = __ftl_thread_join(h);
   if (res) *res = r;
   return 0;
 }
@@ -668,13 +700,22 @@ int __ftl_thread_tid(pthread_t t) {
   return __FTL_LOAD4(&__ftl_main_thread.tid) ? (int)__builtin_syscall(__FTL_NR_getpid) : 0;
 }
 int pthread_tryjoin_np(pthread_t t, void** res) {
-  if (__FTL_LOAD4(&((struct __ftl_thread*)t)->tid)) return 16;
+  struct __ftl_thread* h = (struct __ftl_thread*)t;
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED && h != &__ftl_main_thread)
+    return __ftl_host_joined(h, __ftl_linux_pthread_tryjoin_np(h->host, res));
+#endif
+  if (__FTL_LOAD4(&h->tid)) return 16;
   return pthread_join(t, res);
 }
 int pthread_clockjoin_np(pthread_t t, void** res, int clk, const void* abstime) {
   const long* ts = (const long*)abstime;
   struct __ftl_thread* h = (struct __ftl_thread*)t;
   if (t == pthread_self()) return EDEADLK;
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED && h != &__ftl_main_thread)
+    return __ftl_host_joined(h, __ftl_linux_pthread_clockjoin_np(h->host, res, clk, abstime));
+#endif
   for (int tid; (tid = __FTL_LOAD4(&h->tid));) {
     long ns = __ftl_clock_rel_ns(clk, ts[0], ts[1]);
     if (ns <= 0) return ns ? 22 : 110;

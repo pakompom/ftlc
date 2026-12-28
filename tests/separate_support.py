@@ -70,7 +70,8 @@ def check(compiler, work, sources, compiled, expected, expected_err=""):
     if units == 1 and compiled:
         subprocess.run([compiler, "--separate", "-c", "-O3", "-w", *sources, "-o", "unit.o"],
                        cwd=work, check=True)
-        run("linked", "--separate", inputs=["unit.o"])
+        # Preserve library order, search paths and PIE flags at the link.
+        run("linked", "--separate", inputs=["unit.o" if s.endswith((".c", ".cpp")) else s for s in sources])
     stats = json.loads(run("test", "--separate", "--time=json"))
     assert stats["compiled"] == compiled, (sources, f"expected {compiled} compiled", stats)
     return stats

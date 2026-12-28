@@ -5,6 +5,7 @@
 // executable binds the __ftl_linux_* slots to the corresponding libc names.
 // The written gate discards these paths in closed, static programs.
 void (*volatile __ftl_linux_exit)(int);
+int (*volatile __ftl_linux___cxa_atexit)(void (*)(void*), void*, void*);
 void* (*volatile __ftl_linux_dlopen)(const char*, int);
 void* (*volatile __ftl_linux_dlsym)(void*, const char*);
 int (*volatile __ftl_linux_dlclose)(void*);
@@ -19,6 +20,8 @@ int* (*volatile __ftl_linux___errno_location)(void);
 int (*volatile __ftl_linux_pthread_create)(unsigned long*, void*, void* (*)(void*), void*);
 void (*volatile __ftl_linux_pthread_exit)(void*);
 int (*volatile __ftl_linux_pthread_join)(unsigned long, void**);
+int (*volatile __ftl_linux_pthread_tryjoin_np)(unsigned long, void**);
+int (*volatile __ftl_linux_pthread_clockjoin_np)(unsigned long, void**, int, const void*);
 int (*volatile __ftl_linux_pthread_detach)(unsigned long);
 unsigned long (*volatile __ftl_linux_pthread_self)(void);
 int (*volatile __ftl_linux_pthread_key_create)(unsigned*, void (*)(void*));

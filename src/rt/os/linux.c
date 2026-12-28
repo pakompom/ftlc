@@ -195,38 +195,47 @@ static void __ftl_thread_destruct(void) {
   __ftl_free_later(0);
 }
 static void __ftl_thread_release(void) {
-  if (__ftl_alloca_base)
+  // Host callbacks (including atexit on the last thread) can still
+  // allocate after the thread's key destructors have run.
+  if (__ftl_alloca_base) {
     __builtin_syscall(__FTL_NR_munmap, (long)__ftl_alloca_base, __ftl_alloca_cap);
+    __ftl_alloca_base = 0, __ftl_alloca_top = 0;
+  }
   __ftl_owner_exit();
   __ftl_spare_put_all_at_exit();
   for (int k = 0; k < 2; k++)
-    if (__ftl_big_cache[k]) __builtin_syscall(__FTL_NR_munmap, (long)(__ftl_big_cache[k] - 16), __ftl_big_size(__ftl_big_cache[k]) + 16);
+    if (__ftl_big_cache[k]) {
+      __builtin_syscall(__FTL_NR_munmap, (long)(__ftl_big_cache[k] - 16), __ftl_big_size(__ftl_big_cache[k]) + 16);
+      __ftl_big_cache[k] = 0;
+    }
 }
 static void __ftl_thread_finish(struct __ftl_thread* t, void* r) {
   __FTL_HANDLE(t)->result = r;
   __ftl_thread_destruct();
   if (__FTL_XADD4(&__ftl_live_threads, -1) == 1) exit(0);
   if (t) __ftl_thread_release();
-#ifdef __FTL_HOSTED
-  // glibc owns clear_child_tid, so publish completion to FTLC waiters here.
-  if (__FTL_HOSTED) {
-    int* tid = &__FTL_HANDLE(t)->tid;
-    __FTL_XCHG4(tid, 0);
-    __ftl_futex_wake(tid, 0x7fffffff);
-  }
-#endif
 }
 void __ftl_thread_exit(void* r) {
   struct __ftl_thread* t = __ftl_self_thread;
 #if defined(__APPLE__)
   if (t && !t->fn) __darwin_pthread_exit(r); // The foreign key destructor owns cleanup.
 #elif defined(__FTL_HOSTED)
-  if (__FTL_HOSTED && !t) __ftl_foreign_attach(), t = __ftl_self_thread;
+  if (__FTL_HOSTED) {
+    if (!t) __ftl_foreign_attach(), t = __ftl_self_thread;
+    if (!t) {
+      // Only libc can see every thread created by a shared library. Let
+      // it run process finalizers when the last one exits.
+      __ftl_main_thread.result = r;
+      __ftl_thread_destruct();
+      if (__ftl_linux___cxa_atexit(__ftl_process_finish, 0, 0)) _Exit(134);
+      __ftl_par_stop();
+      __FTL_STORE4(&__ftl_main_thread.tid, 0);
+      __ftl_futex_wake(&__ftl_main_thread.tid, 0x7fffffff);
+    }
+    __ftl_linux_pthread_exit(r);
+  }
 #endif
-  if (!t || t->fn) __ftl_thread_finish(t, r);
-#ifdef __FTL_HOSTED
-  if (__FTL_HOSTED) __ftl_linux_pthread_exit(r);
-#endif
+  __ftl_thread_finish(t, r);
   if (!t) __builtin_syscall(__FTL_NR_set_tid_address, (long)&__ftl_main_thread.tid);
   for (;;) __builtin_syscall(__FTL_NR_exit, 0);
 }
@@ -249,18 +258,24 @@ __attribute__((noinline)) void __ftl_thread_main(struct __ftl_thread* t) {
   __ftl_thread_exit(__ftl_thread_run(t, 0));
 }
 #ifdef __FTL_HOSTED
-// ld.so supplies PT_TLS on every thread. For a callback on a library's
-// thread we need a destructor, not a new TLS image or a wrapper on every
-// callback. Attach lazily when the thread acquires FTLC-owned resources.
-static unsigned __ftl_foreign_key;
-static pthread_once_t __ftl_foreign_once;
+// A worker may call a library that exits through libc's pthread_exit.
+// One host key covers that path, normal returns and library-owned threads.
+static unsigned __ftl_host_key;
+static pthread_once_t __ftl_host_once;
 static __thread struct __ftl_thread __ftl_foreign;
-static void __ftl_foreign_detach(void* p) {
+static void __ftl_host_cleanup(void* p) {
+  struct __ftl_thread* t = (struct __ftl_thread*)p;
   __ftl_thread_destruct();
   __ftl_thread_release();
+  __ftl_self_thread = 0;
+  if (t->fn) __FTL_STORE4(&t->tid, 0); // Last access. Detached handles can be reaped now.
 }
-static void __ftl_foreign_init(void) {
-  if (__ftl_linux_pthread_key_create(&__ftl_foreign_key, __ftl_foreign_detach)) _Exit(134);
+static void __ftl_host_init(void) {
+  if (__ftl_linux_pthread_key_create(&__ftl_host_key, __ftl_host_cleanup)) _Exit(134);
+}
+static void __ftl_host_attach(struct __ftl_thread* t) {
+  pthread_once(&__ftl_host_once, __ftl_host_init);
+  if (__ftl_linux_pthread_setspecific(__ftl_host_key, t)) _Exit(134);
 }
 void __ftl_foreign_attach(void) {
   if (__ftl_self_thread || __ftl_foreign.tid) return;
@@ -269,17 +284,15 @@ void __ftl_foreign_attach(void) {
   __ftl_foreign.host = __ftl_linux_pthread_self();
   __ftl_foreign.detached = 1;
   __ftl_self_thread = &__ftl_foreign;
-  pthread_once(&__ftl_foreign_once, __ftl_foreign_init);
-  if (__ftl_linux_pthread_setspecific(__ftl_foreign_key, &__ftl_foreign)) _Exit(134);
+  __ftl_host_attach(&__ftl_foreign);
 }
 
 // clone with FTLC's private TCB cannot initialize TLS for shared libraries.
-// Keep the FTLC handle and join protocol, but let libpthread own the stack.
+// Keep the FTLC handle, but let libpthread own the stack and join.
 static void* __ftl_host_start(void* arg) {
   struct __ftl_thread* t = (struct __ftl_thread*)arg;
-  void* r = __ftl_thread_run(t, 1);
-  __ftl_thread_finish(t, r);
-  return r;
+  __ftl_host_attach(t);
+  return __ftl_thread_run(t, 1);
 }
 static struct __ftl_thread* __ftl_host_create(void* (*fn)(void*), void* arg, long stack, unsigned long* out) {
   struct __ftl_thread* t = (struct __ftl_thread*)calloc(1, sizeof *t);
@@ -289,11 +302,9 @@ static struct __ftl_thread* __ftl_host_create(void* (*fn)(void*), void* arg, lon
   long attr[8];
   if (__ftl_linux_pthread_attr_init(attr)) { free(t); return 0; }
   int e = __ftl_linux_pthread_attr_setstacksize(attr, (unsigned long)stack);
-  __FTL_XADD4(&__ftl_live_threads, 1);
   if (!e) e = __ftl_linux_pthread_create(&t->host, attr, __ftl_host_start, t);
   __ftl_linux_pthread_attr_destroy(attr);
   if (e) {
-    __FTL_XADD4(&__ftl_live_threads, -1);
     free(t);
     return 0;
   }
@@ -416,13 +427,17 @@ struct __ftl_thread* __ftl_thread_create(void* (*fn)(void*), void* arg, long sta
   return t;
 }
 void* __ftl_thread_join(struct __ftl_thread* t) {
+#ifdef __FTL_HOSTED
+  if (__FTL_HOSTED && t != &__ftl_main_thread) {
+    void* result = 0;
+    __ftl_host_join(t, &result);
+    return result;
+  }
+#endif
   int tid;
   while ((tid = __FTL_LOAD4(&t->tid)) != 0) __builtin_syscall(__FTL_NR_futex, (long)&t->tid, 0, tid, 0, 0, 0);
   void* r = t->result;
   if (t == &__ftl_main_thread) return r;
-#ifdef __FTL_HOSTED
-  if (__FTL_HOSTED) __ftl_linux_pthread_join(t->host, 0);
-#endif
   __ftl_spin_lock(&__ftl_detached_lock);
   __ftl_stack_release(t);
   __ftl_spin_unlock(&__ftl_detached_lock);

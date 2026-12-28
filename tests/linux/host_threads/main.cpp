@@ -1,16 +1,21 @@
 #include <dlfcn.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <string.h>
 #include <thread>
+#include <time.h>
 
 extern "C" int next();
+extern char** environ;
+extern "C" void host_exit(void*);
 extern pthread_key_t key;
 extern int dtors, drops;
 extern thread_local int value;
 void drop(void*);
 void* visit(void*);
 
-int main() {
+int main(int, char**, char** envp) {
     if (pthread_key_create(&key, drop) || next() != 31) return 1;
     void* h = dlopen("libworker.so", RTLD_NOW);
     if (!h || dlsym(h, "missing") || !dlerror() || dlerror()) return 2;
@@ -20,18 +25,38 @@ int main() {
     if (!invoke || !dladdr((void*)invoke, &info) || !info.dli_fname) return 3;
     // Both sides append a variable, forcing each new environment vector
     // to be visible across the library boundary.
-    if (setenv("FTLC_TEST_MODE", "1", 1)) return 4;
+    if (envp != environ || !getenv("FTLC_TEST_EARLY") || setenv("FTLC_TEST_MODE", "1", 1)) return 4;
     // Both thread creators must install TLS for both runtimes. Their
     // destructors must have run by the time the corresponding join returns.
     if (!invoke(visit) || dtors != 1 || drops != 1) return 5;
-    const char* reply = getenv("FTLC_TEST_HOST");
-    if (!reply || *reply != '2') return 6;
+    char** entry = environ;
+    while (entry && *entry && strcmp(*entry, "FTLC_TEST_HOST=2")) ++entry;
+    if (!entry || !*entry || clearenv() || environ) return 6;
     int ok = 0;
     std::thread::id seen;
     std::thread t([&] { seen = std::this_thread::get_id(); visit(&ok); });
     auto id = t.get_id();
     t.join();
     if (!ok || seen != id || dtors != 2 || drops != 2) return 7;
-    if (value != 10 || next() != 32 || pthread_key_delete(key)) return 8;
+    // Exiting through the shared library bypasses the worker's return path.
+    pthread_t worker;
+    void* result = nullptr;
+    ok = 0;
+    static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&gate);
+    if (pthread_create(&worker, nullptr, [](void* p) -> void* {
+        pthread_mutex_lock(&gate);
+        pthread_mutex_unlock(&gate);
+        host_exit(visit(p));
+        return nullptr;
+    }, &ok)) return 8;
+    timespec deadline{};
+    if (pthread_tryjoin_np(worker, &result) != EBUSY ||
+        pthread_clockjoin_np(worker, &result, CLOCK_MONOTONIC, &deadline) != ETIMEDOUT) return 9;
+    pthread_mutex_unlock(&gate);
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 2;
+    if (pthread_timedjoin_np(worker, &result, &deadline) || result != &ok || !ok || dtors != 3 || drops != 3) return 10;
+    if (value != 10 || next() != 32 || pthread_key_delete(key)) return 11;
     return dlclose(h);
 }

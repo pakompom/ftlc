@@ -244,11 +244,14 @@ void __ftl_prof_fork(unsigned long long* c, unsigned long long* total, long n, i
   for (long i = 0; i < n; i++) total[i] = c[i] = 0;
   c[n] = 0;
 }
-void __ftl_exit(int code) {
-  if (__builtin_ftl_written(__ftl_tls_top)) __ftl_run_thread_dtors();
+static void __ftl_process_finish(void* unused) {
   if (__ftl_atexit_hook) __ftl_atexit_hook();
   if (__ftl_fflush_hook) __ftl_fflush_hook();
   __ftl_flush();
+}
+void __ftl_exit(int code) {
+  if (__builtin_ftl_written(__ftl_tls_top)) __ftl_run_thread_dtors();
+  __ftl_process_finish(0);
 #if defined(__APPLE__)
   // Native libraries register their finalizers and buffer output with
   // libSystem. Only normal termination runs those after FTLC cleanup.

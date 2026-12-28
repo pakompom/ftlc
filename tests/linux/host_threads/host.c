@@ -4,6 +4,8 @@
 
 static _Thread_local int n = 30;
 int next(void) { return ++n; }
+void host_exit(void* result) { pthread_exit(result); }
+__attribute__((constructor)) static void start(void) { setenv("FTLC_TEST_EARLY", "1", 1); }
 
 int invoke(void* (*callback)(void*)) {
     const char* mode = getenv("FTLC_TEST_MODE");
