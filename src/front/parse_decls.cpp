@@ -1603,6 +1603,7 @@ Type* Parser::struct_spec() {
         if (cxx_td_key && cxx()) tags_.try_emplace(cxx_td_key, st);
         packed_body_ = packed ? packed_attr : pragma_pack;
         class_body(st, name);
+        inline_friend_read(st->sd, loc);
         for (;;) {
             while (is_ident(S___ftl_packed)) next();
             if (!is_ident(sym_ftl_alignas_) || peek(1).kind != Tok::LParen) break;
@@ -6506,10 +6507,8 @@ void Parser::top_level() {
                     }
                 }
                 if (f->body || (f->lazy && !cxx() && !f->runtime)) {
-                    // A repeated class body is reused as a whole. Its inline
-                    // friend declarations do not run again in each unit.
-                    bool inl = ds.is_inline
-                        || (cxx() && (ds.is_constexpr || ds.is_consteval || f->inline_friend || f->inline_unit == tu_count_ + 1));
+                    bool inl = ds.is_inline || (cxx() && (ds.is_constexpr || ds.is_consteval
+                        || f->inline_unit == tu_count_ + 1 || (f->inline_friend && !unseen_exact(&f->inline_friend))));
                     if (tu_main_lines_) tu_redefinition(f, inl, dloc);
                     if (!(tu_main_lines_ && inl && (f->declared_inline || f->constexpr_kind >= 2))) {
                         if (!diag_quiet() && f->loc.line) diag_secondary(f->loc, 0, "first defined here");
@@ -6574,6 +6573,20 @@ void Parser::top_level() {
         expect(Tok::Semi);
         return;
     }
+}
+
+// A reused class body skips its friend declarations. Track the reads
+// containing the definition separately from forward declarations.
+void Parser::inline_friend_read(StructDef* sd, SrcLoc loc) {
+    if (inline_friends_.empty()) return;
+    if (auto it = inline_friends_.find(sd); it != inline_friends_.end())
+        for (Func* f : it->second) {
+            f->inline_unit = u32(tu_count_ + 1);
+            if (view_filter_) {
+                f->inline_friend = true;
+                tu_view_decls_[&f->inline_friend].push_back({u32(tu_count_), read_of_line(loc.line)});
+            }
+        }
 }
 
 void Parser::tu_redefinition(Func* f, bool is_inline, SrcLoc loc) {
@@ -6648,6 +6661,7 @@ Type* Parser::tu_same_class(u32 key, u32 name, SrcLoc loc) {
     if (k == SIZE_MAX) {
         usize from = pos_;
         skip_class_body();
+        if (cxx()) inline_friend_read(it->second.t->sd, loc);
         if (!cxx() && unit_langs_ && lang_at(it->second.pos)) c_nested_tags(it->second.t, loc);
         else if (!cxx())
             for (usize i = from; i + 2 < pos_; ++i)
@@ -6701,6 +6715,7 @@ bool Parser::class_redefined(Type* st, SrcLoc loc) {
               (cxx() ? Types::display(st) : String(interner().name(sd->name))));
     }
     final_pending_ = false;
+    inline_friend_read(sd, loc);
     skip_class_body();
     return true;
 }
