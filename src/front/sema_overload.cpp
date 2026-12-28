@@ -596,10 +596,19 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         && (e->ns != cur_ns_ ? e->ns && nss_[e->ns].inl
             : e->kind == EntryKind::Func ? static_cast<Func*>(e->p)->ns != cur_ns_
                                          : e->kind == EntryKind::Template && static_cast<TemplateDef*>(e->p)->ns != cur_ns_))
-        for (const Entry& o : table_[name])
-            if (o.kind == EntryKind::Func && o.ns == cur_ns_ && &o != e && o.depth == e->depth)
-                for (Func* f = static_cast<Func*>(o.p); f; f = f->next_overload)
-                    if (f->ns == cur_ns_ && same_redecl_signature(f) && !cv_differs(f)) return set_defaults(f, params), f;
+        // A using-declaration can hide an earlier overload set when a
+        // header is replayed. Templates also own non-template overloads.
+        for (const Entry& o : table_[name]) {
+            if (o.ns != cur_ns_ || &o == e || o.depth != e->depth) continue;
+            Func* head = o.kind == EntryKind::Func ? static_cast<Func*>(o.p)
+                : o.kind == EntryKind::Template ? static_cast<TemplateDef*>(o.p)->plain : nullptr;
+            for (Func* f = head; f; f = f->next_overload)
+                if (f->ns == cur_ns_ && (!decl_internal_ || !tu_main_lines_ || tu_funcs_.contains(f))
+                    && same_redecl_signature(f) && !cv_differs(f)) {
+                    if (tu_main_lines_) note_fn_view(f, name, loc);
+                    return set_defaults(f, params), f;
+                }
+        }
     Func** chain = nullptr;
     bool used_chain = false;
     bool lib_set = false;
