@@ -1,14 +1,49 @@
-# Incremental C and C++ on Apple silicon
+# pakompom/ftlc
 
-This is **pakompom/ftlc**, an experimental fork of [FTLC](https://github.com/rysana-os/ftlc).
-It adds incremental builds and native library support on arm64 macOS. The default
-command still optimizes the program as a whole.
+An experimental fork of [FTLC 0.5.0](https://github.com/rysana-os/ftlc/tree/0.5.0),
+a C23 and C++23 compiler with its own runtime and standard libraries. This fork
+focuses on building, running and debugging multi-file programs on Apple silicon.
+The default build still optimizes all sources together at `-O3`.
 
-## Try it
+## What this fork adds
 
-[Build the fork from source](docs/build.md#apple-silicon) with an existing FTLC compiler.
-The upstream installer and `ftlc upgrade` install upstream releases.
-Run this example from the checkout after building.
+- **[Incremental builds](docs/command-line.md#iterating-on-apple-silicon).**
+  On arm64 macOS, `--separate` compiles each translation unit to machine code
+  and reuses unchanged objects across runs. No daemon is needed. For large
+  source files it can also reuse individual functions after inlining.
+- **[Native macOS libraries](docs/targets/a64-macos.md#calling-native-libraries-in-this-fork).**
+  Both whole-program and separate builds can call dylibs and frameworks through
+  C interfaces. Use `-L`, `-l` and `-framework` at link time or `dlopen` and
+  `dlsym` at run time. Callbacks can enter FTLC code from library-created threads.
+- **[Arm SIMD](docs/targets/a64-macos.md#neon-intrinsics).** On macOS and arm64
+  Linux, a subset of `<arm_neon.h>` and Clang-style `ext_vector_type` swizzles
+  complement upstream's automatic vectorization. The Darwin calling convention
+  supports passing vectors and NEON tuples by value.
+- **Code generation.** AArch64 improvements include paired vector loads and
+  stores, multiplies that read a single vector lane, and inline expansion of
+  explicit builtins such as `__builtin_sqrtf` in native objects. `-fbuiltin`
+  lets the compiler assume standard behavior for selected math, memory and
+  string functions. Leave it off if you provide replacements.
+  `-ffp-contract=fast` allows fused scalar multiply-adds, which can change rounding.
+- **C++ and runtime fixes.** These cover name lookup and overload resolution,
+  templates involving file-local types, static initialization order,
+  `thread_local` destruction and replacement allocators. `-fno-exceptions`
+  disables C++ exception handling.
+- **[Mach-O and debugging](docs/targets/a64-macos.md).** The linker handles
+  calls beyond arm64's 128 MiB branch range. `-g` gives LLDB function names and
+  source lines in both modes. Local variable locations are unavailable.
+  Use `-S` on a whole-program build to inspect the generated instructions
+  with Apple's command line tools.
+
+## Try it on Apple silicon
+
+[Build with an existing FTLC](docs/build.md#apple-silicon) or
+[bootstrap with Homebrew LLVM](docs/build.md#optional-native-clang-build).
+Check for `pakompom fork` in the output of `--version`. The upstream installer
+and `ftlc upgrade` install upstream releases.
+
+Run this example from the checkout with the self-hosted compiler. For the
+Clang build, use `../clang/ftlc` in place of `../ftlc`.
 
 ```sh
 mkdir -p build/example
@@ -18,30 +53,33 @@ echo 'int value(void) { return 1; }' > value.c
 ../ftlc --separate --time main.c value.c -o app && ./app
 echo 'int value(void) { return 2; }' > value.c
 ../ftlc --separate --time main.c value.c -o app && ./app
+../ftlc --separate --time main.c value.c -o app && ./app
 ```
 
-The first build compiles both files and prints `1`. The second compiles only
-`value.c`, relinks, and prints `2`. A third unchanged build can skip the link.
-The cache lives beside the executable in `app.ftlc/`. No daemon is needed.
+Watch the compiled count drop from `2/2` to `1/2` to `0/2`. The first run
+prints `1`. The second rebuilds only `value.c`, relinks and prints `2`. The
+third skips the link and prints `2` again. The cache is in `app.ftlc/`.
 
-## Choosing a build mode
+## Choosing a build mode on macOS
 
-- **Default** keeps cross-file inlining. Try it for release builds or after changing a widely used header.
-- **[`--separate`](docs/command-line.md#iterating-on-apple-silicon)** caches machine code per source.
-  Use the flag at both compile and link time with an existing build system.
-- **`--live=<file>`** keeps a parsed unity build in memory for repeated function edits.
-  It cannot link dynamic libraries.
+- **Default** keeps cross-file inlining. Try it for release builds, clean
+  builds or after changing a widely used header.
+- **`--separate`** trades cross-file inlining for faster local edits. Pass it
+  at both compile and link time. You can use `ar` to package these objects.
+  Rebuild your own objects and archives when switching compiler versions.
+- **`--live=<file>`** keeps a parsed unity build in memory for repeated
+  function edits. This experimental mode cannot link dynamic libraries.
 
-The default and separate modes can [call dylibs and frameworks through C interfaces](docs/targets/a64-macos.md).
-The compiler still supplies its own runtime and C++ library. It cannot consume
-Clang objects or static archives, or produce dylibs.
+FTLC produces executables. It cannot produce dylibs or link objects and
+static archives from other compilers. Keep C++ containers, exceptions and
+`FILE *` on their own side of a native library boundary.
 
-See the [regression tests](docs/build.md#regression-tests), [command line](docs/command-line.md),
-[language differences](docs/differences.md) and [upstream target list](docs/targets.md).
+See the [command line](docs/command-line.md), [differences from GCC and Clang](docs/differences.md),
+[regression tests](docs/build.md#regression-tests) and [upstream target list](docs/targets.md).
 
 ## License and attribution
 
-MIT, with a runtime exception: programs you compile with FTLC are yours. A few math routines are from LLVM and
-Arm, under Apache 2.0 with LLVM exceptions ([LICENSE](LICENSE)).
+The [MIT license](LICENSE) includes a runtime exception for compiled programs.
+Some math routines come from LLVM and Arm under Apache 2.0 with LLVM exceptions.
 
-FTLC and its logo are trademarks of Rysana, Inc.; please give a modified version a different name.
+FTLC and its logo are trademarks of Rysana, Inc. Please give a modified version a different name.
