@@ -76,9 +76,10 @@ inline String probe_value(const char* path) {
 // The include expander uses file identity for #pragma once. One stat
 // answers both "was this found?" and "is this an earlier include?".
 // Track that same answer so aliases behave identically with caching on.
-inline String identity(const char* path) {
+inline String identity(const char* path, usize* size = nullptr) {
     struct stat st;
     if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) return {};
+    if (size && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < (i64{1} << 31)) *size = usize(st.st_size);
     return std::to_string(st.st_dev) + ':' + std::to_string(st.st_ino);
 }
 
@@ -100,11 +101,13 @@ inline String dir_value(const char* path) {
 }
 
 inline bool on() { return recorder != nullptr; }
-inline void read(StringView path, StringView bytes) {
-    if (!on()) return;
+inline String read_value(StringView path, StringView bytes) {
     String v = hash128(bytes).hex(), sig = stat_sig(String(path).c_str(), true);
     if (!sig.empty()) v += "@" + sig;
-    add(Read, path, std::move(v));
+    return v;
+}
+inline void read(StringView path, StringView bytes) {
+    if (on()) add(Read, path, read_value(path, bytes));
 }
 inline void probe(const String& path) {
     if (on()) add(Probe, path, probe_value(path.c_str()));

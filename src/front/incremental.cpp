@@ -29,7 +29,7 @@ static Vec<Body> bodies;
 static void remember(Func* f, const Token& open, const Token& close) {
     if (open.kind != Tok::LBrace || close.kind != Tok::RBrace || f->runtime || f->is_ctor || f->tmpl_inst
         || f->implicit || f->va || f->ret_by_auto || f->constexpr_kind >= 2 || f->in_class || f->always_inline
-        || f->friend_of || (f->cls && f->cls->sd && f->cls->sd->is_closure)) return;
+        || f->friend_of() || (f->cls && f->cls->sd && f->cls->sd->is_closure)) return;
     const char* path = nullptr;
     u32 from, to;
     if (!diag_line_file(open.line, &path, &from) || !path || path != Edit::path
@@ -108,9 +108,15 @@ void Parser::edit_bodies() {
         StringView text(updated.data() + start, usize(block.end() - updated.data()) - start);
         for (StringView part : split(text, '\n')) diag_set_line_text(line++, String(part));
         now.remove_prefix(sp.len);
-        usize at = toks_.size();
+        usize at = toks_.size(), capacity = toks_.capacity();
         Token eof = toks_.back();
         lex_lazy_body(lx_, u32(marker.ival), toks_);
+        // The temporary span shares its index space with library-image
+        // bodies. Remove it before parsing can demand one of those bodies.
+        lx_.lazy.pop_back();
+        // The lexer appends directly to the vector. A move would invalidate
+        // the cursor and token references retained by the checkpoint.
+        if (toks_.size() >= capacity) refresh("replacement exceeds token space");
         // The initial parse builds the catch tables and coroutine state
         // for the entire program, before any one body can be replaced.
         if (cxx())

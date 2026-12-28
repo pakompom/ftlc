@@ -964,16 +964,8 @@ bool drop_undemanded_extensions(Function& f) {
             case Op::And:
                 if (u->ops[1 - j]->is_const()) return d & u64(u->ops[1 - j]->imm) & F;
                 return d & F;
-            case Op::Or:
-            case Op::Xor:
-            case Op::Not:
-            case Op::Copy:
-            case Op::Phi:
-            case Op::Trunc: return d & F;
-            case Op::Add:
-            case Op::Sub:
-            case Op::Mul:
-            case Op::Neg: return below(d) & F;
+            case Op::Or: case Op::Xor: case Op::Not: case Op::Copy: case Op::Phi: case Op::Trunc: return d & F;
+            case Op::Add: case Op::Sub: case Op::Mul: case Op::Neg: return below(d) & F;
             case Op::ZExt8: return d & 0xff;
             case Op::ZExt16: return d & 0xffff;
             case Op::ZExt: return d & 0xffffffffull;

@@ -57,16 +57,16 @@ struct KeyWords {
 };
 
 void key_u64(KeyWords& h, u64 v) { h.add_u64(v); }
-template <class T>
-void key_bytes(KeyWords& h, const Vec<T>& v) {
-    h.field(StringView(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(T)));
+template <class List>
+void key_bytes(KeyWords& h, const List& v) {
+    h.field(StringView(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0])));
 }
 
 void key_pieces(KeyWords& h, const Function& f) {
     // Scalar IR cannot distinguish an HFA from several independent
     // floating arguments, or an indirect result from an ordinary pointer.
     if (f.darwin) {
-        h.add_u64(u64(f.darwin->sret) | u64(f.darwin->variadic) << 1);
+        h.add_u64(u64(f.darwin->sret) | u64(f.darwin->variadic) << 1 | u64(f.darwin->forwards_varargs) << 2);
         key_bytes(h, f.darwin->args);
     }
     h.add_u64(f.ret_pieces.size());
@@ -142,14 +142,18 @@ void key_global(KeyWords& h, const Module& m, i64 g, bool bytes, const CodeRefs*
     }
 }
 
+static u64 prefetchw_bit(const Module& m, const Function& f) {
+    return (f.low_isa ? f.low_isa : isa_of(m.isa, f)) & Prfchw;
+}
+
 template <bool exact>
 Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, StringView salt, CodeRefs& refs,
                    bool portable) {
     static thread_local KeyWords h;
     h.w.clear();
-    h.field("ftlc function code 3").field(salt);
-    key_u64(h, o.isa & (Avx | Bmi | Bmi2 | Lzcnt));
-    key_u64(h, u64(o.optimize) | u64(o.stack_protector) << 5 | u64(o.frame_pointer) << 9);
+    h.field("ftlc function code 5").field(salt);
+    key_u64(h, (o.isa & (Avx | Bmi | Bmi2 | Lzcnt)) | prefetchw_bit(m, f));
+    key_u64(h, u64(o.optimize) | u64(o.stack_protector) << 5 | u64(o.frame_pointer) << 9 | u64(o.pie) << 10);
     key_u64(h, u64(m.avx2) | u64(m.zmm) << 1 | u64(m.popcnt) << 2 | u64(m.fma) << 3 | u64(m.avx512) << 4
                    | u64(m.null_checks) << 5 | u64(m.optimize_size) << 6 | u64(m.fp_contract) << 7);
     if (f.raises_isa) key_u64(h, f.target_isa);
@@ -260,6 +264,7 @@ static void key_callee_facts(KeyWords& h, const Function& c) {
 static MemoContext memo_context(const Module& m, const FunctionSink::MemoInputs& inputs) {
     KeyWords h;
     h.field(arch_info.name).field(os_info.name).add_u64(inputs.new_noreturn).add_u64(m.native_object);
+    if constexpr (arch_info.arch == Arch::A64 && target_os_linux) h.add_u64(a64_lse);
     key_global(h, m, m.exc_flag, true);
     for (const Function* g : inputs.helpers) {
         h.add_u64(g != nullptr);

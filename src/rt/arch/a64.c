@@ -5,8 +5,9 @@
 void __builtin_ftl_vnop1(long, void*, const void*);
 void __builtin_ftl_vnop2(long, void*, const void*, const void*);
 void __builtin_ftl_vnop3(long, void*, const void*, const void*, const void*);
-void __builtin_ftl_vsplat(long, void*, long);
-void __builtin_ftl_vsplatf(long, void*, double);
+void __builtin_ftl_vop(long enc, void* d, const void* a, const void* b);
+void __builtin_ftl_vsplat(long lanes, void* d, long x);
+void __builtin_ftl_vsplatf(long lanes, void* d, double x);
 
 #define __FTL_FENV(op, p) __builtin_ftl_asm(22 | (op) << 8, 0, (p))
 int fegetround(void) {
@@ -86,3 +87,6 @@ int __builtin_cpu_supports(const char* f) {
   return 0;
 }
 int __builtin_cpu_is(const char* name) { return 0; }
+#if defined(__linux__)
+void __clear_cache(void* begin, void* end) { __builtin_ftl_asm(34, begin, end); }
+#endif

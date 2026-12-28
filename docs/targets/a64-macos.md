@@ -53,6 +53,11 @@ Clang to build independent libraries. Omit `macos` to run all groups.
 
 ## NEON intrinsics
 
+The optimizer can use NEON for integer and floating-point loops and for
+independent operations on four 32-bit values or two doubles. GNU vectors
+of 32 and 64 bytes use multiple 128-bit registers when supported.
+Inline assembly is limited to selected hints, barriers and system registers.
+
 Both arm64 targets include a [subset of `<arm_neon.h>`](../../src/rt/prelude/arm_neon.hpp).
 The 128-bit operations include floating-point comparisons, masks and selection,
 fused multiply-add and subtract, min/max, square root, rounding, conversions,

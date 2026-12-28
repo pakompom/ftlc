@@ -12,9 +12,8 @@ namespace Ftl::Backend::Native {
 
 using namespace IR;
 
-// A09 uses Darwin's 4-byte argument slots and native result registers
-// for vectors smaller than 64 bits. Earlier objects can disagree on both.
-constexpr StringView magic = "FTLC-A09";
+// A10 uses the 0.5 relocation numbers, including a new A64PagePair tag.
+constexpr StringView magic = "FTLC-A10";
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,

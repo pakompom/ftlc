@@ -44,7 +44,7 @@ static void offsets_from_bases(Function& f, Vec<P>& base, Vec<i64>& off) {
 
 bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
     bool any = false;
-    constexpr bool neon = arch_info.arch == Arch::A64;
+    constexpr bool neon = target_has_neon;
     // A whole local's access width can recover the copy width when the
     // type was erased. A vector at a subobject offset only tells us that
     // typed vector copies should stay packed, not how wide the object is.
@@ -95,7 +95,7 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
         }
     }
     for (Block* b : f.blocks) {
-        if (!target_has_x86_vector_ops || !any_v128) break;
+        if (!target_has_vec128_int || !any_v128) break;
         const Vec<Inst*>& v = b->insts;
         for (usize k = 0; k < v.size(); ++k) {
             auto zero_at = [&](const Inst* st, i64& off) -> Inst* {
@@ -1822,7 +1822,7 @@ struct ReloadTree {
             const Inst* a = x->block == b ? x->ops[j] : x;
             return same_value(a, y) || (need && same_value(reload_peel(a, need), reload_peel(y, need)));
         }
-        if (depth > 3) return false;
+        if (depth > 3 || !reload_arith(x->op)) return false;
         if (need) y = reload_peel(y, need);
         int wide = reload_ext_width(x->op);
         if (wide && need && wide >= need) return alike(x->ops[0], y, need, depth + 1);
@@ -2051,7 +2051,7 @@ bool forward_stores_through_joins(Function& f) {
                 if (!apart) continue;
             }
             if (op == Op::Load && l->ty == Ty::V128) {
-                if (header && target_has_x86_vector_ops && l->mem == Ty::V128 && l->ops[0]->block != b)
+                if (header && target_has_vec128_int && l->mem == Ty::V128 && l->ops[0]->block != b)
                     changed |= join_fwd_forward_packet(f, tails, vals, b, k);
             } else if (op == Op::Load && k < 8) {
                 if (((l->ty == l->mem && (l->ty == Ty::I32 || l->ty == Ty::I64 || l->ty == Ty::F64 || l->ty == Ty::F32))
@@ -2079,13 +2079,13 @@ static Inst* neon_lane(IRBuilder& b, Inst* i, Inst* v, u32 offset) {
     bool fp = !is_int_ty(i->mem);
     if (i->op == Op::Load) {
         Inst* e = b.make(Op::VOp, fp ? i->mem : i->ty, {v});
-        e->imm = fp ? Neon::extract(size, offset) : Neon::extract_gpr(size, offset, ty_size(i->ty), i->mem_signed);
+        e->imm = Neon::raw(fp ? Neon::extract(size, offset) : Neon::extract_gpr(size, offset, ty_size(i->ty), i->mem_signed));
         return fp && i->ty != i->mem ? b.make(Op::FExt, i->ty, {e}) : e;
     }
     Inst* t = i->ops[1];
     if (fp && t->ty != i->mem) t = b.make(Op::FTrunc, Ty::F32, {t});
     Inst* z = b.make(Op::VOp, v->ty, {v, t});
-    z->imm = fp ? Neon::insert(size, offset, 0) : Neon::insert_gpr(size, offset);
+    z->imm = Neon::raw(fp ? Neon::insert(size, offset, 0) : Neon::insert_gpr(size, offset));
     return z;
 }
 
@@ -2131,8 +2131,8 @@ static Inst* x86_lane(IRBuilder& b, Inst* i, Inst* v, i64 r) {
 }
 
 bool vector_lane_accesses(const Module& m, Function& f) {
-    constexpr bool neon = arch_info.arch == Arch::A64;
-    if constexpr (!target_has_x86_vector_ops && !neon) return false;
+    constexpr bool neon = target_has_neon;
+    if constexpr (!target_has_vec128_int) return false;
     if (f.is_runtime || (!neon && !m.gnu_vectors)) return false;
     u64 isa = f.low_isa ? f.low_isa : isa_of(m.isa, f);
     auto cand = [](const Inst* i) {

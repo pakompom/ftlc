@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #pragma once
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(FTL_LEX_SWAR)
 #include <emmintrin.h>
-#elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(__FTLC__)
+#elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(__FTLC__) && !defined(FTL_LEX_SWAR)
 #include <arm_neon.h>
 #define FTL_SCAN_NEON 1
 #endif
@@ -14,9 +14,18 @@
 namespace Ftl {
 
 namespace ScanDetail {
+#if !defined(__x86_64__) || defined(FTL_LEX_SWAR)
+constexpr u64 ones = 0x0101010101010101, tops = 0x8080808080808080;
+inline u64 equal_bytes(const char* p, char c) {
+    u64 w;
+    std::memcpy(&w, p, 8);
+    w ^= ones * u8(c);
+    return ~(((w & ~tops) + ~tops) | w) & tops;
+}
+#endif
 template <int N>
 inline const char* scan(const char* p, const char* e, char a, char b, char c) {
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(FTL_LEX_SWAR)
     if (e - p >= 16) {
         const __m128i va = _mm_set1_epi8(a), vb = _mm_set1_epi8(b), vc = _mm_set1_epi8(c);
         do {
@@ -41,7 +50,6 @@ inline const char* scan(const char* p, const char* e, char a, char b, char c) {
         if (z) return p + std::countr_zero(z) / 4;
     }
 #else
-    constexpr u64 ones = 0x0101010101010101, tops = 0x8080808080808080;
     auto hit = [&](u64 w, char x) {
         w ^= ones * u8(x);
         return (w - ones) & ~w & tops;
@@ -70,7 +78,7 @@ inline const char* find_byte(const char* p, const char* e, char a, char b, char 
 }
 inline usize count_byte(const char* p, const char* e, char c) {
     usize n = 0;
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(FTL_LEX_SWAR)
     const __m128i vc = _mm_set1_epi8(c), zero = _mm_setzero_si128();
     auto hits = [&](const char* q) { return _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(q)), vc); };
     while (e - p >= 32) {
@@ -89,6 +97,14 @@ inline usize count_byte(const char* p, const char* e, char c) {
         uint8x16_t lo = vdupq_n_u8(0), hi = lo;
         for (; p < stop; p += 32) lo = vsubq_u8(lo, hits(p)), hi = vsubq_u8(hi, hits(p + 16));
         n += usize(vaddlvq_u8(lo)) + usize(vaddlvq_u8(hi));
+    }
+#else
+    constexpr u64 pairs = 0x00ff00ff00ff00ff;
+    while (e - p >= 8) {
+        u64 sums = 0;
+        for (const char* stop = p + min<usize>(usize(e - p) / 8, 255) * 8; p < stop; p += 8)
+            sums += ScanDetail::equal_bytes(p, c) >> 7;
+        n += usize(((sums & pairs) + (sums >> 8 & pairs)) * 0x0001000100010001 >> 48);
     }
 #endif
     return n + usize(std::count(p, e, c));

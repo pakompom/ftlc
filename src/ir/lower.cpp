@@ -7,6 +7,7 @@
 #include "ir/alias.h"
 #include "ir/passes.h"
 #include "ir/x86_vops.h"
+#include "ir/a64_vops.h"
 
 #include <atomic>
 #include <deque>
@@ -257,7 +258,7 @@ bool reg_ret_pieces(Type* t, SmallVec<Function::RetPiece, 2>& out, u32 limit) {
         out.push_back({0, short_vector_ty(t), false});
         return true;
     }
-    if (target_has_x86_vector_ops && t->size == 16 && vector_object_align(t) == 16) {
+    if (target_has_vec128_int && t->size == 16 && vector_object_align(t) == 16) {
         out.push_back({0, Ty::V128, false});
         return true;
     }
@@ -307,7 +308,7 @@ void darwin_signature(const Func& src, Function& f) {
         })) return;
     auto& d = *(f.darwin = arena().make<DarwinABI>());
     d.variadic = va;
-    d.forwards_varargs = va && src.dispatch_of && src.dispatch_of->vslot >= 0;
+    d.forwards_varargs = va && src.dispatch_of() && src.dispatch_of()->vslot >= 0;
     if (result) {
         d.result = darwin_aggregate(src.ty->base, true);
         d.sret = !d.result.count;
@@ -450,9 +451,9 @@ class Lowerer {
             return !f->body;
         };
         for (auto& [f, g] : prog.weak_addrs)
-            if (weak_undef(f)) std::fill(g->data.begin(), g->data.end(), 0);
+            if (weak_undef(f)) std::fill(g->data().begin(), g->data().end(), 0);
         for (auto& [g, off, f] : prog.weak_inits)
-            if (weak_undef(f)) std::fill_n(g->data.begin() + off, target_ptr_size, 0);
+            if (weak_undef(f)) std::fill_n(g->data().begin() + off, target_ptr_size, 0);
         Vec<Pair<Var*, u32>> bounds = prog.section_vars.empty() ? Vec<Pair<Var*, u32>>{} : section_bounds(prog);
         mod.globals.reserve(prog.globals.size());
         for (Var* g : prog.globals) {
@@ -465,7 +466,7 @@ class Lowerer {
                 gl.weak = g->weak;
                 gl.type_tag = g->type_tag;
             }
-            gl.size = u32(max<usize>(g->ty->size, g->data.size()));
+            gl.size = u32(max<usize>(g->ty->size, g->cdata().size()));
             u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1;
             gl.align = max<u32>(max<u32>(g->ty->align, g->align), by_size);
             gl.tls = g->tls && (!mod.native_object || prog.threads_used);
@@ -475,10 +476,10 @@ class Lowerer {
             // An imported variable has storage and relocations in its
             // defining unit. Constant images can still feed computed gotos.
             if (gl.undefined && !g->const_image) continue;
-            gl.data = std::move(g->data);
-            gl.zero = g->relocs.empty()
+            if (!g->cdata().empty()) gl.data = std::move(g->data());
+            gl.zero = g->crelocs().empty()
                 && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
-            for (auto& r : g->relocs) {
+            for (auto& r : g->crelocs()) {
                 if (r.target && r.target->weak_undef) [[unlikely]] {
                     u64 v = u64(r.addend);
                     std::memcpy(gl.data.data() + r.offset, &v, target_ptr_size);
@@ -563,6 +564,10 @@ class Lowerer {
         lower_host_names(prog, mod,
                          [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; });
 #endif
+        if (prog.large_strings) [[unlikely]]
+            for (usize k = 0; k < mod.strings.size(); ++k)
+                if (mod.strings[k].capacity() >= Program::large_string && !mod.string_used[k])
+                    String().swap(mod.strings[k]);
         if (!undefined_vars.empty() && opts.link) report_undefined_vars(undefined_vars);
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
@@ -671,7 +676,7 @@ class Lowerer {
         if (!best) {
             Suggester sg(name.data(), name.size());
             for (Func* f : prog.funcs)
-                if (f->body && !f->runtime && f->loc.line && !f->dispatch_of) {
+                if (f->body && !f->runtime && f->loc.line && !f->dispatch_of()) {
                     StringView n = interner().name(f->name);
                     sg.consider(n.data(), n.size());
                 }
@@ -735,7 +740,7 @@ class Lowerer {
         if (line != dbg_line_) dbg_line_ = line, dbg_marks_.push_back({f_->next_id, line});
     }
     void finish_lines() {
-        Vec<u32>& lines = f_->lines;
+        ThinVec<u32>& lines = f_->lines;
         lines.assign(usize(max(f_->next_id, 1)), 0);
         for (usize k = 0; k < dbg_marks_.size(); ++k) {
             usize from = usize(dbg_marks_[k].first),
@@ -777,7 +782,7 @@ class Lowerer {
         // external library. On Darwin fix that ABI from its declaration.
         // A variadic virtual thunk has to preserve the caller's stack. Use
         // the method ABI even for a thunk whose address never escapes.
-        bool private_abi = !prog_.native_object || (!f->external && !(f->dispatch_of && f->va)
+        bool private_abi = !prog_.native_object || (!f->external && !(f->dispatch_of() && f->va)
             && !prog_.function_addresses.contains(f) && !prog_.host_names.contains(f) && f->body);
         if (private_abi && f->body && f->ty->base->is_aggregate() && !f->ty->params.empty()
             && f->ty->params[0]->kind == TypeKind::Ptr) {
@@ -1010,6 +1015,7 @@ class Lowerer {
     bool barrier_access(const Type* t, bool vol = false) const {
         return (t->atomic || t->vol || vol) && (t->is_integer() || t->is_ptr() || t->is_float()) && t->size <= 8;
     }
+    static constexpr AsmOp atomic_store_op = arch_info.arch == Arch::A64 ? AsmOp::AtomicStore : AsmOp::AtomicXchg;
     static u32 access_width(const Type* t) {
         return u32(t->size) | (arch_info.arch == Arch::A64 && !t->atomic ? asm_plain_access : 0);
     }
@@ -1169,7 +1175,7 @@ class Lowerer {
             if (t->kind == TypeKind::Float) v = to_f32(v);
             if (t->atomic && (v->ty == Ty::F32 || v->ty == Ty::F64)) v = emit(Op::Bitcast, v->ty == Ty::F32 ? Ty::I32 : Ty::I64, {v});
             if (v->ty == Ty::I32) v = emit(Op::ZExt, Ty::I64, {v});
-            asm_op(t->atomic ? AsmOp::AtomicXchg : AsmOp::AtomicStore, access_width(t), {iconst(0, Ty::I64), addr, v});
+            asm_op(t->atomic ? atomic_store_op : AsmOp::AtomicStore, access_width(t), {iconst(0, Ty::I64), addr, v});
             return;
         }
         Inst* s = emit(Op::Store, Ty::None, {addr, v});
@@ -1207,11 +1213,11 @@ class Lowerer {
             f->decl_line = decl;
             mark_line(decl);
         }
-        if (!src->fp_table.empty()) {
+        if (!src->rare.get().fp_table.empty()) {
             i64 top = 0;
-            for (auto [id, t] : src->fp_table) top = max(top, id);
-            f->fnptr_table.assign(usize(top) + 1, func_of(src->fp_table[0].second));
-            for (auto [id, t] : src->fp_table) f->fnptr_table[id] = func_of(t);
+            for (auto [id, t] : src->rare.get().fp_table) top = max(top, id);
+            f->fnptr_table.assign(usize(top) + 1, func_of(src->rare.get().fp_table[0].second));
+            for (auto [id, t] : src->rare.get().fp_table) f->fnptr_table[id] = func_of(t);
         }
         vol_objs_ = prog_.has_volatile || src->vol_locals
             || (src->c_runtime && prog_.cxx && (src->rt_vol || prog_.rt_vol_global));
@@ -1240,6 +1246,11 @@ class Lowerer {
                 f->deref_params.resize(src->params.size(), 0);
                 f->deref_params[i] = t->base->size;
             }
+            if (!prog_.param_extents.empty() && opts_.nonnull) [[unlikely]]
+                if (auto it = prog_.param_extents.find(src->params[i]); it != prog_.param_extents.end()) {
+                    f->deref_params.resize(src->params.size(), 0);
+                    f->deref_params[i] = it->second;
+                }
         }
         for (Inst*& a : args)
             if (a->ty == Ty::F32) a = emit(Op::FExt, Ty::F64, {a});
@@ -1688,7 +1699,7 @@ class Lowerer {
     Vec<Dispatch> dispatches_;
     void computed_goto(Stmt* s) {
         Inst* v = value(s->expr);
-        const Vec<u32>& ls = src_->label_addrs;
+        const auto& ls = src_->rare.get().label_addrs;
         if (ls.empty()) fatal(s->loc, "computed goto in a function without label addresses");
         Inst* k = const_table_index(v);
         const Var* table = k ? prog_.globals[v->ops[0]->ops[0]->imm] : nullptr;
@@ -1724,7 +1735,7 @@ class Lowerer {
             return nullptr;
         const Var* gv = prog_.globals[g->imm];
         usize bytes = sh_.mod.globals[g->imm].data.size();
-        if (!gv->const_image || !gv->relocs.empty() || bytes % target_ptr_size || bytes > 1024 * target_ptr_size)
+        if (!gv->const_image || !gv->crelocs().empty() || bytes % target_ptr_size || bytes > 1024 * target_ptr_size)
             return nullptr;
         return m->ops[0];
     }
@@ -1775,7 +1786,7 @@ class Lowerer {
     void switch_term(Inst* v, const Vec<SwitchCase>& cases, Block* dflt) {
         Inst* t = emit(Op::Switch, Ty::None, {v});
         t->imm = i64(f_->switches.size());
-        Vec<IR::SwitchCase>& table = f_->switch_cases;
+        ThinVec<IR::SwitchCase>& table = f_->switch_cases;
         auto begin = u32(table.size());
         link(cur_, dflt);
         for (const SwitchCase& c : cases) {
@@ -1787,12 +1798,24 @@ class Lowerer {
         }
         f_->switches.push_back({begin, u32(table.size()), false, ~0u});
     }
-    void case_reps(Stmt* s, Block*& pending, UnorderedMap<Stmt*, Block*>& rep) {
+    struct CaseHints {
+        Block* hot = nullptr;
+        bool many = false;
+        Vec<const Block*> rare;
+        void add(Block* b, int l) {
+            if (l < 0) rare.push_back(b);
+            else if (hot && hot != b) many = true;
+            else hot = b;
+        }
+    };
+    void case_reps(Stmt* s, Block*& pending, UnorderedMap<Stmt*, Block*>& rep, CaseHints& h) {
+        if (pending && s->likely > 0 && s->kind != StmtKind::Case) h.add(pending, 1);
         if (s->kind == StmtKind::Case) {
             if (!pending) pending = case_blocks_.at(s);
+            if (s->likely) h.add(pending, s->likely);
             rep[s] = pending;
         } else if (s->kind == StmtKind::Block) {
-            for (Stmt* c : s->clist()) case_reps(c, pending, rep);
+            for (Stmt* c : s->clist()) case_reps(c, pending, rep, h);
         } else if (s->kind != StmtKind::Empty) {
             pending = nullptr;
         }
@@ -1809,7 +1832,8 @@ class Lowerer {
         }
         UnorderedMap<Stmt*, Block*> rep;
         Block* pending = nullptr;
-        case_reps(s->body, pending, rep);
+        CaseHints hints;
+        case_reps(s->body, pending, rep, hints);
         auto target = [&](Stmt* c) {
             auto it = rep.find(c);
             return it != rep.end() ? it->second : case_blocks_[c];
@@ -1826,6 +1850,20 @@ class Lowerer {
             cases.push_back({lo, hi, target(c)});
         }
         std::ranges::stable_sort(cases, {}, &SwitchCase::lo);
+        i64 key = 0;
+        bool rare = false, known = expected_key(s->expr, key, rare);
+        if (known && !rare) {
+            u64 k = u64(key) & mask;
+            Block* b = dflt;
+            for (const SwitchCase& c : cases)
+                if (k >= c.lo && k <= c.hi) b = c.b;
+            if (hints.hot && hints.hot != b) hints.many = true;
+            hints.hot = b;
+        }
+        if (Block* b = hints.hot; b && !hints.many && b != dflt && !contains(hints.rare, b)) {
+            b->likely_case = true;
+            std::atomic_ref<bool>(sh_.mod.switch_hints).store(true, std::memory_order_relaxed);
+        }
         switch_term(v, cases, dflt);
         set_block(new_block());
         jump_scopes_.push_back({exit, nullptr});
@@ -1833,7 +1871,7 @@ class Lowerer {
         stmt(s->body);
         jump_scopes_.pop_back();
         br(exit);
-        mark_cold_cases(s->expr, case_marks_.data() + marks, case_marks_.size() - marks);
+        mark_cold_cases(known ? &key : nullptr, rare, case_marks_.data() + marks, case_marks_.size() - marks);
         case_marks_.resize(marks);
         set_block(exit);
     }
@@ -1844,19 +1882,14 @@ class Lowerer {
         bool cold;
     };
     Vec<CaseMark> case_marks_;
-    void mark_cold_cases(const Expr* v, CaseMark* ms, usize n) {
-        while (v->kind == ExprKind::Cast) v = v->a;
-        const Expr* k = nullptr;
-        if (v->kind == ExprKind::Call && v->fn && v->fn->runtime && v->cargs().size() >= 2
-            && interner().name(v->fn->name) == "__builtin_expect") {
-            k = v->cargs()[1];
-            while (k->kind == ExprKind::Cast) k = k->a;
-            if (k->kind != ExprKind::Int) k = nullptr;
-        }
-        if (k) {
-            auto hit = [&](const Stmt* c) { return !c->is_default && k->ival >= c->case_value && k->ival <= c->case_hi(); };
+    void mark_cold_cases(const i64* key, bool rare, CaseMark* ms, usize n) {
+        if (key) {
+            auto hit = [&](const Stmt* c) { return !c->is_default && *key >= c->case_value && *key <= c->case_hi(); };
             bool any = std::any_of(ms, ms + n, [&](const CaseMark& m) { return hit(m.c); });
-            for (usize i = 0; i < n; ++i) ms[i].cold |= ms[i].c->is_default ? any : !hit(ms[i].c);
+            for (usize i = 0; i < n; ++i) {
+                const Stmt* c = ms[i].c;
+                ms[i].cold |= rare ? hit(c) && c->case_value == c->case_hi() : c->is_default ? any : !hit(c);
+            }
         }
         if (std::none_of(ms, ms + n, [](const CaseMark& m) { return m.cold; })) return;
         auto end = [&](usize i) { return i + 1 < n ? ms[i + 1].first : f_->blocks.size(); };
@@ -2015,7 +2048,7 @@ class Lowerer {
             br(after);
             set_block(next);
         }
-        if (s->step && s->step->kind != ExprKind::Int) unwind(s->step);
+        if (Expr* cleanup = s->try_cleanup(); cleanup && cleanup->kind != ExprKind::Int) unwind(cleanup);
         br(landing());
         set_block(after);
     }
@@ -2262,9 +2295,10 @@ class Lowerer {
         bar->imm = asm_imm(AsmOp::Barrier);
     }
     Inst* copy(Inst* dst, Inst* src, const Type* t, u32 bytes = 0) {
-        if (t->empty_class()) return nullptr;
+        if (!bytes) bytes = t->size;
+        if (t->empty_class() || !bytes) return nullptr;
         Inst* m = emit(Op::MemCopy, Ty::None, {dst, src});
-        m->imm = bytes ? bytes : t->size;
+        m->imm = bytes;
         u64 isa = f_ && f_->low_isa ? f_->low_isa : target_isa_bits;
         if (f_ && f_->is_runtime)
             for (const auto& [g, low] : prog_.fn_low_isa) isa &= low;
@@ -2307,7 +2341,7 @@ class Lowerer {
             return c->imm;
         };
         if constexpr (!target_has_x86_vector_ops) {
-            if (n == "__builtin_ftl_vop" || n == "__builtin_ftl_vop3" || n == "__builtin_ftl_vopk"
+            if ((n == "__builtin_ftl_vop" && !target_has_neon) || n == "__builtin_ftl_vop3" || n == "__builtin_ftl_vopk"
                 || n == "__builtin_ftl_vmload" || n == "__builtin_ftl_vmstore" || n == "__builtin_ftl_vmaskload"
                 || n == "__builtin_ftl_vmaskstore" || n == "__builtin_ftl_vtoint" || n == "__builtin_ftl_vgop"
                 || n == "__builtin_ftl_vtest"
@@ -2338,7 +2372,7 @@ class Lowerer {
                 // Integer reductions clear the rest of the vector register.
                 Ty t = e->ty->is_float() ? abi_ty(e->ty) : Ty::V128;
                 Inst* r = emit(Op::VOp, t, {vload(value(a[1]))});
-                r->imm = enc;
+                r->imm = Neon::raw(u32(enc));
                 if (t == Ty::F32) return emit(Op::FExt, Ty::F64, {r});
                 if (t == Ty::F64) return r;
                 Inst* low = emit(Op::VToInt, Ty::I64, {r});
@@ -2392,7 +2426,7 @@ class Lowerer {
                 Inst* r = z ? emit(Op::VOp, dst, {x, y, z})
                     : y     ? emit(Op::VOp, dst, {x, y})
                             : emit(Op::VOp, dst, {x});
-                r->imm = u32(enc);
+                r->imm = Neon::raw(u32(enc));
                 vstore(d, r);
                 return d;
             }
@@ -2541,8 +2575,8 @@ class Lowerer {
             Inst* r = emit(Op::Splat, lanes & 256 ? Ty::V256 : Ty::V128, {x});
             r->mem = fp ? (four ? Ty::F32 : Ty::F64) : (four ? Ty::I32 : Ty::I64);
             if constexpr (arch_info.arch == Arch::A64) {
-                if (lanes == 16) r->mem = Ty::I8;
-                if (lanes == 8) r->mem = Ty::I16;
+                if (lanes == 1) r->mem = Ty::I8;
+                if (lanes == 2) r->mem = Ty::I16;
             }
             r->imm = lanes >> 9 & 3;
             vstore(d, r);
@@ -2550,11 +2584,12 @@ class Lowerer {
         }
         if (n == "__builtin_ftl_vtest" && e->cargs().size() == 3) {
             i64 kind = constant(e->cargs()[0]);
-            if ((kind & 15) < i64(VToIntKind::PTestZ) || (kind & 15) > i64(VToIntKind::PTestNzc))
+            if ((kind & 15) < i64(VToIntKind::PTestZ) || (kind & 15) > i64(VToIntKind::PTestNzc)
+                || (kind & ~i64{31}) > vtest_pd || kind < 0)
                 fatal(e->loc, "internal: '{}': bad kind", n);
             Inst* a = vload(value(e->cargs()[1]), kind & 16);
             Inst* r = emit(Op::VToInt, Ty::I32, {a, vload(value(e->cargs()[2]), kind & 16)});
-            r->imm = kind & 15;
+            r->imm = kind & ~i64{16};
             return emit(Op::ZExt, Ty::I64, {r});
         }
         if (n == "__builtin_ftl_vgop" && e->cargs().size() == 3) {
@@ -2592,6 +2627,40 @@ class Lowerer {
         }
     }
 
+    static i64 fit_int(i64 v, const Type* t) {
+        if (t->kind == TypeKind::Bool) return v != 0;
+        if (t->size >= 8) return v;
+        u32 pad = 64 - 8 * u32(t->size);
+        return t->is_unsigned() ? i64(u64(v) << pad >> pad) : i64(u64(v) << pad) >> pad;
+    }
+    static bool expected_key(const Expr* e, i64& k, bool& rare) {
+        if (e->kind == ExprKind::Cast) {
+            const Type *to = e->ty, *from = e->a->ty;
+            if (!to->is_integer() || !from->is_integer() || to->bitw || to->kind == TypeKind::Bool
+                || !expected_key(e->a, k, rare) || (rare && to->size < from->size))
+                return false;
+            k = fit_int(k, to);
+            return true;
+        }
+        if (e->kind != ExprKind::Call || !e->fn || !e->fn->runtime || e->cargs().size() < 2) return false;
+        StringView n = interner().name(e->fn->name);
+        rare = false;
+        if (n == "__builtin_expect_with_probability") {
+            const Expr* p = e->cargs().size() == 3 ? e->cargs()[2] : nullptr;
+            while (p && p->kind == ExprKind::Cast) p = p->a;
+            if (!p || (p->kind != ExprKind::Float && p->kind != ExprKind::Int)) return false;
+            f64 share = p->kind == ExprKind::Int ? f64(p->ival) : p->fval;
+            rare = share <= 0.1;
+            if (!rare && !(share >= 0.9)) return false;
+        } else if (n != "__builtin_expect") {
+            return false;
+        }
+        const Expr* c = e->cargs()[1];
+        while (c->kind == ExprKind::Cast && c->a->ty->is_integer()) c = c->a;
+        if (c->kind != ExprKind::Int || !e->ty->is_integer()) return false;
+        k = fit_int(c->ival, e->ty);
+        return true;
+    }
     int expected_branch_direction(const Expr* e) {
         int sign = 1;
         for (;;) {
@@ -2804,7 +2873,7 @@ class Lowerer {
         ub_sites_.push_back({at, std::move(text)});
         Function* callee = func_of(prog_.ubsan);
         Inst* c = f_->new_inst(Op::Call, callee->ret_ty);
-        c->ops = {iconst(how, Ty::I64), at, ub_wide(a, u), ub_wide(b, (flags & 0x800) || u)};
+        c->ops = {iconst(how, Ty::I64), at, ub_wide(a, u), ub_wide(b, (flags & 0x800) || (u && kind != UbShiftExp))};
         c->callee = callee;
         c->block = cur_;
         cur_->insts.push_back(c);
@@ -2911,13 +2980,16 @@ class Lowerer {
         auto it = prog_.fn_nonnull.find(f);
         return it == prog_.fn_nonnull.end() ? 0 : it->second;
     }
+    static usize first_numbered(const Func* f) {
+        return f->hidden - (f->hidden > u8(f->ty->base->is_aggregate()) ? 1 : 0);
+    }
     [[gnu::noinline]] void ub_nonnull_args(Expr* e, Inst* c) {
         u64 bits = nonnull_of(e->fn);
         if (!bits) return;
         SrcLoc at = ub_at_name(e->loc, interner().name(e->fn->name).size());
         const Vec<Expr*>& args = e->cargs();
-        for (usize k = e->fn->hidden; k < args.size() && k < c->ops.size(); ++k) {
-            usize param = k - e->fn->hidden;
+        for (usize first = first_numbered(e->fn), k = first; k < args.size() && k < c->ops.size(); ++k) {
+            usize param = k - first;
             if (param >= 63 || !(bits >> param & 1) || args[k]->ty->kind != TypeKind::Ptr) continue;
             Inst* v = c->ops[k];
             if (v->ty != ptr_ty) continue;
@@ -2988,7 +3060,12 @@ class Lowerer {
     static bool ub_signed_int(const Type* t) {
         return t->is_integer() && !t->is_unsigned() && !t->bitw && t->kind != TypeKind::Bool && t->size >= 4;
     }
-    void ub_binary(Expr* e, Inst* a, Inst* b) {
+    static Expr* ub_operand(Expr* e) {
+        Expr* c = e->b;
+        bool shift_count = (e->kind == ExprKind::Shl || e->kind == ExprKind::Shr) && c->kind == ExprKind::Cast && c->in_union;
+        return shift_count && c->a->ty->is_integer() && !c->a->ty->bitw && c->a->ty->size <= 8 ? c->a : c;
+    }
+    void ub_binary(Expr* e, Inst* a, Inst* b, const Type* bt) {
         const Type* t = e->ty;
         if (!t->is_integer() || t->bitw || t->size < 4) return;
         Ty ty = value_ty(t);
@@ -3005,7 +3082,6 @@ class Lowerer {
             return;
         }
         if (e->kind != ExprKind::Shl && e->kind != ExprKind::Shr) return;
-        const Type* bt = e->b->ty;
         if (!bt->is_integer() || bt->bitw) return;
         i64 w = t->size * 8;
         Inst* valid = nullptr;
@@ -3138,24 +3214,18 @@ class Lowerer {
                 return narrow_bitint(emit(Op::Neg, value_ty(e->ty), {value(e->a)}), e->ty);
             case ExprKind::BitNot: return narrow_bitint(emit(Op::Not, value_ty(e->ty), {value(e->a)}), e->ty);
             case ExprKind::LogNot: return zero_test(value(e->a), true);
-            case ExprKind::Add:
-            case ExprKind::Sub:
-            case ExprKind::Mul:
-            case ExprKind::Div:
-            case ExprKind::Rem:
-            case ExprKind::Shl:
-            case ExprKind::Shr:
-            case ExprKind::BitAnd:
-            case ExprKind::BitOr:
-            case ExprKind::BitXor: {
-                Inst* a = value(e->a);
-                Inst* b = value(e->b);
-                Ty ty = value_ty(e->ty);
+            case ExprKind::Add: case ExprKind::Sub: case ExprKind::Mul: case ExprKind::Div:
+            case ExprKind::Rem: case ExprKind::Shl: case ExprKind::Shr:
+            case ExprKind::BitAnd: case ExprKind::BitOr: case ExprKind::BitXor: {
                 bool ub = ub_ && !e->vec_elem;
+                Expr* rhs = ub ? ub_operand(e) : e->b;
+                Inst* a = value(e->a);
+                Inst* b = value(rhs);
+                Ty ty = value_ty(e->ty);
                 if (ub) [[unlikely]]
-                    ub_binary(e, a, b);
+                    ub_binary(e, a, b, rhs->ty);
                 if ((e->kind == ExprKind::Shl || e->kind == ExprKind::Shr) && b->ty != ty)
-                    b = convert(b, e->b->ty, e->a->ty);
+                    b = convert(b, rhs->ty, e->a->ty);
                 if (e->kind == ExprKind::Rem && !e->ty->is_unsigned() && b->is_const(-1)) return iconst(0, ty);
                 Inst* r = emit(arith_op(e->kind, e->ty), ty, {a, b});
                 f_->may_rem |= e->kind == ExprKind::Rem;
@@ -3210,7 +3280,7 @@ class Lowerer {
                             : load(word, src);
                         if (e->a->ty->atomic) {
                             if (w->ty == Ty::I32) w = emit(Op::ZExt, Ty::I64, {w});
-                            asm_op(AsmOp::AtomicXchg, n, {iconst(0, Ty::I64), dst, w});
+                            asm_op(atomic_store_op, n, {iconst(0, Ty::I64), dst, w});
                         } else {
                             store(word, dst, w);
                         }
@@ -3328,7 +3398,19 @@ class Lowerer {
                 const Vec<Expr*>& args = e->cargs();
                 Vec<Inst*> early;
                 bool id_first = e->fn->dispatcher && e->fn->fp_id == e->fn->hidden;
-                if (src_->runtime) {
+                if (e->fn->wrapper_dispatch && args.size() > usize(e->fn->hidden) + 2) {
+                    usize id = e->fn->hidden, first = id + 2;
+                    early.resize(args.size());
+                    if (id) early[0] = value(args[0]);
+                    early[id + 1] = value(args[id + 1]);
+                    if (target_args_right_to_left && !src_->runtime && effects_need_order(args, first)
+                        && std::all_of(args.begin() + first, args.end(), scalar_temporaries_only)) {
+                        for (usize i = args.size(); i-- > first;) early[i] = value(args[i]);
+                    } else {
+                        for (usize i = first; i < args.size(); ++i) early[i] = value(args[i]);
+                    }
+                    early[id] = value(args[id]);
+                } else if (src_->runtime) {
                 } else if (((e->fn->hidden && args.size() == e->fn->hidden + 1u && e->fn->method && !e->op_by_name
                                 && is_assign_op(interner().name(e->fn->method)))
                                || (!e->fn->method && args.size() == e->fn->hidden + 2u
@@ -3341,7 +3423,8 @@ class Lowerer {
                     early.back() = value(args.back());
                     for (usize i = 0; i + 1 < args.size(); ++i) early[i] = value(args[i]);
                 } else if (usize first = e->fn->hidden + id_first; target_args_right_to_left && args.size() >= first + 2
-                           && !e->fn->is_ctor && effects_need_order(args, first)) {
+                           && !e->fn->is_ctor && effects_need_order(args, first)
+                           && !is_left_first_op(operator_name(interner().name(e->fn->name)))) {
                     bool scalar = true;
                     for (usize i = first; i < args.size() && scalar; ++i) scalar = scalar_temporaries_only(args[i]);
                     if (scalar) {
@@ -3407,6 +3490,8 @@ class Lowerer {
             }
             case ExprKind::Syscall: {
                 if (asm_imm_kind(e->ival) == AsmOp::AsmStmt) return iconst(0, Ty::I64);
+                if (asm_imm_kind(e->ival) == AsmOp::Blob || asm_imm_kind(e->ival) == AsmOp::NakedBlob)
+                    refs_.strings.push_back(i32(asm_imm_arg(e->ival) & ~asm_blob_dual));
                 if constexpr (!target_is_x64)
                     if (asm_op_is_x86_only(asm_imm_kind(e->ival)))
                         fatal(e->loc, "this x86 instruction (cpuid, rdtsc, xgetbv, lfence, sfence, x87) "
@@ -3477,6 +3562,11 @@ class Lowerer {
             }
         return n;
     }
+    static bool is_left_first_op(StringView n) {
+        if (!n.starts_with("operator")) return false;
+        StringView op = n.substr(8);
+        return op == "<<" || op == ">>" || op == "," || op == "&&" || op == "||" || op == "->*";
+    }
     static bool is_assign_op(StringView n) {
         if (!n.starts_with("operator") || n.size() < 9 || n.back() != '=') return false;
         StringView op = n.substr(8);
@@ -3488,7 +3578,7 @@ class Lowerer {
         if (e->kind == ExprKind::Call && e->fn && e->fn->is_ctor)
             for (usize i = e->fn->hidden; i < e->cargs().size(); ++i) {
                 const Type* t = e->cargs()[i]->ty;
-                const Vec<Type*>& ps = e->fn->ty->params;
+                const auto& ps = e->fn->ty->params;
                 if (t && (t->kind == TypeKind::Ptr || t->kind == TypeKind::Ref) && t->base
                     && t->base->is_aggregate()
                     && (!moving || (i < ps.size() && ps[i]->kind == TypeKind::Ref && ps[i]->rref)))

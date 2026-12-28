@@ -28,7 +28,7 @@ ftlc run prog.c arg1 arg2
 This compiles and runs it; an unchanged file is not compiled again. A file whose first line is
 `#!/usr/bin/env -S ftlc run` runs as a script.
 
-## Three things to know
+## Four things to know
 
 - `ftlc` optimizes by default (as `-O3`). Use `-O0` (or `-g` alone) for a debug build.
 - The executable includes FTLC's C and C++ libraries. On Apple silicon it can also
@@ -36,6 +36,8 @@ This compiles and runs it; an unchanged file is not compiled again. A file whose
   compile their sources with the program.
 - On x86-64 the programs it builds target Haswell (2013) by default: add `-march=x86-64` to run them on any
   x86-64 CPU.
+- FTLC can be extended: a [plugin](plugins.md) turns a data file, a query or a small language into C++ while
+  your program builds. Worth knowing before you pick libraries.
 
 ## Next
 

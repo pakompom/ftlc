@@ -1,9 +1,16 @@
 import subprocess
 
-from separate_support import Program, check
+from separate_support import Program, check, disassembly
 
 test_neon_pressure = Program("pressure.c")
 test_neon_groups = Program("groups.c")
+
+
+def test_neon_mixed(compiler, work):
+    check(compiler, work, ["-g", "mixed.c"], 1, "")
+    # Only the straight-line stores use XOR and only the loop uses addition.
+    code = disassembly(work, "test", "mix")
+    assert "eor.16b" in code and "add.4s" in code, code
 
 
 def test_neon_halves(compiler, work):

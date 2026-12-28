@@ -24,7 +24,7 @@ typedef double float64_t;
   typedef struct V { _Alignas(16) T __ftl_v[N]; } V; \
   inline V vld1q_##S(const T* p) { V r; __builtin_ftl_vmov(&r, p); return r; } \
   inline void vst1q_##S(T* p, V a) { __builtin_ftl_vmov(p, &a); } \
-  inline V vdupq_n_##S(T x) { V r; SPLAT(N, &r, x); return r; }
+  inline V vdupq_n_##S(T x) { V r; SPLAT(sizeof(T), &r, x); return r; }
 __FTLN_TYPE(u8, uint8x16_t, uint8_t, 16, __builtin_ftl_vsplat)
 __FTLN_TYPE(s8, int8x16_t, int8_t, 16, __builtin_ftl_vsplat)
 __FTLN_TYPE(u16, uint16x8_t, uint16_t, 8, __builtin_ftl_vsplat)

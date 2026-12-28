@@ -44,12 +44,15 @@ class DarwinBranches {
     }
 
    public:
-    template <class Bytes> void before(Bytes& text, usize size, u32 align) {
-        if (text.size() + size + align - 1 <= limit) return;
-        u32 start = u32(text.size());
-        text.resize(text.size() + capacity);
-        islands.push_back({start, u32(text.size()), {}});
-        limit = text.size() + stride;
+    template <class Buffer> void before(Buffer& text, usize size, u32 align) {
+        // The assembler appends words and the object linker appends bytes.
+        // Branch displacements and all island offsets use bytes in both.
+        constexpr usize width = sizeof(typename Buffer::value_type);
+        usize start = text.size() * width;
+        if (start + size + align - 1 <= limit) return;
+        text.resize(text.size() + capacity / width);
+        islands.push_back({u32(start), u32(start + capacity), {}});
+        limit = start + capacity + stride;
     }
 
     void patch(void* text, u32 from, u32 to) {
