@@ -2648,6 +2648,11 @@ scan:
     }
     if (list == &cands && narrowed && !std::ranges::equal(viables, *narrowed, {}, &IcsCand::f)) [[unlikely]]
         fatal(loc, "internal: narrow_by_class");
+    // Comparing a built-in also probes both conversions. Only viable
+    // overloads need that work before choosing the winner.
+    if (what == op_what && !viables.empty() && !deleted_fns_.contains(name)
+        && none_of(args, [&](Expr* o) { return lacks_conversions(unref(o->ty)); }))
+        erase_if(viables, [&](const IcsCand& c) { return builtin_vs(c.f, name, args) < 0; });
     if (!viables.empty()) {
         usize w = 0;
         SmallVec<i8, 8> vs_w;
@@ -2808,7 +2813,11 @@ void Parser::deleted_operator_check(u32 sym, const Vec<Expr*>& operands, SrcLoc 
     Type* o0 = unref(operands[0]->ty);
     const Vec<u32>& adl = adl_set(operands).nss;
     Vec<Func*> found;
-    for (Func* d : it->second)
+    // Deleted operators compete like ordinary candidates. Apply the same
+    // conservative parameter filter before namespace and conversion checks.
+    Vec<Func*> narrowed;
+    bool narrow = it->second.size() >= 16 && narrow_by_class(it->second, operands, narrowed);
+    for (Func* d : narrow ? narrowed : it->second)
         if (d->cls ? o0->is_struct() && (d->cls->sd == o0->sd || is_base_of(d->cls, o0, nullptr))
                    : ns_rank(d->ns) >= 0 || contains(adl, d->ns))
             found.push_back(d);
@@ -4611,6 +4620,14 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLo
     if (no_class && !lean) keep_operand_matches(cands, 0, operands, viable);
     if (!no_class || !viable.empty()) {
         viable.clear();
+        // Rewriting tests an equality declaration against the inequality
+        // overloads in its namespace. Avoid this second lookup for unrelated
+        // types using the same filter as normal overload ranking.
+        if (mode == OpLookup::RewriteEq && cands.size() >= 16 && !verify_memos()
+            && narrow_by_class(cands, operands, viable)) {
+            cands.swap(viable);
+            viable.clear();
+        }
         filter_lookup(0);
         drop_hidden(0);
         keep_operand_matches(cands, 0, operands, viable);
@@ -4640,8 +4657,11 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLo
             });
     };
     string_exact(viable);
+    // Deleted overload checks rerank the original list. Keep the early
+    // filter in that case so an eliminated operator cannot re-enter.
     auto beaten = [&](Vec<Func*>& v) {
-        if (v.size() > 1 && none_of(operands, [&](Expr* o) { return lacks_conversions(unref(o->ty)); }))
+        if (v.size() > 1 && deleted_fns_.contains(sym)
+            && none_of(operands, [&](Expr* o) { return lacks_conversions(unref(o->ty)); }))
             erase_if(v, [&](Func* c) { return builtin_vs(c, sym, operands) < 0; });
     };
     beaten(viable);
@@ -4888,7 +4908,7 @@ bool Parser::has_matching_ne(Func* f, Expr* a, Expr* b, SrcLoc loc) {
             Func* g = e && e->kind == EntryKind::Func ? static_cast<Func*>(e->p)
                 : e && e->kind == EntryKind::Template ? static_cast<TemplateDef*>(e->p)->plain : nullptr;
             for (; g; g = g->next_overload)
-                if (!g->runtime && !g->hidden_in && !fn_hidden(g) && same(g)) return true;
+                if (!g->runtime && !g->hidden_in && same(g) && !fn_hidden(g)) return true;
             if (auto it = deleted_fns_.find(sym_ne); it != deleted_fns_.end())
                 for (Func* g : it->second) if (same(g)) return true;
             return false;
