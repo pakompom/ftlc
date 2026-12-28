@@ -6859,7 +6859,7 @@ bool Parser::weak_attr_ahead() const {
     return false;
 }
 
-static void clear_weak_initializer(Var* g) {
+static void clear_global_initializer(Var* g) {
     g->data().assign(g->cdata().size(), 0);
     g->relocs().clear();
     g->has_init = g->const_init = g->ro_image = g->const_agg = false;
@@ -6876,7 +6876,7 @@ bool Parser::tu_var_definition(Var* g, SrcLoc loc, bool no_init) {
     TuDef& first = it->second;
     if (first.unit != tu_count_ && (weak || first.weak)) {
         if (weak) return false;
-        clear_weak_initializer(g);
+        clear_global_initializer(g);
     }
     if (first.tentative || first.weak || first.unit == tu_count_) {
         first = TuDef{tu_count_, pos_, loc, false, weak};
@@ -7598,6 +7598,10 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         fresh = true;
         if (tu_main_lines_ && (!ds.is_extern || init || paren) && !ds.is_inline && !decl_internal_) tu_var_definition(g, loc, !init && !paren);
     }
+    // Header statics inherit an image when advancing to the next unit.
+    // If its definition is parsed again, replace that image before writing
+    // the initializer, including relocations for slots that become null.
+    if (g->header_static && g->has_init && (init || paren)) clear_global_initializer(g);
     g->align = u16(max<u32>(g->align, ds.align));
     if (lx_.sections) [[unlikely]]
         add_section(g, var_attrs_->section);
@@ -7608,7 +7612,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         // Its initial value must win even when it is zero and linked last.
         if (g->runtime && !in_runtime()) {
             g->runtime = false, g->weak = ds.is_inline;
-            clear_weak_initializer(g);
+            clear_global_initializer(g);
         }
     } else if (fresh && !in_runtime()) {
         if (weak_definition() || pragma_weak(name)) g->weak_undef = true;
