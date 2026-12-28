@@ -752,6 +752,7 @@ struct Func {
     RareBox<Rare> rare;
 
     u32 c_ext_unit() const { return rare.get().c_ext_unit; }
+    bool weak_import() const { return (attrs & FnAttr::Weak) && !runtime && !body && !link; }
     Type* friend_of() const { return is_friend ? rare.get().friend_of : nullptr; }
     void set_friend_of(Type* t) { rare.own().friend_of = t, is_friend = true; }
     Func* dispatch_of() const { return rare.get().dispatch_of; }

@@ -3467,7 +3467,7 @@ class Lowerer {
                         return iconst(0, Ty::I64);
                     }
                 if (Inst* v = vector_builtin(e)) return v;
-                if (!e->fn->body && !e->fn->link && !e->fn->ty->base->is_aggregate()
+                if (!prog_.native_object && !e->fn->body && !e->fn->link && !e->fn->ty->base->is_aggregate()
                     && (e->fn->attrs & FnAttr::Weak)) {
                     for (Expr* a : e->cargs()) value(a);
                     if (e->fn->ty->base->is_float()) return fconst(0);

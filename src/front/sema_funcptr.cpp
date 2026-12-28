@@ -117,6 +117,9 @@ Var* Parser::function_symbol(Func* f) {
     if (!g) {
         g = new_global(String(interner().name(f->name)), char_type);
         g->external = linkage(f) != Linkage::Local;
+        // A weak function address is nullable until the native link, just
+        // like a weak data address. Both use the same pointer slot in IR.
+        g->weak_undef = f->weak_import();
         g->link_name = interner().intern(object_key(f));
         use(f);
     }

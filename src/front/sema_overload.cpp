@@ -3193,6 +3193,13 @@ Expr* Parser::call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first) {
         if (di >= f->defaults.size() || !f->defaults[di]) break;
         args.push_back(default_arg(f, f->defaults[di], loc));
     }
+    // A native object cannot decide that a weak declaration has no body.
+    // Call through the same nullable address used by an availability test.
+    // The pointer call supplies its own result buffer, but keeps 'this'.
+    if (parse_setup.native_object && f->weak_import() && !unevaluated()) {
+        Type* ft = sret ? func(f->ty->base, ThinVec<Type*>(ps.begin() + sret, ps.end()), f->ty->variadic) : f->ty;
+        return call_through_pointer(func_address(f, loc), ft, args, loc);
+    }
     usize fixed = ps.size() - sret;
     if (!cxx()) {
         if (c_before_c23 && f->ty->noproto && ps.empty() && !args.empty() && f->body && !f->cls) {

@@ -93,6 +93,19 @@ int main() {
         check(compiler, work, ["reader.cpp", "value.cpp"], rebuilt, f"{value}\n")
 
 
+def test_weak_function(compiler, work):
+    # Only the provider changes. Both the guarded call and the saved address
+    # in the cached reader must follow the definition at the current link.
+    inputs = ["reader.cpp", "provider.cpp"]
+    provider = work / inputs[1]
+    provider.write_text("int other;\n")
+    check(compiler, work, inputs, 2, "-1 -1\n")
+    provider.write_text("int optional(int n) { return n + 2; }\n")
+    check(compiler, work, inputs, 1, "42 43\n")
+    provider.write_text("int other;\n")
+    check(compiler, work, inputs, 1, "-1 -1\n")
+
+
 def test_thread_stack(compiler, work):
     # A failed initializer can be retried. A destructor can initialize
     # another thread local, which must be popped before older objects.

@@ -94,10 +94,10 @@ void write(const char* path, LinkImage& img, Module& m) {
         // The signal-only entry omits the thread trampoline. Its local
         // specialization cannot serve a different unit's pthread_create.
         if (f->is_runtime && f->name == "__ftl_host_entry" && !f->undefined) flags &= ~External;
-        // A user definition can reuse a library declaration. It must win
-        // over the default implementation regardless of object order.
-        if (f->is_runtime && !f->user_body) flags |= Weak | Fallback;
-        else if (f->weak_inline || (f->attrs & FnAttr::Weak)) flags |= Weak;
+        // Inline coalescing and runtime fallback priority only apply to
+        // definitions. An import is optional only for an explicit weak reference.
+        if (!f->undefined && f->is_runtime && !f->user_body) flags |= Weak | Fallback;
+        else if ((!f->undefined && f->weak_inline) || (f->attrs & FnAttr::Weak)) flags |= Weak;
         auto host = m.host_imports.find(f);
         if (host != m.host_imports.end() || (f->undefined && target_host_function(f->name)))
             flags = Code | Import | Weak | External;
@@ -579,7 +579,7 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeOpt
                 else if (!resolve(d)) {
                     // Weakness belongs to the reference. A strong reference in
                     // another unit must still diagnose the missing definition.
-                    if (!(n->sym.flags & (Code | Zero)) && (n->unit->syms[r.target()].flags & (Code | Weak)) == Weak) {
+                    if (!(n->sym.flags & (Code | Zero)) && (n->unit->syms[r.target()].flags & Weak)) {
                         auto& g = m.globals[n->index];
                         std::memcpy(g.data.data() + r.at, &r.addend, target_ptr_size);
                         continue;
