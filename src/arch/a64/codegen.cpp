@@ -541,15 +541,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
         struct Node {
             f32 below = 0;
             bool direct = false, on = false;
-            i32 depth = 0, first = INT32_MAX;
+            i32 first = INT32_MAX;
             Inst* rep = nullptr;
         };
         Vec<Node> node(nb);
-        Vec<Block*> work(1, f_.blocks[0]);
-        while (!work.empty()) {
-            Block* x = take_back(work);
-            for (Block* c : x->dom_children) node[c->id].depth = node[x->id].depth + 1, work.push_back(c);
-        }
         Vec<i32> at(usize(f_.next_id), 0);
         for (Block* b : f_.blocks)
             for (usize k = 0; k < b->insts.size(); ++k) at[b->insts[k]->id] = i32(k);
@@ -580,11 +575,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 return s.first->op == Op::Phi ? s.first->block->preds[s.second] : s.first->block;
             };
             Block* top = home(sites[0]);
+            // Dominator intervals are numbered in prepare(). The common
+            // ancestor only moves up, even for thousands of uses in a chain.
             for (const auto& s : sites)
-                for (Block* b = home(s); b != top;) {
-                    if (node[b->id].depth >= node[top->id].depth) b = b->idom;
-                    else top = top->idom;
-                }
+                while (!top->dom_holds(home(s))) top = top->idom;
             while (top->idom && top->loop_depth > 0) top = top->idom;
             for (const auto& s : sites) {
                 Block* b = home(s);
@@ -595,9 +589,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     if (b == top) break;
                 }
             }
-            stable_sort(path, [&](const Block* x, const Block* y) {
-                return node[x->id].depth > node[y->id].depth;
-            });
+            // Accumulate frequency from children, then propagate the chosen
+            // definition back down the same subtree in reverse postorder.
+            sort(path, [](const Block* x, const Block* y) { return x->dom_post < y->dom_post; });
             for (Block* b : path) {
                 Node& n = node[b->id];
                 if (n.direct || b->freq < n.below * 0.99f) n.direct = true, n.below = b->freq;
@@ -618,7 +612,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 made.push_back({b, i32(p), d});
             }
             for (const auto& s : sites) set_operand(s.first, s.second, node[home(s)->id].rep);
-            for (Block* b : path) node[b->id] = {0, false, false, node[b->id].depth, INT32_MAX, nullptr};
+            for (Block* b : path) node[b->id] = {};
         }
         if (made.empty()) return;
         stable_sort(made, [](const New& x, const New& y) {
