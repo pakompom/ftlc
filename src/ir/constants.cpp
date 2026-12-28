@@ -365,8 +365,10 @@ static bool fold_unwritten_load(const Module& m, Function& f, Block* b, usize& k
             if (r.offset < u64(off) + w && u64(off) < r.offset + target_ptr_size)
                 reloc = &r;
     if (reloc) {
-        bool to_global = reloc->global_index >= 0 && usize(reloc->global_index) < n
-            && !m.globals[reloc->global_index].tls;
+        const Global* target = reloc->global_index >= 0 && usize(reloc->global_index) < n
+            ? &m.globals[reloc->global_index] : nullptr;
+        // A weak import can resolve to null, unlike a direct GlobalAddr.
+        bool to_global = target && !target->tls && !(target->weak && target->undefined);
         bool to_string = reloc->global_index < 0 && reloc->string_index >= 0
             && usize(reloc->string_index) < m.strings.size();
         if (reloc->offset != u64(off) || w != target_ptr_size || i->ty != ptr_ty
@@ -1608,7 +1610,9 @@ bool image_before(Addressed& ad, const Inst* x, const Inst* at, const Inst* cons
         return u->block == b && ad.pos[u->id] < ad.pos[end->id] ? ad.pos[u->id] : b->insts.size();
     };
     Vec<Pair<usize, Pair<Inst*, i64>>> events;
+    bool consumed = false;
     for (auto [u, off] : it->second) {
+        if (u == consumer && exchange(consumed, true)) return false;
         if (u == consumer || (u->op == Op::Load && ad.of(u->ops[0]))) continue;
         usize p = before(u, at);
         if (p >= b->insts.size()) return false;

@@ -955,7 +955,7 @@ DeclSpec Parser::decl_spec_impl(Type* base, bool is_const) {
                                                                                                                 : nullptr;
                         it && is(Tok::Lt))
                         base = instantiate_class(it, parse_template_arg_list(it));
-                    base = nested_type(base);
+                    if (base) base = nested_type(base);
                     continue;
                 }
                 if (e && e->kind == EntryKind::Template && cxx() && peek(1).kind != Tok::Lt
@@ -1002,7 +1002,7 @@ DeclSpec Parser::decl_spec_impl(Type* base, bool is_const) {
                         continue;
                     }
                     base = instantiate_class(td, parse_template_arg_list(td));
-                    base = nested_type(base);
+                    if (base) base = nested_type(base);
                     continue;
                 }
                 if (!spec_name(t.sym)) break;
@@ -9185,6 +9185,7 @@ Expr* Parser::new_expr(SrcLoc loc) {
         if (dt && dt->kind != TypeKind::Void) t = Types::unqual(dt);
     }
     if (cxx() && new_const && !paren_tid) t = Types::qual(t, t->cv | Type::cv_const);
+    if (cxx() && !paren_tid && (nds.cv & Type::cv_volatile)) t = Types::qual(t, t->cv | Type::cv_volatile);
     if (usize at = pos_; !paren_tid && cxx()) {
         u8 pcv = 0;
         t = ptr_operators(t, &pcv);

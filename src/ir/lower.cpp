@@ -426,6 +426,7 @@ struct LowerShared {
         return r;
     }
     UnorderedMap<const Var*, i64> section_at{};
+    UnorderedMap<i32, i32> weak_slots{};
 };
 
 static Vec<Pair<Var*, u32>> section_bounds(Program& prog) {
@@ -524,10 +525,11 @@ class Lowerer {
             Global& gl = mod.globals.emplace_back();
             gl.name = String(interner().name(g->link_name ? g->link_name : g->name));
             if (mod.native_object) {
-                gl.external = g->external || g->undefined;
-                gl.undefined = g->undefined;
+                gl.undefined = g->undefined || g->weak_undef;
+                gl.external = g->external || gl.undefined;
                 gl.is_runtime = g->runtime;
-                gl.weak = g->weak;
+                gl.weak = g->weak || g->weak_undef;
+                if (g->weak_undef && !g->tls) sh.weak_slots.emplace(g->id, 0);
                 gl.type_tag = g->type_tag;
             }
             gl.size = u32(max<usize>(g->ty->size, g->cdata().size()));
@@ -544,7 +546,7 @@ class Lowerer {
             gl.zero = g->crelocs().empty()
                 && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
             for (auto& r : g->crelocs()) {
-                if (r.target && r.target->weak_undef) [[unlikely]] {
+                if (r.target && r.target->weak_undef && (!mod.native_object || r.target->tls)) [[unlikely]] {
                     u64 v = u64(r.addend);
                     std::memcpy(gl.data.data() + r.offset, &v, target_ptr_size);
                     continue;
@@ -556,6 +558,16 @@ class Lowerer {
             }
         }
         if (!prog.section_vars.empty()) place_sections(sh, bounds);
+        // Only the final link knows whether a weak variable exists. A private
+        // pointer lets either backend load its nullable address with an ordinary
+        // data relocation, even in position-independent code.
+        for (auto& [target, slot] : sh.weak_slots) {
+            slot = i32(mod.globals.size());
+            Global& g = mod.globals.emplace_back();
+            g.size = g.align = target_ptr_size;
+            g.zero = false;
+            g.relocs.push_back({0, -1, target});
+        }
         LoweredRefs top;
         u64 bodies = 0;
         for (Func* f : prog.funcs) bodies += f->body && !f->imported ? (16 + 8 * f->locals.size()) * work_ns : 0;
@@ -1417,7 +1429,7 @@ class Lowerer {
             b->edit_insts([&](Vec<Inst*>& v) { std::rotate(v.begin(), v.begin() + n0, v.end()); });
         }
         cur_ = last;
-        if (names_addr_) f->global_uses = scan_global_uses(*f, prog_.globals.size());
+        if (names_addr_) f->global_uses = scan_global_uses(*f, sh_.mod.globals.size());
         if (opts_.call_scan) {
             u8 vec = 0, s = scan_calls(*f, f->lowered_callees, vec);
             f->lowered_scan = s & scan_mem_size_load ? 0 : s | (vec ? scan_vector_insts : 0) | scan_taken;
@@ -2885,8 +2897,10 @@ class Lowerer {
     Inst* addr(Expr* e) {
         switch (e->kind) {
             case ExprKind::Var:
-                if (e->var->weak_undef) [[unlikely]]
-                    return iconst(0, ptr_ty);
+                if (e->var->weak_undef) [[unlikely]] {
+                    if (!prog_.native_object || e->var->tls) return iconst(0, ptr_ty);
+                    return load(ref_word(), global_addr(sh_.weak_slots.at(e->var->id)));
+                }
                 if (e->var->undefined && !names_statics(e->var->ty)) [[unlikely]]
                     refs_.undefined.push_back(e->var);
                 return e->var->global ? var_addr(e->var) : var_slot(e->var);

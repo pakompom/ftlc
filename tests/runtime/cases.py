@@ -77,6 +77,22 @@ int main() {{ return lib::read() != 17; }}
         check(compiler, work, ["use.cpp", "definition.cpp"], 2 if decl else 1, "")
 
 
+def test_block_extern(compiler, work):
+    # An undefined weak symbol has a null address. The inline reader still needs
+    # the definition from the other object, including after a relink.
+    (work / "reader.cpp").write_text("""
+#include <stdio.h>
+inline int read_value() { extern int value; return value; }
+int main() {
+    extern int optional __attribute__((weak));
+    printf("%d\\n", &optional ? optional : read_value());
+}
+""")
+    for extra, rebuilt, value in [("", 2, 17), ("int optional = 23;", 1, 23)]:
+        (work / "value.cpp").write_text(f"int value = 17; {extra}\n")
+        check(compiler, work, ["reader.cpp", "value.cpp"], rebuilt, f"{value}\n")
+
+
 def test_thread_stack(compiler, work):
     # A failed initializer can be retried. A destructor can initialize
     # another thread local, which must be popped before older objects.

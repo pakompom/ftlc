@@ -1930,9 +1930,16 @@ Stmt* Parser::local_decl() {
                         && (!cxx() || gname != name || table_[gname][i].ns == cur_ns_))
                         g = static_cast<Var*>(table_[gname][i].p);
             bool cst = cxx() ? decl_const(ty, ds) : c_const;
-            if (!g)
-                g = outer_var(gname, gname != name ? 0u : cur_ns_, ty, ds.is_tls, cst, dloc,
-                              parse_setup.native_object || (ds.is_tls && cxx()), gname == name);
+            if (!g) {
+                usize known = prog_.globals.size();
+                g = outer_var(gname, gname != name ? 0u : cur_ns_, ty, ds.is_tls, cst, dloc, false, gname == name);
+                // Even an inline function can refer to a definition or TLS initializer in another object.
+                if (prog_.globals.size() > known && (parse_setup.native_object || (ds.is_tls && cxx())
+                    || (!in_runtime() && !(fn_ && fn_->declared_inline)))) {
+                    if (attrs_in(ds.from, pos_).fn & FnAttr::Weak || pragma_weak(name)) g->weak_undef = true;
+                    else g->undefined = true;
+                }
+            }
             {
                 Type *a = Types::unqual(g->ty), *b = Types::unqual(ty);
                 if (a->kind == TypeKind::Array && b->kind == TypeKind::Array && (a->count < 0 || b->count < 0))
@@ -3409,7 +3416,7 @@ Stmt* Parser::finish_return(Expr* e, const ReturnSyntax& syntax) {
                     if ((ms.kind == MoveSource::Local && ms.v->ty->kind != TypeKind::Array
                          && !(ms.v->ty->cv & Type::cv_volatile))
                         || (ms.kind == MoveSource::Param && ms.v->ty->base->is_struct()) || ms.kind == MoveSource::RRef)
-                        e->xvalue = true;
+                        e = as_xvalue(e);
                     Vec<Expr*> one{e};
                     conv_ctx_ = {ConvCtx::Return, e, e_from, pos_ - 1, {}};
                     Expr* c = construct(rt, slot, one, loc, in_runtime() ? InitKind::Direct : InitKind::Copy);

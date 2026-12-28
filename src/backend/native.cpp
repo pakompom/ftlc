@@ -577,6 +577,13 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeOpt
             if (!d->live) {
                 if (!(d->sym.flags & Undefined)) place(d);
                 else if (!resolve(d)) {
+                    // Weakness belongs to the reference. A strong reference in
+                    // another unit must still diagnose the missing definition.
+                    if (!(n->sym.flags & (Code | Zero)) && (n->unit->syms[r.target()].flags & (Code | Weak)) == Weak) {
+                        auto& g = m.globals[n->index];
+                        std::memcpy(g.data.data() + r.at, &r.addend, target_ptr_size);
+                        continue;
+                    }
                     if (try_link) return false; // A new edge may require expanding a cached unit's roots.
                     fatal("undefined symbol '{}' used by '{}'", d->name(), n->name());
                 }
