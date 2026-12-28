@@ -446,11 +446,20 @@ static Vec<Pair<Var*, u32>> section_bounds(Program& prog) {
     return bounds;
 }
 static void place_sections(LowerShared& sh, const Vec<Pair<Var*, u32>>& bounds) {
+    // Packing a section replaces its first symbol with __start_* and makes
+    // other members offsets into it. Native objects need the original names
+    // and addresses for other units, except where we synthesize local bounds.
+    UnorderedSet<u32> bounded;
+    if (sh.mod.native_object) {
+        if (bounds.empty()) return;
+        for (auto [v, key] : bounds) bounded.insert(key >> 1);
+    }
     Vec<Global>& gs = sh.mod.globals;
     UnorderedMap<u32, i32> object;
     Vec<Pair<i32, i64>> moved(gs.size(), {-1, 0});
     UnorderedSet<const Var*> seen;
     for (auto [v, s] : sh.prog.section_vars) {
+        if (sh.mod.native_object && !bounded.contains(s)) continue;
         if (v->undefined || v->weak_undef || !seen.insert(v).second) continue;
         auto [it, first] = object.try_emplace(s, v->id);
         Global &g = gs[v->id], &obj = gs[it->second];

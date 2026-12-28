@@ -2,6 +2,16 @@ import json
 import subprocess
 import sys
 
+from separate_support import check
+
+
+def test_section_symbols(compiler, work):
+    sources = ["main.c", "data.c"]
+    check(compiler, work, sources, 2, "49")
+    data = work / "data.c"
+    data.write_text(data.read_text().replace("b = 7", "b = 9"))
+    check(compiler, work, sources, 1, "51")
+
 
 def test_link(compiler, work):
     def run(*cmd):
