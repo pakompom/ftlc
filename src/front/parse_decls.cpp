@@ -3377,6 +3377,10 @@ Type* Parser::paren_declarator(Type* base, Type* refd, u32* name, Vec<Var*>* par
             else next(), cptr |= Type::cv_const;
         if (cxx() && accept(Tok::Ellipsis)) saw_ellipsis_ = pack_types_;
         u32 inner = qualified_id(declarator_id(name));
+        // In R (^factory(args))(params), parse the returned Block type
+        // first, then apply the factory's parameters to that result.
+        usize factory = block && is(Tok::LParen) ? pos_ : 0;
+        if (factory) skip_parens();
         Vec<i64> dims;
         while (accept(Tok::LBrack)) {
             if (accept(Tok::RBrack)) {
@@ -3411,22 +3415,16 @@ Type* Parser::paren_declarator(Type* base, Type* refd, u32* name, Vec<Var*>* par
         c_fnptr_params_ = sv_fp;
         saw_ellipsis_ = pack;
         // CoreGraphics exposes block declarations even with __BLOCKS__
-        // disabled. A block points at a closure object, so keep it opaque
-        // instead of letting the function pointer call path jump into data.
-        if (block) {
-            if (!darwin_block_) {
-                darwin_block_ = arena().make<Type>();
-                darwin_block_->kind = TypeKind::Struct;
-                darwin_block_->sd = arena().make<StructDef>();
-                darwin_block_->sd->name = interner().intern("__ftl_darwin_block");
-            }
-            fty = darwin_block_;
-        }
-        Type* t = ptr(fty);
+        // disabled. Keep those opaque and non-callable.
+        Type* t = block ? darwin_block_pointer(blocks_enabled() ? fty : nullptr) : ptr(fty);
         if (vol || atom) t = qualified_type(t, atom);
         for (usize i = dims.size(); i-- > 0;) complete_lazy(t), t = declared_array(t, dims[i]);
         if (name) *name = inner;
         paren_ptr_cv_ = cptr;
+        if (factory) {
+            Override at(pos_, factory);
+            return declarator(t, nullptr, params);
+        }
         return t;
     }
     return nullptr;

@@ -2739,9 +2739,9 @@ Expr* Parser::finish_call(Expr* e, Vec<Expr*> args, const CallSyntax& syntax) {
         return e;
     }
     if (is_function_wrapper(e->ty)) return call_function(e, args, loc);
-    bool fp = e->ty->kind == TypeKind::Ptr && e->ty->base->kind == TypeKind::Func;
+    Type* fp = e->ty->callable_signature();
     if (fp || (e->kind == ExprKind::Deref && e->ty->kind == TypeKind::Func)) {
-        Type* fty = fp ? e->ty->base : e->ty;
+        Type* fty = fp ? fp : e->ty;
         for (usize i = 0; cxx() && !in_runtime() && i < min(args.size(), fty->params.size()); ++i) {
             if (fty->params[i]->is_ptr()) check_qual_drop(args[i], fty->params[i]);
             check_implicit_conv(args[i], fty->params[i]);
@@ -4178,6 +4178,10 @@ Expr* Parser::primary_full() {
         case Tok::KwTrue: next(); return int_lit(1, bool_type, loc);
         case Tok::KwFalse: next(); return int_lit(0, bool_type, loc);
         case Tok::KwNullptr: next(); return int_lit(0, nullptr_type, loc);
+        case Tok::Caret:
+            if (blocks_enabled()) return lambda(loc);
+            if (target_os_macos) fatal(loc, "use -fblocks to enable Apple block literals");
+            break;
         case Tok::LBrack:
             if (cxx()) return lambda(loc);
             break;

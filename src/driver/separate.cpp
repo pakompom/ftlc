@@ -220,7 +220,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         && none_of(opt.inputs, [](StringView path) { return path.ends_with(".a"); });
     // A single closed unit can use ordinary whole-program optimization.
     // Plugin emitters can produce additional outputs outside this index.
-    bool standalone = !opt.dylib && fixed_inputs && sources == 1 && opt.inputs.size() == 1 && opt.dylibs.empty()
+    bool standalone = !opt.dylib && !opt.link.blocks && fixed_inputs && sources == 1 && opt.inputs.size() == 1 && opt.dylibs.empty()
         && opt.rpaths.empty() && Plugin::all().empty();
     Config cfg = config(cache_flag == 0 ? 0 : 1);
     // Explicit object links do not consume or update the source graph.

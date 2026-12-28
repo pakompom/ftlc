@@ -7,6 +7,21 @@ from separate_support import Program
 test_sdk_integers = Program("member.cpp", "main.cpp")
 
 
+def test_block_calls(compiler, work):
+    # Exchange escaping Blocks in both directions. The native host invokes
+    # and releases the C++ captures on a foreign thread.
+    subprocess.run(["clang", "-fblocks", "-dynamiclib", "native.c", "-o", "libprovide.dylib"], cwd=work, check=True)
+    sources = ["main.cpp", "call.cpp", "dispatch.c"]
+    for mode in ([], ["--separate"]):
+        inputs = ["-fblocks", "-O3", *sources]
+        if mode:
+            # Saved objects must retain the libSystem dependency on their own.
+            subprocess.run([compiler, *mode, "-c", *inputs], cwd=work, check=True)
+            inputs = ["main.o", "call.o", "dispatch.o"]
+        subprocess.run([compiler, *mode, *inputs, "-L.", "-lprovide", "-o", "app"], cwd=work, check=True)
+        subprocess.run(["./app"], cwd=work, check=True)
+
+
 def test_coretext(compiler, work):
     # Exercise a data import (kCTFontURLAttribute) and pass a URL from
     # CoreText to CoreFoundation without touching a window or the font file.

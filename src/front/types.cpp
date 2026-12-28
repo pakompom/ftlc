@@ -650,6 +650,7 @@ String display(const Type* t) {
     switch (t->vkind()) {
         case TypeKind::Ptr:
             if (t->nullp) return "std::nullptr_t";
+            if (const Type* f = t->block_signature()) return display(f->base) + " (^)(" + display_params(f) + ")";
             if (t->base->kind == TypeKind::Func)
                 return display(t->base->base) + " (*)(" + display_params(t->base) + (t->base->nx ? ") noexcept" : ")");
         {

@@ -262,6 +262,7 @@ struct NativeOptions {
     bool pie = false;
 #if defined(FTL_OS_MACOS)
     LinkImage::DylibId dylib_output{};
+    StringView sdk;
 #endif
 };
 class NativeLink {

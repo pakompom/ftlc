@@ -1002,11 +1002,27 @@ Expr* Parser::abi_result(Expr* c, Type* want, SrcLoc loc) {
     return abi_kind(want) == 3 ? c : abi_value(c, want);
 }
 
+// A Block points to a closure, never to code. Represent each signature by
+// a distinct incomplete record so normal pointer overloads and nullptr work
+// without treating the Block's address as a function pointer.
+Type* Parser::darwin_block_pointer(Type* fty) {
+    u32 name = interner().intern(fty ? "__ftl_darwin_block<" + sig_key(fty) + ">" : "__ftl_darwin_block");
+    Type*& t = darwin_blocks_[name];
+    if (!t) {
+        t = arena().make<Type>();
+        t->kind = TypeKind::Struct;
+        t->darwin_block = true;
+        t->base = fty;
+        t->sd = arena().make<StructDef>();
+        t->sd->name = name;
+    }
+    return ptr(t);
+}
+
 Expr* Parser::call_callable(Expr* e, Vec<Expr*>& args, SrcLoc loc) {
     if (e->ty->kind == TypeKind::Ref) e = deref(e, loc);
     if (is_function_wrapper(e->ty)) return call_function(e, args, loc);
-    if (e->ty->kind == TypeKind::Ptr && e->ty->base->kind == TypeKind::Func)
-        return call_through_pointer(rvalue(e), e->ty->base, args, loc);
+    if (Type* ft = e->ty->callable_signature()) return call_through_pointer(rvalue(e), ft, args, loc);
     if (e->ty->is_class()) return method_call(e, S_operator_call, args, loc);
     if (e->kind == ExprKind::Deref && e->ty->kind == TypeKind::Func)
         return call_through_pointer(addr_of(e), e->ty, args, loc);
@@ -1106,6 +1122,24 @@ Expr* Parser::call_through_pointer(Expr* fp, Type* fty, Vec<Expr*>& args, SrcLoc
     if (args.size() < fty->params.size() || (args.size() > fty->params.size() && !fty->variadic))
         fatal(loc, "too {} arguments to function of type '{}'", args.size() < fty->params.size() ? "few" : "many",
               Types::display(fty));
+    if (fp->ty->block_signature()) {
+        // Darwin's header starts with isa, two 32-bit words and invoke.
+        // Evaluate the block once: invoke needs the very same object as
+        // its hidden first argument, even when arguments change the source.
+        Var* tmp = new_temp(Types::unqual(fp->ty), loc);
+        Expr* save = assign(var_ref(tmp, loc), fp);
+        ThinVec<Type*> params{ptr(void_type)};
+        params.insert(params.end(), fty->params.begin(), fty->params.end());
+        Type* invoke = func(fty->base, std::move(params), fty->variadic);
+        Expr* entry = member(deref(var_ref(tmp, loc), loc), target_ptr_size + 8, ptr(invoke));
+        Vec<Expr*> full{var_ref(tmp, loc)};
+        full.insert(full.end(), args.begin(), args.end());
+        Expr* call = call_dispatcher(dispatcher_for(invoke, false), rvalue(entry), std::move(full), loc);
+        Expr* result = comma(save, call);
+        result->lv_comma = call->is_lvalue();
+        result->xvalue = call->xvalue;
+        return result;
+    }
     Expr* r = call_dispatcher(dispatcher_for(fty, false), fp, args, loc);
     if (!cxx() && r->ty != fty->base && r->ty->is_ptr() && fty->base->is_ptr()) r->ty = fty->base;
     return r;

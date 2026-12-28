@@ -906,6 +906,7 @@ struct Module {
     Vec<Function*> native_aggregates;
     bool native_object = false;
     bool dylib_entry = false;
+    bool darwin_blocks = false;
     String* object_bytes = nullptr;
     Unique<UnorderedMap<const Function*, Vec<AsmFix>>> asm_fixes;
     Vec<Global> globals;

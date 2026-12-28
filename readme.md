@@ -11,7 +11,8 @@ optimizes all sources together at `-O3` by default.
   without a running compiler process.
 - [Native libraries](docs/command-line.md#libraries) in both build modes. Call
   C interfaces in Linux shared libraries, macOS dylibs and Apple frameworks,
-  including callbacks from library threads.
+  including callbacks from library threads. On Apple silicon, build dylibs
+  and use Apple Blocks with libdispatch and metal-cpp.
 - [Arm SIMD](docs/targets.md#arm-simd) with NEON intrinsics,
   Clang-style vector swizzles and improved code generation for vector loads,
   stores and arithmetic.

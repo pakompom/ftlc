@@ -289,6 +289,7 @@ struct Deduction {
             return a->mem_of && m && p->base && type(p->mem_of, a->mem_of) && type(p->base, m);
         }
         if (p->kind == TypeKind::Struct) {
+            if (target_os_macos && p->darwin_block && p->base) return a->darwin_block && a->base && type(p->base, a->base);
             if (ps.is_function_wrapper(p) && p->base && Parser::is_dependent(p->base))
                 return ps.is_function_wrapper(a)
                     && ps.move_only_wrappers_.contains(p->sd) == ps.move_only_wrappers_.contains(a->sd)

@@ -711,7 +711,6 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool block_fn_decl_ = false;
     bool c_fnptr_params_ = false;
     Type* volatile_void_ = nullptr;
-    Type* darwin_block_ = nullptr;
     bool sure_fail_ = false;
     bool tu_unit_defs_built_ = false;
     bool catch_all_ = false;
@@ -1796,6 +1795,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         bool default_ref = false, default_val = false;
         bool star_this = false;
         bool coro_body = false;
+        bool block = false;
         Vec<Pair<Var*, bool>> explicit_caps;
         Vec<Pair<Var*, Expr*>> init_exprs;
         Vec<Cap> caps;
@@ -3540,6 +3540,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<String, Vec<MfpBase>> mfp_bases_;
     OrderedMap<String, FpInfo> fp_dispatchers_;
     UnorderedMap<String, Type*> fn_wrappers_;
+    UnorderedMap<u32, Type*> darwin_blocks_;
     UnorderedSet<StructDef*> fn_wrapper_types_;
     UnorderedSet<StructDef*> move_only_wrappers_;
     bool wrapper_accepts(Type* w, Type* arg);
@@ -3592,6 +3593,17 @@ class Parser : TokenCursor, ParseState, SoftState {
     Func* dispatcher_for(Type* fty, bool wrapper, bool noproto = false);
     Expr* call_dispatcher(Func* d, Expr* fp, Vec<Expr*> a, SrcLoc loc);
     Expr* call_through_pointer(Expr* fp, Type* fty, Vec<Expr*>& args, SrcLoc loc);
+    Type* darwin_block_pointer(Type* fty);
+    bool blocks_enabled() const { return target_os_macos && lex_options.blocks; }
+    bool block_storage_specifier() const {
+        return blocks_enabled() && is(Tok::Ident) && interner().name(peek().sym) == "__block" && !in_runtime();
+    }
+    struct BlockField { u32 offset; Type* ty; int kind; };
+    Func* block_helper(Type* storage, ListRef<BlockField> fields, bool copy, SrcLoc loc);
+    Expr* block_literal(LambdaCtx* L, Var* tmp, Expr* captures, SrcLoc loc);
+    Expr* block_value(Var* v, SrcLoc loc);
+    void block_storage(u32 name, Type* t, SrcLoc loc, Stmt* group);
+    Var* block_isa_[2]{};
     Type* function_wrapper(Type* fty, bool move_only = false);
     bool is_function_wrapper(Type* t) const { return t->is_struct() && t->sd->fn_wrapper; }
     static bool scalar_or_ref_to_scalar(const Type* t) {
@@ -6107,6 +6119,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         SrcLoc loc;
         bool init_parens;
         bool c_const;
+        bool byref;
     };
     void finish_local(const LocalDeclarator& ld);
     u8 check_ref_rvalue(Type* ty, Expr* init, u8 dcv, bool scalar_only, SrcLoc dloc);

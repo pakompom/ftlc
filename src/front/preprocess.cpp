@@ -2338,6 +2338,7 @@ struct Preprocessor {
                     && (arg.starts_with("__builtin_ia32_") || (!fp_class_form(arg) && !unsupported_name(arg))))
                 || atomic_builtin_name(arg) || (lex_options.cxx && (arg == "__underlying_type" || gnu_type_trait_name(arg)));
         } else if (q == "__has_feature" || q == "__has_extension") {
+            if (arg == "blocks") return target_os_macos && lex_options.blocks;
             static const char* const cxx_features[] = {"cxx_access_control_sfinae", "cxx_alias_templates",
                 "cxx_alignas", "cxx_alignof", "cxx_attributes", "cxx_auto_type", "cxx_binary_literals",
                 "cxx_constexpr", "cxx_contextual_conversions", "cxx_decltype", "cxx_decltype_auto",

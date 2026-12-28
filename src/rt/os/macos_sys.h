@@ -127,6 +127,11 @@ unsigned long __darwin_times(void*); int __darwin_ttyname_r(int, char*, unsigned
 unsigned short __darwin_umask(unsigned short); int __darwin_uname(void*); int __darwin_unlinkat(int, const char*, int);
 int __darwin_utimensat(int, const char*, const void*, int); int __darwin_wait4(int, int*, int, void*);
 long __darwin_write(int, const void*, unsigned long);
+void __darwin__Block_object_assign(void*, const void*, int);
+void __darwin__Block_object_dispose(const void*, int);
+void __ftl_byref_release(void* cell) { __darwin__Block_object_dispose(cell, 8); }
+void qsort_b(void*, unsigned long, unsigned long, int (^)(const void*, const void*));
+void* bsearch_b(const void*, const void*, unsigned long, unsigned long, int (^)(const void*, const void*));
 struct __ftl_mac_stat {
   int dev; unsigned short mode, nlink; unsigned long ino; unsigned uid, gid; int rdev, pad;
   long atim[2], mtim[2], ctim[2], birth[2]; long size, blocks; int blksize; unsigned flags, gen; int spare; long spares[2];

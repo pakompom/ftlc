@@ -17,9 +17,10 @@ entry. `<dlfcn.h>` uses dyld. Normal exit runs FTLC cleanup before libSystem
 finalizers. FTLC's default allocator can free and resize Darwin malloc-zone
 allocations. Native libraries that take ownership need a compatible allocator.
 
-Some flags and error numbers differ from Darwin. Linux-only calls, Objective-C
-and blocks are unsupported. Inline assembly supports selected hints, barriers
-and system registers.
+Some flags and error numbers differ from Darwin. Apple Blocks use the native
+copy and dispose ABI without Objective-C signature metadata. Objective-C, ARC
+and Linux-only calls are unsupported. Inline assembly supports selected hints,
+barriers and system registers.
 
 See [Arm SIMD](../targets.md#arm-simd) for ordinary vectors and NEON tuples.
 Wider vectors travel by address and have 16-byte alignment.

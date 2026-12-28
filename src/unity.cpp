@@ -28,6 +28,7 @@
 #include "front/sema_templates.cpp"
 #include "front/sema_partial_order.cpp"
 #include "front/sema_lambdas.cpp"
+#include "front/sema_blocks.cpp"
 #include "front/sema_funcptr.cpp"
 #include "front/sema_exceptions.cpp"
 #include "front/sema_contracts.cpp"

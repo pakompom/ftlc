@@ -196,12 +196,14 @@ struct Dylibs {
     usize expanded = 0;
 
     explicit Dylibs(Span<const LibraryPath> paths) {
-        for (const auto& input : paths) {
-            auto lib = std::make_unique<Dylib>(input.path, ids.size());
-            if (any_of(ids, [&](const auto& id) { return id.name == lib->id.name; })) continue;
-            ids.push_back(lib->id);
-            files.push_back(std::move(lib));
-        }
+        for (const auto& input : paths) add(input.path);
+    }
+
+    void add(const String& path) {
+        auto lib = std::make_unique<Dylib>(path, ids.size());
+        if (any_of(ids, [&](const auto& id) { return id.name == lib->id.name; })) return;
+        ids.push_back(lib->id);
+        files.push_back(std::move(lib));
     }
 
     // Load external re-exports only after all direct inputs missed.

@@ -72,6 +72,7 @@ void Parser::outer_auto_use(Var* v, SrcLoc loc) {
 }
 
 Expr* Parser::use_var(Var* v, SrcLoc loc) {
+    if (target_os_macos && v->at_ptr && v->rare.get().byref) [[unlikely]] return block_value(v, loc);
     if (!asm_end_labels_.empty() && contains(asm_end_labels_, v))
         fatal(loc, "file-scope asm: label '{}' marks the end of the data before it: not supported by FTLC yet",
               String(interner().name(v->name)));
@@ -139,6 +140,15 @@ Expr* Parser::captured_ref(Var* v, usize level, SrcLoc loc) {
             if (ev == v) by_ref = r;
         bool is_this = v->name == S_this || v == this_var_;
         if (is_this) by_ref = false;
+        // A Block preserves a C++ reference. FTLC's internal references
+        // for by-value class parameters still denote ordinary copies.
+        if (L->block && v->ty->kind == TypeKind::Ref && !v->ty->copy_in) by_ref = true;
+        if (L->block && v->ty->kind == TypeKind::Array && !v->block_cell)
+            fatal(loc, "cannot capture an array in a Darwin block");
+        if (target_os_macos && v->block_cell) {
+            if (!L->block) fatal(loc, "a C++ lambda cannot capture a __block variable");
+            by_ref = true;
+        }
         Expr* init = nullptr;
         for (auto& [iv, ie] : L->init_exprs)
             if (iv == v) init = ie;
@@ -241,7 +251,8 @@ Expr* Parser::lambda(SrcLoc loc) {
 
 Expr* Parser::lambda_expr(SrcLoc loc) {
     bool coro_body = pos_ == coro_lambda_pos_;
-    expect(Tok::LBrack);
+    bool block = target_os_macos && accept(Tok::Caret);
+    if (!block) expect(Tok::LBrack);
     LambdaCtx* L = arena().make<LambdaCtx>();
     Type* st = arena().make<Type>();
     st->kind = TypeKind::Struct;
@@ -267,7 +278,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     if (!is(Tok::RBrack)) st->sd->sm.deleted |= SmMoveAssign | SmCtor;
     st->sd->closure_of = fn_;
     st->sd->ns = cur_ns_;
-    if (fn_ && cxx()) {
+    if (fn_ && cxx() && !block) {
         usize k = closer(pos_ - 1) + 1;
         while (toks_[k].kind != Tok::LParen && toks_[k].kind != Tok::LBrace && toks_[k].kind != Tok::Eof) ++k;
         bool defaults = false;
@@ -284,7 +295,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     }
     L->cls = st;
     L->coro_body = coro_body;
-    if (has_coro_) {
+    if (has_coro_ && !block) {
         usize k = closer(pos_ - 1);
         for (int d = 0; toks_[k].kind != Tok::Eof && !(d == 0 && toks_[k].kind == Tok::LBrace); ++k)
             d += toks_[k].kind == Tok::LParen ? 1 : toks_[k].kind == Tok::RParen ? -1 : 0;
@@ -298,7 +309,19 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     Vec<Pair<u32, Expr*>> init_caps;
     Vec<bool> init_refs;
     Vec<usize> init_at;
-    while (!accept(Tok::RBrack)) {
+    // Darwin places the captures directly after the four-word block
+    // header. The closure's implicit this is the ABI's block argument.
+    Type* block_ret = nullptr;
+    if (block) {
+        L->block = L->default_val = true;
+        L->off = 4 * target_ptr_size;
+        L->align = target_ptr_size;
+        if (!is(Tok::LBrace) && !is(Tok::LParen)) {
+            block_ret = decl_spec().ty;
+            while (accept(Tok::Star)) block_ret = ptr(block_ret);
+        }
+    }
+    while (!block && !accept(Tok::RBrack)) {
         if (accept(Tok::Assign)) {
             L->default_ref = false;
             L->default_val = true;
@@ -428,12 +451,12 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     usize decl_from = pos_;
     if (is(Tok::LParen)) {
         last_ret_cv_ = decl_cv_ = spec_cv_ = 0, spec_const_ = spec_const_kw_ = false;
-        fty = declarator(void_type, nullptr, &params);
+        fty = declarator(block_ret ? block_ret : void_type, nullptr, &params);
         decl_cv = fty->base == auto_ref_ret_ || fty->base == auto_ret_ ? last_ret_cv_ : 0;
         lam_noexcept = fty->kind == TypeKind::Func && fty->nx;
         lam_strict = lam_noexcept && last_noexcept_strict_;
     } else {
-        fty = func(void_type, {}, false);
+        fty = func(block_ret ? block_ret : void_type, {}, false);
     }
     bool lam_mutable = false;
     u8 lam_flags = 0;
@@ -446,7 +469,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     }
     if (contract_at(0)) contract_specs();
     usize req_at = exchange(last_requires_, 0), contracts_at = exchange(last_contracts_, 0);
-    bool deduce = !trailing_ret_;
+    bool deduce = !trailing_ret_ && !block_ret;
     if (deduce && fty->base != decltype_auto_ret_ && fty->base != auto_ref_ret_) fty->base = auto_ret_;
     for (Var* p : params)
         if (p->ty == auto_ret_ || p->ty->kind == TypeKind::Void)
@@ -471,9 +494,9 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
         if (p->name == S_this) p->name = sym_closure_;
     L->fn = f;
     L->self = params[fty->base->is_aggregate() ? 1 : 0];
-    if (!lam_mutable && !lam_static && cxx() && L->self->ty->kind == TypeKind::Ptr) {
+    if (!lam_mutable && !lam_static && L->self->ty->kind == TypeKind::Ptr) {
         L->self->cv |= Var::pointee_const;
-        L->self->ty = pointee_const_ptr(L->self->ty->base);
+        L->self->ty = const_ptr_of(L->self->ty->base, cxx());
     }
     SavedState s = save();
     fn_ = f;
@@ -501,7 +524,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     restore(s);
     pos_ = end;
     close_closure(L);
-    Var* tmp = prvalue_temp(st, loc);
+    Var* tmp = !block ? prvalue_temp(st, loc) : L->caps.empty() ? nullptr : new_temp(st, loc);
     Expr* init = nullptr;
     usize cap_mark = live_.size();
     Expr* prev = nullptr;
@@ -515,6 +538,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
         prev = c.by_ref ? nullptr : m;
     }
     live_.resize(cap_mark);
+    if (block) return block_literal(L, tmp, init, loc);
     if (!init) init = int_lit(0, int_type, loc);
     if (!coro_body) temp_dtor(tmp);
     return comma(init, var_ref(tmp, loc));

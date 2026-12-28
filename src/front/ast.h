@@ -48,7 +48,7 @@ struct TypeFlags {
     bool param_named : 1 = false, nullp : 1 = false, const_pointee : 1 = false, atomic : 1 = false;
     bool std_vector : 1 = false, std_string : 1 = false, nx : 1 = false, noproto : 1 = false;
     bool fn_const : 1 = false, fn_vol : 1 = false, fn_packs : 1 = false;
-    u8 spare : 1 = 0;
+    bool darwin_block : 1 = false;
     u16 bitw = 0;
 
     u64 word() const { return std::bit_cast<u64>(*this); }
@@ -97,6 +97,8 @@ struct Type : TypeFlags {
     bool is_float() const { return kind == TypeKind::Double || kind == TypeKind::Float; }
     bool is_arith() const { return kind >= TypeKind::Bool && kind <= TypeKind::Double; }
     bool is_ptr() const { return kind == TypeKind::Ptr; }
+    Type* block_signature() const { return target_os_macos && is_ptr() && base && base->darwin_block ? base->base : nullptr; }
+    Type* callable_signature() const { return is_ptr() && base && base->kind == TypeKind::Func ? base : block_signature(); }
     [[gnu::always_inline]] bool is_scalar() const { return is_arith() || is_ptr(); }
     template <class Self> Self* elem(this Self& self) {
         Self* t = &self;
@@ -440,7 +442,7 @@ struct Var {
     static constexpr u8 closure_const = 8;
     bool global : 1 = false, tls : 1 = false, tls_dyn : 1 = false, weak_undef : 1 = false;
     bool undefined : 1 = false, external : 1 = false, runtime : 1 = false, weak : 1 = false;
-    bool type_tag : 1 = false, lazy_guard : 1 = false;
+    bool type_tag : 1 = false, lazy_guard : 1 = false, block_cell : 1 = false;
     bool c_export : 1 = false, extern_c : 1 = false;
     bool addr_taken = false;
     bool written = false;
@@ -483,10 +485,12 @@ struct Var {
         const struct Field* bf = nullptr;
         Type* sb_decl_ty = nullptr;
         Var* dtor_flag = nullptr;
+        Var* byref = nullptr;
         Vec<u8> data;
         Vec<Reloc> relocs;
         u32 reloc_count = 0;
         u8 reloc_order = 0;
+        u8 byref_offset = 0;
     };
     RareBox<Rare> rare;
 

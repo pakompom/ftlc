@@ -1765,10 +1765,14 @@ Var* Parser::outer_var(u32 sym, u32 ns, Type* ty, bool tls, bool is_const, SrcLo
 Stmt* Parser::local_decl() {
     SrcLoc loc = peek().loc();
     bool cond = exchange(ref_cond_decl_, false);
+    bool byref = block_storage_specifier();
+    if (byref) next();
     usize spec_from = pos_;
     decl_types_lazy_ = cxx() && is(Tok::KwTypedef) && !in_runtime();
     DeclSpec ds = decl_spec();
     decl_types_lazy_ = false;
+    if (byref && (ds.is_static || ds.is_tls || ds.is_extern || ds.is_typedef))
+        fatal(loc, "__block requires an automatic variable");
     if (ds.is_constinit && !ds.const_kw) ds.is_constexpr = false;
     ConstexprInit cx_init(c_constexpr_init_, !cxx() && ds.is_constexpr);
     note_spelled_alias(spec_from, ds.ty);
@@ -1865,6 +1869,7 @@ Stmt* Parser::local_decl() {
         }
         usize dpos = pos_;
         Type* ty = declarator(ds, &name, nullptr);
+        if (byref && ty->kind == TypeKind::Func) fatal(dloc, "__block requires an automatic variable");
         if (anon_u) name = anon_decl_name_ = anon_u, anon_u = 0;
         u8 dcv = decl_cv_;
         if (cxx() && ds.is_constexpr && !ds.is_constinit && !ds.is_auto && !in_runtime() && ty->kind != TypeKind::Ref
@@ -2039,6 +2044,9 @@ Stmt* Parser::local_decl() {
             Vec<Expr*> args;
             bool paren = false;
             if (self_decl_fn_ == fn_ && self_decl_depth_ == depth()) self_decl_ = nullptr;
+            // A recursive block can capture its own variable from the initializer.
+            // Allocate its forwarding cell before parsing the block body.
+            if (byref && !ds.is_auto) block_storage(name, ty, dloc, group);
             if (is_function_wrapper(ty) && is(Tok::Assign)) {
                 next();
                 Var* v = add_local(name, ty, dloc);
@@ -2121,7 +2129,7 @@ Stmt* Parser::local_decl() {
                 self_decl_depth_ = depth();
                 fn_->locals.push_back(self_decl_);
                 declare(name, EntryKind::Var, self_decl_, 0, dloc);
-            } else if (cxx() && !ds.is_auto && name && fn_
+            } else if (cxx() && !byref && !ds.is_auto && name && fn_
                        && (ty->is_struct() || ty->kind == TypeKind::Ref || ty->kind == TypeKind::Array)) {
                 usize k = pos_;
                 for (int dp = 0; toks_[k].kind != Tok::Eof; ++k) {
@@ -2169,7 +2177,7 @@ Stmt* Parser::local_decl() {
                 paren_array_elems(ty, init);
             }
             finish_local({ds, ty, dcv, init, args, paren, spec_from, init_from, init_last, tmark, prv_mark, arr_rb, early, group,
-                          auto_first, name, dloc, init_parens, c_const});
+                          auto_first, name, dloc, init_parens, c_const, byref});
         }
         bool set_cv = dcv && cxx(), set_cleanup = ds.cleanup && !ds.is_static && !ds.is_extern;
         if ((set_cv || ds.align || set_cleanup) && !ds.is_typedef && ty->kind != TypeKind::Func)
@@ -2386,6 +2394,7 @@ void Parser::finish_local(const LocalDeclarator& ld) {
     placeholder_declarator(ty, dloc);
     if (ds.is_auto || ty->kind == TypeKind::Dep)
         declared_type(ds, ty, dcv, init, args, paren, ld.auto_first, name, dloc, init_last != 0, init_parens);
+    if (ld.byref && ds.is_auto) block_storage(name, ty, dloc, group);
     if (ty->is_struct() && ty->sd && !ty->sd->complete && !ty->sd->lazy
         && !in_runtime()) [[unlikely]]
         diag_kind(DiagKind::IncompleteType, {{DiagEntity::Type, ty}}),
@@ -2942,6 +2951,7 @@ Stmt* Parser::block() {
 }
 
 bool Parser::starts_decl() {
+    if (block_storage_specifier()) return true;
     Tok first = peek().kind;
     if (first == Tok::Ident && (peek().sym == S_alignas || peek().sym == S__Alignas)
         && peek(1).kind == Tok::LParen && !lookup(peek().sym))
@@ -3116,6 +3126,8 @@ bool Parser::starts_decl() {
         return true;
     }
     if (peek(k).kind == Tok::LParen) {
+        if (blocks_enabled() && peek(k + 1).kind == Tok::Caret && peek(paren_close(k) + 1).kind == Tok::LParen)
+            return true;
         usize m = k + 1 + (peek(k + 1).kind == Tok::ColonColon);
         while (peek(m).kind == Tok::Ident) {
             usize j = m + 1;
@@ -3393,6 +3405,11 @@ Stmt* Parser::finish_return(Expr* e, const ReturnSyntax& syntax) {
             fatal(loc, "return-statement with a value, in function returning 'void'");
     }
     if (wall_ && e && warn_on(Warn::ReturnLocalAddr) && !in_runtime()) check_return_lifetime(e, rt, e_from);
+    if (e && rt->block_signature()) {
+        Expr* last = comma_last(e);
+        if (last->kind == ExprKind::AddrOf && last->a->kind == ExprKind::Var && !last->a->var->global)
+            fatal(loc, "returning a stack block: use Block_copy to keep its captures alive");
+    }
     if (e && rt->is_owning() && cxx() && e->kind != ExprKind::InitList) {
         conv_ctx_ = {ConvCtx::Return, e, e_from, pos_ - 1, {}};
         check_owning_init(rt, e, OwnInit::Copy);

@@ -202,6 +202,7 @@ struct LinkFlags {
     bool rounding_math = false;
     bool fp_contract = false;
     bool builtin = false;
+    bool blocks = false;
     bool hidden = false;
     bool exceptions = true;
     bool unsigned_char = !Ftl::arch_info.char_signed;
@@ -249,6 +250,7 @@ struct Options {
     Ftl::Backend::NativeOptions native_options() const {
         Ftl::Backend::NativeOptions n{dylibs, rpaths, interpreter, link.pie};
 #if defined(FTL_OS_MACOS)
+        n.sdk = headers.sdk;
         if (dylib) n.dylib_output = {install_name.empty() ? StringView(output) : StringView(install_name),
                                      current_version, compatibility_version};
 #endif
@@ -432,6 +434,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
 #if defined(FTL_OS_MACOS)
      "-dynamiclib, -shared\tbuild a dylib exporting C functions and data\n"
      "-install_name <name>\tset the dylib's install name (default: output path)\n"
+     "-fblocks\tenable Apple Blocks in C and C++\n"
      "-fvisibility=hidden\texport only explicitly visible dylib symbols\n"
      "-l<name>, -L<dir>\tlink a dylib or FTLC archive from <dir>\n"
      "-framework <name>, -F<dir>\tlink an Apple framework, add a framework search path\n"
@@ -1012,6 +1015,7 @@ Options parse_args(int argc, char** argv) {
 #if defined(FTL_OS_MACOS)
         else if (a == "-dynamiclib" || a == "-shared") o.dylib = true;
         else if (dylib_option(a) && i + 1 < argc) set_dylib_option(o, a, argv[++i]);
+        else if (f_switch("blocks", o.link.blocks)) continue;
         else if (a == "-fvisibility=hidden" || a == "-fvisibility=internal") o.link.hidden = true;
         else if (a == "-fvisibility=default") o.link.hidden = false;
         else if ((a == "-isysroot" || a == "--sysroot") && i + 1 < argc) o.headers.sdk = argv[++i];
@@ -1374,6 +1378,7 @@ Options parse_args(int argc, char** argv) {
 #endif
 #if defined(FTL_OS_MACOS)
     darwin_sdk(o.headers);
+    if (o.link.blocks) o.predefs.insert(0, "#define __BLOCKS__ 1\n");
 #endif
     if (o.inputs.empty()) usage("no input files", nullptr, true);
     for (usize k = 0; k < o.inputs.size(); ++k) {
@@ -2038,7 +2043,7 @@ constexpr LinkFlagField link_flag_fields[] = {
     {"ssp", &LinkFlags::ssp, false},             {"sspstrong", &LinkFlags::ssp_strong, false},
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
     {"common", &LinkFlags::common, false},       {"noexc", &LinkFlags::exceptions, true},
-    {"fp", &LinkFlags::frame_pointer, false},
+    {"fp", &LinkFlags::frame_pointer, false},    {"blocks", &LinkFlags::blocks, false},
     {"hidden", &LinkFlags::hidden, false},
 };
 
@@ -2049,6 +2054,7 @@ void code_flags(const Options& opt) {
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
     Ftl::rounding_math = l.rounding_math;
     Ftl::lex_options.exceptions = l.exceptions;
+    Ftl::lex_options.blocks = l.blocks;
 }
 
 bool runtime_library(StringView n) {
@@ -3442,7 +3448,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             return std::any_of(lx.tokens.begin() + user_start, lx.tokens.end(),
                                [&](const Token& t) { return t.kind == Tok::Ident && t.sym == id; });
         };
-        native_link = opt.dylib || !opt.dylibs.empty() || !opt.rpaths.empty()
+        native_link = opt.dylib || opt.link.blocks || !opt.dylibs.empty() || !opt.rpaths.empty()
             || (target_os_macos && (mentions("dlsym") || mentions("dladdr")));
         if (native_link && !opt.live.empty()) fatal("--live does not support dynamic linking");
         native_object |= native_link;
@@ -3560,6 +3566,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
 #endif
     IR::Module mod = IR::lower(prog, lo);
     mod.dylib_entry = parse_setup.dylib_entry;
+    mod.darwin_blocks = opt.link.blocks;
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
     if (Edit::active()) Edit::lowered(prog, mod);
 #endif

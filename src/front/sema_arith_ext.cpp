@@ -1007,6 +1007,10 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         return same_type(e->ty, to) ? e : scalar_cast(e, to);
     if (comma_func_ref(e)) [[unlikely]]
         return comma(e->a, cast_full(e->b, to, expl));
+    if (e->ty->block_signature() && to->is_ptr() && to->base->kind == TypeKind::Func && !expl && !cstyle_cast_) {
+        if (sfinae_fails()) return int_lit(0, to, e->loc);
+        fatal(e->loc, "cannot convert a Darwin block to a C function pointer");
+    }
     if (expl && cxx() && to->is_string() && e->ty->is_class() && is_str_view((e = view_template_arg(e))->ty)) {
         Var* t = owned_temp(string_type, e->loc);
         return assign(var_ref(t, e->loc), e);
@@ -1031,7 +1035,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         if (String k = sig_key(ft), t = to->kind == TypeKind::Ptr && to->base && to->base->kind == TypeKind::Func
                                             ? sig_key(to->base) : String();
             t != k) {
-            if (target_os_macos && darwin_block_ && to->is_ptr() && to->base == darwin_block_)
+            if (target_os_macos && to->is_ptr() && to->base && to->base->darwin_block)
                 fatal(e->loc, "cannot convert a C function to a Darwin block");
             Func* fn = e->kind == ExprKind::FuncRef ? e->fn : nullptr;
             Func* named = fn ? fn

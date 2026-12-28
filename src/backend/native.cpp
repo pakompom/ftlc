@@ -46,8 +46,8 @@ namespace Ftl::Backend::Native {
 using namespace IR;
 
 // Never mix instruction sets or platform ABIs in a cache or archive.
-constexpr StringView magic = target_os_macos ? "FTLC-A11" : target_is_x64 ? "FTLC-X02" : "FTLC-L02";
-constexpr usize header_size = target_os_linux ? 32 : 24;
+constexpr StringView magic = target_os_macos ? "FTLC-A12" : target_is_x64 ? "FTLC-X02" : "FTLC-L02";
+constexpr usize header_size = target_os_linux ? 32 : 28;
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
@@ -234,6 +234,7 @@ void write(const char* path, LinkImage& img, Module& m) {
     put_le(header, u32(syms.size())), put_le(header, u32(edges.size()));
     put_le(header, u32(m.startup.size())), put_le(header, img.startup_at);
     if constexpr (target_os_linux) put_le(header, img.dynamic_entry), put_le(header, u32(img.pie));
+    else put_le(header, u32(m.darwin_blocks));
     for (auto [priority, f] : m.startup)
         put_le(header, priority), put_le(header, funcs.at(f));
     auto view = [](const auto& v) { return StringView(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0])); };
@@ -289,7 +290,7 @@ struct Unit {
     Vec<Node*> nodes, exports;
     StringView bytes;
     u32 ne, ni, startup_at, dynamic_entry = 0;
-    bool pie = false;
+    bool pie = false, blocks = false;
     const char* read(StringView in) {
         if (in.size() >= note_size && get_le<u32>(in, 0) == 0xfeedfacfu && in.substr(40, 4) == "FTLC")
             in.remove_prefix(note_size);
@@ -300,6 +301,7 @@ struct Unit {
         ne = get_le<u32>(in, 12);
         ni = get_le<u32>(in, 16), startup_at = get_le<u32>(in, 20);
         if constexpr (target_os_linux) dynamic_entry = get_le<u32>(in, 24), pie = get_le<u32>(in, 28);
+        else blocks = get_le<u32>(in, 24);
         usize to_syms = header_size + ni * sizeof(Startup);
         usize to_edges = to_syms + ns * sizeof(Symbol), end = to_edges + ne * sizeof(Edge);
         if (end > in.size()) return "truncated native unit";
@@ -399,6 +401,11 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeOpt
         for (const Unit& u : objects)
             if (!u.pie) fatal("-pie requires --separate objects compiled with -pie");
     Dylibs libs(options.dylibs);
+#if defined(FTL_OS_MACOS)
+    // Code that only receives Blocks can still call Block_copy or dispatch.
+    // Preserve the implicit SDK dependency even on an object-only link.
+    if (any_of(objects, &Unit::blocks)) libs.add(String(options.sdk) + "/usr/lib/libSystem.tbd");
+#endif
     img.dylib_ids = libs.ids;
     img.rpaths = options.rpaths;
     img.interpreter = options.interpreter;

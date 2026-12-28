@@ -71,6 +71,7 @@ ftlc --separate main.c -Llib -lengine -Wl,-rpath,'$ORIGIN/lib' -o app
 ```sh
 ftlc main.cpp -I"$(brew --prefix sdl3)/include" -L"$(brew --prefix sdl3)/lib" -lSDL3 -framework OpenGL -o game
 ftlc --separate -dynamiclib api.cpp impl.cpp -install_name @rpath/libexample.dylib -o libexample.dylib
+ftlc -fblocks -std=c++20 -Imetal-cpp compute.cpp -framework Metal -framework Foundation -lobjc -o compute
 ```
 
 Pass a dylib, framework binary or SDK `.tbd` file directly, or use `-Fdir -framework Name`.
@@ -84,6 +85,16 @@ for versioned libraries. External C functions and non-TLS data are public by
 default. Use `extern "C"` in C++ and `-fvisibility=hidden` with
 `__attribute__((visibility("default")))` to export just your API. Finish callbacks
 and join threads using the library before `dlclose`.
+
+`-fblocks` enables Apple Blocks in C and C++. Captures are read-only by default.
+Use `__block` for shared mutable storage. To keep a capturing Block after its
+scope ends, use `Block_copy` and pair it with `Block_release` from `<Block.h>`.
+APIs such as `dispatch_async` copy the Block themselves.
+
+For [metal-cpp](https://developer.apple.com/metal/cpp/), put
+`NS_PRIVATE_IMPLEMENTATION` and `MTL_PRIVATE_IMPLEMENTATION` before the headers
+in one source file. Add `CA_PRIVATE_IMPLEMENTATION` and `-framework QuartzCore`
+when using the QuartzCore wrappers.
 
 ## Incremental builds
 
