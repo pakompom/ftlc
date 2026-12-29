@@ -2319,7 +2319,7 @@ String absolute_spelling(const String& p) {
 
 String input_source(const Options& opt, const char* path, StringView head = {}) {
     if (!opt.pascal_program) return read_source(path, head);
-    String src = Ftl::Pascal::translate(path, opt.pascal, false).source(0);
+    String src = Ftl::Pascal::Program(path, opt.pascal, false).translate(0).source;
     if (!head.empty()) src.insert(0, head);
     return src;
 }

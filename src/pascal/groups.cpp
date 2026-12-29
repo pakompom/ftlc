@@ -1,5 +1,6 @@
 // MIT License, see LICENSE
 #include "pascal/groups.h"
+#include "support/diag.h"
 
 namespace Ftl::Pascal {
 
@@ -33,43 +34,30 @@ static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& funct
     return count + 1;
 }
 
-// Literal names are a fixed length and can only occur where one is used.
-static void find_literals(StringView text, const StringMap<String>& known, OrderedMap<StringView, const String*>& used) {
-    constexpr usize length = 4 + 24;
-    for (usize i = 0; (i = text.find("LITERAL(ps_", i)) != StringView::npos;) {
-        i += 8;
-        auto it = known.find(String(text.substr(i, length)));
-        if (it != known.end()) used.emplace(it->first, &it->second);
+static Module* module_of(const Routine* r) { return r->scope ? r->scope->module : nullptr; }
+
+Groups::Groups(Compiler& compiler, bool separate) : c(compiler), whole(!separate) {
+    members.resize(separate ? assign_groups(c.order, c.functions) : 1);
+    for (auto* r : c.functions) {
+        auto* m = module_of(r);
+        members[m ? m->group : 0].push_back(r);
     }
+    known_types = c.types.size();
+    known_functions = c.functions.size();
+    for (u32 i = 0; i < known_functions; ++i) c.functions[i]->order = i;
+    c.groups = this;
+    c.dynamic_classes = separate && !c.generics.empty();
+    c.import_accessors = count() > 1 && c.options.import_accessors;
+    // Other groups compile class tests against these numbers. Only a whole
+    // program can wait for the classes that its bodies specialize.
+    if (separate) c.number_classes();
 }
 
-String Translation::source(usize group) const {
-    const String& storage = group ? imports : definitions;
-    String out;
-    out.reserve(64 + header.size() + declarations[group].size() + storage.size() + bodies[group].size());
-    if (bodies.size() > 1)
-        out += group ? "#define PS_IMPORT_RUNTIME 1\n" : "#define PS_IMPORT_RUNTIME 0\n";
-    out += header;
-    OrderedMap<StringView, const String*> used;
-    find_literals(storage, literals, used);
-    find_literals(bodies[group], literals, used);
-    for (auto& [name, definition] : used) out += *definition;
-    out += declarations[group];
-    out += storage;
-    out += bodies[group];
-    return out;
-}
-
-Groups::Groups(Compiler& compiler, bool separate) : c(compiler) {
-    usize n = separate ? assign_groups(c.order, c.functions) : 1;
-    output.bodies.resize(n);
-    output.declarations.resize(n);
-    uses.resize(n);
-    c.import_accessors = n > 1 && c.options.import_accessors;
-    for (auto* m : c.order) {
-        globals += c.emit_scope(m->exports, true, n > 1 ? &output.imports : nullptr);
-        globals += c.emit_scope(m->impl, true, n > 1 ? &imports[m] : nullptr);
-    }
+usize Groups::weight(usize group) const {
+    usize n = 0;
+    for (auto* m : c.order)
+        if (m->group == group) n += m->tokens.size();
+    return n;
 }
 
 bool Groups::local_prototype(const Routine* r) const {
@@ -78,75 +66,62 @@ bool Groups::local_prototype(const Routine* r) const {
     return r->local_prototype() || (c.import_accessors && r->accessor_candidate());
 }
 
-void Groups::routine(Routine* r) {
-    c.temporary = 0;
-    c.active_module = r->scope ? r->scope->module : nullptr;
-    usize group = c.active_module ? c.active_module->group : 0;
-    c.inline_uses = &uses[group];
-    if (uses.size() == 1) {
-        output.bodies[group] += c.emit_routine(r);
-        return;
-    }
-    // Bind once before deciding whether a previously unmarked routine is
-    // cheap enough to import. Calls may refer to later accessor bodies.
-    InlineBody body;
-    struct RestoreUses {
+bool Groups::importable(const Routine* r) const {
+    return r->body && !r->no_inline && (r->inline_hint || (c.import_accessors && r->accessor_candidate()));
+}
+
+void Groups::bind(Routine* r, Body& out) {
+    if (!bound.insert(r).second) return;
+    struct Restore {
         Compiler& c;
-        Vec<Routine*>& uses;
-        ~RestoreUses() { c.inline_uses = &uses; }
-    } restore{c, uses[group]};
+        Module* module = c.active_module;
+        Vec<Routine*>* uses = c.inline_uses;
+        int temporary = c.temporary;
+        unsigned depth = c.method_depth;
+        u32 order = c.current_order;
+        ~Restore() {
+            c.active_module = module;
+            c.inline_uses = uses;
+            c.temporary = temporary;
+            c.method_depth = depth;
+            c.current_order = order;
+        }
+    } restore{c};
+    c.temporary = 0;
+    c.active_module = module_of(r);
+    c.method_depth = r->specialization_depth;
+    c.current_order = r->order;
+    // Whether a routine is cheap enough to import is only known afterwards.
+    Body body;
     c.inline_uses = &body.calls;
     body.text = c.emit_routine(r);
-    if (local_prototype(r) || r->share_body()) uses[group].push_back(r);
-    if (r->share_body()) inlines.emplace(r, std::move(body));
-    else {
-        output.bodies[group] += body.text;
-        uses[group].insert(uses[group].end(), body.calls.begin(), body.calls.end());
+    if (!whole && r->share_body()) {
+        inlines.emplace(r, std::move(body));
+        out.calls.push_back(r);
+        return;
     }
+    out.text += body.text;
+    out.calls.insert(out.calls.end(), body.calls.begin(), body.calls.end());
 }
 
-void Groups::begin_unit(Module* m, const String& entry) {
-    c.active_module = m;
-    c.temporary = 0;
-    c.inline_uses = &uses[m->group];
-    if (m->group) output.declarations[0] += "void " + entry + "();\n";
+// Bind a body that belongs to another group to see if it can be copied.
+// That group reports its diagnostics, and binds it again to do so if this
+// process goes on to translate it.
+void Groups::examine(Routine* r) {
+    if (!bound.contains(r)) quiet.insert(r);
+    Quiet no_diagnostics;
+    Body ignored;
+    try { bind(r, ignored); }
+    catch (const Error&) {}
 }
 
-void Groups::import_bodies(usize group) {
-    // Recursion and calls through several units are both possible. A private
-    // out-of-line callee contributes its prototype alone.
-    UnorderedSet<Routine*> seen;
-    Vec<Routine*> dependencies;
-    auto& pending = uses[group];
-    for (usize k = 0; k < pending.size(); ++k) {
-        auto* r = pending[k];
-        if (!seen.insert(r).second) continue;
-        if (local_prototype(r) || r->share_body()) dependencies.push_back(r);
-        if (!r->share_body()) continue;
-        const auto& body = inlines.at(r);
-        output.bodies[group] += body.text;
-        pending.insert(pending.end(), body.calls.begin(), body.calls.end());
-    }
-    pending = std::move(dependencies);
+void Groups::prepare(Routine* r) {
+    auto* m = module_of(r);
+    if (output && (!m || m->group == current)) bind(r, *output);
+    else examine(r);
 }
 
 namespace groups {
-
-// Only groups compiling the test depend on its final class interval.
-static String class_tests(const Vec<Module*>& order, const UnorderedSet<Module*>* units = nullptr) {
-    String out;
-    UnorderedSet<Type*> seen;
-    for (auto* m : order) {
-        if (units && !units->contains(m)) continue;
-        for (auto* t : m->class_tests) {
-            if (!seen.insert(t).second) continue;
-            out += "inline bool " + t->tag + "_is(PsObject* x){return ";
-            if (t->class_count == 1) out += "ps_exact_class(x,&" + t->tag + "_vmt);}\n";
-            else out += "ps_is(x," + std::to_string(t->class_id) + "," + std::to_string(t->class_count) + ");}\n";
-        }
-    }
-    return out;
-}
 
 struct Types {
     UnorderedSet<Type*> seen;
@@ -176,76 +151,431 @@ struct Types {
     }
 };
 
-} // namespace groups
-
-void Groups::declarations() {
-    output.header += "\n#line 1 \"<Pascal declarations>\"\n";
-    if (uses.size() == 1) {
-        output.header += c.emit_types();
-        output.header += groups::class_tests(c.order);
-        for (auto* r : c.functions) output.header += c.prototype(r);
-        return;
-    }
-    groups::Types shared;
-    shared.include(&c.system);
-    for (auto* m : c.order) shared.include(m->exports);
-    output.header += c.emit_types(&shared.seen);
-
-    // Print common prototypes once. External declarations have no body
-    // scope, so ownership always comes from the declaring symbol.
-    struct Prototype {
-        Module* unit;
-        Type* owner;
-        String text;
-    };
-    Vec<Prototype> private_prototypes;
-    for (auto* r : c.functions) {
-        if (local_prototype(r)) continue;
-        auto* m = r->sym ? r->sym->scope->module : nullptr;
-        bool exported = r->owner ? shared.seen.contains(r->owner) : !m || r->sym->scope == m->exports;
-        String decl = c.prototype(r);
-        if (exported) output.header += decl;
-        else if (!decl.empty()) private_prototypes.push_back({m, r->owner, std::move(decl)});
-    }
-    for (usize i = 0; i < uses.size(); ++i) {
-        // The metadata object owns every type. Other groups need their own
-        // units and the units of any imported inline bodies.
-        UnorderedSet<Module*> units;
-        for (auto* m : c.order) if (!i || m->group == i) units.insert(m);
-        for (auto* r : uses[i]) {
-            if (!r->share_body() && !r->local_prototype()) continue;
-            if (r->scope && r->scope->module) units.insert(r->scope->module);
+// Copy the definitions of the literals that a group's text refers to.
+static String literals(const StringMap<String>& known, InitList<StringView> texts) {
+    constexpr usize length = 4 + 24; // see literal_name
+    OrderedMap<StringView, const String*> used;
+    for (StringView text : texts)
+        for (usize i = 0; (i = text.find("LITERAL(ps_", i)) != StringView::npos;) {
+            i += 8;
+            auto it = known.find(String(text.substr(i, length)));
+            if (it != known.end()) used.emplace(it->first, &it->second);
         }
-        groups::Types selected = shared;
-        for (auto* m : units)
-            for (auto* t : m->type_uses) selected.add(t);
-        for (auto& t : c.types)
-            if (!t->module || units.contains(t->module)) selected.add(t.get());
-        String& header = output.declarations[i];
-        header += c.emit_types(&selected.seen, &shared.seen);
-        header += groups::class_tests(c.order, &units);
-        for (const auto& decl : private_prototypes)
-            if (!decl.unit || units.contains(decl.unit) || selected.seen.contains(decl.owner)) header += decl.text;
-        // Interface tables can reference a method even before the first
-        // routine body. Put their prototypes after types and before storage.
-        for (auto* r : uses[i])
-            if (local_prototype(r)) header += c.prototype(r);
-        if (i) for (auto* m : c.order)
-            if (units.contains(m)) header += imports[m];
-    }
+    String out;
+    for (auto& [name, definition] : used) out += *definition;
+    return out;
 }
 
-void Groups::finish() {
+static String unit_block(Compiler& compiler, Module* m, Range range, const String& name) {
+    Parser p(compiler, m->impl, range);
+    Routine main;
+    main.main = true;
+    main.result = compiler.b.nothing;
+    main.scope = m->impl;
+    p.proc = &main;
+    String body = p.statement_list();
+    if (!p.done()) p.fail("unexpected input in unit or program body");
+    return "void " + name + "(){\n{\n" + body + "}\nps_return:return;\n}\n";
+}
+
+} // namespace groups
+
+// Translate the initialization and finalization blocks of this group's
+// units. Group zero also gets the code that runs all of them in order.
+String Groups::startup(usize group, Body& out) {
+    String run;
+    for (auto* m : c.order) {
+        auto block = [&](Range range, const String& name) {
+            if (m->group != group) {
+                if (!group) out.text += "void " + name + "();\n";
+                return;
+            }
+            c.active_module = m;
+            c.temporary = 0;
+            c.current_order = UINT32_MAX;
+            c.inline_uses = &out.calls;
+            try { out.text += groups::unit_block(c, m, range, name); }
+            catch (const Error&) {}
+        };
+        String finish;
+        if (m->finalization) {
+            finish = m->prefix + "_fini";
+            block(m->finalization, finish);
+        }
+        // Finalize a unit's owned globals immediately after its explicit
+        // finalization, before shutting down dependencies. The program's
+        // globals are already live when its main block starts.
+        String cleanup;
+        if (!group)
+            for (Scope* scope : {m->exports, m->impl})
+                for (auto* v : scope->vars)
+                    if (owns_storage(v)) cleanup += v->cpp + ".ps_clear();\n";
+        if (!cleanup.empty()) {
+            if (!finish.empty()) cleanup = finish + "();\n" + cleanup;
+            finish = m->prefix + "_clear";
+            out.text += "static void " + finish + "(){\n" + cleanup + "}\n";
+        }
+        if (!finish.empty()) finish = "ps_finish[ps_count++] = &" + finish + ";\n";
+        if (m->program) run += finish;
+        if (m->initialization) {
+            block(m->initialization, m->prefix + "_init");
+            run += m->prefix + "_init();\n";
+        }
+        if (!m->program) run += finish;
+    }
     c.active_module = nullptr;
-    c.inline_uses = &uses[0];
-    c.number_classes();
-    output.definitions = c.emit_vtables();
     c.inline_uses = nullptr;
-    if (uses.size() > 1)
-        for (usize i = 0; i < uses.size(); ++i) import_bodies(i);
-    declarations();
-    output.definitions += globals;
-    output.literals = std::move(c.literals);
+    return run;
+}
+
+UnorderedSet<Module*> Groups::sources(usize group, const Vec<Routine*>& uses) const {
+    UnorderedSet<Module*> from;
+    for (auto* m : c.order) if (!group || m->group == group) from.insert(m);
+    for (auto* r : uses)
+        if (r->share_body() || r->local_prototype()) from.insert(module_of(r));
+    for (usize i = known_functions; i < c.functions.size(); ++i) from.insert(module_of(c.functions[i]));
+    from.erase(nullptr);
+    return from;
+}
+
+// Types and prototypes. Exported ones are the same in every group. Private
+// ones only accompany the units whose code this group contains.
+String Groups::declarations(usize group, const Vec<Routine*>& uses, const UnorderedSet<Module*>& from) {
+    String out = "\n#line 1 \"<Pascal declarations>\"\n";
+    groups::Types shared, selected;
+    if (!whole) {
+        shared.include(&c.system);
+        for (auto* m : c.order) shared.include(m->exports);
+        selected = shared;
+        for (auto* m : from)
+            for (auto* t : m->type_uses) selected.add(t);
+        for (usize i = 0; i < c.types.size(); ++i) {
+            Type* t = c.types[i].get();
+            if (i >= known_types || !t->module || from.contains(t->module)) selected.add(t);
+        }
+    }
+    out += c.emit_types(whole ? nullptr : &selected.seen, whole ? c.types.size() : known_types);
+
+    for (auto* r : c.functions) {
+        if (whole) {
+            out += c.prototype(r);
+            continue;
+        }
+        if (local_prototype(r)) continue;
+        // External declarations have no body scope, so ownership always
+        // comes from the declaring symbol.
+        auto* m = r->sym ? r->sym->scope->module : nullptr;
+        bool visible = !m || from.contains(m) || (r->owner ? selected.seen.contains(r->owner) : r->sym->scope == m->exports);
+        if (visible) out += c.prototype(r);
+    }
+    for (auto* r : uses)
+        if (!whole && local_prototype(r)) out += c.prototype(r);
+
+    if (group)
+        for (auto* m : c.order) {
+            c.emit_scope(m->exports, true, &out);
+            if (from.contains(m)) c.emit_scope(m->impl, true, &out);
+        }
+    return out;
+}
+
+const Groups::Root& Groups::root() {
+    if (root_) return *root_;
+    root_.emplace();
+    auto* uses = c.inline_uses;
+    c.inline_uses = &root_->calls;
+    root_->metadata = c.emit_vtables(0, known_types);
+    c.inline_uses = uses;
+    for (auto* m : c.order) root_->storage += c.emit_scope(m->exports, true) + c.emit_scope(m->impl, true);
+    return *root_;
+}
+
+Program::Group Groups::translate(usize group) {
+    Body body;
+    current = group;
+    output = &body;
+    // Each body has an independent scope and a known end. Resume there
+    // after a diagnostic instead of guessing how to resynchronize tokens.
+    for (auto* r : members[group]) {
+        if (quiet.erase(r)) {
+            bound.erase(r);
+            inlines.erase(r);
+        }
+        try { bind(r, body); }
+        catch (const Error&) {}
+    }
+    String run = startup(group, body);
+    String metadata;
+    if (!group) {
+        if (whole) {
+            // Binding appends the methods of each new specialization.
+            for (usize i = known_functions; i < c.functions.size(); ++i) {
+                try { bind(c.functions[i], body); }
+                catch (const Error&) {}
+            }
+            known_functions = c.functions.size();
+            known_types = c.types.size();
+            c.number_classes();
+        }
+        body.calls.insert(body.calls.end(), root().calls.begin(), root().calls.end());
+        metadata = root().metadata;
+    }
+    // Copy inline bodies and late specializations until nothing new turns
+    // up. A private out-of-line callee contributes its prototype alone.
+    UnorderedSet<Routine*> seen;
+    Vec<Routine*> uses, foreign;
+    usize late = known_functions;
+    for (usize k = 0; k < body.calls.size() || late < c.functions.size();) {
+        if (late < c.functions.size()) {
+            auto* r = c.functions[late++];
+            r->late = true;
+            try { bind(r, body); }
+            catch (const Error&) {}
+            continue;
+        }
+        auto* r = body.calls[k++];
+        if (whole || !seen.insert(r).second) continue;
+        auto* m = module_of(r);
+        if (importable(r) && !r->late && m && m->group != group) {
+            foreign.push_back(r);
+            examine(r);
+        }
+        if (local_prototype(r) || r->share_body()) uses.push_back(r);
+        auto it = inlines.find(r);
+        if (!r->share_body() || it == inlines.end()) continue;
+        body.text += it->second.text;
+        body.calls.insert(body.calls.end(), it->second.calls.begin(), it->second.calls.end());
+    }
+    output = nullptr;
+    if (diag_errors()) diag_finish();
+
+    Program::Group result;
+    auto from = sources(group, uses);
+    String types = declarations(group, uses, from);
+    // The tables follow the prototypes of the methods they list.
+    if (!whole) types += c.emit_vtables(known_types, c.types.size());
+    UnorderedSet<Type*> tested;
+    for (auto* m : c.order)
+        if (from.contains(m))
+            for (auto* t : m->class_tests)
+                if (tested.insert(t).second) types += c.class_test(t);
+    String storage;
+    if (!group) {
+        storage = root().storage;
+        c.emit_startup(body.text, run);
+        metadata += c.emit_resources();
+    }
+    String& out = result.source;
+    StringView prelude = runtime();
+    out.reserve(prelude.size() + types.size() + metadata.size() + storage.size() + body.text.size() + 65536);
+    if (count() > 1) out += group ? "#define PS_IMPORT_RUNTIME 1\n" : "#define PS_IMPORT_RUNTIME 0\n";
+    if (c.dynamic_classes) out += "#define PS_DYNAMIC_CLASSES 1\n";
+    if (c.scanner.heap_status) out += "#define PS_TRACK_HEAP 1\n";
+    out += prelude;
+    if (c.units.contains("fpwritejpeg")) out += image_runtime();
+    out += groups::literals(c.literals, {metadata, storage, body.text});
+    out += types;
+    out += metadata;
+    out += storage;
+    out += body.text;
+    if (!whole) result.imports = imported(foreign);
+    if (c.options.verbose)
+        std::fprintf(stderr, "Pascal: group %zu, %zu modules, %zu routines, %zu bytes\n", group, c.order.size(),
+                     members[group].size(), out.size());
+    return result;
+}
+
+// Keys. Token text determines meaning, positions only matter to debuggers.
+
+Hash128 Groups::hash(Range range) const {
+    Hasher h;
+    Mode mode;
+    u64 mode_key = mode.key();
+    for (At at = range.begin; at < range.end; ++at) {
+        if (std::memcmp(&at->mode, &mode, sizeof mode)) {
+            mode = at->mode;
+            mode_key = mode.key();
+        }
+        h.add_u64(at->word->hash ^ (mode_key + u64(at->kind) * 0x9e3779b97f4a7c15 + at->escaped));
+        if (c.options.source_lines) h.add_u64(at->line);
+    }
+    return h.finish();
+}
+
+const Groups::Unit& Groups::hashes(Module* m) {
+    auto [it, fresh] = units.try_emplace(m);
+    Unit& unit = it->second;
+    if (!fresh) return unit;
+    At begin = m->tokens.data(), end = begin + m->tokens.size();
+    At middle = m->program ? begin : m->implementation;
+    unit.interface = hash({begin, middle});
+    unit.implementation = hash({middle, end});
+    // Bodies and private routine headers only matter to their own group and
+    // to those that import from it, which record them separately.
+    Vec<Range> skip = m->routines;
+    if (m->initialization) skip.push_back(m->initialization);
+    if (m->finalization) skip.push_back(m->finalization);
+    std::sort(skip.begin(), skip.end(), [](const Range& a, const Range& b) { return a.begin < b.begin; });
+    Hasher rest;
+    At at = middle;
+    for (const Range& range : skip) {
+        if (range.begin > at) {
+            Hash128 part = hash({at, range.begin});
+            rest.add_u64(part.lo).add_u64(part.hi);
+        }
+        at = max(at, range.end);
+    }
+    Hash128 tail = hash({at, end});
+    rest.add_u64(tail.lo).add_u64(tail.hi).add_u64(bool(m->initialization) + 2 * bool(m->finalization));
+    unit.declarations = rest.finish();
+    return unit;
+}
+
+// A copied body can call private routines of its own unit. Their headers
+// decide which overload it means, so any with a matching name count too.
+Hash128 Groups::hash(Routine* r) const {
+    Hasher h;
+    Hash128 text = hash(r->source);
+    h.add_u64(text.lo).add_u64(text.hi).add_u64(r->initializer_ref);
+    auto* m = module_of(r);
+    if (m)
+        for (At at = r->source.begin; at < r->source.end; ++at) {
+            if (at->kind != TK::Id) continue;
+            auto it = m->impl->names.find(at->text());
+            if (it == m->impl->names.end()) continue;
+            for (auto* s = it->second; s; s = s->overload)
+                if (s->routine && s->routine != r) {
+                    Hash128 header = hash(s->routine->header);
+                    h.add_u64(header.lo).add_u64(header.hi);
+                }
+        }
+    return h.finish();
+}
+
+// Every interface that the given units can see, directly or through types.
+Hash128 Groups::visible(InitList<Module*> roots) {
+    Vec<Module*> found;
+    UnorderedSet<Module*> seen;
+    auto add = [&](Scope* scope) {
+        for (auto* m : scope->uses)
+            if (seen.insert(m).second) found.push_back(m);
+    };
+    for (auto* m : roots) {
+        add(m->exports);
+        add(m->impl);
+    }
+    for (usize i = 0; i < found.size(); ++i) add(found[i]->exports);
+    Hasher h;
+    for (auto* m : found) {
+        const auto& unit = hashes(m);
+        h.field(m->name).add_u64(unit.interface.lo).add_u64(unit.interface.hi);
+    }
+    return h.finish();
+}
+
+String Groups::result(Routine* r) const {
+    auto it = inlines.find(r);
+    if (!r->share_body() || it == inlines.end()) return "-";
+    return Hasher().add(it->second.text).finish().hex();
+}
+
+String Groups::imported(const Vec<Routine*>& uses) {
+    String out;
+    auto line = [&](char kind, const String& name, const String& value) {
+        out += kind;
+        out += " " + name + " " + value + "\n";
+    };
+    UnorderedSet<Module*> copied, generic;
+    for (auto* r : uses) {
+        line('R', r->cpp, hash(r).hex() + " " + result(r));
+        if (r->share_body()) copied.insert(module_of(r));
+    }
+    for (usize i = known_functions; i < c.functions.size(); ++i)
+        if (auto* m = module_of(c.functions[i])) generic.insert(m);
+    for (auto* m : c.order) {
+        if (copied.contains(m)) line('D', m->name, hashes(m).declarations.hex() + visible({m}).hex());
+        if (generic.contains(m)) line('G', m->name, hashes(m).implementation.hex() + visible({m}).hex());
+        for (auto* t : m->class_tests)
+            if (t->class_count) line('C', t->tag, std::to_string(t->class_id) + "+" + std::to_string(t->class_count));
+    }
+    return out;
+}
+
+bool Groups::unchanged(const String& imports) {
+    if (by_name.empty())
+        for (usize i = 0; i < known_functions; ++i) by_name.emplace(c.functions[i]->cpp, c.functions[i]);
+    StringView rest = imports;
+    while (!rest.empty()) {
+        StringView line = rest.substr(0, rest.find('\n'));
+        rest.remove_prefix(min(line.size() + 1, rest.size()));
+        usize space = line.find(' ', 2);
+        if (line.size() < 4 || space == StringView::npos) return false;
+        char kind = line[0];
+        String name(line.substr(2, space - 2));
+        StringView value = line.substr(space + 1);
+        if (kind == 'R') {
+            auto it = by_name.find(name);
+            if (it == by_name.end() || !it->second->body) return false;
+            Routine* r = it->second;
+            StringView before = value.substr(0, 32);
+            if (hash(r).hex() == before) continue;
+            // An edit can leave the imported part alone. Most often the
+            // routine was and still is too large to copy at all.
+            if (r->inline_hint || !importable(r)) return false;
+            examine(r);
+            if (value.size() < 34 || result(r) != value.substr(33)) return false;
+        } else if (kind == 'D' || kind == 'G') {
+            Module* m = nullptr;
+            for (auto* unit : c.order) if (unit->name == name) m = unit;
+            if (!m) return false;
+            const auto& unit = hashes(m);
+            if ((kind == 'D' ? unit.declarations : unit.implementation).hex() + visible({m}).hex() != value) return false;
+        } else if (kind == 'C') {
+            bool same = false;
+            for (usize i = 0; i < known_types && !same; ++i) {
+                Type* t = c.types[i].get();
+                same = t->kind == Kind::Class && t->tag == name &&
+                       std::to_string(t->class_id) + "+" + std::to_string(t->class_count) == value;
+            }
+            if (!same) return false;
+        } else return false;
+    }
+    return true;
+}
+
+String Groups::key(usize group, const String& imports) {
+    if (!unchanged(imports)) return {};
+    Hasher h;
+    auto add = [&](Hash128 x) { h.add_u64(x.lo).add_u64(x.hi); };
+    h.field("ftlpas group 1").add_u64(count()).add_u64(group).add_u64(c.import_accessors);
+    h.add_u64(c.dynamic_classes).add_u64(c.scanner.heap_status).add_u64(c.units.contains("cwstring"));
+    // Methods of a specialization live with the generic declaration, but
+    // depend on type arguments that its unit might not import.
+    bool everything = false;
+    for (auto* r : members[group]) everything |= r->owner && r->owner->generic;
+    for (auto* m : c.order) {
+        const auto& unit = hashes(m);
+        if (m->group == group) {
+            h.field(m->name);
+            add(unit.interface);
+            add(unit.implementation);
+            add(visible({m}));
+        } else if (everything) {
+            h.field(m->name);
+            add(unit.interface);
+            add(unit.declarations);
+        }
+    }
+    if (!group) {
+        // Private constants and helpers leave the shared storage as it is.
+        h.field(c.emit_types(nullptr, known_types)).field(root().metadata).field(root().storage);
+        for (auto* m : c.order) h.field(m->name).add_u64(bool(m->initialization) + 2 * bool(m->finalization));
+        for (auto* r : c.functions)
+            if (!local_prototype(r)) h.field(c.prototype(r));
+        for (const auto& r : c.scanner.resources) h.field(r.type).field(r.name).add_u64(r.language).field(r.data);
+    }
+    h.field(imports);
+    return h.finish().hex();
 }
 
 } // namespace Ftl::Pascal

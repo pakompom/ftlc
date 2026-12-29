@@ -12,6 +12,7 @@ struct Type;
 struct Symbol;
 struct Routine;
 struct Compiler;
+struct Groups;
 struct Parser;
 struct DefaultArgument;
 struct Generic;
@@ -351,6 +352,10 @@ struct Routine {
     Scope* scope = nullptr;
     Symbol* sym = nullptr;
     Range body;
+    // The declaration alone and with its body. These decide what to rebuild.
+    Range header, source;
+    u32 order = UINT32_MAX; // position among the program's routines
+    bool late = false; // only a routine body asked for this specialization
     u32 binding_limit = UINT32_MAX;
     String external_name, library;
     int slot = -1;
@@ -375,6 +380,9 @@ struct Routine {
         for (auto& p : params)
             if (p.pass == Pass::Out || !(p.type->ordinal() || p.type->pointer() || p.type->real())) return false;
         return true;
+    }
+    bool saves_selector() const {
+        return inline_hint && !no_inline && !owner && (result->ordinal() || result->real());
     }
     bool share_body() const {
         return (inline_hint || accessor_body) && !no_inline && !initializer_ref && !nested && !is_virtual && body;
@@ -406,6 +414,7 @@ struct Scope {
 };
 
 String display_type(const Type* t);
+bool owns_storage(const Symbol* v);
 
 struct Module {
     String path, name;
@@ -416,6 +425,7 @@ struct Module {
     Vec<Type*> type_uses; // canonical types used without a declaration, e.g. a specialization
     Vec<Type*> class_tests;
     Range initialization, finalization;
+    Vec<Range> routines; // each routine implementation in source order
     At implementation = nullptr;
     bool program = false, builtin = false, loading = false, visited = false;
     usize group = 0;
@@ -454,6 +464,11 @@ struct Compiler {
     Vec<Module*> order;
     Vec<Routine*> functions;
     bool split_units = false, import_accessors = false;
+    // Classes can appear after the others have been numbered. Tests then
+    // look for the nearest numbered ancestor.
+    bool dynamic_classes = false;
+    Groups* groups = nullptr;
+    u32 current_order = UINT32_MAX;
     Module* active_module = nullptr;
     Type* use_type(Type* t) {
         if (active_module) active_module->type_uses.push_back(t);
@@ -462,8 +477,8 @@ struct Compiler {
     Vec<Routine*>* inline_uses = nullptr;
     void reference(Routine* r) {
         if (!r) return;
-        if (!inline_uses) r->initializer_ref = true;
-        else if (import_accessors || r->share_body() || r->local_prototype()) inline_uses->push_back(r);
+        if (inline_uses) inline_uses->push_back(r);
+        else r->initializer_ref = true;
     }
     struct Assertion {
         Scope* scope;
@@ -472,14 +487,15 @@ struct Compiler {
         Vec<Token> condition;
     };
     Vec<Assertion> assertions;
-    bool heap_stats = false;
     int serial = 0, temporary = 0;
-    explicit Compiler(const Options& o) : options(o), scanner{o} {}
+    explicit Compiler(const Options& o);
+    ~Compiler();
     String fresh(StringView prefix = "p") { return String(prefix) + std::to_string(++serial); }
     At synthetic(String name);
     Scope* scope(Scope* parent, Module* m = nullptr);
     Symbol* define(Scope* s, At name, Role role, Type* type, String as = {});
     Type* type(Kind k, At at = nullptr, String cpp = {});
+    String type_key(const Type* t) const;
     Type* specialize(Generic* generic, const Vec<Type*>& arguments, At at);
     Type* pointer(Type* base, bool pointer_math = false);
     Type* meta(Type* base);
@@ -501,8 +517,11 @@ struct Compiler {
     void prepare_types();
     void prepare_generics();
     void number_classes();
-    String emit_types(const UnorderedSet<Type*>* selected = nullptr, const UnorderedSet<Type*>* prior = nullptr);
-    String emit_vtables();
+    String emit_types(const UnorderedSet<Type*>* selected, usize known);
+    String emit_vtables(usize begin, usize end);
+    String class_test(Type* t);
+    String emit_resources();
+    void emit_startup(String& out, const String& run);
     String signature(Routine* r, bool names = true);
     String prototype(Routine* r);
     String emit_routine(Routine* r);
@@ -510,7 +529,6 @@ struct Compiler {
     Module* load(const String& path, const String& builtin = {});
     void implementation(Module* m);
     void visit(Module* m);
-    Translation build(bool separate);
 };
 
 struct Parser {

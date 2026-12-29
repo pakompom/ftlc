@@ -219,7 +219,7 @@ static void prepare_class(Type* t) {
 
 static String iid(Type* t) { return quoted(t->guid.empty() ? t->tag : t->guid); }
 
-static String interface_tables(Compiler& c, Type* t) {
+static String interface_tables(Compiler& c, Type* t, const String& linkage) {
     if (t->interfaces.empty()) return {};
     String tables;
     String entries;
@@ -232,7 +232,7 @@ static String interface_tables(Compiler& c, Type* t) {
         for (auto* i = iface; i && seen.insert(i).second; i = i->base) {
             if (i->kind != Kind::Interface) error(*t->at, "expected an interface");
             String table = t->tag + "_as_" + i->tag;
-            tables += "PsInterfaceSlot " + table + "[] = {";
+            tables += linkage + "PsInterfaceSlot " + table + "[] = {";
             for (auto* method : i->methods) {
                 Routine* impl = nullptr;
                 for (auto* s = t->member(method->name); s; s = s->overload) {
@@ -253,7 +253,7 @@ static String interface_tables(Compiler& c, Type* t) {
             entries += "{" + iid(i) + "," + table + "},";
         }
     }
-    return tables + "PsInterfaceTable " + t->tag + "_interfaces[] = {" + entries + "{nullptr,nullptr}};\n";
+    return tables + linkage + "PsInterfaceTable " + t->tag + "_interfaces[] = {" + entries + "{nullptr,nullptr}};\n";
 }
 
 static String proc_alias(Type* t) {
@@ -384,16 +384,16 @@ void Compiler::number_classes() {
     for (auto* root : subclasses[nullptr]) visit(visit, root);
 }
 
-String Compiler::emit_types(const UnorderedSet<Type*>* selected, const UnorderedSet<Type*>* prior) {
+// Classes past the known ones get their tables from the group itself.
+String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
     String out;
     bool objc = false;
-    for (auto& item : types) {
-        auto* t = item.get();
+    for (usize i = 0; i < types.size(); ++i) {
+        auto* t = types[i].get();
         if (selected && !selected->contains(t)) continue;
-        if (prior && prior->contains(t)) continue;
         if (t->generic_owner) continue;
         if (t->kind == Kind::Record || t->kind == Kind::Class) out += "struct " + t->tag + ";\n";
-        if (t->kind == Kind::Class) out += "extern PsVmt " + t->tag + "_vmt;\n";
+        if (t->kind == Kind::Class && i < known) out += "extern PsVmt " + t->tag + "_vmt;\n";
         if (!t->objc_name.empty()) objc = true;
     }
     if (objc) out += "extern \"C\" void* objc_getClass(const char*);\n"
@@ -402,7 +402,6 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, const Unordered
     // All records and class tags are known here. A field by value requires a
     // complete type. References and pointer parameters may name a later class.
     UnorderedSet<Type*> emitted;
-    if (prior) emitted = *prior;
     auto emit = [&](auto&& self, Type* t) -> void {
         if (!t || t->generic_owner || !emitted.insert(t).second || t == b.object || t->tag == "PsInterfacedObject") return;
         if (t->kind == Kind::Proc) {
@@ -424,23 +423,39 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, const Unordered
     return out;
 }
 
-String Compiler::emit_vtables() {
+String Compiler::class_test(Type* t) {
+    String out = "inline bool " + t->tag + "_is(PsObject* x){return ";
+    if (!t->class_count) out += "ps_is(x,&" + t->tag + "_vmt)";
+    else if (t->class_count == 1 && !dynamic_classes) out += "ps_exact_class(x,&" + t->tag + "_vmt)";
+    else out += "ps_is(x," + std::to_string(t->class_id) + "," + std::to_string(t->class_count) + ")";
+    return out + ";}\n";
+}
+
+// Tables of the known classes belong to group zero. Each group that needs
+// a late specialization defines the same inline copy, which the linker joins.
+String Compiler::emit_vtables(usize begin, usize end) {
     String out;
-    for (auto& item : types) {
-        auto* t = item.get();
+    const bool late = begin != 0;
+    const char* linkage = late ? "inline " : "";
+    for (usize i = begin; i < end; ++i) {
+        auto* t = types[i].get();
         if (t->generic_owner) continue;
         if (t->kind != Kind::Class) continue;
         String tag = t->tag;
-        out += objects::interface_tables(*this, t);
+        out += objects::interface_tables(*this, t, linkage);
+        out += linkage;
         out += "PsCode " + tag + "_slots[] = {";
         for (Routine* method : t->slots)
             out += method->abstract ? "(PsCode)&ps_abstract_error," : "(PsCode)&" + method->cpp + ",";
-        out += "};\nPsVmt " + tag + "_vmt = {";
+        out += "};\n";
+        out += linkage;
+        out += "PsVmt " + tag + "_vmt = {";
         out += t->base ? "&" + t->base->tag + "_vmt," : "nullptr,";
         out += quoted(t->at->spelling()) + ",sizeof(" + tag + "),ps_initialize<" + tag + ">,ps_finalize<"
             + tag + ">," + tag + "_slots," + (t->interfaces.empty() ? "nullptr" : tag + "_interfaces")
-            + "," + std::to_string(t->class_id) + "," + std::to_string(t->class_count) + "};\n";
+            + "," + (late ? "PS_UNNUMBERED" : std::to_string(t->class_id)) + "," + std::to_string(t->class_count) + "};\n";
     }
+    if (late) return out;
 
     auto runtime_error = [&](String name, String kind, String msg, int status) {
         String signature = status == 0 ? "int status,const PsStr& message" : msg.empty() ? "const PsStr& message" : "";

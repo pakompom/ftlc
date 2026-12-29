@@ -320,7 +320,6 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     if (name == "getprocessid") { exact(0); return Expr(b.i32, "getpid()"); }
     if (name == "getfpcheapstatus") {
         exact(0);
-        c.heap_stats = true;
         Symbol* status = c.system.local("tfpcheapstatus");
         if (!status) fail("TFPCHeapStatus is unavailable");
         return result(status->type, "ps_heap_status<" + status->type->cpp + ">()");
@@ -455,9 +454,8 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         if (t == b.extended) t = b.dbl;
         int kind = intr::type_kind(t);
         if (!kind) error(site(0), "no type information available");
-        usize id = 0;
-        while (id < c.types.size() && c.types[id].get() != t) ++id;
-        String metadata = "ps_typeinfo<" + std::to_string(id) + ">(" + std::to_string(kind) + "," +
+        // Every group refers to the same instance of the template.
+        String metadata = "ps_typeinfo<" + std::to_string(Lexeme(c.type_key(t), {}).hash) + "ULL>(" + std::to_string(kind) + "," +
                           quoted(intr::type_name(t));
         if (t->kind == Kind::Enum || t->kind == Kind::Bool) {
             // Metadata escapes the expression. Store its table alongside the

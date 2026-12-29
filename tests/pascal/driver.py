@@ -503,8 +503,13 @@ end.
     # Only startup needs the new entry point's declaration.
     storage.write_text(storage.read_text().replace("end.", "initialization State.Value := 1; end."))
     assert build(2, "18 10\n") == all_objects - unrelated
+    # Even a public change only reaches units that can see the interface.
     storage.write_text(storage.read_text().replace("TPublic = record Value", "TPublic = record Extra, Value"))
-    build(3, "18 10\n")
+    assert build(2, "18 10\n") == all_objects - unrelated
+    storage.write_text(storage.read_text().replace("function ReadValue: Integer;\nimpl",
+        "const Added = 1;\nfunction First: Integer;\nfunction ReadValue: Integer;\nimpl").replace(
+        "initialization", "function First: Integer; begin Result := Added end;\ninitialization"))
+    assert build(2, "18 10\n") == all_objects - unrelated
 
 
 def test_inline_private_type_dependencies(compiler, work):

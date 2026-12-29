@@ -43,7 +43,7 @@ static bool never_returns(const Routine* r) {
 String Compiler::signature(Routine* r, bool names) {
     String prefix = never_returns(r) ? "[[noreturn]] " : "";
     if (r->no_inline) prefix += "[[gnu::noinline]] ";
-    else if (r->share_body()) prefix += "inline ";
+    else if (r->share_body() || r->late) prefix += "inline ";
     return prefix + r->result->cpp + " " + r->cpp + parameter_list(r, names);
 }
 
@@ -93,7 +93,7 @@ String Compiler::emit_scope(Scope* s, bool global, String* imports) {
     return out;
 }
 
-static bool owns_storage(Symbol* v) {
+bool owns_storage(const Symbol* v) {
     return v->type->managed && !v->threadvar && !v->absolute && v->external_name.empty()
         && (v->role == Role::Var || v->typed_const);
 }
@@ -184,21 +184,11 @@ String Compiler::emit_routine(Routine* r) {
     return prefix + signature(r) + "{\n" + out + "\n";
 }
 
-static String emit_block(Compiler& compiler, Module* m, Range range, const String& name) {
-    Parser p(compiler, m->impl, range);
-    Routine main;
-    main.main = true;
-    main.result = compiler.b.nothing;
-    main.scope = m->impl;
-    p.proc = &main;
-    String body = p.statement_list();
-    if (!p.done()) p.fail("unexpected input in unit or program body");
-    return "void " + name + "(){\n{\n" + body + "}\nps_return:return;\n}\n";
-}
-
 // The root object owns all compiled resources, even those declared by
 // units. Keep the payload out of other objects' shared header and cache key.
-static String emit_resources(Vec<Scanner::Resource>& entries) {
+String Compiler::emit_resources() {
+    auto& entries = scanner.resources;
+    if (entries.empty() && !units.contains("classes")) return {};
     if (entries.empty())
         return "static void* ps_resource_data(const PsStr&,const PsStr&,int64_t&){return nullptr;}\n";
     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
@@ -238,69 +228,10 @@ static void* ps_resource_data(const PsStr& type, const PsStr& name, int64_t& siz
     return out;
 }
 
-Translation Compiler::build(bool separate) {
-    Groups groups(*this, separate);
-    Translation& result = groups.output;
-    // Each body has an independent scope and a known end. Resume there
-    // after a diagnostic instead of guessing how to resynchronize tokens.
-    // Binding may append methods of a new specialization. Keep a cursor,
-    // since any such append can invalidate iterators into functions.
-    usize emitted = 0;
-    auto emit_pending = [&]() {
-        while (emitted < functions.size()) {
-            auto* r = functions[emitted++];
-            method_depth = r->specialization_depth;
-            try { groups.routine(r); }
-            catch (const Error&) { continue; }
-        }
-        method_depth = 0;
-    };
-    emit_pending();
-    String startup;
-    for (auto* m : order) {
-        auto block = [&](Range range, const String& name) {
-            groups.begin_unit(m, name);
-            try {
-                result.bodies[m->group] += emit_block(*this, m, range, name);
-            } catch (const Error&) {}
-        };
-        // Finalize a unit's owned globals immediately after its explicit
-        // finalization, before shutting down dependencies. The program's
-        // globals are already live when its main block starts.
-        String cleanup;
-        for (Scope* scope : {m->exports, m->impl})
-            for (auto* v : scope->vars)
-                if (owns_storage(v)) cleanup += v->cpp + ".ps_clear();\n";
-        String finish;
-        if (m->finalization) {
-            finish = m->prefix + "_fini";
-            block(m->finalization, finish);
-        }
-        if (!cleanup.empty()) {
-            if (!finish.empty()) cleanup = finish + "();\n" + cleanup;
-            finish = m->prefix + "_clear";
-            result.bodies[0] += "static void " + finish + "(){\n" + cleanup + "}\n";
-        }
-        if (!finish.empty()) finish = "ps_finish[ps_count++] = &" + finish + ";\n";
-        if (m->program) startup += finish;
-        if (m->initialization) {
-            block(m->initialization, m->prefix + "_init");
-            startup += m->prefix + "_init();\n";
-        }
-        if (!m->program) startup += finish;
-    }
-    emit_pending();
-    if (diag_errors()) diag_finish();
-    if (heap_stats) result.header += "#define PS_TRACK_HEAP 1\n";
-    result.header += runtime();
-    if (units.contains("fpwritejpeg")) result.header += image_runtime();
-    groups.finish();
-    if (!scanner.resources.empty() || units.contains("classes"))
-        result.definitions += emit_resources(scanner.resources);
-    String& out = result.bodies[0];
+void Compiler::emit_startup(String& out, const String& run) {
     out += "\n#line 1 \"<Pascal startup>\"\nint main(int argc,char** argv){\nps_argc=argc;ps_argv=argv;\n";
     out += "void (*ps_finish[" + std::to_string(order.size()) + "])();int ps_count=0;\n";
-    out += "try { try {\n" + startup + "} catch (...) { while(ps_count)ps_finish[--ps_count](); throw; }\n";
+    out += "try { try {\n" + run + "} catch (...) { while(ps_count)ps_finish[--ps_count](); throw; }\n";
     out += "while(ps_count)ps_finish[--ps_count]();\n} catch (PsException& ex) {\n";
     out += "fprintf(stderr,\"Unhandled exception %s\",ex.object->vmt->name);\n";
     if (auto it = units.find("sysutils"); it != units.end()) {
@@ -312,8 +243,6 @@ Translation Compiler::build(bool separate) {
         }
     }
     out += "fprintf(stderr,\"\\n\");return 217; }\nreturn ps_exitcode;\n}\n";
-    if (options.verbose) std::fprintf(stderr, "Pascal: %zu modules, %zu routines\n", modules.size(), functions.size());
-    return std::move(result);
 }
 
 } // namespace Ftl::Pascal

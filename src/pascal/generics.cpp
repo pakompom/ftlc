@@ -11,6 +11,7 @@ struct Instance {
     Compiler& c;
     Generic* declaration;
     Vec<Type*> arguments;
+    String suffix; // identifies the arguments in every generated name
     Type* result = nullptr;
     UnorderedMap<Type*, Type*> types;
     UnorderedMap<Scope*, Scope*> scopes;
@@ -49,7 +50,14 @@ struct Instance {
             if (auto found = symbols.find(source); found != symbols.end()) return found->second;
         }
         if (source->overload) symbol(source->overload, dest);
+        // Names derive from the declaration. A specialization requested by
+        // one unit must not renumber the symbols of another.
+        auto* unit = dest->module;
+        unsigned numbered = unit ? unit->symbol_count : 0;
         auto* result = c.define(dest, source->at, source->role, type(source->type), source->name);
+        if (unit) unit->symbol_count = numbered;
+        if (source->role == Role::Field) result->cpp = source->cpp;
+        else if (dest->owner && !dest->routine) result->cpp = dest->owner->tag + "_" + source->cpp;
         symbols[source] = result;
         result->declared_at = source->declared_at;
         result->deprecated = source->deprecated;
@@ -143,14 +151,15 @@ struct Instance {
             return result;
         }
         if (source->generic_owner != declaration) return source;
+        unsigned numbered = c.active_module ? c.active_module->type_count : 0;
         auto* result = c.type(source->kind, source->at);
-        String tag = result->tag, cpp = result->cpp;
+        if (c.active_module) c.active_module->type_count = numbered;
         *result = *source;
         result->module = c.active_module;
-        result->tag = std::move(tag);
+        result->tag = source->tag + suffix;
         result->generic_owner = c.generic_owner;
-        if (source->kind == Kind::Record || source->kind == Kind::Class || source->kind == Kind::Proc)
-            result->cpp = std::move(cpp);
+        if (source->kind == Kind::Record || source->kind == Kind::Proc) result->cpp = result->tag;
+        if (source->kind == Kind::Class) result->cpp = result->tag + "*";
         types[source] = result;
         result->base = type(source->base);
         result->index = type(source->index);
@@ -216,6 +225,15 @@ void Compiler::prepare_generics() {
     pending_generics.clear();
 }
 
+// A description that is the same in every translation of the program.
+String Compiler::type_key(const Type* t) const {
+    String key = std::to_string(int(t->kind)) + t->cpp;
+    if (t->base && (t->kind == Kind::Pointer || t->array() || t->kind == Kind::Set || t->kind == Kind::ClassRef))
+        return key + "<" + type_key(t->base) + ">";
+    if (t->kind == Kind::Enum || t->at) key += "@" + t->tag;
+    return key;
+}
+
 Type* Compiler::specialize(Generic* declaration, const Vec<Type*>& arguments, At at) {
     if (arguments.size() != declaration->parameters.size())
         error(*at, "wrong number of generic type arguments", declaration->at, "generic declared here");
@@ -231,7 +249,11 @@ Type* Compiler::specialize(Generic* declaration, const Vec<Type*>& arguments, At
     generic_owner = nullptr;
     for (auto* argument : arguments)
         if (argument->generic_owner) generic_owner = argument->generic_owner;
-    auto instance = Unique<generic::Instance>(new generic::Instance{*this, declaration, arguments});
+    String key;
+    for (auto* argument : arguments) key += type_key(argument) + ";";
+    char suffix[24];
+    std::snprintf(suffix, sizeof suffix, "_%016llx", (unsigned long long)Lexeme(std::move(key), {}).hash);
+    auto instance = Unique<generic::Instance>(new generic::Instance{*this, declaration, arguments, suffix});
     for (usize i = 0; i < arguments.size(); ++i) instance->types[declaration->parameters[i]] = arguments[i];
     Type* result = instance->result = instance->type(declaration->body);
     generic_owner = enclosing;

@@ -21,7 +21,7 @@ struct PsTypeInfo {
     const PsEnumName* entries;
     intptr_t count;
 };
-template<int Id> void* ps_typeinfo(uint8_t kind, const char* name,
+template<uint64_t Id> void* ps_typeinfo(uint8_t kind, const char* name,
                                    const PsEnumName* entries = nullptr, intptr_t count = 0) {
     static PsTypeInfo info{kind, PsShort<255>(name), entries, count};
     return &info;

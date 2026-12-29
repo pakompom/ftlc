@@ -1,5 +1,5 @@
 // MIT License, see LICENSE
-#include "pascal/model.h"
+#include "pascal/groups.h"
 #include "support/diag.h"
 
 namespace Ftl::Pascal {
@@ -55,6 +55,22 @@ void Parser::uses() {
     expect(";");
 }
 
+// Generated names must not depend on which other units a program has, or
+// objects compiled earlier could no longer be linked.
+static String unit_prefix(const Module& m) {
+    if (m.program) return "u0_";
+    String prefix = "u_";
+    for (u8 c : m.name) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) prefix += char(c);
+        else {
+            char code[8];
+            std::snprintf(code, sizeof code, "_%02x", c);
+            prefix += code;
+        }
+    }
+    return prefix + "_";
+}
+
 // Register each interface before visiting implementations. The latter may
 // have cycles, including an implementation importing its own dependents.
 Module* Compiler::load(const String& path, const String& builtin) {
@@ -65,7 +81,6 @@ Module* Compiler::load(const String& path, const String& builtin) {
     modules.emplace_back(m);
     m->builtin = !builtin.empty();
     m->path = path;
-    m->prefix = split_units ? "pu" + std::to_string(modules.size()) : fresh("ps_unit");
     // Embedded RTL declarations use Delphi syntax and managed strings.
     // The user's -M switch must not change their types or layout.
     m->tokens = m->builtin ? scanner.scan_text(path, builtin, "delphi") : scanner.scan(path);
@@ -85,6 +100,7 @@ Module* Compiler::load(const String& path, const String& builtin) {
         if (!m->program && !units.emplace(m->name, m).second)
             error(*id, "duplicate unit '" + m->name + "'");
     }
+    m->prefix = split_units ? unit_prefix(*m) : fresh("ps_unit");
     if (!m->program) {
         p.expect("interface");
         m->loading = true;
@@ -159,41 +175,59 @@ struct Phases {
     }
 };
 
-Translation translate(const String& path, const Options& options, bool separate) try {
-    // Each Pascal unit supplies its own source lines on demand.
-    diag_set_source("", 0);
-    diag_resolve_warning_groups(false);
-    Compiler compiler(options);
-    Phases phases(options.verbose);
-    compiler.split_units = separate;
-    compiler.setup();
-    Module* root = compiler.load(path);
-    phases.next("interfaces");
-    for (usize i = 0; i < compiler.modules.size(); ++i)
-        compiler.implementation(compiler.modules[i].get());
-    compiler.visit(root);
+static void bind_program(Compiler& c, const String& path) {
+    Phases phases(c.options.verbose);
+    c.setup();
+    Module* root = c.load(path);
+    for (usize i = 0; i < c.modules.size(); ++i) c.implementation(c.modules[i].get());
+    c.visit(root);
     phases.next("declarations");
-    compiler.prepare_types();
-    for (auto& [s, token, limit, condition] : compiler.assertions) {
-        compiler.active_module = s->module;
+    c.prepare_types();
+    for (auto& [s, token, limit, condition] : c.assertions) {
+        c.active_module = s->module;
         // Keep token addresses valid as long as any symbols originating
         // here, even after the assertion has been checked.
-        condition = compiler.scanner.scan_assertion(token);
-        Parser parser(compiler, s, condition.data(), &condition.back());
+        condition = c.scanner.scan_assertion(token);
+        Parser parser(c, s, condition.data(), &condition.back());
         parser.binding_limit = limit;
         Expr value = parser.expression();
         if (!parser.done() || !value.constant) error(token, "expected a constant layout assertion");
         if (value.value) error(token, token.spelling());
     }
-    compiler.active_module = nullptr;
+    c.active_module = nullptr;
     phases.next("layouts");
-    Translation result = compiler.build(separate);
-    phases.next("bodies");
+}
+
+Compiler::Compiler(const Options& o) : options(o), scanner{o} {}
+Compiler::~Compiler() = default;
+
+Program::Program(const String& path, const Options& options, bool separate)
+    : options_(options), compiler_(new Compiler(options_)) {
+    // Each Pascal unit supplies its own source lines on demand.
+    diag_set_source("", 0);
+    diag_resolve_warning_groups(false);
+    compiler_->split_units = separate;
+    try {
+        bind_program(*compiler_, path);
+        groups_ = std::make_unique<Groups>(*compiler_, separate);
+    } catch (const Error&) { diag_finish(); }
     // Finish before the driver forks native compilation workers.
+    if (separate) diag_summary();
+}
+
+Program::~Program() = default;
+usize Program::groups() const { return groups_->count(); }
+usize Program::weight(usize group) const { return groups_->weight(group); }
+String Program::key(usize group, const String& imports) { return groups_->key(group, imports); }
+
+Program::Group Program::translate(usize group) {
+    Phases phases(options_.verbose);
+    Group result;
+    try { result = groups_->translate(group); }
+    catch (const Error&) { diag_finish(); }
     diag_summary();
+    phases.next("bodies");
     return result;
-} catch (const Error&) {
-    diag_finish();
 }
 
 } // namespace Ftl::Pascal

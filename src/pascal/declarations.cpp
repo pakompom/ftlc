@@ -467,7 +467,9 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
     bool prototype = header || r->forward || r->external || r->abstract;
     decl::check_operator(r);
     r = c.declare(scope, r, prototype, keyword->text() == "function" && r->result == b.nothing);
+    r->header = {keyword, pos};
     if (prototype) {
+        if (!header && !proc) c.active_module->routines.push_back(r->header);
         c.generic_owner = enclosing_generic;
         return;
     }
@@ -479,6 +481,8 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
     r->body = body.capture_body();
     pos = body.pos;
     expect(";");
+    r->source = {keyword, pos};
+    if (!proc) c.active_module->routines.push_back(r->source);
     c.generic_owner = enclosing_generic;
 }
 
