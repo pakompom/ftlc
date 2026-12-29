@@ -43,7 +43,7 @@ Changing an imported accessor rebuilds its callers. These automatic imports
 exclude routine calls, local state and virtual methods, so they do not pull
 private helper implementations into other groups. Pascal `inline` directives
 and argument evaluation rules retain their existing meaning.
-It tracks inputs and reuses an unchanged build
+The driver tracks inputs and reuses an unchanged build
 without running the frontend. A changed input still causes a pass over
 the Pascal program. Object reuse and reuse of a bound Pascal unit are
 different milestones.
@@ -55,6 +55,14 @@ retain the declaration's lexical scope and name visibility. Type constraints,
 nested generic declarations, type-dependent declaration expressions and
 absolute locals are unsupported in generic types. Ordinary expressions
 in method bodies are resolved for each specialization.
+
+The built-in `FGL` unit uses these same generic declarations. Its
+`TFPGList<T>` supports indexed access, resizing, insertion, deletion,
+lookup, extraction and live enumeration. Entries of class type are
+non-owning. `IndexOf` uses element comparisons while `Extract` compares
+stored representations. Equal strings can have different backing storage,
+including separately evaluated literals. Sorting, raw list access and the
+object-list and map families are outside this subset.
 
 ## Design priorities
 
