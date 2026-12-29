@@ -277,7 +277,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     }
     if (e.is_type) {
         if (from->kind == Kind::Interface && t == b.pchar)
-            return result("((char*)" + quoted(from->guid.empty() ? from->tag : from->guid) + ")");
+            return result("((char*)" + from->interface_id() + ")");
         if (from->kind == Kind::Class && (t->kind == Kind::ClassRef || t == b.ptr)) {
             if (!cast && t != b.ptr && !inherits(from, t->base, binding_limit)) invalid();
             return result("&" + from->tag + "_vmt");
@@ -329,7 +329,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         if (from == b.nil) return result("PsInterface{}");
         if (from->kind != Kind::Class && from->kind != Kind::Interface) invalid();
         if (!cast && !inherits(from, t, binding_limit)) invalid();
-        return result("ps_interface((PsObject*)(" + e.code + ")," + quoted(t->guid.empty() ? t->tag : t->guid) + ")");
+        return result("ps_interface((PsObject*)(" + e.code + ")," + t->interface_id() + ")");
     }
     if (from == b.nil) {
         if (t->kind == Kind::Dynamic || (t->kind == Kind::Proc && !t->plain_code())) return result(t->cpp + "{}");

@@ -373,6 +373,9 @@ static bool selector(const Statement& root, Symbol* result) {
 
 bool accessor(const Statement& root, Routine* proc) {
     if (!proc->accessor_candidate() || !proc->at->mode.inlining || !proc->children.empty()) return false;
+    // The library does not change between builds, so copying its small
+    // routines never costs a rebuild.
+    if (proc->scope->module && proc->scope->module->builtin) return proc->body.end - proc->body.begin <= 48;
     // Accessors have no local state or parameter cleanup. Parameters only
     // select storage; general arithmetic wrappers keep their unit boundary.
     for (auto* v : proc->scope->vars)
