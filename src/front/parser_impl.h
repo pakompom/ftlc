@@ -1996,6 +1996,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         Type* from = nullptr;
     };
     Vec<FpCastSite> fp_cast_sites_;
+    static bool compatible_fp_result(Type* from, Type* to);
     bool fp_served(Type* from, Type* to);
     void warn_fp_casts();
     UnorderedMap<String, Func*> thunks_;
