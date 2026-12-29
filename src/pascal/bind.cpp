@@ -292,6 +292,7 @@ Type* Compiler::type(Kind k, At at, String cpp) {
     types.emplace_back(t);
     t->kind = k;
     t->module = active_module;
+    t->generic_owner = generic_owner;
     t->at = at;
     if (at) t->name = at->text();
     t->tag = split_units && active_module

@@ -101,10 +101,26 @@ void Groups::import_bodies(usize group) {
 
 namespace groups {
 
+// Only groups compiling the test depend on its final class interval.
+static String class_tests(const Vec<Module*>& order, const UnorderedSet<Module*>* units = nullptr) {
+    String out;
+    UnorderedSet<Type*> seen;
+    for (auto* m : order) {
+        if (units && !units->contains(m)) continue;
+        for (auto* t : m->class_tests) {
+            if (!seen.insert(t).second) continue;
+            out += "inline bool " + t->tag + "_is(PsObject* x){return ";
+            if (t->class_count == 1) out += "ps_exact_class(x,&" + t->tag + "_vmt);}\n";
+            else out += "ps_is(x," + std::to_string(t->class_id) + "," + std::to_string(t->class_count) + ");}\n";
+        }
+    }
+    return out;
+}
+
 struct Types {
     UnorderedSet<Type*> seen;
     void add(Type* t) {
-        if (!t || !seen.insert(t).second) return;
+        if (!t || t->generic_owner || !seen.insert(t).second) return;
         add(t->base);
         add(t->index);
         add(t->meta);
@@ -133,6 +149,7 @@ void Groups::declarations() {
     output.header += "\n#line 1 \"<Pascal declarations>\"\n";
     if (uses.size() == 1) {
         output.header += c.emit_types();
+        output.header += groups::class_tests(c.order);
         for (auto* r : c.functions) output.header += c.prototype(r);
         return;
     }
@@ -171,6 +188,7 @@ void Groups::declarations() {
             if (!t->module || units.contains(t->module)) selected.add(t.get());
         String& header = output.declarations[i];
         header += c.emit_types(&selected.seen, &shared.seen);
+        header += groups::class_tests(c.order, &units);
         for (const auto& decl : private_prototypes)
             if (!decl.unit || units.contains(decl.unit) || selected.seen.contains(decl.owner)) header += decl.text;
         if (i) for (auto* m : c.order)
@@ -181,6 +199,7 @@ void Groups::declarations() {
 void Groups::finish() {
     c.active_module = nullptr;
     c.inline_uses = &uses[0];
+    c.number_classes();
     output.definitions = c.emit_vtables();
     c.inline_uses = nullptr;
     if (uses.size() > 1)

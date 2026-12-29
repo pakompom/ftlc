@@ -3,6 +3,138 @@
 
 namespace Ftl::Pascal {
 
+// Instantiation substitutes bound Pascal type identities. Names outside the
+// parameter scope were resolved while parsing the declaration and are retained.
+namespace generic {
+
+struct Instance {
+    Compiler& c;
+    Generic* declaration;
+    UnorderedMap<Type*, Type*> types;
+    UnorderedMap<Scope*, Scope*> scopes;
+    UnorderedMap<Symbol*, Symbol*> symbols;
+
+    Scope* scope(Scope* source) {
+        if (!source) return nullptr;
+        if (auto found = scopes.find(source); found != scopes.end()) return found->second;
+        if (source != declaration->scope && (!source->owner || source->owner->generic_owner != declaration))
+            return source;
+        auto* result = c.scope(scope(source->parent));
+        scopes[source] = result;
+        result->visibility = source->visibility;
+        if (source->owner) result->owner = type(source->owner);
+        for (auto& [name, member] : source->names) symbol(member, result);
+        return result;
+    }
+
+    Symbol* symbol(Symbol* source, Scope* dest = nullptr) {
+        if (!source) return nullptr;
+        if (auto found = symbols.find(source); found != symbols.end()) return found->second;
+        if (!dest) {
+            dest = scope(source->scope);
+            if (dest == source->scope) return source;
+            if (auto found = symbols.find(source); found != symbols.end()) return found->second;
+        }
+        auto* result = c.define(dest, source->at, source->role, type(source->type), source->name);
+        symbols[source] = result;
+        result->visibility = source->visibility;
+        result->variant = source->variant;
+        result->default_property = source->default_property;
+        result->indices = source->indices;
+        for (auto& param : result->indices) param.type = type(param.type);
+        if (source->fixed_index) result->fixed_index = std::make_unique<Expr>(*source->fixed_index);
+        for (auto* field : source->reader) result->reader.push_back(symbol(field));
+        for (auto* field : source->writer) result->writer.push_back(symbol(field));
+        result->composed = symbol(source->composed);
+        return result;
+    }
+
+    Type* type(Type* source) {
+        if (!source) return nullptr;
+        if (auto found = types.find(source); found != types.end()) return found->second;
+        if (source->generic && source->kind != Kind::Generic) {
+            Vec<Type*> arguments;
+            for (auto* argument : source->arguments) arguments.push_back(type(argument));
+            return c.specialize(source->generic, arguments, source->at);
+        }
+        if (source->generic_owner != declaration) return source;
+        auto* result = c.type(source->kind, source->at);
+        String tag = result->tag, cpp = result->cpp;
+        *result = *source;
+        result->module = c.active_module;
+        result->tag = std::move(tag);
+        result->generic_owner = c.generic_owner;
+        if (source->kind == Kind::Record || source->kind == Kind::Class || source->kind == Kind::Proc)
+            result->cpp = std::move(cpp);
+        types[source] = result;
+        result->base = type(source->base);
+        result->index = type(source->index);
+        result->meta = type(source->meta);
+        result->result = type(source->result);
+        for (auto& param : result->params) param.type = type(param.type);
+        for (auto*& iface : result->interfaces) iface = type(iface);
+        result->members = scope(source->members);
+        result->fields.clear();
+        for (auto* field : source->fields) result->fields.push_back(symbol(field));
+        result->default_prop = symbol(source->default_prop);
+        result->refresh_cpp();
+        return result;
+    }
+};
+
+} // namespace generic
+
+Type* Compiler::specialize(Generic* declaration, const Vec<Type*>& arguments, At at) {
+    if (arguments.size() != declaration->parameters.size())
+        error(*at, "wrong number of generic type arguments", declaration->at, "generic declared here");
+    if (!declaration->body) error(*at, "incomplete generic declaration");
+    if (arguments == declaration->parameters) return declaration->body;
+    for (const auto& instance : declaration->instances)
+        if (instance.arguments == arguments) return instance.type;
+    if (++specialization_depth > 64) error(*at, "generic specialization nesting exceeds 64");
+    Generic* enclosing = generic_owner;
+    generic_owner = nullptr;
+    for (auto* argument : arguments)
+        if (argument->generic_owner) generic_owner = argument->generic_owner;
+    generic::Instance instance{*this, declaration};
+    for (usize i = 0; i < arguments.size(); ++i) instance.types[declaration->parameters[i]] = arguments[i];
+    Type* result = instance.type(declaration->body);
+    generic_owner = enclosing;
+    --specialization_depth;
+    // An alias may simply return an argument or a previously declared type.
+    // Only a new type belongs to this specialization's identity.
+    if (auto found = instance.types.find(declaration->body); found != instance.types.end() &&
+        declaration->body->kind != Kind::Parameter) {
+        result->generic = declaration;
+        result->arguments = arguments;
+    }
+    declaration->instances.push_back({arguments, result});
+    if (prepared_types && !specialization_depth && !generic_owner) prepare_types();
+    return result;
+}
+
+Type* Parser::specialization(Type* type, At at, bool explicit_specialize) {
+    Generic* declaration = type->kind == Kind::Generic ? type->generic :
+        type->generic_owner && type->generic_owner->body == type && is("<") ? type->generic_owner : nullptr;
+    if (!declaration) {
+        if (explicit_specialize || is("<")) error(*at, "type is not generic");
+        return type;
+    }
+    if (!explicit_specialize && !at->mode.delphi)
+        error(*at, "generic type requires specialize");
+    if (!take("<")) error(*at, "generic type requires type arguments");
+    ++generic_depth;
+    Vec<Type*> arguments;
+    if (!is(">")) do arguments.push_back(parse_type()); while (!pending_angle && take(","));
+    // The scanner treats >> as a shift. Inside nested argument lists it
+    // closes two lists, unlike the spelled-out operator SHR.
+    if (pending_angle) pending_angle = false;
+    else if (generic_depth > 1 && pos->kind == TK::Symbol && take("shr")) pending_angle = true;
+    else expect(">");
+    --generic_depth;
+    return c.use_type(c.specialize(declaration, arguments, at));
+}
+
 namespace decl {
 
 static bool routine_keyword(StringView word) {
@@ -103,6 +235,7 @@ static Type* visible_type(Scope* scope, At id, u32 limit) {
 }
 
 static Type* lookup_type(Parser& p) {
+    bool explicit_specialize = !p.pos->mode.delphi && p.take("specialize");
     At id = p.ident();
     Type* t = visible_type(p.scope, id, p.binding_limit);
     if (!t && p.is(".")) {
@@ -112,13 +245,15 @@ static Type* lookup_type(Parser& p) {
         Symbol* sym = members->qualified(id->text(), p.binding_limit);
         if (sym && sym->role == Role::Type) t = sym->type;
     }
-    while (t && p.take(".")) {
+    if (t) t = p.specialization(t, id, explicit_specialize);
+    while (t && !p.pending_angle && p.take(".")) {
         id = p.ident();
         Symbol* sym = p.scope->visible_member(t, id->text());
         if (!sym)
             if (auto* hidden = t->member(id->text())) p.scope->require_access(hidden, id, nullptr, t);
         if (!sym || sym->role != Role::Type) error(*id, "unknown nested type '" + id->spelling() + "'");
         t = sym->type;
+        t = p.specialization(t, id);
     }
     if (t == p.b.pending_type) error(*id, "incomplete type '" + id->spelling() + "'");
     if (t) return t;
@@ -148,6 +283,7 @@ static Type* signature_type(Parser& p, bool result, Pass pass = Pass::Value) {
 
 static Type* reference_type(Parser& p, bool metaclass) {
     if (p.pending_pointers && p.pos->kind == TK::Id && p.peek(1) != "."
+        && p.peek(1) != "<" && (p.pos->mode.delphi || !p.is("specialize"))
         && !p.is("record") && !p.is("array") && !p.is("set") && !p.is("type")) {
         At id = p.ident();
         Type* base = visible_type(p.scope, id, p.binding_limit);
@@ -173,14 +309,51 @@ static void refresh_reference(Type* t, At id, int depth = 0) {
 }
 
 static void type_section(Parser& p, bool member = false) {
-    if (!more_declarations(p) || (member && p.peek(1) != "=")) p.fail("expected type declaration");
+    auto begins = [&]() { return p.peek(1) == "=" || p.peek(1) == "<" || (!p.pos->mode.delphi && p.is("generic")); };
+    if (!more_declarations(p) || (member && !begins())) p.fail("expected type declaration");
     usize first = p.c.types.size();
     Vec<Pair<Type*, Scope*>> pending;
     auto* outer = p.pending_pointers;
     p.pending_pointers = &pending;
     while (more_declarations(p)) {
-        if (member && p.peek(1) != "=") break;
+        if (member && !begins()) break;
+        bool generic_keyword = !p.pos->mode.delphi && p.take("generic");
         At id = p.ident();
+        if (generic_keyword || p.is("<")) {
+            if (p.c.generic_owner) error(*id, "nested generic declarations are unsupported");
+            if (!generic_keyword && !id->mode.delphi) error(*id, "generic declaration requires generic");
+            auto declaration = std::make_unique<Generic>();
+            Generic* g = declaration.get();
+            p.c.generics.push_back(std::move(declaration));
+            g->at = id;
+            g->scope = p.c.scope(p.scope);
+            Type* generic_type = p.c.type(Kind::Generic, id);
+            generic_type->generic = generic_type->generic_owner = g;
+            p.c.define(p.scope, id, Role::Type, generic_type);
+            p.c.generic_owner = g;
+            Scope* enclosing = p.scope;
+            p.scope = g->scope;
+            p.expect("<");
+            do {
+                At name = p.ident();
+                if (name->text() == id->text()) error(*name, "generic parameter duplicates the type name");
+                Type* param = p.c.type(Kind::Parameter, name);
+                p.c.define(p.scope, name, Role::Type, param);
+                g->parameters.push_back(param);
+                if (p.is(":")) p.fail("generic type constraints are unsupported");
+            } while (p.take(","));
+            if (!p.take(">=")) {
+                p.expect(">");
+                p.expect("=");
+            }
+            p.c.define(p.scope, id, Role::Type, p.b.pending_type);
+            g->body = p.parse_type(id);
+            p.scope->local(id->text())->type = g->body;
+            p.scope = enclosing;
+            p.c.generic_owner = nullptr;
+            p.expect(";");
+            continue;
+        }
         p.expect("=");
         // A definition already hides imported and enclosing aliases of
         // the same name. Pointer targets can still wait for this section.
@@ -286,6 +459,7 @@ Vec<Param> Parser::parameters(StringView close) {
 }
 
 void Parser::parse_routine(bool header, Type* owner, bool class_method) {
+    if (c.generic_owner) fail("methods in generic types are unsupported");
     At keyword = next();
     bool operation = keyword->text() == "operator";
     if (!owner && pos->kind == TK::Id && peek(1) == ".") {
@@ -580,6 +754,7 @@ static Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             if (binding->at != named)
                 error(*named, "duplicate identifier '" + named->spelling() + "'", binding->at, "previous declaration here");
             binding->type = type;
+            if (p.c.generic_owner && p.c.generic_owner->at == named) p.c.generic_owner->body = type;
         }
     }
     type->packed = packed;
@@ -745,6 +920,7 @@ static bool range_start(Parser& p) {
     } else return p.is("+") || p.is("-") || at->kind == TK::Integer || at->kind == TK::Text;
     if (p.end && at >= p.end) return false;
     const String& op = at->text();
+    if (p.generic_depth > 1 && at->kind == TK::Symbol && op == "shr") return false;
     return op == ".." || op == "(" || op == "+" || op == "-" || op == "*" || op == "div"
         || op == "mod" || op == "shl" || op == "shr" || op == "or" || op == "and" || op == "xor";
 }

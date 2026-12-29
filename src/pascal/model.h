@@ -14,6 +14,7 @@ struct Routine;
 struct Compiler;
 struct Parser;
 struct DefaultArgument;
+struct Generic;
 using At = const Token*;
 struct Range {
     At begin = nullptr;
@@ -23,7 +24,8 @@ struct Range {
 
 enum class Kind : u8 {
     Void, Untyped, Int, Bool, Char, Float, Enum, String, ShortString, Pointer,
-    Record, Class, ClassRef, Interface, Array, Dynamic, Open, Set, Proc, Opaque, Nil, Forward, Helper
+    Record, Class, ClassRef, Interface, Array, Dynamic, Open, Set, Proc, Opaque, Nil, Forward, Helper,
+    Generic, Parameter
 };
 enum class Role : u8 { Type, Var, Const, Routine, Field, Property, Result, Unit, Intrinsic, Label };
 enum class Visibility : u8 { Public, Private, Protected, StrictPrivate, StrictProtected };
@@ -189,6 +191,9 @@ struct Overloads {
 struct Type {
     Module* module = nullptr;
     Kind kind = Kind::Void;
+    Generic* generic_owner = nullptr; // bound definition graph, never emitted
+    Generic* generic = nullptr; // declaration, or source of this specialization
+    Vec<Type*> arguments;
     At at = nullptr;
     String name, cpp; // folded Pascal name and complete C++ type spelling
     Type* base = nullptr; // pointee, element, ordinal base, parent, or instance type
@@ -224,6 +229,15 @@ struct Type {
     bool pointer() const { return kind == Kind::Pointer || kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Nil; }
     void refresh_cpp();
     Symbol* member(const String& name) const;
+};
+
+struct Generic {
+    At at;
+    Scope* scope;
+    Type* body = nullptr;
+    Vec<Type*> parameters;
+    struct Instance { Vec<Type*> arguments; Type* type; };
+    Vec<Instance> instances;
 };
 
 inline bool Expr::writable_argument(Type* formal) const {
@@ -343,6 +357,7 @@ struct Module {
     Scope* impl = nullptr;
     Vec<Module*> dependencies;
     Vec<Type*> type_uses; // canonical types used without a declaration, e.g. a specialization
+    Vec<Type*> class_tests;
     Range initialization, finalization;
     At implementation = nullptr;
     bool program = false, builtin = false, loading = false, visited = false;
@@ -366,6 +381,10 @@ struct Compiler {
     Vec<Unique<DefaultArgument>> default_values;
     Vec<Unique<Vec<Symbol*>>> overload_sets;
     Vec<Unique<Type>> types;
+    Vec<Unique<Generic>> generics;
+    Generic* generic_owner = nullptr;
+    unsigned specialization_depth = 0;
+    usize prepared_types = 0;
     Vec<Unique<Symbol>> symbols;
     u32 binding_limit() const { return u32(symbols.size()); }
     Vec<Unique<Scope>> scopes;
@@ -401,6 +420,7 @@ struct Compiler {
     Scope* scope(Scope* parent, Module* m = nullptr);
     Symbol* define(Scope* s, At name, Role role, Type* type, String as = {});
     Type* type(Kind k, At at = nullptr, String cpp = {});
+    Type* specialize(Generic* generic, const Vec<Type*>& arguments, At at);
     Type* pointer(Type* base, bool pointer_math = false);
     Type* meta(Type* base);
     Type* integer(int bytes, bool uns);
@@ -413,6 +433,7 @@ struct Compiler {
     void setup_objects();
     void setup_platform();
     void prepare_types();
+    void number_classes();
     String emit_types(const UnorderedSet<Type*>* selected = nullptr, const UnorderedSet<Type*>* prior = nullptr);
     String emit_vtables();
     String signature(Routine* r, bool names = true);
@@ -485,6 +506,9 @@ struct Parser {
     Scope* unit_qualifier(At first);
     void declarations(bool interface_only = false);
     Type* parse_type(At named = nullptr);
+    unsigned generic_depth = 0;
+    bool pending_angle = false;
+    Type* specialization(Type* type, At at, bool explicit_specialize = false);
     Vec<Param> parameters(StringView close = ")");
     void parse_routine(bool header, Type* owner = nullptr, bool class_method = false);
     Range capture_body();

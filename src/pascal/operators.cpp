@@ -268,11 +268,9 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         Type* target = r->kind == Kind::ClassRef ? r->base : r;
         if (!target || target->kind != Kind::Class || (!right.is_type && r->kind != Kind::ClassRef)) invalid();
         if (l->kind == Kind::Class && !inherits(l, target) && !inherits(target, l)) invalid();
-        if (op == "is" && right.is_type && target->class_count) {
-            if (target->class_count == 1)
-                return result(b.boolean, "ps_exact_class((PsObject*)(" + left.code + "),&" + target->tag + "_vmt)");
-            return result(b.boolean, "ps_is((PsObject*)(" + left.code + ")," + std::to_string(target->class_id)
-                + "," + std::to_string(target->class_count) + ")");
+        if (op == "is" && right.is_type && c.active_module) {
+            c.active_module->class_tests.push_back(target);
+            return result(b.boolean, target->tag + "_is((PsObject*)(" + left.code + "))");
         }
         String table = right.is_type ? "&" + target->tag + "_vmt" : right.code;
         String args = "((PsObject*)(" + left.code + ")," + table + ")";

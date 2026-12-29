@@ -594,6 +594,17 @@ i64 Parser::ordinal() {
 
 Expr Parser::primary(Type* expected) {
     At at = pos;
+    if (!at->mode.delphi && is("specialize")) {
+        next();
+        At id = ident();
+        Expr name = lookup(id);
+        while (name.is_type && name.type->kind != Kind::Generic && take(".")) name = field(name, ident());
+        if (!name.is_type) error(*id, "expected a generic type");
+        Type* t = specialization(name.type, id, true);
+        Expr e(t, t->kind == Kind::Class ? "&" + t->tag + "_vmt" : t->cpp);
+        e.is_type = true;
+        return e;
+    }
     if (is("if") || is("case")) return expr::choice(*this, expected);
     if (is("type") && peek(1) == "of") {
         Type* t = parse_type();
@@ -717,6 +728,11 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
     bool address = e.address;
     e.address = false;
     for (;;) {
+        if (e.is_type && e.type->kind == Kind::Generic) {
+            e.type = specialization(e.type, e.origin ? e.origin : pos);
+            e.code = e.type->kind == Kind::Class ? "&" + e.type->tag + "_vmt" : e.type->cpp;
+            e.sym = nullptr;
+        }
         bool routine = e.sym && (e.sym->role == Role::Routine || e.sym->role == Role::Intrinsic);
         if (e.sym && e.sym->role == Role::Property) {
             if (!e.sym->indices.empty()) {

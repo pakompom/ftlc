@@ -312,15 +312,14 @@ i64 type_bytes(Type* t) { return objects::layout(t, 0, false).size; }
 i64 delphi_stride(Type* t) { return objects::layout(t, 0, true).size; }
 
 void Compiler::prepare_types() {
-    UnorderedMap<Type*, Vec<Type*>> subclasses;
-    for (auto& item : types) {
-        Type* t = item.get();
+    // A routine body can introduce more specializations. Existing layouts
+    // are closed by then, so only new types need lifetime propagation.
+    for (usize i = prepared_types; i < types.size(); ++i) {
+        Type* t = types[i].get();
+        if (t->generic_owner) continue;
         if ((t->kind == Kind::Class || t->kind == Kind::Interface) && !t->members)
             error(*t->at, "unresolved forward declaration of '" + t->name + "'");
-        if (t->kind == Kind::Class) {
-            objects::prepare_class(t);
-            subclasses[t->base].push_back(t);
-        }
+        if (t->kind == Kind::Class) objects::prepare_class(t);
         if (t->kind == Kind::Interface) {
             if (t->base && t->base->kind != Kind::Interface) error(*t->at, "expected a parent interface");
             int slot = 0;
@@ -336,8 +335,9 @@ void Compiler::prepare_types() {
     bool changed = true;
     while (changed) {
         changed = false;
-        for (auto& item : types) {
-            Type* t = item.get();
+        for (usize i = prepared_types; i < types.size(); ++i) {
+            Type* t = types[i].get();
+            if (t->generic_owner) continue;
             if (t->releases_interfaces) continue;
             auto inherit = [&](Type* slot) {
                 if (slot->managed && !t->managed) t->managed = changed = true;
@@ -347,14 +347,22 @@ void Compiler::prepare_types() {
             if (t->kind == Kind::Record) for (auto* f : t->fields) inherit(f->type);
         }
     }
-    for (auto& t : types)
-        if (t->kind == Kind::Record || t->kind == Kind::Class)
+    for (usize i = prepared_types; i < types.size(); ++i) {
+        Type* t = types[i].get();
+        if (!t->generic_owner && (t->kind == Kind::Record || t->kind == Kind::Class))
             for (auto* f : t->fields)
                 if (f->variant >= 0 && f->type->managed)
                     error(*f->at, "a variant arm cannot contain managed fields");
-    // The full class hierarchy is known before lowering any unit. Preorder
-    // makes the descendants of each class a contiguous interval, so even a
-    // failed "is" test is independent of the depth of the object's class.
+    }
+    prepared_types = types.size();
+}
+
+void Compiler::number_classes() {
+    // Number only after the last specialization. Preorder makes descendants
+    // one contiguous interval, independent of the depth of the object's class.
+    UnorderedMap<Type*, Vec<Type*>> subclasses;
+    for (auto& t : types)
+        if (!t->generic_owner && t->kind == Kind::Class) subclasses[t->base].push_back(t.get());
     u32 next = 0;
     auto visit = [&](auto& self, Type* t) -> void {
         t->class_id = next++;
@@ -372,6 +380,7 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, const Unordered
         auto* t = item.get();
         if (selected && !selected->contains(t)) continue;
         if (prior && prior->contains(t)) continue;
+        if (t->generic_owner) continue;
         if (t->kind == Kind::Record || t->kind == Kind::Class) out += "struct " + t->tag + ";\n";
         if (t->kind == Kind::Class) out += "extern PsVmt " + t->tag + "_vmt;\n";
         if (!t->objc_name.empty()) objc = true;
@@ -384,7 +393,7 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, const Unordered
     UnorderedSet<Type*> emitted;
     if (prior) emitted = *prior;
     auto emit = [&](auto&& self, Type* t) -> void {
-        if (!t || !emitted.insert(t).second || t == b.object || t->tag == "PsInterfacedObject") return;
+        if (!t || t->generic_owner || !emitted.insert(t).second || t == b.object || t->tag == "PsInterfacedObject") return;
         if (t->kind == Kind::Proc) {
             if (t->result->kind == Kind::Proc) self(self, t->result);
             for (auto& p : t->params) if (p.type->kind == Kind::Proc) self(self, p.type);
@@ -408,6 +417,7 @@ String Compiler::emit_vtables() {
     String out;
     for (auto& item : types) {
         auto* t = item.get();
+        if (t->generic_owner) continue;
         if (t->kind != Kind::Class) continue;
         String tag = t->tag;
         out += objects::interface_tables(*this, t);
