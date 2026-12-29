@@ -56,7 +56,9 @@ static SrcLoc source_location(const Token& at) {
 }
 
 void warn_at(Warn kind, const Token& at, const String& message) {
-    if (Quiet::depth || !warn_on(kind) || !at.file || at.file->starts_with('<')) return;
+    if (!warn_on(kind) || !at.file || at.file->starts_with('<')) return;
+    if (Quiet::discard) throw Error{};
+    if (Quiet::depth) return;
     auto loc = source_location(at);
     diag_span(loc, u32(at.text().size()) + at.escaped);
     warning(kind, loc, "{}", message);
@@ -69,32 +71,78 @@ String fold(StringView s) {
     return result;
 }
 
-Lexeme::Lexeme(String t, String s) : text(std::move(t)), spelling(std::move(s)) {
-    const String& bytes = spelling.empty() ? text : spelling;
-    hash = 0xcbf29ce484222325 ^ bytes.size();
-    for (u8 c : bytes) hash = (hash ^ c) * 0x100000001b3;
-    hash ^= hash >> 29;
+u64 Words::hash(StringView text) {
+    u64 h = 0xcbf29ce484222325 ^ text.size();
+    for (u8 c : text) h = (h ^ c) * 0x100000001b3;
+    return h ^ h >> 29;
 }
 
-const Lexeme* Scanner::identifier(StringView name) {
-    auto it = names.find(name);
-    if (it != names.end()) return it->second.get();
-    auto* word = new Lexeme{fold(name), String(name)};
-    names.emplace(StringView(word->spelling), Unique<Lexeme>(word));
-    if (word->text != word->spelling) word->folded = identifier(word->text);
-    heap_status |= word->text == "getfpcheapstatus";
-    return word;
+Words::Words() {
+    for (int c = 0; c < 256; ++c) {
+        single[c] = nullptr;
+        char text = char(c);
+        single[c] = literal({&text, 1});
+    }
 }
 
-const Lexeme* Scanner::literal(StringView text) {
+Words::~Words() {
+    for (auto* table : {&names, &literals})
+        for (usize i = 0; i < size; ++i)
+            for (const Lexeme* word = (*table)[i]; word;) delete std::exchange(word, word->next);
+}
+
+const Lexeme* Words::find(const Lexeme* first, const Lexeme* last, u64 hash, StringView text) {
+    for (; first != last; first = first->next)
+        if (first->hash == hash && first->bytes() == text) return first;
+    return nullptr;
+}
+
+// Entries never move or change once other threads can see them.
+static const Lexeme* insert(std::atomic<const Lexeme*>& bucket, Lexeme* word, const Lexeme* seen, auto&& find) {
+    for (;;) {
+        word->next = seen;
+        if (bucket.compare_exchange_weak(word->next, word, std::memory_order_release, std::memory_order_acquire)) return word;
+        // Only the words that others just added in front are new.
+        const Lexeme* now = word->next;
+        if (auto* other = find(now, seen)) {
+            delete word;
+            return other;
+        }
+        seen = now;
+    }
+}
+
+const Lexeme* Words::identifier(StringView name) {
+    u64 h = hash(name);
+    auto& bucket = names[h % size];
+    const Lexeme* seen = bucket.load(std::memory_order_acquire);
+    if (auto* word = find(seen, nullptr, h, name)) return word;
+    auto* word = new Lexeme{fold(name), String(name), h};
+    if (word->text != word->spelling) {
+        word->folded = identifier(word->text);
+        word->nesting = word->folded->nesting;
+    } else if (name == "begin" || name == "case" || name == "try" || name == "asm") word->nesting = 1;
+    else if (name == "end") word->nesting = -1;
+    else if (name == "record") word->nesting = Lexeme::record;
+    return insert(bucket, word, seen, [&](auto* a, auto* b) { return find(a, b, h, name); });
+}
+
+const Lexeme* Words::literal(StringView text) {
     // Punctuation and single decimal digits make up most literal tokens.
     if (text.size() == 1 && single[u8(text[0])]) return single[u8(text[0])];
-    auto it = literals.find(text);
-    if (it != literals.end()) return it->second.get();
-    auto* word = new Lexeme{String(text), {}};
-    literals.emplace(StringView(word->text), Unique<Lexeme>(word));
-    if (text.size() == 1) single[u8(text[0])] = word;
-    return word;
+    u64 h = hash(text);
+    auto& bucket = literals[h % size];
+    const Lexeme* seen = bucket.load(std::memory_order_acquire);
+    if (auto* word = find(seen, nullptr, h, text)) return word;
+    return insert(bucket, new Lexeme{String(text), {}, h}, seen,
+                  [&](auto* a, auto* b) { return find(a, b, h, text); });
+}
+
+bool Words::has_identifier(StringView name) const {
+    u64 h = hash(name);
+    for (const Lexeme* word = names[h % size].load(std::memory_order_acquire); word; word = word->next)
+        if (word->hash == h && word->bytes() == name) return true;
+    return false;
 }
 
 namespace scan_impl {
@@ -134,6 +182,18 @@ static String lookup(Scanner& scan, const String& dir, String name) {
     for (char& c : name)
         if (c == '\\') c = '/';
     String exact = join(dir, name);
+    auto entry_of = [&](const String& path, const String& key) {
+        String entry;
+        {
+            std::lock_guard<std::mutex> guard(scan.directory_lock);
+            entry = Track::folded_name(scan.directories, path, key);
+        }
+        if (Track::on()) Track::add(Track::Folded, path + "/" + key, entry);
+        return entry;
+    };
+    // Most directories have nothing like a plain name. The listing tells
+    // without asking the system about each one.
+    if (name.find('/') == String::npos && entry_of(dir, fold(name)).empty()) return {};
     if (regular(exact)) return exact;
     if (name.find('/') != String::npos) Track::probe(exact);
     String path = name.starts_with('/') ? "/" : dir;
@@ -142,9 +202,7 @@ static String lookup(Scanner& scan, const String& dir, String name) {
         String piece = name.substr(start, end - start);
         if (piece == "..") path = join(path, piece);
         else if (!piece.empty() && piece != ".") {
-            String key = fold(piece);
-            String entry = Track::folded_name(scan.directories, path, key);
-            if (Track::on()) Track::add(Track::Folded, path + "/" + key, entry);
+            String entry = entry_of(path, fold(piece));
             if (entry.empty()) return {};
             path = join(path, entry);
         }
@@ -160,7 +218,7 @@ static String lookup(Scanner& scan, const String& dir, String name) {
 
 // Win32 .res records are portable little-endian data, not native structs.
 // Keep descriptor reads inside the variable-size part of the header.
-static void read_resources(Scanner& scan, const Token& at, const String& path, StringView data) {
+static void read_resources(Vec<Resource>& resources, const Token& at, const String& path, StringView data) {
     constexpr u8 signature[32] = {0,0,0,0,32,0,0,0,255,255,0,0,255,255};
     usize pos = 0;
     auto fail = [&](const char* reason) {
@@ -201,7 +259,7 @@ static void read_resources(Scanner& scan, const Token& at, const String& path, S
         };
         auto type = descriptor(), name = descriptor();
         if (end - pos >= 4) fail("unexpected bytes after name");
-        scan.resources.push_back({at, std::move(type), std::move(name), word(end+6),
+        resources.push_back({at, std::move(type), std::move(name), word(end+6),
                                   String(data.substr(payload, size))});
         pos = payload + size;
         if (pos != data.size()) {
@@ -316,7 +374,7 @@ static Optional<bool> switch_flag(Mode& m, StringView key, const Token* at = nul
 }
 
 struct Input {
-    Scanner& scanner;
+    Words& words;
     const String* path;
     StringView source;
     usize pos = 0;
@@ -367,17 +425,17 @@ struct Input {
                 String digits;
                 for (char c : since(start))
                     if (c != '_') digits += c;
-                tok.word = scanner.literal(digits);
+                tok.word = words.literal(digits);
                 return 0;
             }
         }
         if (overflow) error(tok, "integer literal exceeds 64 bits");
         if (!character) {
             tok.kind = TK::Integer;
-            if (pos == start + 1) tok.word = scanner.literal(since(start));
+            if (pos == start + 1) tok.word = words.literal(since(start));
             else if (!digit(source[start]) && value > INT64_MAX)
-                tok.word = scanner.literal(std::to_string(i64(value)));
-            else tok.word = scanner.literal(std::to_string(value));
+                tok.word = words.literal(std::to_string(i64(value)));
+            else tok.word = words.literal(std::to_string(value));
         }
         return value;
     }
@@ -414,7 +472,7 @@ struct Input {
                 }
             }
         }
-        tok.word = scanner.literal(value);
+        tok.word = words.literal(value);
     }
     void token(Token& tok) {
         char c = peek(), next = peek(1);
@@ -424,7 +482,7 @@ struct Input {
             usize start = pos;
             while (letter(peek()) || digit(peek())) take();
             tok.kind = TK::Id;
-            tok.word = scanner.identifier(since(start));
+            tok.word = words.identifier(since(start));
         } else if (number_start(c)) number(tok, false);
         else if (c == '\'' || c == '#') text(tok);
         else if (u8(c) < 32 || u8(c) == 127)
@@ -434,10 +492,10 @@ struct Input {
             usize start = pos;
             take();
             if ((c == '(' && next == '.') || (c == '.' && next == ')')) {
-                tok.word = scanner.literal(c == '(' ? "[" : "]");
+                tok.word = words.literal(c == '(' ? "[" : "]");
                 take();
             } else if ((c == '<' || c == '>') && c == next) {
-                tok.word = scanner.literal(c == '<' ? "shl" : "shr");
+                tok.word = words.literal(c == '<' ? "shl" : "shr");
                 take();
             } else {
                 if ((next == '=' && StringView(":+-*/<>").find(c) != StringView::npos)
@@ -445,7 +503,7 @@ struct Input {
                     take();
                 else if (StringView("+-*/=<>;:.(),[]@^").find(c) == StringView::npos)
                     error(tok, "unexpected character '" + String(1, c) + "'");
-                tok.word = scanner.literal(since(start));
+                tok.word = words.literal(since(start));
             }
         }
     }
@@ -553,7 +611,7 @@ struct Condition {
             bool defined = defines.contains(identifier());
             expect(")");
             tokens.resize(start + 1);
-            tokens.back().word = input.scanner.identifier(defined ? "true" : "false");
+            tokens.back().word = input.words.identifier(defined ? "true" : "false");
             return defined;
         }
         if (accept("sizeof")) {
@@ -583,7 +641,7 @@ struct Condition {
             auto it = defines.find(name);
             if (it != defines.end() && it->second) {
                 int value = *it->second;
-                tokens.back().word = input.scanner.literal(std::to_string(value));
+                tokens.back().word = input.words.literal(std::to_string(value));
                 tokens.back().kind = TK::Integer;
                 return value;
             }
@@ -706,7 +764,8 @@ struct Branch {
 struct State {
     Scanner& scanner;
     const String& unit;
-    Vec<Token> tokens;
+    Scanned result;
+    Vec<Token>& tokens = result.tokens;
     Defines defines;
     Mode mode;
     Vec<Mode> saved;
@@ -774,7 +833,7 @@ struct State {
             }
             error(at, "unsupported $IFOPT switch '" + arg + "'");
         }
-        Condition condition{at, defines, {scanner, at.file, source, 0, at.line, at.column}};
+        Condition condition{at, defines, {scanner.words, at.file, source, 0, at.line, at.column}};
         bool result = condition.evaluate();
         if (condition.needs_types) {
             if (!deferred) error(at, "type-dependent $ELSEIF is unsupported");
@@ -807,7 +866,7 @@ struct State {
         String body;
         auto* bytes = path.empty() ? nullptr : source_file(path, body);
         if (!bytes) error(at, "cannot read resource '" + name + "'");
-        read_resources(scanner, at, path, *bytes);
+        read_resources(result.resources, at, path, *bytes);
     }
 
     void include(Token at, const String& name, unsigned depth) {
@@ -815,11 +874,11 @@ struct State {
         if (name.front() == '%' && name.back() == '%') {
             String symbol = fold(name);
             at.kind = TK::Text;
-            if (symbol == "%fpctargetcpu%" || symbol == "%fpctarget%") at.word = scanner.literal(cpu());
-            else if (symbol == "%fpctargetos%") at.word = scanner.literal(os());
-            else if (symbol == "%fpcversion%") at.word = scanner.literal("FTLPas");
-            else if (symbol == "%file%") at.word = scanner.literal(*at.file);
-            else if (symbol == "%line%") at.word = scanner.literal(std::to_string(at.line));
+            if (symbol == "%fpctargetcpu%" || symbol == "%fpctarget%") at.word = scanner.words.literal(cpu());
+            else if (symbol == "%fpctargetos%") at.word = scanner.words.literal(os());
+            else if (symbol == "%fpcversion%") at.word = scanner.words.literal("FTLPas");
+            else if (symbol == "%file%") at.word = scanner.words.literal(*at.file);
+            else if (symbol == "%line%") at.word = scanner.words.literal(std::to_string(at.line));
             else error(at, "unsupported include variable " + name);
             tokens.push_back(std::move(at));
             return;
@@ -860,7 +919,7 @@ struct State {
             return;
         }
         auto argument = [&] {
-            Input start{scanner, at.file, body.substr(0, value.data() - body.data()), 0,
+            Input start{scanner.words, at.file, body.substr(0, value.data() - body.data()), 0,
                         at.line, at.column + prefix};
             while (!start.done()) start.take();
             return start.here(mode);
@@ -885,12 +944,12 @@ struct State {
             if (!b.assertion.empty()) {
                 if (b.message.empty()) error(b.at, "expected $FATAL after type-dependent $IF");
                 b.at.kind = TK::Assert;
-                auto layout = std::make_unique<Scanner::LayoutAssertion>();
+                auto layout = std::make_unique<LayoutAssertion>();
                 layout->condition = std::move(b.assertion);
                 layout->spelling = std::move(b.message);
-                static_cast<Lexeme&>(*layout).hash = Lexeme({}, layout->spelling).hash;
-                scanner.assertions.push_back(std::move(layout));
-                b.at.word = scanner.assertions.back().get();
+                layout->hash = Words::hash(layout->spelling);
+                result.assertions.push_back(std::move(layout));
+                b.at.word = result.assertions.back().get();
                 tokens.push_back(std::move(b.at));
             }
         } else if (!active) return;
@@ -903,10 +962,11 @@ struct State {
         } else if (cmd == "unitpath") {
             String path = path_argument(at, value);
             if (path.empty()) error(at, "expected directory in $UNITPATH");
-            scanner.unit_paths[unit].push_back(join(directory(*at.file), path));
+            result.unit_dirs.push_back(join(directory(*at.file), path));
         } else if (cmd == "fatal" || cmd == "error") error(at, String(value));
         else if (cmd == "warning") warn_at(Warn::Cpp, at, String(value));
         else if (cmd == "info") {
+            if (Quiet::discard) throw Error{};
             if (scanner.options.verbose)
                 std::fprintf(stderr, "%s:%u:%u: %s\n", at.file->c_str(), at.line, at.column, String(value).c_str());
         } else if (cmd == "mode") dialect(at, arg);
@@ -999,7 +1059,7 @@ struct State {
     }
 
     void file(const String& path, const String& source, unsigned depth) {
-        Input input{scanner, arena().make<String>(path), source};
+        Input input{scanner.words, arena().make<String>(path), source};
         if (source.starts_with("\xef\xbb\xbf")) input.pos = 3;
         if (!depth) tokens.reserve(source.size() / 4 + 1);
         while (!input.done()) {
@@ -1037,7 +1097,7 @@ struct State {
 
 } // namespace scan_impl
 
-String Scanner::find_unit(const String& name, const String& from, const String& explicit_path) {
+String Scanner::find_unit(const String& name, const String& from, const Vec<String>& unit_dirs, const String& explicit_path) {
     auto find_in = [&](const String& dir) -> String {
         if (!explicit_path.empty()) return scan_impl::lookup(*this, dir, explicit_path);
         for (const char* suffix : {".pas", ".pp", ".p"}) {
@@ -1048,12 +1108,9 @@ String Scanner::find_unit(const String& name, const String& from, const String& 
     };
     String result = find_in(scan_impl::directory(from));
     if (!result.empty()) return result;
-    auto local = unit_paths.find(from);
-    if (local != unit_paths.end()) {
-        for (const String& dir : local->second) {
-            result = find_in(dir);
-            if (!result.empty()) return result;
-        }
+    for (const String& dir : unit_dirs) {
+        result = find_in(dir);
+        if (!result.empty()) return result;
     }
     for (const String& dir : options.unit_dirs) {
         result = find_in(dir);
@@ -1062,22 +1119,19 @@ String Scanner::find_unit(const String& name, const String& from, const String& 
     return {};
 }
 
-Vec<Token> Scanner::scan_assertion(const Token& at) {
-    return static_cast<const LayoutAssertion*>(at.word)->condition;
-}
-
-Vec<Token> Scanner::scan_text(const String& path, const String& source, StringView dialect) {
+Scanned Scanner::scan_text(const String& path, const String& source, StringView dialect) {
     Token start;
     start.file = &path;
     start.line = start.column = 1;
     scan_impl::State state(*this, start, dialect);
     state.file(path, source, 0);
-    return std::move(state.tokens);
+    return std::move(state.result);
 }
 
-Vec<Token> Scanner::scan(const String& path) {
+Scanned Scanner::scan(const String& path) {
     String source;
     auto* bytes = scan_impl::source_file(path, source);
+    if (!bytes && Quiet::discard) throw Error{};
     if (!bytes) fatal_printf("cannot read Pascal file '%s'", path.c_str());
     return scan_text(path, *bytes, options.mode);
 }

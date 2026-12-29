@@ -118,10 +118,11 @@ Symbol* Scope::type(const String& name, usize arity, u32 limit, bool qualified) 
     for (auto* s = this; s; s = s->parent) {
         if (auto* found = visit(s->local(name, limit))) return found;
         if (!qualified && s->owner) if (auto* found = visit(visible_member(s->owner, name))) return found;
-        if (qualified) {
-            if (s->module && s == s->module->impl) continue;
-            break;
-        }
+        // The unit's own interface comes before what its implementation uses.
+        bool implementation = s->module && s == s->module->impl;
+        if (implementation)
+            if (auto* found = visit(s->module->exports->local(name, limit))) return found;
+        if (qualified) break;
         for (usize i = s->uses.size(); i; --i)
             if (auto* found = visit(s->uses[i - 1]->exports->local(name, limit))) return found;
     }
@@ -276,7 +277,7 @@ Symbol* Scope::member(Type* receiver, const String& name, u32 limit) const {
 At Compiler::synthetic(String name) {
     Token* id = new Token;
     synthetics.emplace_back(id);
-    id->word = scanner.identifier(name);
+    id->word = scanner.words.identifier(name);
     id->kind = TK::Id;
     static const String system_file = "<System>";
     id->file = &system_file;

@@ -424,7 +424,7 @@ struct Binder {
             if (!lhs.writable()) error(*start, "expected writable target for compound assignment");
             s.op = Op::Update;
             Token op = *p.next();
-            op.word = p.c.scanner.literal(StringView(op.text()).substr(0, 1));
+            op.word = p.c.scanner.words.literal(StringView(op.text()).substr(0, 1));
             s.temp = p.fresh();
             Expr target(lhs.type, s.temp, true);
             Expr value = p.binary(&op, target, p.expression());

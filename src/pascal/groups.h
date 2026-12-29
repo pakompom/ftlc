@@ -33,6 +33,7 @@ private:
         Hash128 interface; // without the headers of its own routines
         Hash128 declarations, implementation;
         Vec<Hash128> exported;
+        Vec<const Lexeme*> words; // each identifier in the unit once
         usize tokens = 0;
     };
 
@@ -64,10 +65,12 @@ private:
     String declarations(usize group, const Vec<Routine*>& uses, const UnorderedSet<Module*>& from, Mentions& used);
     String imported(const Vec<Routine*>& uses);
 
-    const Unit& hashes(Module* m);
+    const Unit& hashes(Module* m) const { return units.at(m); }
+    void hash_units();
     Hash128 hash(Range range, Vec<Range> skip = {}) const;
     Hash128 hash(Routine* r) const;
     Hash128 visible(Module* m);
+    bool reads_heap_status() const;
     String result(Routine* r) const;
     bool unchanged(const String& imports);
 };

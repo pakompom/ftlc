@@ -455,7 +455,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         int kind = intr::type_kind(t);
         if (!kind) error(site(0), "no type information available");
         // Every group refers to the same instance of the template.
-        String metadata = "ps_typeinfo<" + std::to_string(Lexeme(c.type_key(t), {}).hash) + "ULL>(" + std::to_string(kind) + "," +
+        String metadata = "ps_typeinfo<" + std::to_string(Words::hash(c.type_key(t))) + "ULL>(" + std::to_string(kind) + "," +
                           quoted(intr::type_name(t));
         if (t->kind == Kind::Enum || t->kind == Kind::Bool) {
             // Metadata escapes the expression. Store its table alongside the

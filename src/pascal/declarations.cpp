@@ -403,10 +403,10 @@ Range Parser::capture_body() {
         if (done()) error(*start, "unterminated begin block");
         // An anonymous routine can declare a record. Its variant part has
         // no end of its own.
-        if (is("record")) ++records;
-        else if (records) records -= is("end");
-        else if (is("begin") || is("case") || is("try") || is("asm")) ++depth;
-        else if (is("end")) --depth;
+        int nesting = pos->kind == TK::Id && !pos->escaped ? pos->word->nesting : 0;
+        if (nesting == Lexeme::record) ++records;
+        else if (records) records -= nesting < 0;
+        else depth += nesting;
         ++pos;
     }
     return {start, pos};

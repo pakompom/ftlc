@@ -588,3 +588,27 @@ closed 101log
     boxes = boxes.replace("'#' + Result", "'@' + Result")
     check(compiler, work, source, expected.replace("#", "@"),
           files={"boxes.pas": boxes, "left.pas": left, "right.pas": right}, flags=("--separate",))
+
+
+def test_interface_types_before_implementation_uses(compiler, work):
+    check(compiler, work, """
+program Main;
+uses Handles;
+begin WriteLn(SizeOf(Open(3)), ' ', Open(3)) end.
+""", "8 4\n", files={"Handles.pas": """
+unit Handles;
+interface
+type THandle = Int64;
+function Open(Value: THandle): THandle;
+implementation
+uses Narrow;
+function Open(Value: THandle): THandle;
+begin Result := Value + SizeOf(Narrow.THandle) div 2 end;
+end.
+""", "Narrow.pas": """
+unit Narrow;
+interface
+type THandle = Word;
+implementation
+end.
+"""})

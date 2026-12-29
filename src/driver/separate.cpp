@@ -210,7 +210,7 @@ static int compile_unit(Options& o, Vec<Unit>* units, const char* object, const 
 // native include dependencies and stamp. An object's name is the key of its
 // translation, so finding it in the index means the bodies need no binding.
 struct PascalBuild {
-    Unique<Pascal::Program> program;
+    Pascal::Program* program = nullptr; // freeing its graph would only delay the exit
     Vec<String> names;
     f64 seconds = 0;
 
@@ -226,7 +226,7 @@ struct PascalBuild {
         auto options = opt.pascal;
         options.import_accessors = opt.opt_level >= 2;
         options.source_lines = opt.link.debug;
-        program = std::make_unique<Pascal::Program>(opt.input, options, true);
+        program = new Pascal::Program(opt.input, options, true);
         Track::recorder = nullptr;
         if (rec.uncacheable) rec.entries.clear();
         if (reuse) deps.replace(opt.input, rec.entries);

@@ -129,7 +129,7 @@ generic::Instance* Compiler::instantiate(Generic* declaration, Vec<generic::Argu
     String key;
     for (const auto& argument : instance->arguments) key += type_key(argument.type) + "=" + argument.value.code + ";";
     char suffix[24];
-    std::snprintf(suffix, sizeof suffix, "_%016llx_", (unsigned long long)Lexeme(std::move(key), {}).hash);
+    std::snprintf(suffix, sizeof suffix, "_%016llx_", (unsigned long long)Words::hash(key));
     instance->names.prefix = declaration->binding->type->tag + suffix;
     {
         generic::Replay replay(*this, declaration->module, declaration->limit, instance);

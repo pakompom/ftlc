@@ -4,6 +4,9 @@
 #include "pascal/pascal.h"
 #include "support/diag.h"
 
+#include <atomic>
+#include <mutex>
+
 namespace Ftl::Pascal {
 
 struct Mode {
@@ -36,10 +39,29 @@ struct Lexeme {
     u64 hash = 0; // of the spelling, stable between runs
     const Lexeme* folded = this; // one entry for all spellings of an identifier
     mutable u32 mentioned = 0; // last query that found it, see Groups::visible
-    Lexeme() = default;
-    Lexeme(String text, String spelling);
+    static constexpr int record = 2;
+    int nesting = 0; // 1 opens a block of statements, -1 closes one
+    const Lexeme* next = nullptr;
+    StringView bytes() const { return spelling.empty() ? text : spelling; }
 };
 inline const Lexeme end_word{};
+
+// The words of all units. Threads that scan different units share them.
+class Words {
+    static constexpr usize size = 1 << 16;
+    using Table = std::unique_ptr<std::atomic<const Lexeme*>[]>;
+    Table names{new std::atomic<const Lexeme*>[size]()}, literals{new std::atomic<const Lexeme*>[size]()};
+    const Lexeme* single[256];
+    static const Lexeme* find(const Lexeme* first, const Lexeme* last, u64 hash, StringView text);
+
+public:
+    Words();
+    ~Words();
+    static u64 hash(StringView text);
+    const Lexeme* identifier(StringView name);
+    const Lexeme* literal(StringView text);
+    bool has_identifier(StringView name) const;
+};
 
 enum class TK : u8 { End, Id, Integer, Real, Text, Symbol, Assert };
 struct Token {
@@ -57,41 +79,48 @@ struct Token {
 struct Error {};
 [[noreturn]] void error(const Token& at, const String& message, const Token* related = nullptr,
                         const String& note = {}, const String& help = {});
-// Suppresses errors and warnings about a body that another group reports.
+// Suppresses diagnostics in work that is repeated to report them. An error
+// still throws. Discarded work can stop at the first warning too.
 struct Quiet {
-    static inline unsigned depth = 0;
-    Quiet() { ++depth; }
-    ~Quiet() { --depth; }
+    static inline thread_local unsigned depth = 0;
+    static inline thread_local bool discard = false;
+    bool outer = discard;
+    explicit Quiet(bool stop = false) { ++depth, discard |= stop; }
+    ~Quiet() { --depth, discard = outer; }
+    Quiet(const Quiet&) = delete;
 };
 void warn_at(Warn kind, const Token& at, const String& message);
 
+struct LayoutAssertion : Lexeme {
+    Vec<Token> condition;
+};
+struct Resource {
+    Token at;
+    String type, name;
+    u16 language;
+    String data;
+};
+
+// Everything that the text of one unit defines.
+struct Scanned {
+    Vec<Token> tokens;
+    Vec<Resource> resources;
+    Vec<Unique<LayoutAssertion>> assertions;
+    Vec<String> unit_dirs;
+};
+
+// Safe to use from several threads at a time, one for each unit.
 struct Scanner {
     const Options& options;
-    String find_unit(const String& name, const String& from, const String& explicit_path = {});
-    Vec<Token> scan(const String& path);
-    Vec<Token> scan_text(const String& path, const String& source, StringView dialect);
-    Vec<Token> scan_assertion(const Token& at);
-    const Lexeme* identifier(StringView name);
-    const Lexeme* literal(StringView text);
-
-    // Keys refer to the owned lexemes, which stay put across table growth.
-    UnorderedMap<StringView, Unique<Lexeme>> names, literals;
-    const Lexeme* single[256] = {};
-    bool heap_status = false; // the program reads heap counters
-    struct LayoutAssertion : Lexeme {
-        Vec<Token> condition;
-    };
-    Vec<Unique<LayoutAssertion>> assertions;
-    struct Resource {
-        Token at;
-        String type, name;
-        u16 language;
-        String data;
-    };
-    Vec<Resource> resources;
+    Words words;
     // The same directories are searched for every import in a unit graph.
     StringMap<StringMap<String>> directories;
-    StringMap<Vec<String>> unit_paths;
+    std::mutex directory_lock;
+
+    explicit Scanner(const Options& o) : options(o) {}
+    String find_unit(const String& name, const String& from, const Vec<String>& unit_dirs, const String& explicit_path = {});
+    Scanned scan(const String& path);
+    Scanned scan_text(const String& path, const String& source, StringView dialect);
 };
 
 } // namespace Ftl::Pascal
