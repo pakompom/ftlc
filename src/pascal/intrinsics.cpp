@@ -477,7 +477,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
             error(site(0), "Default does not support '" + display_type(t) + "'");
         if (t->ordinal()) return ordinal_value(t, 0, false);
         if (t->real()) return convert(intr::real_constant(b.extended, x87_from_u64(0, false)), t);
-        bool pointer = t->pointer() || (t->kind == Kind::Proc && !t->of_object);
+        bool pointer = t->pointer() || (t->kind == Kind::Proc && t->plain_code());
         Expr e(t, pointer ? "((" + t->cpp + ")nullptr)" : t->cpp + "{}");
         e.literal = e.typed_text = t->str();
         e.static_value = pointer || t->kind == Kind::Set || t->kind == Kind::Dynamic || t->kind == Kind::Interface;

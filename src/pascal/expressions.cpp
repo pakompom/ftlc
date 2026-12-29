@@ -131,7 +131,8 @@ static void capture_storage(Routine* proc, Symbol* s, At at) {
     for (auto* r = proc; r != s->frame(); r = r->parent) {
         if (!r->parent) error(*at, "variable belongs to an unrelated routine");
         auto& captures = r->parent->captures;
-        if (std::find(captures.begin(), captures.end(), s) == captures.end()) captures.push_back(s);
+        if (!contains(captures, s)) captures.push_back(s);
+        if (!contains(r->outer, s)) r->outer.push_back(s);
     }
 }
 
@@ -559,8 +560,48 @@ static Expr choice(Parser& p, Type* expected) {
 
 } // namespace expr
 
+Symbol* Parser::find_generic(At name, Type* receiver) const {
+    if (!c.generic_routines) return nullptr;
+    String key = generic_name(name->text());
+    return receiver ? scope->visible_member(receiver, key) : scope->lookup(key, binding_limit);
+}
+
+// Bind "Name<...>", or leave the arguments to be deduced from the call.
+Expr Parser::generic_member(const Expr* base, Symbol* found, At at) {
+    Expr e;
+    if (is("<")) e = specialized_routine(found, at);
+    else {
+        if (!at->mode.implicit_generics) error(*at, "generic routine requires specialize", found->at, "generic declared here");
+        e.type = b.nothing;
+        e.generic = found;
+        e.origin = at;
+    }
+    Expr self;
+    if (!base && found->scope->owner) {
+        Scope* frame = scope;
+        while (frame && !frame->owner) frame = frame->parent;
+        if (!frame) error(*at, "member requires an object");
+        self = frame->local("self") ? expr::symbol(*this, frame->local("self"), at) : expr::selected_type(frame->owner);
+        base = &self;
+    }
+    if (base) {
+        e.receiver = base->code;
+        e.type_receiver = base->is_type;
+        e.owner = base->is_type && base->type->kind == Kind::Class ? c.meta(base->type) : base->type;
+        e.effect = base->effect;
+        if (e.owner->kind == Kind::Record && (!base->lvalue || base->borrow))
+            e.receiver_value = std::make_shared<Expr>(*base);
+    }
+    return e;
+}
+
 Expr Parser::lookup(At at) {
     const String& name = at->text();
+    if (c.generic_routines && !is(".")) {
+        auto* found = find_generic(at);
+        if (found && (generic_arity(true) || (at->mode.implicit_generics && is("(") && !scope->lookup(name, binding_limit))))
+            return generic_member(nullptr, found, at);
+    }
     // A handler nested inside a with can introduce a nearer binding.
     // Conversely, fields added by a nested with hide the handler variable
     // and may also hide a unit qualifier.
@@ -599,10 +640,6 @@ Expr Parser::lookup(At at) {
     if (!sym && (!qualified || where == &c.system) && is_intrinsic(id))
         sym = c.define(&c.system, nullptr, Role::Intrinsic, b.nothing, id);
     if (!sym) where->unknown(at, nullptr, qualified, binding_limit);
-    if (constant_context && c.generic_owner &&
-        ((sym->role == Role::Type && sym->type->generic_owner && sym->type->kind != Kind::Generic && !is("<")) ||
-         (sym->routine && sym->routine->owner && sym->routine->owner->generic_owner)))
-        error(*at, "dependent declaration expressions in generic types are unsupported");
     if (sym->scope->owner && (sym->role == Role::Field || sym->role == Role::Property || sym->role == Role::Routine)) {
         Scope* frame = scope;
         while (frame && !frame->owner) frame = frame->parent;
@@ -610,6 +647,7 @@ Expr Parser::lookup(At at) {
         Expr self = frame->local("self") ? expr::symbol(*this, frame->local("self"), at) : Expr(frame->owner, frame->owner->tag);
         return expr::member(*this, self, sym, at);
     }
+    if (sym->role == Role::Type) sym = where->type(id, generic_arity(true), binding_limit, qualified);
     Expr e = expr::symbol(*this, sym, at);
     if (candidates.size() > 1) {
         c.overload_sets.emplace_back(new Vec<Symbol*>(std::move(candidates)));
@@ -643,6 +681,11 @@ Expr Parser::field(Expr base, At name, bool type_query) {
     }
     if (base.type->kind == Kind::Pointer && name->mode.auto_deref && !base.untyped_address)
         base = expr::dereference(*this, base);
+    if (c.generic_routines) {
+        auto* found = find_generic(name, base.type);
+        if (found && (generic_arity(true) || (name->mode.implicit_generics && is("(") && !scope->member(base.type, name->text(), binding_limit))))
+            return generic_member(&base, found, name);
+    }
     Symbol* sym = scope->member(base.type, name->text(), binding_limit);
     if (!sym) scope->unknown(name, base.type, false, binding_limit);
     if (type_query && base.is_type && sym->role == Role::Field) {
@@ -664,6 +707,7 @@ Expr Parser::primary(Type* expected) {
     if (!at->mode.delphi && is("specialize")) {
         next();
         At id = ident();
+        if (auto* found = find_generic(id); found && is("<")) return generic_member(nullptr, found, id);
         Expr name = lookup(id);
         while (name.is_type && name.type->kind != Kind::Generic && take(".")) name = field(name, ident());
         if (!name.is_type) error(*id, "expected a generic type");
@@ -773,6 +817,7 @@ Expr Parser::primary(Type* expected) {
         e.numeric_address = true;
         return e;
     }
+    if (at->mode.anonymous && (is("procedure") || is("function"))) return anonymous(next());
     if (at->kind == TK::Integer) {
         ++pos;
         u64 n = std::strtoull(at->text().c_str(), nullptr, 10);
@@ -796,14 +841,67 @@ Expr Parser::primary(Type* expected) {
     fail("expected expression");
 }
 
+// An anonymous routine is bound where it appears, like a nested routine
+// that has exactly one use. The enclosing storage it needs moves into a
+// counted box, so the resulting closure can outlive the enclosing call.
+Expr Parser::anonymous(At keyword) {
+    if (!withs.empty()) error(*keyword, "an anonymous routine inside a with statement is unsupported");
+    bool function = keyword->text() == "function";
+    Routine* r = c.routine(keyword);
+    r->anonymous = r->nested = true;
+    r->parent = proc;
+    r->name = r->cpp = fresh("ps_anon");
+    if (proc) r->cpp = proc->cpp + "_" + r->cpp;
+    if (take("(")) r->params = parameters();
+    r->result = b.nothing;
+    if (function) {
+        if (pos->kind == TK::Id && peek(1) == ":") r->operator_result = ident()->text();
+        expect(":");
+        r->result = signature_type(*this);
+    }
+    while (pos->kind == TK::Id && (is("cdecl") || is("stdcall") || is("register"))) r->convention = routine_convention(*this);
+    {
+        // Its names belong to this point of the enclosing body, before any
+        // global that is declared later.
+        struct Order {
+            Compiler& c;
+            u32 order;
+            bool frozen;
+            ~Order() { c.declaration_order = order; c.frozen_order = frozen; }
+        } restore{c, c.declaration_order, c.frozen_order};
+        if (binding_limit != UINT32_MAX) {
+            c.declaration_order = binding_limit;
+            c.frozen_order = true;
+        }
+        c.open_routine(scope, r);
+        Parser body(c, r->scope, pos, end);
+        body.binding_limit = binding_limit;
+        body.declarations();
+        r->binding_limit = binding_limit == UINT32_MAX ? c.binding_limit() : binding_limit;
+        r->body = body.capture_body();
+        pos = body.pos;
+    }
+    Expr e(c.type(Kind::Proc, keyword), {});
+    e.type->params = r->params;
+    e.type->result = r->result;
+    e.type->reference = true;
+    e.type->bytes = 8;
+    e.type->managed = true;
+    e.type->convention = r->convention;
+    c.use_type(e.type);
+    e.origin = keyword;
+    e.effect = true;
+    e.closure = r;
+    e.code = c.closure(r, e.type, false);
+    return e;
+}
+
 Expr Parser::postfix(Expr e, Type* expected, Designator context) {
     bool type_query = context == Designator::TypeQuery;
     bool address = e.address;
     e.address = false;
     for (;;) {
-        if (e.is_type && (e.type->kind == Kind::Generic ||
-            (e.type->generic_owner && e.type->generic_owner->body == e.type && is("<")) ||
-            (e.type->generic && e.origin && e.type->generic->at->text() == e.origin->text() && is("<")))) {
+        if (e.is_type && (e.type->kind == Kind::Generic || (e.type->instance && e.type->instance->self == e.sym && is("<")))) {
             e.type = specialization(e.type, e.origin ? e.origin : pos);
             e.code = expr::type_code(e.type);
             e.sym = nullptr;
@@ -826,7 +924,17 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
         if (context == Designator::TypeOf && is("(") && !routine && e.type->kind != Kind::Proc && !e.is_type) return e;
         if (type_query && e.is_type && e.code.empty() && is("(")) fail("expected a type name for cast");
         if (take("(")) {
-            auto args = expr::arguments(*this, ")", &e);
+            auto args = expr::arguments(*this, ")", e.generic ? nullptr : &e);
+            if (e.generic) {
+                auto bound = deduced_routine(e.generic, args, e.origin);
+                if (!bound) error(*e.origin, "cannot deduce the generic arguments of '" + e.origin->spelling() + "'",
+                                  e.generic->at, "generic declared here");
+                e.sym = bound->sym;
+                e.type = bound->type;
+                e.code = bound->code;
+                e.candidates = bound->candidates;
+                e.generic = nullptr;
+            }
             if (e.is_type) {
                 if (args.size() != 1) fail("type cast expects one argument");
                 if (args[0].prepared_call && (e.type->ordinal() || e.type->real()))
@@ -838,13 +946,15 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
         }
         if (routine) {
             if (e.sym->routine && (address || (expected && expected->kind == Kind::Proc))) {
-                if (e.sym->routine->nested && !e.sym->routine->external)
+                // Only a nested procedural type can hold the frame as well.
+                bool framed = e.sym->routine->nested && !e.sym->routine->external;
+                if (framed && !pos->mode.nested_procvars)
                     error(*(e.origin ? e.origin : pos), "cannot take the address of a nested routine");
                 e.address = true;
                 // Keep the routine symbol until the enclosing overload is
                 // selected. Its first candidate need not have the right signature.
                 e.untyped_address = address;
-                c.reference(e.sym->routine);
+                if (!framed) c.reference(e.sym->routine);
                 e.code = "((void*)&" + e.sym->routine->cpp + ")";
                 e.type = b.ptr;
                 e.storage = e.sym;
@@ -854,6 +964,7 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             continue;
         }
         if (take(".")) {
+            if (!pos->mode.delphi && pos->kind == TK::Id && pos[1].kind == TK::Id) take("specialize");
             At field_name = ident();
             e = field(std::move(e), field_name, type_query);
             e.origin = field_name;

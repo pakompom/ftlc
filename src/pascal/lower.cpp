@@ -54,7 +54,9 @@ struct Writer {
                 out += "{\n";
                 if (handler.symbol) {
                     const String& type = handler.match->cpp;
-                    out += type + " " + handler.symbol->cpp + "=(" + type + ")ps_ex.object;\n";
+                    if (handler.symbol->boxed) out += handler.symbol->box_reference() + handler.symbol->cpp;
+                    else out += type + " " + handler.symbol->cpp;
+                    out += "=(" + type + ")ps_ex.object;\n";
                 }
                 emit(handler);
                 out += handler.match ? "}else " : "}\n";

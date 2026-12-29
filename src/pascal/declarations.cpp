@@ -26,7 +26,7 @@ static String operator_name(At at) {
     error(*at, "unsupported operator '" + at->spelling() + "'");
 }
 
-static void check_operator(Routine* r) {
+static void check_operator(Parser& p, Routine* r) {
     const String& op = r->operation;
     if (op.empty()) return;
     usize count = r->params.size();
@@ -41,9 +41,19 @@ static void check_operator(Routine* r) {
             error(*param.at, "operator parameters cannot be var, out or have defaults");
         owns_operand |= r->owner ? param.type == r->owner : param.type->operator_operand();
     }
-    if (!owns_operand && !(conversion && (r->owner ? r->result == r->owner : r->result->operator_operand())))
-        error(*r->at, r->owner ? "operator must have an operand of its record type" :
-              "operator requires a record or fixed array operand");
+    if (!owns_operand && !(conversion && (r->owner ? r->result == r->owner : r->result->operator_operand()))) {
+        if (r->owner) error(*r->at, "operator must have an operand of its record type");
+        Type* a = r->params[0].type;
+        Type* b = conversion ? r->result : r->params.back().type;
+        // An operator cannot replace a meaning the language already defines.
+        auto text = [](Type* t) {
+            return t->str() || t->kind == Kind::Char || ((t->array() || t->kind == Kind::Pointer) && t->base->kind == Kind::Char);
+        };
+        bool numbers = (a->ordinal() || a->real()) && (b->ordinal() || b->real());
+        if (numbers || (text(a) && text(b)) || (a->pointer() && (b->pointer() || b->kind == Kind::Int)) || a->kind == Kind::Set || b->kind == Kind::Set)
+            error(*r->at, "operator requires a record or fixed array operand");
+        p.c.scalar_operators = true;
+    }
     if ((op == "=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=") && r->result->kind != Kind::Bool)
         error(*r->at, "comparison operator must return Boolean");
     if (r->is_virtual || r->abstract || r->constructor || r->destructor || r->varargs)
@@ -69,7 +79,8 @@ static bool section_end(const Token& t) {
     const String& w = t.text();
     return w == "type" || w == "const" || w == "var" || w == "threadvar" || w == "resourcestring"
         || w == "label" || w == "begin" || w == "end" || w == "implementation" || w == "initialization"
-        || w == "finalization" || w == "class" || w == "asm" || routine_keyword(w);
+        || w == "finalization" || w == "class" || w == "asm" || routine_keyword(w) ||
+        (w == "generic" && !t.mode.delphi && (routine_keyword((&t)[1].text()) || (&t)[1].text() == "class"));
 }
 
 static Vec<At> names(Parser& p) {
@@ -91,14 +102,14 @@ static bool more_declarations(Parser& p) {
 
 // Parameters and fields can shadow types of the same name. A type position
 // searches for a type declaration, never an object field or parameter.
-static Type* visible_type(Scope* scope, At id, u32 limit, bool arguments = false, bool warn = false) {
+static Type* visible_type(Scope* scope, At id, u32 limit, usize arguments = 0, bool warn = false) {
     for (Scope* s = scope; s; s = s->parent) {
         Symbol* sym = s->lookup(id->text(), limit);
         if (!sym) break;
         if (sym->role == Role::Var && sym->type->kind == Kind::Forward)
             error(*id, "variable '" + id->spelling() + "' is not a type", sym->at, "variable declared here");
         if (sym->role == Role::Type) {
-            sym = sym->type_variant(arguments);
+            sym = s->type(id->text(), arguments, limit);
             scope->require_access(sym, id);
             if (warn && sym->type->kind != Kind::Generic) sym->warn_deprecated(id);
             return sym->type;
@@ -110,20 +121,21 @@ static Type* visible_type(Scope* scope, At id, u32 limit, bool arguments = false
 static Type* lookup_type(Parser& p) {
     bool explicit_specialize = !p.pos->mode.delphi && p.take("specialize");
     At id = p.ident();
-    Type* t = visible_type(p.scope, id, p.binding_limit, p.is("<"), true);
+    Type* t = visible_type(p.scope, id, p.binding_limit, p.generic_arity(), true);
     if (!t && p.is(".")) {
         Scope* members = p.unit_qualifier(id);
         if (!members) error(*id, "unknown unit '" + id->spelling() + "'");
+        if (p.pos[1].kind == TK::Id) explicit_specialize |= p.take("specialize");
         id = p.ident();
-        Symbol* sym = members->qualified(id->text(), p.binding_limit);
-        if (sym && sym->role == Role::Type) {
-            sym = sym->type_variant(p.is("<"));
+        Symbol* sym = members->type(id->text(), p.generic_arity(), p.binding_limit, true);
+        if (sym) {
             if (sym->type->kind != Kind::Generic) sym->warn_deprecated(id);
             t = sym->type;
         }
     }
     if (t) t = p.specialization(t, id, explicit_specialize);
     while (t && !p.pending_angle && p.take(".")) {
+        explicit_specialize = !p.pos->mode.delphi && p.pos[1].kind == TK::Id && p.take("specialize");
         id = p.ident();
         Symbol* sym = p.scope->visible_member(t, id->text());
         if (!sym)
@@ -132,7 +144,7 @@ static Type* lookup_type(Parser& p) {
         sym = sym->type_variant(p.is("<"));
         if (sym->type->kind != Kind::Generic) sym->warn_deprecated(id);
         t = sym->type;
-        t = p.specialization(t, id);
+        t = p.specialization(t, id, explicit_specialize);
     }
     if (t == p.b.pending_type) error(*id, "incomplete type '" + id->spelling() + "'");
     if (t) return t;
@@ -169,6 +181,13 @@ static Type* signature_type(Parser& p, bool result, Pass pass = Pass::Value) {
     return t;
 }
 
+} // namespace decl
+
+Type* signature_type(Parser& p) { return decl::signature_type(p, true); }
+Convention routine_convention(Parser& p) { return decl::convention(p.next()->text()); }
+
+namespace decl {
+
 static Type* reference_type(Parser& p, bool metaclass) {
     if (p.pending_pointers && p.pos->kind == TK::Id && p.peek(1) != "."
         && p.peek(1) != "<" && (p.pos->mode.delphi || !p.is("specialize"))
@@ -196,6 +215,8 @@ static void refresh_reference(Type* t, At id, int depth = 0) {
     t->refresh_cpp();
 }
 
+static bool hint(Parser& p);
+
 static void end_type(Parser& p, Symbol* binding) {
     while (!p.is(";")) {
         At at = p.pos;
@@ -203,6 +224,62 @@ static void end_type(Parser& p, Symbol* binding) {
         if (at->text() == "deprecated") binding->deprecated = p.pos[-1].kind == TK::Text ? p.pos - 1 : at;
     }
     p.expect(";");
+}
+
+static Generic* new_generic(Parser& p, At id, Vec<Generic::Parameter> parameters, bool routine = false) {
+    p.c.generic_routines |= routine;
+    p.c.generics.push_back(std::make_unique<Generic>());
+    Generic* g = p.c.generics.back().get();
+    g->at = id;
+    g->module = p.c.active_module;
+    g->routine = routine;
+    g->parameters = std::move(parameters); // distinguishes overloads by arity
+    g->scope = p.scope;
+    Type* t = p.c.type(Kind::Generic, id);
+    t->generic = g;
+    g->binding = p.c.define(p.scope, id, Role::Type, t, routine ? generic_name(id->text()) : String());
+    g->limit = p.c.binding_limit();
+    return g;
+}
+
+// Find the end of a generic's type without binding any of its names. Only
+// structured types contain semicolons, and each of them closes with "end".
+static void skip_type(Parser& p) {
+    At start = p.pos;
+    for (int depth = 0, parens = 0;; ++p.pos) {
+        if (p.done()) error(*start, "unterminated generic type");
+        bool nested = depth || parens;
+        if (!nested && p.is(";")) {
+            // A calling convention can follow a procedural type's semicolon.
+            if (convention(p.peek(1)) == Convention::Default || p.peek(2) != ";") return;
+            continue;
+        }
+        if (p.is("(") || p.is("[")) ++parens;
+        else if (p.is(")") || p.is("]")) --parens;
+        else if (p.is("end")) {
+            if (!--depth && !parens) {
+                ++p.pos;
+                return;
+            }
+        } else if (p.is("record")) ++depth;
+        else if (p.is("object") || p.is("class") || p.is("interface")) {
+            StringView before = p.pos == start ? StringView("=") : StringView(p.pos[-1].text());
+            if (before != "=" && before != ">=" && before != "packed" && before != "bitpacked" && before != ":") continue;
+            if (p.peek(1) == "of" || p.peek(1) == ";") continue;
+            // "class(TBase);" declares a descendant without a body.
+            if (p.peek(1) == "(") {
+                At q = p.pos + 1;
+                int level = 0;
+                do {
+                    if (q->text() == "(") ++level;
+                    if (q->text() == ")") --level;
+                    ++q;
+                } while (level && q->kind != TK::End);
+                if (q->text() == ";") continue;
+            }
+            ++depth;
+        }
+    }
 }
 
 static void type_section(Parser& p, bool member = false) {
@@ -217,37 +294,39 @@ static void type_section(Parser& p, bool member = false) {
         bool generic_keyword = !p.pos->mode.delphi && p.take("generic");
         At id = p.ident();
         if (generic_keyword || p.is("<")) {
-            if (p.c.generic_owner) error(*id, "nested generic declarations are unsupported");
             if (!generic_keyword && !id->mode.delphi) error(*id, "generic declaration requires generic");
-            auto declaration = std::make_unique<Generic>();
-            Generic* g = declaration.get();
-            p.c.generics.push_back(std::move(declaration));
-            g->at = id;
-            g->scope = p.c.scope(p.scope);
-            Type* generic_type = p.c.type(Kind::Generic, id);
-            generic_type->generic = generic_type->generic_owner = g;
-            p.c.generic_owner = g;
-            Scope* enclosing = p.scope;
-            p.scope = g->scope;
-            p.expect("<");
-            do {
-                At name = p.ident();
-                if (name->text() == id->text()) error(*name, "generic parameter duplicates the type name");
-                Type* param = p.c.type(Kind::Parameter, name);
-                p.c.define(p.scope, name, Role::Type, param);
-                g->parameters.push_back(param);
-                if (p.is(":")) p.fail("generic type constraints are unsupported");
-            } while (p.take(","));
-            if (!p.take(">=")) {
-                p.expect(">");
-                p.expect("=");
+            auto parameters = p.generic_parameters();
+            for (const auto& parameter : parameters)
+                if (parameter.at->text() == id->text()) error(*parameter.at, "generic parameter duplicates the type name");
+            if (!p.take(">=")) p.expect("=");
+            At start = p.pos;
+            skip_type(p);
+            Generic* g = nullptr;
+            for (auto* s = p.scope->local(id->text()); s; s = s->overload)
+                if (s->role == Role::Type && s->type->kind == Kind::Generic && s->type->generic->forward &&
+                    s->type->generic->parameters.size() == parameters.size()) g = s->type->generic;
+            if (g) {
+                if (g->body.begin->text() != start->text()) error(*id, "type differs from its forward declaration", g->at, "forward declaration");
+                bool same = true;
+                for (usize i = 0; same && i < parameters.size(); ++i) {
+                    const auto &x = parameters[i], &y = g->parameters[i];
+                    same = x.at->text() == y.at->text() && x.constant == y.constant &&
+                           x.constraint.end - x.constraint.begin == y.constraint.end - y.constraint.begin;
+                    for (At m = x.constraint.begin, n = y.constraint.begin; same && m < x.constraint.end; ++m, ++n)
+                        same = m->text() == n->text();
+                }
+                if (!same) error(*id, "generic parameters differ from the forward declaration", g->at, "forward declaration");
+                g->at = g->binding->at = id;
+                g->limit = ++p.c.declaration_order;
+                g->parameters = std::move(parameters);
+                g->body = {start, p.pos};
+                g->forward = false;
+                p.c.complete_forward(g);
+            } else {
+                g = new_generic(p, id, std::move(parameters));
+                g->body = {start, p.pos};
+                g->forward = p.pos == start + 1 && (start->text() == "class" || start->text() == "interface");
             }
-            g->binding = p.c.define(enclosing, id, Role::Type, generic_type);
-            p.c.define(p.scope, id, Role::Type, p.b.pending_type);
-            g->body = p.parse_type(id);
-            p.scope->local(id->text())->type = g->body;
-            p.scope = enclosing;
-            p.c.generic_owner = nullptr;
             end_type(p, g->binding);
             continue;
         }
@@ -370,37 +449,166 @@ Vec<Param> Parser::parameters(StringView close) {
     return result;
 }
 
-void Parser::parse_routine(bool header, Type* owner, bool class_method) {
-    Generic* enclosing_generic = c.generic_owner;
-    At keyword = next();
-    bool operation = keyword->text() == "operator";
-    if (!owner && pos->kind == TK::Id && (peek(1) == "." || peek(1) == "<")) {
-        At id = ident();
-        Symbol* sym = scope->lookup(id->text(), binding_limit);
-        if (!sym || sym->role != Role::Type)
-            error(*id, "unknown method owner '" + id->spelling() + "'");
-        owner = sym->type_variant(is("<"))->type;
-        if (owner->kind == Kind::Generic) {
-            Generic* declaration = owner->generic;
-            if (take("<")) {
-                Vec<At> names;
-                do names.push_back(ident()); while (take(","));
-                declaration = declaration->by_arity(names.size());
-                if (names.size() != declaration->parameters.size()) fail("wrong number of generic owner parameters");
-                for (usize i = 0; i < names.size(); ++i)
-                    if (names[i]->text() != declaration->parameters[i]->name)
-                        error(*names[i], "generic method owner parameters differ from declaration");
-                expect(">");
-            } else if (id->mode.delphi) error(*id, "generic method owner requires type parameters");
-            owner = declaration->body;
+static bool routine_directive(StringView word) {
+    static const UnorderedSet<StringView> names = {
+        "virtual", "dynamic", "override", "abstract", "static", "overload", "forward", "inline", "noinline", "noreturn",
+        "varargs", "external", "message", "cdecl", "stdcall", "register", "pascal", "safecall", "cppdecl", "syscall",
+        "reintroduce", "final", "platform", "deprecated", "experimental", "unimplemented", "library"
+    };
+    return names.contains(word);
+}
+
+// Pass over a generic routine without binding it, up to its last semicolon.
+bool Parser::skip_routine(bool header) {
+    At start = pos;
+    ++pos;
+    for (int parens = 0; parens || !is(";"); ++pos) {
+        if (done()) error(*start, "unterminated routine declaration");
+        if (is("(") || is("[")) ++parens;
+        if (is(")") || is("]")) --parens;
+    }
+    ++pos;
+    while (pos->kind == TK::Id && !pos->escaped && routine_directive(pos->text())) {
+        if (is("virtual") || is("dynamic") || is("override") || is("abstract") || is("message"))
+            fail("a generic method cannot be virtual or a message handler");
+        header |= is("forward") || is("external");
+        while (!is(";")) next();
+        ++pos;
+    }
+    if (header) return true;
+    for (int depth = 0; depth || !is("begin"); ++pos) {
+        if (done()) error(*start, "missing body of routine");
+        StringView before = pos[-1].text();
+        bool type = before == "=" || before == "packed" || before == ":" || before == "of";
+        if (is("record") || (type && (is("object") || is("class") || is("interface")) && peek(1) != "of")) ++depth;
+        else if (is("end")) --depth;
+        else if (!depth && !type && decl::routine_keyword(peek())) {
+            skip_routine(false);
+            --pos;
         }
+    }
+    capture_body();
+    expect(";");
+    return false;
+}
+
+// A separate body can leave out the constraints of its declaration, but not
+// change them. Only Delphi permits repeating them.
+static void check_repeated(const Vec<Generic::Parameter>& body, const Generic& declared) {
+    for (usize i = 0; i < body.size(); ++i) {
+        const Range &a = body[i].constraint, &b = declared.parameters[i].constraint;
+        if (!a) continue;
+        bool same = body[i].at->mode.delphi && a.end - a.begin == b.end - b.begin;
+        for (At x = a.begin, y = b.begin; same && x < a.end; ++x, ++y) same = x->text() == y->text();
+        if (!same) error(*a.begin, "generic constraint differs from the declaration", declared.parameters[i].at, "declared here");
+    }
+}
+
+// Declare a generic routine, or attach the body of an earlier declaration.
+void Parser::generic_routine(At start, At name, Type* owner, bool header, bool class_method) {
+    auto parameters = generic_parameters();
+    At signature = pos;
+    if (start->text() == "constructor" || start->text() == "destructor")
+        error(*name, "a constructor or destructor cannot have generic parameters");
+    pos = start;
+    header = skip_routine(header);
+    Range tokens{start, pos};
+    // The body repeats its declaration's parameter list, or leaves it out.
+    auto same_signature = [&](const Generic& g) {
+        if (g.parameters.size() != parameters.size()) return false;
+        if (signature->text() != "(") return true;
+        At a = g.body.begin, b = signature;
+        while (a->text() != "(" && a < g.body.end) ++a;
+        for (int depth = 0; a < g.body.end; ++a, ++b) {
+            if (a->text() != b->text()) return false;
+            if (a->text() == "(") ++depth;
+            if (a->text() == ")" && !--depth) return true;
+        }
+        return false;
+    };
+    String key = generic_name(name->text());
+    if (!header) {
+        Scope* scopes[] = {owner ? owner->members : scope, owner || !scope->module ? nullptr : scope->module->exports};
+        for (auto* where : scopes) if (where)
+            for (auto* s = where->local(key); s; s = s->overload) {
+                auto* g = s->type->generic;
+                if (!g->header || !g->definitions.empty() || !same_signature(*g)) continue;
+                check_repeated(parameters, *g);
+                g->definitions.push_back({tokens, scope, c.binding_limit(), class_method});
+                return;
+            }
+        if (owner) error(*name, "no matching declaration for method '" + name->text() + "'");
+    }
+    Generic* g = decl::new_generic(*this, name, std::move(parameters), true);
+    g->body = tokens;
+    g->header = header;
+    g->class_method = class_method;
+}
+
+void Parser::parse_routine(bool header, Type* owner, bool class_method) {
+    bool generic_keyword = !pos->mode.delphi && take("generic");
+    if (generic_keyword && take("class")) class_method = true;
+    At keyword = next();
+    if (!decl::routine_keyword(keyword->text())) error(*keyword, "expected routine declaration");
+    bool operation = keyword->text() == "operator";
+    // Resolve each type in front of the method name, e.g. TOuter<T>.TInner.
+    while (!owner || !header) {
+        if (pos->kind != TK::Id) break;
+        At after = pos + 1;
+        if (after->text() == "<" && after->kind == TK::Symbol)
+            while (after->kind != TK::End && after->text() != ">" && after->text() != "(") ++after;
+        if (after->text() == ">") ++after;
+        if (after->text() != "." || after->kind != TK::Symbol) break;
+        At id = ident();
+        Symbol* sym = owner ? owner->members->local(id->text()) : scope->lookup(id->text(), binding_limit);
+        if (!sym || sym->role != Role::Type) error(*id, "unknown method owner '" + id->spelling() + "'");
+        owner = sym->type_variant(is("<"))->type;
+        Vec<Generic::Parameter> names;
+        if (is("<")) names = generic_parameters();
+        if (Generic* g = owner->generic) {
+            if (names.empty() && id->mode.delphi) error(*id, "generic method owner requires type parameters");
+            if (!names.empty()) g = g->by_arity(names.size());
+            if (!names.empty() && names.size() != g->parameters.size()) error(*id, "wrong number of generic owner parameters");
+            for (usize i = 0; i < names.size(); ++i)
+                if (names[i].at->text() != g->parameters[i].at->text())
+                    error(*names[i].at, "generic method owner parameters differ from declaration");
+            if (owner->kind == Kind::Generic) {
+                check_repeated(names, *g);
+                // Each specialization will replay this body with its own types.
+                pos = keyword;
+                skip_routine(false);
+                g->definitions.push_back({{keyword, pos}, scope, c.binding_limit(), class_method});
+                return;
+            }
+        } else if (!names.empty()) error(*id, "type is not generic");
         if (!owner->members) error(*id, "unknown method owner '" + id->spelling() + "'");
         expect(".");
     }
-    if (owner && owner->generic_owner) c.generic_owner = owner->generic_owner;
+    auto* specialized = instance && instance->declaration->routine ? std::exchange(instance, nullptr) : nullptr;
+    if (!operation && pos->kind == TK::Id && peek(1) == "<") {
+        At name = ident();
+        if (!specialized) {
+            if (!generic_keyword && !name->mode.delphi && !c.frozen_order) error(*name, "generic routine requires generic");
+            return generic_routine(keyword, name, owner, header, class_method);
+        }
+        generic_parameters();
+        --pos;
+        // Continue at the name with the parameters already bound.
+        At rest = pos + 1;
+        return routine_header(keyword, name, rest, owner, header, class_method, specialized);
+    }
+    if (generic_keyword) fail("expected generic parameters");
+    At name = operation ? next() : ident();
+    routine_header(keyword, name, pos, owner, header, class_method, nullptr);
+}
+
+void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool header, bool class_method, generic::Instance* specialized) {
+    pos = rest;
+    bool operation = keyword->text() == "operator";
     if (operation && ((class_method && !owner) || (owner && (!class_method || owner->kind != Kind::Record))))
         error(*keyword, "class operator requires a record owner");
-    Routine* r = c.routine(operation ? next() : ident());
+    Routine* r = c.routine(name);
+    r->instance = specialized;
     if (operation) r->operation = decl::operator_name(r->at);
     r->name = operation ? "$operator" + r->operation : r->at->text();
     r->owner = owner;
@@ -421,12 +629,6 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
         // The implementation may repeat a signature using nested type names.
         scope = c.scope(enclosing);
         scope->owner = owner;
-        if (owner->generic_owner) {
-            auto* declaration = owner->generic_owner;
-            scope->names[declaration->at->text()] = declaration->scope->local(declaration->at->text());
-            for (auto* parameter : owner->generic_owner->parameters)
-                scope->names[parameter->name] = owner->generic_owner->scope->local(parameter->name);
-        }
     }
     if (take("(")) r->params = parameters();
     if (header && owner && !r->at->mode.delphi) {
@@ -448,7 +650,7 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
         else if (take("static")) r->is_static = true;
         else if (take("overload")) r->is_overload = true;
         else if (is("forward")) {
-            if (header) fail("forward is not allowed in an interface or method declaration");
+            if (header && !specialized) fail("forward is not allowed in an interface or method declaration");
             if (r->external) fail("forward cannot follow external");
             next();
             r->forward = true;
@@ -477,7 +679,7 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
             error(*r->at, "a helper method cannot be virtual, abstract or a destructor");
         r->is_virtual = r->is_override = false;
     }
-    if (owner && header && owner->kind == Kind::Record && !owner->object_type && r->constructor && !r->class_init && r->params.empty())
+    if (owner && header && (owner->kind == Kind::Helper ? owner->base : owner)->kind == Kind::Record && !owner->object_type && r->constructor && !r->class_init && r->params.empty())
         error(*r->at, "a record constructor requires a parameter");
     if (abstract_at && owner && owner->sealed) error(*abstract_at, "a sealed type cannot have abstract methods");
     if (abstract_at && !(owner && r->is_virtual && header))
@@ -490,14 +692,11 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
                          (owner && owner->kind == Kind::Interface)))
         error(*r->at, "noreturn is not allowed on constructors, destructors or virtual methods");
     bool prototype = header || r->forward || r->external || r->abstract;
-    decl::check_operator(r);
+    decl::check_operator(*this, r);
     if (r->class_init && (!r->params.empty() || r->is_virtual))
         error(*r->at, "a class constructor cannot have parameters or be virtual");
     r = c.declare(scope, r, prototype, keyword->text() == "function" && r->result == b.nothing);
-    if (prototype) {
-        c.generic_owner = enclosing_generic;
-        return;
-    }
+    if (prototype) return;
     Parser body(c, r->scope, pos, end);
     body.declarations();
     // A forward's implementation sees intervening declarations. Each
@@ -506,7 +705,6 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
     r->body = body.capture_body();
     pos = body.pos;
     expect(";");
-    c.generic_owner = enclosing_generic;
 }
 
 namespace decl {
@@ -521,9 +719,8 @@ static bool hint(Parser& p) {
 }
 
 // Class variables and typed constants live once per type, in the storage
-// of the declaring unit. A generic only provides the pattern for them.
+// of the declaring unit.
 static void static_storage(Parser& p, Symbol* sym) {
-    if (p.c.generic_owner) return;
     Scope* unit = sym->scope;
     while (unit != unit->module->impl && unit != unit->module->exports) unit = unit->parent;
     unit->vars.push_back(sym);
@@ -799,7 +996,7 @@ static Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             if (binding->at != named)
                 error(*named, "duplicate identifier '" + named->spelling() + "'", binding->at, "previous declaration here");
             binding->type = type;
-            if (p.c.generic_owner && p.c.generic_owner->at == named) p.c.generic_owner->body = type;
+            if (p.instance && p.instance->declaration->at == named) p.instance->identify(type);
         }
     }
     type->packed = packed;
@@ -832,7 +1029,7 @@ static Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             if (keyword->text() == "record" && keyword->mode.delphi) error(*id, "a record helper cannot have a parent helper");
             Type* extended = type->parent_helper->base;
             if (!same_storage(type->base, extended) && !inherits(type->base, extended) &&
-                !compatible_ordinal(type->base, extended))
+                type->base->alias_of != extended)
                 error(*id, "helper must extend '" + display_type(extended) + "' or a descendant");
         }
         type->base->has_helpers = true;
@@ -908,7 +1105,8 @@ static Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         }
         bool class_member = p.take("class");
         if (p.take("property")) property(p, type, class_member);
-        else if (routine_keyword(p.peek())) p.parse_routine(true, type, class_member);
+        else if (routine_keyword(p.peek()) || (!p.pos->mode.delphi && p.is("generic") && p.peek(1) != ":" && p.peek(1) != ","))
+            p.parse_routine(true, type, class_member);
         else if (class_member && (p.is("threadvar") || p.is("var"))) {
             bool threadvar = p.next()->text() == "threadvar";
             variables(p, threadvar, true);
@@ -1069,8 +1267,10 @@ Type* Parser::parse_type(At named) {
         if (!index->ordinal()) error(*start, "expected ordinal set element");
         return c.set_type(index, index->low, index->high, start);
     }
+    bool reference = pos->mode.references && is("reference") && peek(1) == "to" && take("reference") && take("to");
     if (is("procedure") || is("function")) {
         Type* t = c.type(Kind::Proc, named ? named : start);
+        t->reference = reference;
         bool function = next()->text() == "function";
         if (take("(")) t->params = parameters();
         t->result = b.nothing;
@@ -1078,9 +1278,13 @@ Type* Parser::parse_type(At named) {
             expect(":");
             t->result = decl::signature_type(*this, true);
         }
-        if (take("of")) {
+        if (!reference && take("of")) {
             expect("object");
             t->of_object = true;
+        }
+        if (!reference && !t->of_object && pos->mode.nested_procvars && is("is") && peek(1) == "nested") {
+            pos += 2;
+            t->nested = true;
         }
         if (is(";") && decl::convention(peek(1)) != Convention::Default) ++pos;
         if (decl::convention(peek()) != Convention::Default) t->convention = decl::convention(next()->text());
@@ -1118,6 +1322,7 @@ Type* Parser::parse_type(At named) {
         Type* t = c.type(base->kind, named, base->cpp);
         String tag = t->tag;
         *t = *base;
+        t->alias_of = base;
         t->module = c.active_module;
         t->tag = std::move(tag);
         t->at = named;
@@ -1160,8 +1365,6 @@ static void constants(Parser& p, bool member) {
         At id = p.ident();
         Type* t = p.take(":") ? p.parse_type() : nullptr;
         p.expect("=");
-        if (p.c.generic_owner && p.proc && t && t->generic_owner)
-            p.fail("dependent local initializers in generic methods are unsupported");
         if (t) {
             if (t->defining) error(*id, "incomplete type '" + display_type(t) + "'");
             Symbol* sym = p.c.define(p.scope, id, Role::Const, t);
@@ -1205,13 +1408,10 @@ static void variables(Parser& p, bool threadvar, bool member) {
         }
         while (hint(p)) {}
         if (p.take("=")) {
-            if (p.c.generic_owner && p.proc && t->generic_owner)
-                p.fail("dependent local initializers in generic methods are unsupported");
             if (threadvar) error(*ids.front(), "cannot initialize a thread variable");
             if (ids.size() != 1) error(*ids[1], "only one variable can have an initializer");
             sym->init = p.initialize(t).code;
         } else if (!member && p.take("absolute")) {
-            if (p.c.generic_owner && p.proc) p.fail("absolute locals in generic methods are unsupported");
             if (ids.size() != 1) error(*ids[1], "absolute requires a single variable");
             At target = p.pos;
             Expr e = p.expression();
@@ -1255,9 +1455,9 @@ void Parser::declarations(bool interface_only) {
                 c.define(scope, id, Role::Label, b.nothing);
             } while (take(","));
             expect(";");
-        } else if (decl::routine_keyword(peek()) || is("class")) {
+        } else if (decl::routine_keyword(peek()) || is("class") || (!pos->mode.delphi && is("generic"))) {
             bool class_method = take("class");
-            if (!decl::routine_keyword(peek())) fail("expected method");
+            if (!decl::routine_keyword(peek()) && !is("generic")) fail("expected method");
             parse_routine(interface_only, nullptr, class_method);
         } else break;
     }

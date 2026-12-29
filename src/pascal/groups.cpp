@@ -137,7 +137,7 @@ static String class_tests(const Vec<Module*>& order, const UnorderedSet<Module*>
 struct Types {
     UnorderedSet<Type*> seen;
     void add(Type* t) {
-        if (!t || t->generic_owner || !seen.insert(t).second) return;
+        if (!t || !seen.insert(t).second) return;
         add(t->base);
         add(t->index);
         add(t->meta);

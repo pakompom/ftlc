@@ -26,7 +26,7 @@ struct Range {
 enum class Kind : u8 {
     Void, Untyped, Int, Bool, Char, Float, Enum, String, ShortString, Pointer,
     Record, Class, ClassRef, Interface, Array, Dynamic, Open, Set, Proc, Opaque, Nil, Forward, Helper,
-    Generic, Parameter
+    Generic
 };
 enum class Role : u8 { Type, Var, Const, Routine, Field, Property, Result, Unit, Intrinsic, Label };
 enum class Visibility : u8 { Public, Private, Protected, StrictPrivate, StrictProtected };
@@ -66,11 +66,13 @@ struct Expr {
     bool invoked = false; // expression itself is a call, not just one of its operands
     bool static_value = false; // constant, but not necessarily folded (sets, pointers)
     bool numeric_address = false; // value is a known address, including nil
+    Routine* closure = nullptr; // anonymous routine, not yet converted to a callable value
     Symbol* sym = nullptr;
     Symbol* storage = nullptr; // fixed offset within this declaration, also retained by @
     bool constant = false; // known integer/ordinal
     bool unsigned_bits = false; // signedness of the full constant before narrowing its inferred type
     bool explicit_ordinal = false; // force the full range of the cast type in Delphi integer arithmetic
+    Symbol* generic = nullptr; // routine whose parameters follow from the call's arguments
     u32 prepared_call = 0; // 1-based index into the current parser's saved argument plans
     u32 use = 0; // direct storage operand in the current statement, one-based
     bool terminates = false; // a direct call with no normal continuation
@@ -176,6 +178,8 @@ struct Symbol {
     Symbol* composed = nullptr; // nested field through which this member is visible
     Expr value;
     String init;
+    bool boxed = false; // lives in its routine's shared box
+    String box_reference() const;
     bool absolute = false;
     Symbol* absolute_target = nullptr;
     bool referenced = false;
@@ -222,9 +226,8 @@ struct Overloads {
 struct Type {
     Module* module = nullptr;
     Kind kind = Kind::Void;
-    Generic* generic_owner = nullptr; // bound definition graph, never emitted
     Generic* generic = nullptr; // declaration, or source of this specialization
-    Vec<Type*> arguments;
+    generic::Instance* instance = nullptr;
     At at = nullptr;
     String name, cpp; // folded Pascal name and complete C++ type spelling
     Type* base = nullptr; // pointee, element, ordinal base, parent, or instance type
@@ -238,6 +241,7 @@ struct Type {
     Scope* members = nullptr;
     Vec<int> arms; // enclosing arm of each variant arm, -1 at the outer level
     Type* parent_helper = nullptr;
+    Type* alias_of = nullptr; // strong alias, "type T"
     bool sealed = false;
     // An old-style object is a record with inheritance. Its table pointer is
     // an ordinary field of the first type that needs one.
@@ -250,6 +254,9 @@ struct Type {
     Vec<Param> params; // procvars
     Type* result = nullptr;
     bool of_object = false;
+    bool reference = false; // counted closure, "reference to function"
+    bool nested = false; // a routine and the frame around it
+    bool plain_code() const { return !of_object && !nested && !reference; }
     Convention convention = Convention::Default;
     bool has_helpers = false;
     // Managed slots require initialization and finalization. Interface
@@ -266,28 +273,53 @@ struct Type {
     bool array() const { return kind == Kind::Array || kind == Kind::Dynamic || kind == Kind::Open; }
     bool operator_operand() const { return kind == Kind::Record || kind == Kind::Array; }
     bool record_receiver() const { return kind == Kind::Record || (kind == Kind::Helper && !base->pointer() && base->kind != Kind::Interface); }
-    bool instance() const { return kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Interface; }
+    bool handle() const { return kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Interface; }
     // Next type searched for a member after this one.
     Type* ancestor() const {
         if (kind == Kind::Helper) return parent_helper ? parent_helper : base;
-        return instance() || object_type ? base : nullptr;
+        return handle() || object_type ? base : nullptr;
     }
     bool pointer() const { return kind == Kind::Pointer || kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Nil; }
     void refresh_cpp();
     Symbol* member(const String& name) const;
 };
 
+namespace generic {
+struct Argument {
+    Type* type = nullptr;
+    Expr value = {}; // constant argument
+    bool constant = false;
+};
+struct Instance {
+    Generic* declaration = nullptr;
+    Vec<Argument> arguments;
+    Scope* scope = nullptr; // parameters, and the generic's own name for this instance
+    Symbol* self = nullptr;
+    Routine* routine = nullptr;
+    void identify(Type* type);
+};
+}
+
 struct Generic {
+    struct Parameter { At at; Range constraint; bool constant; };
+    // A method body, or the implementation of a routine declared earlier.
+    struct Definition { Range tokens; Scope* scope; u32 limit; bool class_method; };
     Generic();
     ~Generic();
-    At at;
-    Scope* scope;
+    At at = nullptr;
+    Module* module = nullptr;
+    Scope* scope = nullptr;
     Symbol* binding = nullptr;
-    Generic* by_arity(usize count);
-    Type* body = nullptr;
-    Vec<Type*> parameters;
+    u32 limit = 0;
+    Vec<Parameter> parameters;
+    Range body;
+    bool forward = false; // "class;", completed by a later declaration
+    bool routine = false, header = false, class_method = false;
+    Vec<Definition> definitions;
     Vec<Unique<generic::Instance>> instances;
+    Generic* by_arity(usize count);
 };
+String generic_name(const String& name);
 
 inline bool Expr::writable_argument(Type* formal) const {
     return writable() || (writable_view && formal->kind == Kind::Open);
@@ -369,11 +401,16 @@ struct Routine {
     bool implementation_only = false;
     bool accessor_body = false;
     bool saved_selector = false;
+    generic::Instance* instance = nullptr; // specialized routine, named by its own scope
     bool class_init = false; // class constructor or destructor, run by its unit
     unsigned specialization_depth = 0;
     unsigned locals = 0;
     Vec<Routine*> children;
     Routine* parent = nullptr;
+    bool anonymous = false;
+    Vec<Symbol*> outer; // enclosing storage used by this routine or a child
+    Vec<Symbol*> boxed; // own storage that outlives the frame through a closure
+    Vec<Routine*> boxes; // enclosing routines whose box is needed here
     Vec<Symbol*> captures; // storage referenced from this frame's methods
     bool needs_parent = false;
     bool accessor_candidate() const {
@@ -402,6 +439,7 @@ struct Scope {
     Vec<Helper> helpers;
     Visibility visibility = Visibility::Public;
     Symbol* local(const String& name, u32 limit = UINT32_MAX) const;
+    Symbol* type(const String& name, usize arity, u32 limit, bool qualified = false) const;
     Scope* unit(const String& name) const;
     Symbol* qualified(const String& name, u32 limit = UINT32_MAX) const;
     Symbol* lookup(const String& name, u32 limit = UINT32_MAX,
@@ -415,6 +453,7 @@ struct Scope {
 };
 
 inline Routine* Symbol::frame() const { return scope && !scope->members() ? scope->routine : nullptr; }
+inline String Symbol::box_reference() const { return "auto& " + cpp + "=" + frame()->cpp + "_box->" + cpp + ";"; }
 
 String display_type(const Type* t);
 
@@ -452,12 +491,14 @@ struct Compiler {
     Vec<Unique<Type>> types;
     Vec<Unique<Generic>> generics;
     Vec<generic::Instance*> pending_generics;
-    Generic* generic_owner = nullptr;
     unsigned specialization_depth = 0;
     unsigned method_depth = 0;
     usize prepared_types = 0;
     Vec<Unique<Symbol>> symbols;
     u32 declaration_order = 0;
+    bool generic_routines = false; // skip the extra lookups of programs without any
+    bool scalar_operators = false; // some operator has no record or array operand
+    bool frozen_order = false; // replaying a generic at its original position
     u32 binding_limit() const { return declaration_order; }
     Vec<Unique<Scope>> scopes;
     Vec<Unique<Routine>> routines;
@@ -492,7 +533,7 @@ struct Compiler {
     Scope* scope(Scope* parent, Module* m = nullptr);
     Symbol* define(Scope* s, At name, Role role, Type* type, String as = {});
     Type* type(Kind k, At at = nullptr, String cpp = {});
-    Type* specialize(Generic* generic, const Vec<Type*>& arguments, At at);
+    generic::Instance* instantiate(Generic* generic, Vec<generic::Argument> arguments, At at);
     Type* pointer(Type* base, bool pointer_math = false);
     Type* meta(Type* base);
     Type* integer(int bytes, bool uns);
@@ -500,11 +541,14 @@ struct Compiler {
     Type* array(Kind k, Type* base, i64 lo = 0, i64 hi = -1);
     Type* set_type(Type* base, i64 lo, i64 hi, At at);
     Routine* routine(At at);
+    void open_routine(Scope* enclosing, Routine* r);
     Routine* declare(Scope* s, Routine* r, bool header, bool omitted_result = false);
     void setup();
     void setup_objects();
     void setup_platform();
     void prepare_types();
+    void define_specialization(Parser& p);
+    void complete_forward(Generic* declaration);
     void prepare_generics();
     void number_classes();
     String emit_types(const UnorderedSet<Type*>* selected = nullptr, const UnorderedSet<Type*>* prior = nullptr);
@@ -512,6 +556,8 @@ struct Compiler {
     String signature(Routine* r, bool names = true);
     String prototype(Routine* r);
     String emit_routine(Routine* r);
+    String box_type(Routine* r);
+    String closure(Routine* r, Type* t, bool plain);
     String emit_scope(Scope* s, bool global, String* imports = nullptr);
     Module* load(const String& path, const String& builtin = {});
     void implementation(Module* m);
@@ -579,17 +625,33 @@ struct Parser {
     Scope* unit_qualifier(At first);
     void declarations(bool interface_only = false);
     Type* parse_type(At named = nullptr);
+    generic::Instance* instance = nullptr; // specialization replayed by this parser
+    Vec<Generic::Parameter> generic_parameters();
+    Vec<generic::Argument> generic_arguments(Generic* declaration);
+    void generic_routine(At start, At name, Type* owner, bool header, bool class_method);
+    usize generic_arity(bool strict = false) const;
+    bool skip_routine(bool header);
+    Expr specialized_routine(Symbol* first, At at);
+    Optional<Expr> deduced_routine(Symbol* first, const Vec<Expr>& args, At at);
+    Expr overload_set(Vec<Symbol*> found, At at);
     unsigned generic_depth = 0;
     bool pending_angle = false;
+    bool overloadable(const Type* a, const Type* b) const {
+        return c.scalar_operators || a->operator_operand() || b->operator_operand();
+    }
     Type* specialization(Type* type, At at, bool explicit_specialize = false);
     Vec<Param> parameters(StringView close = ")");
     void parse_routine(bool header, Type* owner = nullptr, bool class_method = false);
+    void routine_header(At keyword, At name, At rest, Type* owner, bool header, bool class_method, generic::Instance* specialized);
     Range capture_body();
     i64 ordinal();
     Expr expression(int min_precedence = 0, Type* expected = nullptr, Designator context = Designator::Value);
     Expr primary(Type* expected = nullptr);
+    Expr anonymous(At keyword);
     Expr postfix(Expr e, Type* expected = nullptr, Designator context = Designator::Value);
     Expr lookup(At name);
+    Expr generic_member(const Expr* base, Symbol* found, At name);
+    Symbol* find_generic(At name, Type* receiver = nullptr) const;
     Expr field(Expr base, At name, bool type_query = false);
     Expr call(Expr callee, Vec<Expr> args);
     Optional<Expr> operator_call(At at, StringView operation, Vec<Expr> args, Type* target = nullptr);
@@ -623,12 +685,16 @@ struct CaseLabels {
     bool exhaustive() const;
 };
 
+Type* signature_type(Parser& p);
+Convention routine_convention(Parser& p);
 i64 type_bytes(Type* t);
 i64 delphi_stride(Type* t);
 bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b);
 bool matching(const Vec<Param>& a, const Vec<Param>& b);
 bool is_intrinsic(StringView name);
 String param_type(const Param& p);
+// The frame through which one routine reaches another nested routine.
+String nested_frame(Routine* caller, Routine* target, At at);
 String quoted(StringView s);
 Vec<u16> utf16_literal(StringView s);
 StringView library_unit(StringView name);

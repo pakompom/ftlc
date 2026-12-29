@@ -223,3 +223,61 @@ template<class F> struct PsMethod {
         return code(data, (A&&)args...);
     }
 };
+
+// Storage of a call that its closures share by reference.
+template<class T> struct PsBox {
+    T* cell;
+    explicit PsBox(T* p) : cell(p) {}
+    PsBox(const PsBox& x) : cell(x.cell) { __atomic_fetch_add(&cell->ps_refs, 1, __ATOMIC_RELAXED); }
+    PsBox& operator=(const PsBox&) = delete;
+    ~PsBox() { if (__atomic_fetch_sub(&cell->ps_refs, 1, __ATOMIC_ACQ_REL) == 1) delete cell; }
+    T* operator->() const { return cell; }
+};
+
+template<class R, class... A> struct PsClosure {
+    R (*enter)(PsClosure*, A...);
+    void (*destroy)(PsClosure*);
+    int refs = 1;
+};
+
+// "reference to function": one counted pointer to a closure. A routine or
+// method pointer converts through a closure that stores it.
+template<class R, class... A> struct PsReference {
+    using Closure = PsClosure<R, A...>;
+    Closure* target = nullptr;
+    template<class F> struct Bound : Closure { F code; };
+    template<class F> static Closure* bind(F code) {
+        if (!code) return nullptr;
+        return new Bound<F>{{[](Closure* c, A... a) -> R { return ((Bound<F>*)c)->code(a...); },
+                             [](Closure* c) { delete (Bound<F>*)c; }}, code};
+    }
+    PsReference(decltype(nullptr) = nullptr) {}
+    explicit PsReference(Closure* c) : target(c) {}
+    explicit PsReference(R (*code)(A...)) : target(bind(code)) {}
+    explicit PsReference(const PsMethod<R(*)(void*, A...)>& code) : target(bind(code)) {}
+    PsReference(const PsReference& x) : target(x.target) {
+        if (target) __atomic_fetch_add(&target->refs, 1, __ATOMIC_RELAXED);
+    }
+    void ps_clear() {
+        Closure* old = target;
+        target = nullptr;
+        if (old && __atomic_fetch_sub(&old->refs, 1, __ATOMIC_ACQ_REL) == 1) old->destroy(old);
+    }
+    ~PsReference() { ps_clear(); }
+    PsReference& operator=(const PsReference& x) {
+        PsReference copy(x);
+        Closure* old = target;
+        target = copy.target;
+        copy.target = old;
+        return *this;
+    }
+    bool operator==(const PsReference& x) const { return target == x.target; }
+    bool operator==(decltype(nullptr)) const { return !target; }
+    explicit operator bool() const { return target != nullptr; }
+    explicit operator uintptr_t() const { return (uintptr_t)target; }
+    R operator()(A... a) const {
+        // The callee can replace the variable that holds its own closure.
+        PsReference keep(*this);
+        return target->enter(target, a...);
+    }
+};

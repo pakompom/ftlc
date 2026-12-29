@@ -3,182 +3,79 @@
 
 namespace Ftl::Pascal {
 
-// Instantiation substitutes bound Pascal type identities. Names outside the
-// parameter scope were resolved while parsing the declaration and are retained.
+// A generic keeps the tokens of its declaration and of any separate method
+// bodies. Each specialization parses them again in a scope that binds the
+// parameters to its arguments. Constants, layouts and overloads that depend
+// on a parameter therefore follow the rules of ordinary declarations. Names
+// outside that scope still resolve as of the original declaration.
 namespace generic {
 
-struct Instance {
+// Restores the binding order and unit around a replayed declaration. All of
+// its names share the generic's own position in that order.
+struct Replay {
     Compiler& c;
-    Generic* declaration;
-    Vec<Type*> arguments;
-    Type* result = nullptr;
-    UnorderedMap<Type*, Type*> types;
-    UnorderedMap<Scope*, Scope*> scopes;
-    UnorderedMap<Symbol*, Symbol*> symbols;
-    UnorderedMap<Routine*, Routine*> routines;
-    Vec<Pair<Routine*, Routine*>> methods;
-
-    bool owns(Routine* source) {
-        if (!source) return false;
-        return (source->owner && source->owner->generic_owner == declaration) || owns(source->parent);
+    u32 order;
+    bool frozen;
+    Module* module;
+    Replay(Compiler& compiler, Module* m, u32 limit)
+        : c(compiler), order(c.declaration_order), frozen(c.frozen_order), module(c.active_module) {
+        c.declaration_order = limit;
+        c.frozen_order = true;
+        c.active_module = m;
+        ++c.specialization_depth;
     }
-
-    Scope* scope(Scope* source) {
-        if (!source) return nullptr;
-        if (auto found = scopes.find(source); found != scopes.end()) return found->second;
-        if (source != declaration->scope && (!source->owner || source->owner->generic_owner != declaration) &&
-            !owns(source->routine))
-            return source;
-        auto* result = c.scope(scope(source->parent));
-        scopes[source] = result;
-        result->visibility = source->visibility;
-        result->routine = routine(source->routine);
-        if (source->owner) result->owner = type(source->owner);
-        for (auto& [name, member] : source->names) result->names[name] = symbol(member, result);
-        result->vars.clear();
-        for (auto* variable : source->vars) result->vars.push_back(symbol(variable));
-        return result;
-    }
-
-    Symbol* symbol(Symbol* source, Scope* dest = nullptr) {
-        if (!source) return nullptr;
-        if (auto found = symbols.find(source); found != symbols.end()) return found->second;
-        if (!dest) {
-            dest = scope(source->scope);
-            if (dest == source->scope) return source;
-            if (auto found = symbols.find(source); found != symbols.end()) return found->second;
-        }
-        if (source->overload) symbol(source->overload, dest);
-        auto* result = c.define(dest, source->at, source->role, type(source->type), source->name);
-        symbols[source] = result;
-        result->declared_at = source->declared_at;
-        result->deprecated = source->deprecated;
-        if (source->scope->routine && source->role != Role::Routine) result->cpp = source->cpp;
-        result->init = source->init;
-        result->value = source->value;
-        result->value.type = type(source->value.type);
-        result->readonly = source->readonly;
-        result->typed_const = source->typed_const;
-        result->threadvar = source->threadvar;
-        result->routine = routine(source->routine);
-        if (result->routine) result->cpp = result->routine->cpp;
-        if (source->role == Role::Result) result->cpp = dest->routine->cpp + "_result";
-        result->visibility = source->visibility;
-        result->variant = source->variant;
-        result->default_property = source->default_property;
-        result->indices = source->indices;
-        for (auto& param : result->indices) param.type = type(param.type);
-        if (source->fixed_index) result->fixed_index = std::make_unique<Expr>(*source->fixed_index);
-        auto accessor = [&](const Symbol::Accessor& from, Symbol::Accessor& to) {
-            to.owner = type(from.owner);
-            for (auto* field : from.path) to.path.push_back(symbol(field));
-        };
-        accessor(source->reader, result->reader);
-        accessor(source->writer, result->writer);
-        result->composed = symbol(source->composed);
-        result->ancestor = symbol(source->ancestor);
-        result->extends_overloads = source->extends_overloads;
-        return result;
-    }
-
-    Routine* routine(Routine* source) {
-        if (!owns(source)) return source;
-        if (auto found = routines.find(source); found != routines.end()) return found->second;
-        auto* result = c.routine(source->at);
-        *result = *source;
-        result->specialization_depth = c.method_depth + c.specialization_depth;
-        routines[source] = result;
-        methods.push_back({source, result});
-        result->owner = type(source->owner);
-        result->parent = routine(source->parent);
-        result->cpp = (result->owner ? result->owner->tag : result->parent->cpp) + "_" + source->cpp;
-        if (source->external) result->cpp = source->cpp;
-        result->result = type(source->result);
-        for (auto& param : result->params) param.type = type(param.type);
-        result->body = {};
-        result->scope = nullptr;
-        result->sym = symbol(source->sym);
-        result->sym->routine = result;
-        result->sym->cpp = result->cpp;
-        result->children.clear();
-        for (auto* child : source->children) result->children.push_back(routine(child));
-        if (!c.generic_owner && !result->nested) c.functions.push_back(result);
-        if (!c.generic_owner && result->class_init) declaration->scope->module->class_inits.push_back(result);
-        return result;
-    }
-
-    void complete() {
-        for (usize i = 0; i < methods.size(); ++i) {
-            auto [source, method] = methods[i];
-            if (method->body || !source->body) continue;
-            method->body = source->body;
-            method->at = source->at;
-            method->binding_limit = source->binding_limit;
-            method->inline_hint = source->inline_hint;
-            method->no_inline = source->no_inline;
-            method->children.clear();
-            for (auto* child : source->children) method->children.push_back(routine(child));
-            method->scope = scope(source->scope);
-        }
-    }
-
-    Type* type(Type* source) {
-        if (!source) return nullptr;
-        if (auto found = types.find(source); found != types.end()) return found->second;
-        if (source->generic && source->kind != Kind::Generic) {
-            Vec<Type*> arguments;
-            for (auto* argument : source->arguments) arguments.push_back(type(argument));
-            Type* result = c.specialize(source->generic, arguments, source->at);
-            types[source] = result;
-            if (source->members && result->members) {
-                scopes[source->members] = result->members;
-                for (auto& [name, member] : source->members->names) {
-                    auto* bound = result->members->local(name);
-                    for (auto* original = member; original && bound; original = original->overload, bound = bound->overload) {
-                        symbols[original] = bound;
-                        if (original->routine) routines[original->routine] = bound->routine;
-                        if (original->role == Role::Type) types[original->type] = bound->type;
-                    }
-                }
-            }
-            return result;
-        }
-        if (source->generic_owner != declaration) return source;
-        auto* result = c.type(source->kind, source->at);
-        String tag = result->tag, cpp = result->cpp;
-        *result = *source;
-        result->module = c.active_module;
-        result->tag = std::move(tag);
-        result->generic_owner = c.generic_owner;
-        if (source->kind == Kind::Record || source->kind == Kind::Class || source->kind == Kind::Proc)
-            result->cpp = std::move(cpp);
-        types[source] = result;
-        result->base = type(source->base);
-        result->index = type(source->index);
-        result->meta = type(source->meta);
-        result->result = type(source->result);
-        for (auto& param : result->params) param.type = type(param.type);
-        for (auto*& iface : result->interfaces) iface = type(iface);
-        result->members = scope(source->members);
-        result->methods.clear();
-        result->slots.clear();
-        for (auto* method : source->methods) {
-            auto* bound = routine(method);
-            bool conversion = bound->operation == ":=" || bound->operation == "explicit";
-            for (auto* prior : result->methods)
-                if (prior->name == bound->name && same_parameter_types(prior->params, bound->params) &&
-                    (!conversion || same_storage(prior->result, bound->result)))
-                    error(*bound->at, "generic specialization produces duplicate method signatures",
-                          prior->at, "other declaration here");
-            result->methods.push_back(bound);
-        }
-        result->fields.clear();
-        for (auto* field : source->fields) result->fields.push_back(symbol(field));
-        result->default_prop = symbol(source->default_prop);
-        result->refresh_cpp();
-        return result;
+    ~Replay() {
+        c.declaration_order = order;
+        c.frozen_order = frozen;
+        c.active_module = module;
+        --c.specialization_depth;
     }
 };
+
+static bool same_argument(const Argument& a, const Argument& b) {
+    if (a.constant != b.constant) return false;
+    if (a.constant) return a.type->kind == b.type->kind && a.value.value == b.value.value && a.value.text == b.value.text &&
+        (!a.value.real || !b.value.real ? !a.value.real == !b.value.real : x87_cmp(*a.value.real, *b.value.real) == 0);
+    return a.type == b.type || (a.type->name.empty() && b.type->name.empty() && same_storage(a.type, b.type));
+}
+
+// Parameters are visible to the declaration and to every separate body.
+static void bind_names(Instance& instance, Scope* scope) {
+    for (const auto& [name, symbol] : instance.scope->names) scope->names[name] = symbol;
+}
+
+static void check_constraint(Compiler& c, Instance& instance, usize i, At at) {
+    const auto& parameter = instance.declaration->parameters[i];
+    Type* t = instance.arguments[i].type;
+    auto fail = [&](const String& expected) {
+        error(*at, "type '" + display_type(t) + "' does not satisfy the constraint of '" + parameter.at->spelling() +
+              "', expected " + expected, parameter.at, "constrained here");
+    };
+    Parser p(c, instance.scope, parameter.constraint);
+    p.binding_limit = instance.declaration->limit;
+    do {
+        if (p.take("class")) {
+            if (t->kind != Kind::Class) fail("a class");
+        } else if (p.take("interface")) {
+            if (t->kind != Kind::Interface) fail("an interface");
+        } else if (p.take("constructor")) {
+            if (t->kind != Kind::Class) fail("a class with a constructor");
+        } else if (p.take("record")) {
+            // Delphi describes any value type without a nil state.
+            bool value = t->kind == Kind::Record && !t->object_type;
+            if (parameter.at->mode.delphi) value |= t->object_type || t->ordinal() || t->real();
+            if (!value) fail("a record");
+        } else {
+            At name = p.pos;
+            Type* base = p.parse_type();
+            if (base->kind != Kind::Class && base->kind != Kind::Interface) error(*name, "a type constraint must be a class or interface");
+            // A forward declaration only guarantees its root.
+            bool root = !t->members && t->kind == base->kind && !base->base;
+            if (!root && !inherits(t, base)) fail("a descendant of '" + display_type(base) + "'");
+        }
+    } while (p.take(","));
+    if (!p.done()) p.fail("unexpected text in generic constraint");
+}
 
 } // namespace generic
 
@@ -201,81 +98,363 @@ Generic* Generic::by_arity(usize count) {
     return this;
 }
 
-void Compiler::prepare_generics() {
-    // A specialization can precede its method definitions. Complete it
-    // once the defining unit is bound, including any newly requested types.
-    Module* saved = active_module;
-    ++specialization_depth;
-    for (usize i = 0; i < pending_generics.size(); ++i) {
-        auto* instance = pending_generics[i];
-        active_module = instance->declaration->scope->module;
-        use_type(instance->result);
-        instance->complete();
-    }
-    --specialization_depth;
-    active_module = saved;
-    pending_generics.clear();
-}
-
-Type* Compiler::specialize(Generic* declaration, const Vec<Type*>& arguments, At at) {
+generic::Instance* Compiler::instantiate(Generic* declaration, Vec<generic::Argument> arguments, At at) {
     if (arguments.size() != declaration->parameters.size())
         error(*at, "wrong number of generic type arguments", declaration->at, "generic declared here");
-    if (!declaration->body) error(*at, "incomplete generic declaration");
-    if (arguments == declaration->parameters) return declaration->body;
-    for (const auto& instance : declaration->instances)
-        if (instance->arguments == arguments) return instance->result;
+    for (const auto& instance : declaration->instances) {
+        bool same = true;
+        for (usize i = 0; i < arguments.size() && same; ++i)
+            same = generic::same_argument(instance->arguments[i], arguments[i]);
+        if (same) return instance.get();
+    }
     // A method can request another method with a larger argument type.
     // The emit queue breaks the C++ call chain, so count both kinds of nesting.
     if (method_depth + specialization_depth >= 64) error(*at, "generic specialization nesting exceeds 64");
-    ++specialization_depth;
-    Generic* enclosing = generic_owner;
-    generic_owner = nullptr;
-    for (auto* argument : arguments)
-        if (argument->generic_owner) generic_owner = argument->generic_owner;
-    auto instance = Unique<generic::Instance>(new generic::Instance{*this, declaration, arguments});
-    for (usize i = 0; i < arguments.size(); ++i) instance->types[declaration->parameters[i]] = arguments[i];
-    Type* result = instance->result = instance->type(declaration->body);
-    generic_owner = enclosing;
-    --specialization_depth;
-    // An alias may simply return an argument or a previously declared type.
-    // Only a new type belongs to this specialization's identity.
-    if (declaration->body->generic_owner == declaration && !declaration->body->generic &&
-        declaration->body->kind != Kind::Parameter) {
-        result->generic = declaration;
-        result->arguments = arguments;
+    declaration->instances.push_back(std::make_unique<generic::Instance>());
+    auto* instance = declaration->instances.back().get();
+    instance->declaration = declaration;
+    instance->arguments = std::move(arguments);
+    {
+        generic::Replay replay(*this, declaration->module, declaration->limit);
+        instance->scope = scope(declaration->scope);
+        for (usize i = 0; i < instance->arguments.size(); ++i) {
+            const auto& parameter = declaration->parameters[i];
+            const auto& argument = instance->arguments[i];
+            auto* name = define(instance->scope, parameter.at, argument.constant ? Role::Const : Role::Type, argument.type);
+            if (argument.constant) name->value = argument.value;
+            else if (parameter.constraint) generic::check_constraint(*this, *instance, i, at);
+        }
+        Parser p(*this, instance->scope, declaration->body);
+        p.binding_limit = declaration->limit;
+        p.instance = instance;
+        if (declaration->routine) p.parse_routine(declaration->header, declaration->scope->members() ? declaration->scope->owner : nullptr,
+                                                  declaration->class_method);
+        else {
+            instance->self = define(instance->scope, declaration->at, Role::Type, b.pending_type);
+            define_specialization(p);
+        }
     }
-    if (!result->generic_owner && !instance->methods.empty()) pending_generics.push_back(instance.get());
-    declaration->instances.push_back(std::move(instance));
-    if (prepared_types && !specialization_depth && !generic_owner) prepare_types();
+    pending_generics.push_back(instance);
+    if (prepared_types && !specialization_depth) prepare_types();
+    return instance;
+}
+
+void Compiler::define_specialization(Parser& p) {
+    auto* instance = p.instance;
+    Type* result = p.parse_type(instance->declaration->at);
+    instance->self->type = result;
+    // An alias may simply return an argument or a previously declared
+    // type. Only a new type belongs to this specialization's identity.
+    if (result->at == instance->declaration->at && !result->instance) instance->identify(result);
+}
+
+// Instances of a forward class keep their identity when it is completed.
+void Compiler::complete_forward(Generic* declaration) {
+    for (usize i = 0; i < declaration->instances.size(); ++i) {
+        auto* instance = declaration->instances[i].get();
+        generic::Replay replay(*this, declaration->module, declaration->limit);
+        Parser p(*this, instance->scope, declaration->body);
+        p.binding_limit = declaration->limit;
+        p.instance = instance;
+        define_specialization(p);
+    }
+}
+
+void generic::Instance::identify(Type* type) {
+    type->generic = declaration;
+    type->instance = this;
+    if (self) self->type = type;
+}
+
+void Compiler::prepare_generics() {
+    // A specialization can precede its method definitions. Complete it
+    // once the defining unit is bound, including any newly requested types.
+    for (usize i = 0; i < pending_generics.size(); ++i) {
+        auto* instance = pending_generics[i];
+        for (const auto& definition : instance->declaration->definitions) {
+            generic::Replay replay(*this, instance->declaration->module, definition.limit);
+            Scope* names = scope(definition.scope);
+            generic::bind_names(*instance, names);
+            Parser p(*this, names, definition.tokens);
+            p.binding_limit = definition.limit;
+            if (instance->declaration->routine) p.instance = instance;
+            p.parse_routine(false, nullptr, definition.class_method);
+        }
+        if (instance->self) {
+            Module* user = active_module;
+            active_module = instance->declaration->module;
+            use_type(instance->self->type);
+            active_module = user;
+        }
+    }
+    pending_generics.clear();
+}
+
+// Parse "<A, B: constraint; const C: Integer>" after a declared name.
+Vec<Generic::Parameter> Parser::generic_parameters() {
+    Vec<Generic::Parameter> result;
+    expect("<");
+    for (;;) {
+        bool constant = take("const");
+        usize first = result.size();
+        do {
+            At name = ident();
+            for (const auto& prior : result)
+                if (prior.at->text() == name->text())
+                    error(*name, "duplicate identifier '" + name->spelling() + "'", prior.at, "previous declaration here");
+            result.push_back({name, {}, constant});
+        } while (take(","));
+        if (take(":")) {
+            At start = pos;
+            int depth = 0;
+            while (!done() && (depth || !(is(">") || is(">=") || is(";")))) {
+                if (is("<")) ++depth;
+                if (is(">")) --depth;
+                if (is("shr") && pos->kind == TK::Symbol) depth -= 2;
+                ++pos;
+                if (depth < 0) fail("unexpected end of generic constraint");
+            }
+            if (start == pos) fail("expected generic constraint");
+            for (usize i = first; i < result.size(); ++i) result[i].constraint = {start, pos};
+        } else if (constant) fail("expected type of constant parameter");
+        if (!take(";")) break;
+    }
+    // ">=" is one token in "TBox<T>=record".
+    if (!is(">=")) expect(">");
     return result;
 }
 
-Type* Parser::specialization(Type* type, At at, bool explicit_specialize) {
-    Generic* declaration = type->kind == Kind::Generic ? type->generic :
-        type->generic_owner && type->generic_owner->body == type && is("<") ? type->generic_owner :
-        type->generic && type->generic->at->text() == at->text() && is("<") ? type->generic : nullptr;
-    if (!declaration) {
-        if (explicit_specialize || is("<")) error(*at, "type is not generic");
-        return type;
+// Count the arguments in "<...>" without binding them. Outside a type
+// position "<" can also be a comparison, so strict mode requires a complete
+// list of names and constants followed by something other than an operand.
+usize Parser::generic_arity(bool strict) const {
+    if (!is("<")) return 0;
+    usize count = 1;
+    int depth = 0;
+    for (At at = pos; at->kind != TK::End && (!end || at < end); ++at) {
+        if (at->kind != TK::Symbol && !(at->kind == TK::Id && at->text() == "shr")) {
+            if (at->kind == TK::Id && !at->escaped && strict &&
+                (at->text() == "then" || at->text() == "do" || at->text() == "and" || at->text() == "or")) return 0;
+            continue;
+        }
+        const String& s = at->text();
+        if (s == "<") ++depth;
+        else if (s == ">" || s == "shr" || s == ">=") {
+            depth -= s == "shr" ? 2 : 1;
+            if (depth > 0) continue;
+            At next = at + 1;
+            bool operand = next->kind == TK::Integer || next->kind == TK::Real || next->kind == TK::Text ||
+                (next->kind == TK::Id && !(next->text() == "then" || next->text() == "do" || next->text() == "of" ||
+                 next->text() == "to" || next->text() == "downto" || next->text() == "and" || next->text() == "or" ||
+                 next->text() == "end" || next->text() == "else" || next->text() == "until" || next->text() == "is" ||
+                 next->text() == "as" || next->text() == "in" || next->text() == "div" || next->text() == "mod"));
+            return strict && operand ? 0 : count;
+        } else if (s == "," && depth == 1) ++count;
+        else if (s == ";" || s == ":=" || (strict && (s == "(" || s == ")" || s == "=" || s == "<>" || s == "@"))) return 0;
     }
-    if (!explicit_specialize && !at->mode.delphi)
-        error(*at, "generic type requires specialize");
-    if (!take("<")) error(*at, "generic type requires type arguments");
+    return 0;
+}
+
+Vec<generic::Argument> Parser::generic_arguments(Generic* declaration) {
+    if (!take("<")) fail("generic type requires type arguments");
     ++generic_depth;
-    Vec<Type*> arguments;
-    if (!is(">")) do arguments.push_back(parse_type()); while (!pending_angle && take(","));
+    Vec<generic::Argument> arguments;
+    if (!is(">")) do {
+        usize i = arguments.size();
+        const Generic::Parameter* parameter = nullptr;
+        for (auto* s = declaration->binding; s; s = s->overload) {
+            const auto* g = s->type->generic;
+            if (g && i < g->parameters.size() && g->parameters[i].constant) parameter = &g->parameters[i];
+        }
+        if (!parameter) {
+            arguments.push_back({parse_type()});
+            continue;
+        }
+        Parser q(c, declaration->scope, parameter->constraint);
+        q.binding_limit = declaration->limit;
+        Type* type = q.parse_type();
+        At at = pos;
+        bool context = constant_context;
+        constant_context = true;
+        Expr value = expression(2, type); // stop before the closing ">"
+        constant_context = context;
+        if (!value.is_constant()) error(*at, "expected a constant generic argument");
+        bool negative = value.value < 0 && !value.type->uns;
+        if (type->ordinal() && value.constant && (negative ? type->uns || value.value < type->low :
+                (type->low > 0 && value.value < type->low) || u64(value.value) > u64(type->high)))
+            error(*at, "generic argument is outside the range of '" + display_type(type) + "'");
+        value = convert(std::move(value), type);
+        arguments.push_back({type, std::move(value), true});
+    } while (!pending_angle && take(","));
     // The scanner treats >> as a shift. Inside nested argument lists it
     // closes two lists, unlike the spelled-out operator SHR.
     if (pending_angle) pending_angle = false;
     else if (generic_depth > 1 && pos->kind == TK::Symbol && take("shr")) pending_angle = true;
     else expect(">");
     --generic_depth;
+    return arguments;
+}
+
+Type* Parser::specialization(Type* type, At at, bool explicit_specialize) {
+    Generic* declaration = type->kind == Kind::Generic ? type->generic :
+        type->instance && type->generic->at->text() == at->text() && is("<") ? type->generic : nullptr;
+    if (!declaration) {
+        if (explicit_specialize || is("<")) error(*at, "type is not generic");
+        return type;
+    }
+    if (!explicit_specialize && !at->mode.delphi) error(*at, "generic type requires specialize");
+    if (!is("<")) error(*at, "generic type requires type arguments");
+    auto arguments = generic_arguments(declaration);
     declaration = declaration->by_arity(arguments.size());
     declaration->binding->warn_deprecated(at);
-    Type* result = c.specialize(declaration, arguments, at);
-    if (constant_context && c.generic_owner && result->generic_owner)
-        error(*at, "dependent declaration expressions in generic types are unsupported");
-    return c.use_type(result);
+    auto* instance = c.instantiate(declaration, std::move(arguments), at);
+    if (instance->self->type == b.pending_type) error(*at, "incomplete generic type '" + at->spelling() + "'");
+    return c.use_type(instance->self->type);
+}
+
+// Generic routines share a hidden name, apart from ordinary overloads.
+String generic_name(const String& name) { return "$generic " + name; }
+
+// Every declaration with the right number of parameters takes part in the
+// overload resolution of an explicit specialization.
+Expr Parser::specialized_routine(Symbol* first, At at) {
+    auto arguments = generic_arguments(first->type->generic);
+    Vec<Symbol*> found;
+    for (auto* s = first; s; s = s->overload)
+        if (s->type->generic->parameters.size() == arguments.size())
+            found.push_back(c.instantiate(s->type->generic, arguments, at)->routine->sym);
+    if (found.empty()) error(*at, "wrong number of generic arguments", first->at, "generic declared here");
+    return overload_set(std::move(found), at);
+}
+
+Expr Parser::overload_set(Vec<Symbol*> found, At at) {
+    Expr e(found[0]->type, found[0]->cpp);
+    e.sym = found[0];
+    e.origin = at;
+    if (found.size() > 1) {
+        c.overload_sets.emplace_back(new Vec<Symbol*>(std::move(found)));
+        e.candidates = c.overload_sets.back().get();
+    }
+    return e;
+}
+
+namespace generic {
+
+// Deduce parameters by matching the declared type of each formal, still in
+// token form, against the type of its actual argument.
+struct Deduction {
+    Compiler& c;
+    Generic* g;
+    Vec<Argument> found;
+
+    static At next_argument(At at, At end) {
+        for (int depth = 0; at < end; ++at) {
+            if (at->kind == TK::Text || at->kind == TK::Id) continue;
+            const String& s = at->text();
+            if (!depth && (s == "," || s == ">")) break;
+            if (s == "<") ++depth;
+            if (s == ">") --depth;
+            if (s == "shr") {
+                if (depth <= 1) break;
+                depth -= 2;
+            }
+        }
+        return at;
+    }
+
+    // A literal has no declared type. Use the default type for its value.
+    Type* argument_type(const Expr& e) {
+        Type* t = e.type;
+        if (e.is_type || t == c.b.nothing || t == c.b.nil || t == c.b.set) return nullptr;
+        if (t->kind == Kind::Int && e.literal && t->bytes <= 4)
+            return e.value > INT32_MAX ? c.b.i64 : c.b.i32;
+        if (e.real && e.literal) return c.b.dbl;
+        return t;
+    }
+
+    bool match(At at, At end, Type* t, const Expr* e = nullptr) {
+        if (at < end && at->text() == "specialize") ++at;
+        if (at >= end || !t) return true;
+        if (at + 1 == end) {
+            for (usize i = 0; i < g->parameters.size(); ++i) {
+                if (g->parameters[i].at->text() != at->text()) continue;
+                auto& slot = found[i];
+                if (slot.type && slot.type != t && !same_storage(slot.type, t)) {
+                    // Mixed integer literals agree on the wider type.
+                    if (slot.type->kind != Kind::Int || t->kind != Kind::Int || !e || !e->literal) return false;
+                    return true;
+                }
+                slot.type = t;
+                return true;
+            }
+            return true;
+        }
+        if (at->text() == "^" && t->kind == Kind::Pointer) return match(at + 1, end, t->base);
+        if (at->text() == "array" && at[1].text() == "of") {
+            if (e && t == c.b.set) {
+                for (const auto& item : e->items)
+                    if (!match(at + 2, end, argument_type(item), &item)) return false;
+                return true;
+            }
+            return t->array() && match(at + 2, end, t->base);
+        }
+        if (at[1].text() == "<") {
+            for (Type* base = t; base; base = base->kind == Kind::Class ? base->base : nullptr) {
+                if (!base->instance || base->generic->at->text() != at->text()) continue;
+                At item = at + 2;
+                for (const auto& argument : base->instance->arguments) {
+                    At stop = next_argument(item, end);
+                    if (!argument.constant && !match(item, stop, argument.type)) return false;
+                    item = stop + 1;
+                }
+                return true;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    bool run(const Vec<Expr>& args) {
+        found.resize(g->parameters.size());
+        At at = g->body.begin, end = g->body.end;
+        while (at < end && at->text() != "(" && at->text() != ";" && at->text() != ":") ++at;
+        usize i = 0;
+        if (at < end && at->text() == "(") while (i < args.size()) {
+            ++at;
+            if (at->text() == ")") return false;
+            usize names = 0;
+            while (at < end && at->text() != ":" && at->text() != ";" && at->text() != ")") {
+                if (at->text() == ",") ++names;
+                ++at;
+            }
+            At type = at + 1;
+            bool typed = at < end && at->text() == ":";
+            int depth = 0;
+            while (at < end && (depth || (at->text() != ";" && at->text() != ")" && at->text() != "="))) {
+                if (at->text() == "(") ++depth;
+                if (at->text() == ")") --depth;
+                ++at;
+            }
+            At stop = at;
+            while (at < end && at->text() != ";" && at->text() != ")") ++at;
+            for (usize k = 0; k <= names && i < args.size(); ++k, ++i)
+                if (typed && !match(type, stop, args[i].type == c.b.set ? args[i].type : argument_type(args[i]), &args[i])) return false;
+        }
+        for (const auto& argument : found) if (!argument.type) return false;
+        return i == args.size();
+    }
+};
+
+} // namespace generic
+
+Optional<Expr> Parser::deduced_routine(Symbol* first, const Vec<Expr>& args, At at) {
+    Vec<Symbol*> found;
+    for (auto* s = first; s; s = s->overload) {
+        generic::Deduction deduction{c, s->type->generic, {}};
+        if (deduction.run(args)) found.push_back(c.instantiate(s->type->generic, std::move(deduction.found), at)->routine->sym);
+    }
+    if (found.empty()) return {};
+    return overload_set(std::move(found), at);
 }
 
 } // namespace Ftl::Pascal

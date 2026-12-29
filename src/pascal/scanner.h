@@ -13,7 +13,8 @@ struct Mode {
     bool delphi : 1 = true, writable_const : 1 = true;
     bool io_check : 1 = true, extended_syntax : 1 = true, assertions : 1 = false, scoped_enums : 1 = false;
     bool statement_expressions : 1 = true, type_inquiry : 1 = false, record_composition : 1 = false;
-    bool type_helpers : 1 = false;
+    bool type_helpers : 1 = false, implicit_generics : 1 = true;
+    bool anonymous : 1 = true, references : 1 = true, nested_procvars : 1 = false;
     bool inlining : 1 = true, stack_frames : 1 = false;
     u8 alignment = 8, enum_size = 1, pack_set = 1;
 };

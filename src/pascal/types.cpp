@@ -151,7 +151,6 @@ static Layout fields(Type* t, int depth, bool delphi) {
 }
 
 static Layout layout(Type* t, int depth, bool delphi) {
-    if (t->kind == Kind::Parameter) error(*t->at, "layout depends on a generic type parameter");
     if (depth > 256) {
         if (t->at) error(*t->at, "recursive type requires a pointer");
         fatal("recursive type requires a pointer");
@@ -169,7 +168,7 @@ static Layout layout(Type* t, int depth, bool delphi) {
     switch (t->kind) {
         case Kind::Class: case Kind::Interface: case Kind::String: case Kind::ClassRef: case Kind::Helper:
         case Kind::Pointer: case Kind::Nil: case Kind::Dynamic: return {word, word};
-        case Kind::Proc: return {t->of_object ? 2 * word : word, word};
+        case Kind::Proc: return {t->of_object || t->nested ? 2 * word : word, word};
         case Kind::Open: return {2 * word, word};
         case Kind::ShortString: return {t->bytes, 1};
         case Kind::Set: return {t->bytes, t->bytes >= 5 ? 8 : int(t->bytes)};
@@ -268,13 +267,15 @@ static String interface_tables(Compiler& c, Type* t) {
 }
 
 static String proc_alias(Type* t) {
-    String args = t->of_object ? "void*" : "";
+    bool bound = t->of_object || t->nested;
+    String args = bound ? "void*" : "";
     for (const Param& p : t->params) {
         if (!args.empty()) args += ",";
         args += param_type(p);
     }
     String expr = t->result->cpp + "(*)(" + args + ")";
-    if (t->of_object) expr = "PsMethod<" + expr + ">";
+    if (bound) expr = "PsMethod<" + expr + ">";
+    if (t->reference) expr = "PsReference<" + t->result->cpp + (args.empty() ? "" : ",") + args + ">";
     return "using " + t->tag + " = " + expr + ";\n";
 }
 
@@ -349,7 +350,6 @@ void Compiler::prepare_types() {
     // are closed by then, so only new types need lifetime propagation.
     for (usize i = prepared_types; i < types.size(); ++i) {
         Type* t = types[i].get();
-        if (t->generic_owner) continue;
         if ((t->kind == Kind::Class || t->kind == Kind::Interface) && !t->members)
             error(*t->at, "unresolved forward declaration of '" + t->name + "'");
         if (t->kind == Kind::Class || t->object_type) objects::prepare_class(t);
@@ -360,7 +360,7 @@ void Compiler::prepare_types() {
         }
         if (t->kind == Kind::Record || t->kind == Kind::Array || t->kind == Kind::Proc) t->bytes = type_bytes(t);
         t->releases_interfaces = t->kind == Kind::Interface;
-        t->managed = t->releases_interfaces || t->kind == Kind::String || t->kind == Kind::Dynamic;
+        t->managed = t->releases_interfaces || t->reference || t->kind == Kind::String || t->kind == Kind::Dynamic;
     }
     // Inline fields and array elements propagate lifetime requirements,
     // including across cycles such as a record with a dynamic array of Self.
@@ -370,8 +370,7 @@ void Compiler::prepare_types() {
         changed = false;
         for (usize i = prepared_types; i < types.size(); ++i) {
             Type* t = types[i].get();
-            if (t->generic_owner) continue;
-            if (t->releases_interfaces) continue;
+                if (t->releases_interfaces) continue;
             auto inherit = [&](Type* slot) {
                 if (slot->managed && !t->managed) t->managed = changed = true;
                 if (slot->releases_interfaces) t->releases_interfaces = changed = true;
@@ -385,7 +384,7 @@ void Compiler::prepare_types() {
     }
     for (usize i = prepared_types; i < types.size(); ++i) {
         Type* t = types[i].get();
-        if (!t->generic_owner && (t->kind == Kind::Record || t->kind == Kind::Class))
+        if (t->kind == Kind::Record || t->kind == Kind::Class)
             for (auto* f : t->fields)
                 if (f->variant >= 0 && f->type->managed)
                     error(*f->at, "a variant arm cannot contain managed fields");
@@ -398,7 +397,7 @@ void Compiler::number_classes() {
     // one contiguous interval, independent of the depth of the object's class.
     UnorderedMap<Type*, Vec<Type*>> subclasses;
     for (auto& t : types)
-        if (!t->generic_owner && t->kind == Kind::Class) subclasses[t->base].push_back(t.get());
+        if (t->kind == Kind::Class) subclasses[t->base].push_back(t.get());
     u32 next = 0;
     auto visit = [&](auto& self, Type* t) -> void {
         t->class_id = next++;
@@ -416,7 +415,6 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, const Unordered
         auto* t = item.get();
         if (selected && !selected->contains(t)) continue;
         if (prior && prior->contains(t)) continue;
-        if (t->generic_owner) continue;
         if (t->kind == Kind::Record || t->kind == Kind::Class) out += "struct " + t->tag + ";\n";
         if (t->kind == Kind::Class || t->has_vmt) out += "extern PsVmt " + t->tag + "_vmt;\n";
         if (!t->objc_name.empty()) objc = true;
@@ -429,7 +427,7 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, const Unordered
     UnorderedSet<Type*> emitted;
     if (prior) emitted = *prior;
     auto emit = [&](auto&& self, Type* t) -> void {
-        if (!t || t->generic_owner || !emitted.insert(t).second || t == b.object || t->tag == "PsInterfacedObject") return;
+        if (!t || !emitted.insert(t).second || t == b.object || t->tag == "PsInterfacedObject") return;
         if (t->kind == Kind::Proc) {
             if (t->result->kind == Kind::Proc) self(self, t->result);
             for (auto& p : t->params) if (p.type->kind == Kind::Proc) self(self, p.type);
@@ -453,7 +451,6 @@ String Compiler::emit_vtables() {
     String out;
     for (auto& item : types) {
         auto* t = item.get();
-        if (t->generic_owner) continue;
         if (t->kind != Kind::Class && !t->has_vmt) continue;
         String tag = t->tag;
         if (t->object_type) {
