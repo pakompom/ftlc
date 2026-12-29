@@ -7276,7 +7276,7 @@ Expr* Parser::destroy_any(Expr* obj) {
         );
     }
     if (!obj->ty->is_vector()) return nullptr;
-    Type* et = obj->ty->base;
+    Type* et = vector_element(obj->ty);
     if (!elem_needs_dtor(et)) {
         Override no_check(no_exc_check_, true);
         return guarded(

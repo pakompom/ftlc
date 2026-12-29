@@ -1,9 +1,12 @@
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <utility>
+#include <vector>
 
 struct Value;
 void declare(std::initializer_list<std::pair<int, Value>>);
+struct Table { std::vector<std::optional<std::pair<long, Value>>> rows; };
 struct Count {
     Count(std::initializer_list<std::pair<short, Value>>);
     int n;
@@ -31,6 +34,15 @@ int main() {
     const Value value;
     Count count{{1, value}, {2, value}, {3, value}};
     if (count.n != 3 || alive != 1) return 3;
+    {
+        Table table;
+        table.rows.push_back({});
+        table.rows.emplace_back(std::in_place, 5, value);
+        Table copy = table;
+        if (copy.rows.size() != 2 || copy.rows[0] || !copy.rows[1]) return 4;
+        if (copy.rows[1]->first + copy.rows[1]->second.n != 42 || alive != 3) return 5;
+    }
+    if (alive != 1) return 6;
     std::multimap<int, Value> m;
     auto i = m.insert(m.end(), {key, value});
     return i->first + i->second.n != 42;

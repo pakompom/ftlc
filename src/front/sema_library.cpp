@@ -1228,6 +1228,7 @@ void Parser::close_angle() {
 }
 
 bool Parser::needs_elem_helper(Type* et) {
+    complete_lazy(et);
     if (et->is_string()) return false;
     // The compact nested-vector copy kind carries only the inner size.
     if (et->is_vector())
@@ -1325,7 +1326,7 @@ static bool literal_list(const Expr* e) {
 }
 
 Expr* Parser::vector_from_list(Expr* v, Expr* list) {
-    Type* et = v->ty->base;
+    Type* et = vector_element(v->ty);
     bool reassign = vec_reassign_;
     vec_reassign_ = false;
     if (cxx() && list->args().size() == 1 && list->args()[0]->kind == ExprKind::InitList
@@ -1908,7 +1909,7 @@ Expr* Parser::vector_method(Expr* v, StringView name, Vec<Expr*>& args, SrcLoc l
     }
     if (!emplacing_) check_const_modifier(v, name, loc);
     if (name == "at") ++not_noexcept_;
-    Type* et = v->ty->base;
+    Type* et = vector_element(v->ty);
     if (name == "emplace_back" && cxx()
         && (args.size() != 1 || (et->is_class() && !(args[0]->ty->is_class() && args[0]->ty->sd == et->sd)))
         && none_of(args, [](const Expr* a) { return a->kind == ExprKind::InitList; }))

@@ -4924,8 +4924,14 @@ class Parser : TokenCursor, ParseState, SoftState {
         return int_lit((al << 32) | elem->size, long_type);
     }
     u32 vec_off(HookId f) { return layout_off(HookId::vec_layout, f); }
+    // Naming vector<T> only needs pointers. Its built-in operations need the
+    // element layout and special members, just like ordinary member definitions.
+    Type* vector_element(Type* vt) {
+        complete_lazy(vt->base);
+        return vt->base;
+    }
     Expr* vec_data(Expr* v) {
-        Expr* d = member(v, vec_off(HookId::vec_data), ptr(Types::qual(v->ty->base, v->ty->cv & Type::cv_const)));
+        Expr* d = member(v, vec_off(HookId::vec_data), ptr(Types::qual(vector_element(v->ty), v->ty->cv & Type::cv_const)));
         d->ty = Types::unqual(d->ty);
         return d;
     }

@@ -5193,13 +5193,25 @@ Vec<TArg> Parser::template_args(TemplateDef* td, Vec<TArg> given, usize upto) {
     return given;
 }
 
+static const Type* library_arg_type(const TArg& a) {
+    return a.ty && (a.ty->kind == TypeKind::Ref || a.ty->kind == TypeKind::Ptr) ? a.ty->base : a.ty;
+}
+
 bool Parser::lib_instance_waits(const TemplateDef* td, const Vec<TArg>& args) const {
     if (!td->runtime || (in_runtime() && !naming_alias_)) return false;
     if (naming_alias_ && decl_types_lazy_ && defining_.empty() && td->is_class && any_of(args, [](const TArg& a) {
             return a.ty && a.ty->is_struct() && a.ty->sd && a.ty->sd->user_class;
         }))
         return true;
-    if (!in_type_arg_ || in_runtime() || defining_.empty()) return false;
+    if (in_runtime()) return false;
+    // A wrapper must not force its arguments just by being named. Carry
+    // their deferral through each enclosing class specialization instead.
+    if (td->is_class && (!lazy_insts_.empty() || !nested_pending_.empty()))
+        for (const TArg& a : args) {
+            const Type* t = library_arg_type(a);
+            if (t && t->is_class() && t->sd && t->sd->lazy) return true;
+        }
+    if (!in_type_arg_ || defining_.empty()) return false;
     return any_of(args, [&](const TArg& a) {
         auto it = a.ty && a.ty->is_struct() && a.ty->sd && a.ty->sd->lazy ? lazy_insts_.find(a.ty) : lazy_insts_.end();
         return it != lazy_insts_.end() && it->second.on_demand && !it->second.owner;
@@ -5236,10 +5248,7 @@ Type* Parser::instantiate_class(TemplateDef* td, Vec<TArg> args) {
     }();
     if (td->runtime && (!lazy_insts_.empty() || !nested_pending_.empty()) && !lazy_args.contains(td->name)
         && !lib_instance_waits(td, args) && !(td->is_class && lazy_mark(td) == 2))
-        for (const TArg& a : args) {
-            const Type* t = a.ty && (a.ty->kind == TypeKind::Ref || a.ty->kind == TypeKind::Ptr) ? a.ty->base : a.ty;
-            complete_lazy(t);
-        }
+        for (const TArg& a : args) complete_lazy(library_arg_type(a));
     if (!args.empty() && args[0].ty && is_vector_template(td))
         if (Type* t = vector_instance(td, args)) return t;
     if (!args.empty() && args[0].ty && td->runtime && is_hook(td->name, HookId::lib_basic_string))
