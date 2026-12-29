@@ -124,6 +124,8 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
         if ((a->kind == Kind::Pointer || a->kind == Kind::Array) && a->base->kind == Kind::Char)
             return t->wide == a->base->wide ? Convert1 : Convert3;
     }
+    if (character_array(t) && a->str()) return Convert1;
+    if (character_array(t) && a->kind == Kind::Char && arg.constant) return Convert2;
     if (t->kind == Kind::Pointer && t->base->kind == Kind::Char) {
         if (a->kind == Kind::Char && arg.constant) return t->base->wide ? Convert2 : Convert1;
         if (a->str() && arg.literal) return t->base->wide == a->wide ? Convert2 : Convert3;
@@ -712,6 +714,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         }
         code += ")";
     }
+    if (r && r->io_check && call_at->mode.io_check) code = "(" + code + ",ps_io_check())";
     prefix += finalize;
     u32 plan = 0;
     if (delphi && selector) {

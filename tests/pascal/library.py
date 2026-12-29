@@ -312,3 +312,26 @@ begin
   WriteLn(Round(StrToFloatDef('3.5',0,Settings)*10))
 end.
 """, "2000-02-29 13:04:07.008\n-1 1\n1,25\n35\n")
+
+
+def test_system_routines(compiler, work):
+    check(compiler, work, """program Routines;
+{$mode objfpc}{$H+}
+uses sysutils;
+var f: text; s: string; i: longint; ss: shortstring; g: file;
+begin
+  writeln(hexstr(255,4),' ',octstr(8,4),' ',binstr(5,8),' ',hexstr($123456789ABCDEF0,16));
+  writeln(hi(word($1234)),' ',lo(word($1234)),' ',swap(word($1234)),' ',swapendian(longint($12345678)));
+  i:=$12345678; writeln(hi(i),' ',lo(i), ' ', rordword(i,8),' ',popcnt(dword(i)), ' ', beton(i));
+  assign(f,'zz_q.txt'); rewrite(f); writeln(f,'hello'); close(f);
+  rename(f,'zz_r.txt'); erase(f);
+  {$I-} erase(f); {$I+} writeln(ioresult);
+  {$I-} mkdir('nonexist/a'); {$I+} writeln(ioresult);
+  try erase(f) except on e: einouterror do writeln(e.classname,' ',e.errorcode) end;
+  ss := space(3); writeln('[',ss,']'); writeln(lowercase('ABC'), stringrefcount(s));
+  i:=5; writeln(interlockedexchange(i,7),interlockedexchangeadd(i,2),i);
+  writeln(length(utf8tostring('abc')));
+  assign(g,'zz_s'); rewrite(g,1); blockwrite(g,i,4); blockwrite(g,i,4); seek(g,4); truncate(g); writeln(filesize(g)); close(g); erase(g);
+end.
+""", "00FF 0010 00000101 123456789ABCDEF0\n18 52 13330 2018915346\n4660 22136 2014458966 13 2018915346\n"
+     "2\n2\nEInOutError 2\n[   ]\nabc0\n579\n3\n4\n")

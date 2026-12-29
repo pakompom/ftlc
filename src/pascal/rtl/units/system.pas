@@ -1,4 +1,6 @@
 unit System;
+{ Declarations that every program sees in addition to the compiler's own
+  types and intrinsics. A program only pays for the routines it calls. }
 interface
 type
   TGUID = packed record
@@ -8,5 +10,376 @@ type
   end;
   PGUID = ^TGUID;
   TArray<T> = array of T;
+  THandle = Integer;
+  TProcedure = procedure;
+  PText = ^Text;
+  PPPointer = ^PPointer;
+  PCodePointer = ^CodePointer;
+  PPAnsiChar = ^PAnsiChar;
+  PPWideChar = ^PWideChar;
+  PPByte = ^PByte;
+  PBoolean8 = ^Boolean;
+  PNativeInt = ^NativeInt;
+  PNativeUInt = ^NativeUInt;
+  PDate = ^TDateTime;
+  PDateTime = ^TDateTime;
+  HMODULE = PtrInt;
+  TExitCode = LongInt;
+const
+  sLineBreak = LineEnding;
+  AllowDirectorySeparators: set of AnsiChar = ['/','\'];
+  ExtensionSeparator = '.';
+  AllFilesMask = '*';
+  LFNSupport = True;
+  CtrlZMarksEOF: Boolean = False;
+  MaxPathLen = 1024;
+  UnusedHandle = -1;
+  CP_ACP = 0;
+  CP_OEMCP = 1;
+  CP_UTF16 = 1200;
+  CP_UTF16BE = 1201;
+  CP_UTF7 = 65000;
+  CP_ASCII = 20127;
+  fmClosed = $D7B0;
+  fmInput = $D7B1;
+  fmOutput = $D7B2;
+  fmInOut = $D7B3;
+  fmAppend = $D7B4;
+  S_OK = 0;
+  S_FALSE = 1;
+  E_NOINTERFACE = HRESULT($80004002);
+  E_NOTIMPL = HRESULT($80004001);
+  E_UNEXPECTED = HRESULT($8000FFFF);
+var
+  ErrorAddr: CodePointer;
+  ErrorCode: Word;
+  IsLibrary: Boolean = False;
+  IsConsole: Boolean = True;
+  IsMultiThread: Boolean = False;
+  ReturnNilIfGrowHeapFails: Boolean = False;
+
+function HexStr(Value: Int64; Count: Byte): ShortString; overload;
+function HexStr(Value: Pointer): ShortString; overload;
+function OctStr(Value: Int64; Count: Byte): ShortString;
+function BinStr(Value: Int64; Count: Byte): ShortString;
+function Space(Count: Byte): ShortString;
+
+function Hi(B: Byte): Byte; overload; inline;
+function Hi(I: SmallInt): Byte; overload; inline;
+function Hi(W: Word): Byte; overload; inline;
+function Hi(L: LongInt): Word; overload; inline;
+function Hi(L: LongWord): Word; overload; inline;
+function Hi(L: Int64): LongWord; overload; inline;
+function Hi(L: QWord): LongWord; overload; inline;
+function Lo(B: Byte): Byte; overload; inline;
+function Lo(I: SmallInt): Byte; overload; inline;
+function Lo(W: Word): Byte; overload; inline;
+function Lo(L: LongInt): Word; overload; inline;
+function Lo(L: LongWord): Word; overload; inline;
+function Lo(L: Int64): LongWord; overload; inline;
+function Lo(L: QWord): LongWord; overload; inline;
+function Swap(X: Word): Word; overload; inline;
+function Swap(X: SmallInt): SmallInt; overload; inline;
+function Swap(X: LongWord): LongWord; overload; inline;
+function Swap(X: LongInt): LongInt; overload; inline;
+function Swap(X: QWord): QWord; overload; inline;
+function Swap(X: Int64): Int64; overload; inline;
+function SwapEndian(X: Word): Word; overload; inline;
+function SwapEndian(X: SmallInt): SmallInt; overload; inline;
+function SwapEndian(X: LongWord): LongWord; overload; inline;
+function SwapEndian(X: LongInt): LongInt; overload; inline;
+function SwapEndian(X: QWord): QWord; overload; inline;
+function SwapEndian(X: Int64): Int64; overload; inline;
+function BEtoN(X: Word): Word; overload; inline;
+function BEtoN(X: SmallInt): SmallInt; overload; inline;
+function BEtoN(X: LongWord): LongWord; overload; inline;
+function BEtoN(X: LongInt): LongInt; overload; inline;
+function BEtoN(X: QWord): QWord; overload; inline;
+function BEtoN(X: Int64): Int64; overload; inline;
+function NtoBE(X: Word): Word; overload; inline;
+function NtoBE(X: SmallInt): SmallInt; overload; inline;
+function NtoBE(X: LongWord): LongWord; overload; inline;
+function NtoBE(X: LongInt): LongInt; overload; inline;
+function NtoBE(X: QWord): QWord; overload; inline;
+function NtoBE(X: Int64): Int64; overload; inline;
+function RolByte(X: Byte; Count: Byte = 1): Byte; inline;
+function RorByte(X: Byte; Count: Byte = 1): Byte; inline;
+function RolWord(X: Word; Count: Byte = 1): Word; inline;
+function RorWord(X: Word; Count: Byte = 1): Word; inline;
+function RolDWord(X: LongWord; Count: Byte = 1): LongWord; inline;
+function RorDWord(X: LongWord; Count: Byte = 1): LongWord; inline;
+function RolQWord(X: QWord; Count: Byte = 1): QWord; inline;
+function RorQWord(X: QWord; Count: Byte = 1): QWord; inline;
+function PopCnt(X: Byte): Byte; overload; external name 'ps_popcount';
+function PopCnt(X: Word): Word; overload; external name 'ps_popcount';
+function PopCnt(X: LongWord): LongWord; overload; external name 'ps_popcount';
+function PopCnt(X: QWord): QWord; overload; external name 'ps_popcount';
+
+function InterlockedExchange(var Target: LongInt; Value: LongInt): LongInt; overload; external name 'ps_exchange';
+function InterlockedExchange(var Target: LongWord; Value: LongWord): LongWord; overload; external name 'ps_exchange';
+function InterlockedExchange(var Target: Pointer; Value: Pointer): Pointer; overload; external name 'ps_exchange';
+function InterlockedExchangeAdd(var Target: LongInt; Value: LongInt): LongInt; overload; external name 'ps_exchange_add';
+function InterlockedExchangeAdd(var Target: LongWord; Value: LongWord): LongWord; overload; external name 'ps_exchange_add';
+function InterlockedIncrement64(var Target: Int64): Int64;
+function InterlockedDecrement64(var Target: Int64): Int64;
+function InterlockedExchange64(var Target: Int64; Value: Int64): Int64; external name 'ps_exchange';
+function InterlockedExchangeAdd64(var Target: Int64; Value: Int64): Int64; external name 'ps_exchange_add';
+procedure ReadBarrier; external name 'ps_memory_barrier';
+procedure WriteBarrier; external name 'ps_memory_barrier';
+procedure ReadWriteBarrier; external name 'ps_memory_barrier';
+procedure MemoryBarrier; external name 'ps_memory_barrier';
+
+function GetMemory(Size: PtrUInt): Pointer;
+function ReallocMemory(P: Pointer; Size: PtrUInt): Pointer;
+function FreeMemory(P: Pointer): PtrUInt;
+function StringElementSize(const S: AnsiString): Word; overload;
+function StringElementSize(const S: UnicodeString): Word; overload;
+function StringRefCount(const S: AnsiString): SizeInt; overload;
+function StringRefCount(const S: UnicodeString): SizeInt; overload;
+procedure MoveChar0(const Source; var Dest; Count: SizeInt);
+function IndexChar0(const Buffer; Count: SizeInt; C: AnsiChar): SizeInt;
+function CompareChar0(const A, B; Count: SizeInt): SizeInt;
+
+function LowerCase(const S: AnsiString): AnsiString; overload; external name 'ps_lower_case';
+function LowerCase(C: AnsiChar): AnsiChar; overload;
+function LowerCase(const S: UnicodeString): UnicodeString; overload; external name 'ps_wide_lower';
+function UTF8ToString(const S: AnsiString): UnicodeString;
+function UTF8ToAnsi(const S: AnsiString): AnsiString;
+function AnsiToUtf8(const S: AnsiString): AnsiString;
+function UnicodeToUtf8(Dest: PAnsiChar; Size: SizeUInt; Source: PWideChar; Count: SizeUInt): SizeUInt;
+function Utf8ToUnicode(Dest: PWideChar; Size: SizeUInt; Source: PAnsiChar; Count: SizeUInt): SizeUInt;
+function StringToWideChar(const S: AnsiString; Dest: PWideChar; Size: SizeInt): PWideChar;
+function WideCharLenToString(S: PWideChar; Count: SizeInt): UnicodeString;
+
+procedure RunError(Code: Word); overload; noreturn;
+procedure RunError; overload; noreturn;
+{ With $I+ the caller checks the result of these after the call. }
+procedure Erase(var F: Text); overload; iocheck; external name 'ps_erase';
+procedure Erase(var F: file); overload; iocheck; external name 'ps_erase';
+procedure Rename(var F: Text; const Name: AnsiString); overload; iocheck; external name 'ps_rename';
+procedure Rename(var F: file; const Name: AnsiString); overload; iocheck; external name 'ps_rename';
+procedure Truncate(var F: file); iocheck; external name 'ps_truncate';
+procedure MkDir(const Path: AnsiString); iocheck; external name 'ps_mkdir';
+procedure RmDir(const Path: AnsiString); iocheck; external name 'ps_rmdir';
+procedure ChDir(const Path: AnsiString); iocheck; external name 'ps_chdir';
+procedure GetDir(Drive: Byte; var Path: AnsiString); overload;
+procedure GetDir(Drive: Byte; var Path: ShortString); overload;
+procedure SetTextBuf(var F: Text; var Buffer); overload;
+procedure SetTextBuf(var F: Text; var Buffer; Size: SizeInt); overload;
+
 implementation
+
+function CurrentDir: AnsiString; external name 'ps_current_dir';
+procedure Terminate(Code: Word); external name 'ps_run_error'; noreturn;
+
+const
+  HexDigits: array[0..15] of AnsiChar = '0123456789ABCDEF';
+
+{ The low Count digits of a value, each one taking Bits bits. }
+function Digits(Value: QWord; Count: Byte; Bits: Integer): ShortString;
+var I: Integer;
+begin
+  SetLength(Result, Count);
+  for I := Count downto 1 do begin
+    Result[I] := HexDigits[Value and ((1 shl Bits) - 1)];
+    Value := Value shr Bits
+  end
+end;
+function HexStr(Value: Int64; Count: Byte): ShortString;
+begin Result := Digits(QWord(Value), Count, 4) end;
+function HexStr(Value: Pointer): ShortString;
+begin Result := Digits(PtrUInt(Value), SizeOf(Pointer) * 2, 4) end;
+function OctStr(Value: Int64; Count: Byte): ShortString;
+begin Result := Digits(QWord(Value), Count, 3) end;
+function BinStr(Value: Int64; Count: Byte): ShortString;
+begin Result := Digits(QWord(Value), Count, 1) end;
+function Space(Count: Byte): ShortString;
+begin
+  SetLength(Result, Count);
+  FillChar(Result[1], Count, ' ')
+end;
+
+function Hi(B: Byte): Byte; begin Result := B shr 4 end;
+function Hi(I: SmallInt): Byte; begin Result := Byte(Word(I) shr 8) end;
+function Hi(W: Word): Byte; begin Result := Byte(W shr 8) end;
+function Hi(L: LongInt): Word; begin Result := Word(LongWord(L) shr 16) end;
+function Hi(L: LongWord): Word; begin Result := Word(L shr 16) end;
+function Hi(L: Int64): LongWord; begin Result := LongWord(QWord(L) shr 32) end;
+function Hi(L: QWord): LongWord; begin Result := LongWord(L shr 32) end;
+function Lo(B: Byte): Byte; begin Result := B and 15 end;
+function Lo(I: SmallInt): Byte; begin Result := Byte(I) end;
+function Lo(W: Word): Byte; begin Result := Byte(W) end;
+function Lo(L: LongInt): Word; begin Result := Word(L) end;
+function Lo(L: LongWord): Word; begin Result := Word(L) end;
+function Lo(L: Int64): LongWord; begin Result := LongWord(L) end;
+function Lo(L: QWord): LongWord; begin Result := LongWord(L) end;
+function RolByte(X: Byte; Count: Byte): Byte;
+begin Result := Byte((LongWord(X) shl (Count and 7)) or (LongWord(X) shr (-Count and 7))) end;
+function RorByte(X: Byte; Count: Byte): Byte;
+begin Result := Byte((LongWord(X) shr (Count and 7)) or (LongWord(X) shl (-Count and 7))) end;
+function RolWord(X: Word; Count: Byte): Word;
+begin Result := Word((LongWord(X) shl (Count and 15)) or (LongWord(X) shr (-Count and 15))) end;
+function RorWord(X: Word; Count: Byte): Word;
+begin Result := Word((LongWord(X) shr (Count and 15)) or (LongWord(X) shl (-Count and 15))) end;
+function RolDWord(X: LongWord; Count: Byte): LongWord;
+begin Result := (X shl (Count and 31)) or (X shr (-Count and 31)) end;
+function RorDWord(X: LongWord; Count: Byte): LongWord;
+begin Result := (X shr (Count and 31)) or (X shl (-Count and 31)) end;
+function RolQWord(X: QWord; Count: Byte): QWord;
+begin Result := (X shl (Count and 63)) or (X shr (-Count and 63)) end;
+function RorQWord(X: QWord; Count: Byte): QWord;
+begin Result := (X shr (Count and 63)) or (X shl (-Count and 63)) end;
+function Swap(X: Word): Word; begin Result := RolWord(X, 8) end;
+function Swap(X: SmallInt): SmallInt; begin Result := SmallInt(RolWord(Word(X), 8)) end;
+function Swap(X: LongWord): LongWord; begin Result := RolDWord(X, 16) end;
+function Swap(X: LongInt): LongInt; begin Result := LongInt(RolDWord(LongWord(X), 16)) end;
+function Swap(X: QWord): QWord; begin Result := RolQWord(X, 32) end;
+function Swap(X: Int64): Int64; begin Result := Int64(RolQWord(QWord(X), 32)) end;
+function SwapEndian(X: Word): Word; begin Result := RolWord(X, 8) end;
+function SwapEndian(X: SmallInt): SmallInt; begin Result := SmallInt(RolWord(Word(X), 8)) end;
+function SwapEndian(X: LongWord): LongWord;
+begin Result := (RolDWord(X, 8) and $00FF00FF) or (RorDWord(X, 8) and LongWord($FF00FF00)) end;
+function SwapEndian(X: LongInt): LongInt; begin Result := LongInt(SwapEndian(LongWord(X))) end;
+function SwapEndian(X: QWord): QWord;
+begin Result := (QWord(SwapEndian(LongWord(X))) shl 32) or SwapEndian(LongWord(X shr 32)) end;
+function SwapEndian(X: Int64): Int64; begin Result := Int64(SwapEndian(QWord(X))) end;
+function BEtoN(X: Word): Word; begin Result := SwapEndian(X) end;
+function BEtoN(X: SmallInt): SmallInt; begin Result := SwapEndian(X) end;
+function BEtoN(X: LongWord): LongWord; begin Result := SwapEndian(X) end;
+function BEtoN(X: LongInt): LongInt; begin Result := SwapEndian(X) end;
+function BEtoN(X: QWord): QWord; begin Result := SwapEndian(X) end;
+function BEtoN(X: Int64): Int64; begin Result := SwapEndian(X) end;
+function NtoBE(X: Word): Word; begin Result := SwapEndian(X) end;
+function NtoBE(X: SmallInt): SmallInt; begin Result := SwapEndian(X) end;
+function NtoBE(X: LongWord): LongWord; begin Result := SwapEndian(X) end;
+function NtoBE(X: LongInt): LongInt; begin Result := SwapEndian(X) end;
+function NtoBE(X: QWord): QWord; begin Result := SwapEndian(X) end;
+function NtoBE(X: Int64): Int64; begin Result := SwapEndian(X) end;
+
+function InterlockedIncrement64(var Target: Int64): Int64;
+begin Result := InterlockedExchangeAdd64(Target, 1) + 1 end;
+function InterlockedDecrement64(var Target: Int64): Int64;
+begin Result := InterlockedExchangeAdd64(Target, -1) - 1 end;
+
+function GetMemory(Size: PtrUInt): Pointer;
+begin GetMem(Result, Size) end;
+function ReallocMemory(P: Pointer; Size: PtrUInt): Pointer;
+begin
+  ReallocMem(P, Size);
+  Result := P
+end;
+function FreeMemory(P: Pointer): PtrUInt;
+begin Result := FreeMem(P) end;
+type
+  { The header in front of the characters of a managed string. }
+  PStringHeader = ^TStringHeader;
+  TStringHeader = record
+    CodePage, ElementSize: Word;
+    RefCount: LongInt;
+    Length: SizeInt;
+  end;
+function StringRefCount(const S: AnsiString): SizeInt;
+begin
+  if Pointer(S) = nil then Result := 0
+  else Result := PStringHeader(PtrUInt(Pointer(S)) - SizeOf(TStringHeader))^.RefCount
+end;
+function StringRefCount(const S: UnicodeString): SizeInt;
+begin
+  if Pointer(S) = nil then Result := 0
+  else Result := PStringHeader(PtrUInt(Pointer(S)) - SizeOf(TStringHeader))^.RefCount
+end;
+function StringElementSize(const S: AnsiString): Word;
+begin Result := 1 end;
+function StringElementSize(const S: UnicodeString): Word;
+begin Result := 2 end;
+
+function IndexChar0(const Buffer; Count: SizeInt; C: AnsiChar): SizeInt;
+var P: PAnsiChar; I: SizeInt;
+begin
+  P := @Buffer;
+  for I := 0 to Count - 1 do begin
+    if P[I] = C then Exit(I);
+    if P[I] = #0 then Break
+  end;
+  Result := -1
+end;
+procedure MoveChar0(const Source; var Dest; Count: SizeInt);
+var N: SizeInt;
+begin
+  if Count = 0 then Exit;
+  N := IndexByte(Source, Count, 0);
+  if N < 0 then N := Count;
+  Move(Source, Dest, N)
+end;
+function CompareChar0(const A, B; Count: SizeInt): SizeInt;
+var I: SizeInt; P, Q: PAnsiChar;
+begin
+  P := @A;
+  Q := @B;
+  for I := 0 to Count - 1 do begin
+    if P[I] <> Q[I] then Exit(Ord(P[I]) - Ord(Q[I]));
+    if P[I] = #0 then Break
+  end;
+  Result := 0
+end;
+
+function LowerCase(C: AnsiChar): AnsiChar;
+begin
+  Result := C;
+  if (C >= 'A') and (C <= 'Z') then Result := AnsiChar(Ord(C) + 32)
+end;
+function UTF8ToString(const S: AnsiString): UnicodeString; begin Result := UTF8Decode(S) end;
+function UTF8ToAnsi(const S: AnsiString): AnsiString; begin Result := S end;
+function AnsiToUtf8(const S: AnsiString): AnsiString; begin Result := S end;
+function UnicodeToUtf8(Dest: PAnsiChar; Size: SizeUInt; Source: PWideChar; Count: SizeUInt): SizeUInt;
+var U: UnicodeString; S: AnsiString; N: SizeUInt;
+begin
+  if Source = nil then Exit(0);
+  SetString(U, Source, Count);
+  S := UTF8Encode(U);
+  N := Length(S);
+  if Dest = nil then Exit(N + 1);
+  if Size = 0 then Exit(0);
+  { Never cut a character in half. }
+  if N >= Size then begin
+    N := Size - 1;
+    while (N > 0) and (Ord(S[N + 1]) and $C0 = $80) do Dec(N)
+  end;
+  if N > 0 then Move(S[1], Dest^, N);
+  Dest[N] := #0;
+  Result := N + 1
+end;
+function Utf8ToUnicode(Dest: PWideChar; Size: SizeUInt; Source: PAnsiChar; Count: SizeUInt): SizeUInt;
+var U: UnicodeString; S: AnsiString; N: SizeUInt;
+begin
+  if Source = nil then Exit(0);
+  SetString(S, Source, Count);
+  U := UTF8Decode(S);
+  N := Length(U);
+  if Dest = nil then Exit(N + 1);
+  if Size = 0 then Exit(0);
+  if N >= Size then N := Size - 1;
+  if N > 0 then Move(U[1], Dest^, N * 2);
+  Dest[N] := #0;
+  Result := N + 1
+end;
+function StringToWideChar(const S: AnsiString; Dest: PWideChar; Size: SizeInt): PWideChar;
+begin
+  Utf8ToUnicode(Dest, Size, PAnsiChar(S), Length(S));
+  Result := Dest
+end;
+function WideCharLenToString(S: PWideChar; Count: SizeInt): UnicodeString;
+begin SetString(Result, S, Count) end;
+
+procedure RunError(Code: Word);
+begin
+  ErrorCode := Code;
+  Terminate(Code)
+end;
+procedure RunError; begin RunError(0) end;
+procedure GetDir(Drive: Byte; var Path: AnsiString); begin Path := CurrentDir end;
+procedure GetDir(Drive: Byte; var Path: ShortString); begin Path := CurrentDir end;
+{ The runtime always buffers text files itself. }
+procedure SetTextBuf(var F: Text; var Buffer); begin end;
+procedure SetTextBuf(var F: Text; var Buffer; Size: SizeInt); begin end;
 end.

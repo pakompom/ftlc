@@ -183,7 +183,9 @@ Module* Compiler::load(const String& path, const String& builtin) {
     m->assertions = std::move(text.assertions);
     m->unit_dirs = std::move(text.unit_dirs);
     for (auto& r : text.resources) resources.push_back(std::move(r));
-    m->exports = scope(&system, m);
+    bool root = m->builtin && path == "<system>";
+    m->exports = root ? &system : scope(&system, m);
+    if (root) system.module = m;
     m->impl = scope(m->exports);
     Parser p(*this, m->exports, m->tokens.data(), &m->tokens.back());
     m->program = !p.take("unit");
@@ -196,7 +198,7 @@ Module* Compiler::load(const String& path, const String& builtin) {
             p.expect(")");
         }
         p.expect(";");
-        if (!m->program && !units.emplace(m->name, m).second)
+        if (!m->program && !root && !units.emplace(m->name, m).second)
             error(*id, "duplicate unit '" + m->name + "'");
     }
     m->prefix = split_units ? unit_prefix(*m) : fresh("ps_unit");
@@ -281,6 +283,7 @@ static void bind_program(Compiler& c, const String& path) {
     phases.next("scan");
     Module* root = c.load(path);
     for (usize i = 0; i < c.modules.size(); ++i) c.implementation(c.modules[i].get());
+    c.visit(c.system.module);
     c.visit(root);
     c.preload.reset();
     phases.next("declarations");

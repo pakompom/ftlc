@@ -311,6 +311,14 @@ String Groups::declarations(usize group, const Vec<Routine*>& uses, const Unorde
     return out;
 }
 
+// Most programs use a small part of each library unit. A whole program binds
+// the rest of a unit's plain routines and methods only when something refers
+// to them. Virtual methods belong to their class table.
+bool Groups::on_demand(Routine* r) const {
+    auto* m = module_of(r);
+    return whole && m && m->builtin && !r->nested && !r->is_virtual && !r->class_init && !r->initializer_ref && !bound.contains(r);
+}
+
 const Groups::Root& Groups::root() {
     if (root_) return *root_;
     root_.emplace();
@@ -329,6 +337,7 @@ Program::Group Groups::translate(usize group) {
     // Each body has an independent scope and a known end. Resume there
     // after a diagnostic instead of guessing how to resynchronize tokens.
     for (auto* r : members[group]) {
+        if (on_demand(r)) continue;
         if (quiet.erase(r)) {
             bound.erase(r);
             inlines.erase(r);
@@ -339,17 +348,25 @@ Program::Group Groups::translate(usize group) {
     String run = startup(group, body);
     String metadata;
     if (!group) {
-        if (whole) {
-            // Binding appends the methods of each new specialization.
-            for (usize i = known_functions; i < c.functions.size(); ++i) {
-                try { bind(c.functions[i], body); }
+        usize next = 0;
+        do {
+            if (!whole) break;
+            // Binding appends the methods of each new specialization, and
+            // the library routines that a body calls.
+            while (known_functions < c.functions.size() || next < body.calls.size()) {
+                bool added = known_functions < c.functions.size();
+                auto* r = added ? c.functions[known_functions++] : body.calls[next++];
+                if (added == on_demand(r)) continue;
+                try { bind(r, body); }
                 catch (const Error&) {}
             }
-            known_functions = c.functions.size();
             known_types = c.types.size();
             c.number_classes();
-        }
-        body.calls.insert(body.calls.end(), root().calls.begin(), root().calls.end());
+            // Interface tables can name more of them.
+            root_.reset();
+            body.calls.insert(body.calls.end(), root().calls.begin(), root().calls.end());
+        } while (std::any_of(body.calls.begin() + next, body.calls.end(), [&](Routine* r) { return on_demand(r); }));
+        if (!whole) body.calls.insert(body.calls.end(), root().calls.begin(), root().calls.end());
         metadata = root().metadata;
     }
     // Copy inline bodies and late specializations until nothing new turns

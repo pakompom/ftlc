@@ -191,3 +191,51 @@ def test_scanner_bad_includes(compiler, work):
            files={"broken.inc": "// comment\n{$pop}"})
     reject(compiler, work, "program p; {$I outer.inc} begin end.", "inner.inc:2:3",
            files={"outer.inc": "{$I inner.inc}", "inner.inc": "// comment\r\n  (* open"})
+
+
+def test_macros_and_multiline_strings(compiler, work):
+    check(compiler, work, """program Lexical;
+{$mode objfpc}{$H+}{$goto on}{$R+,Q-}
+{$macro on}
+{$define DOUBLED := (X*2)}
+{$define N := 7}
+{$region 'constants'}
+const CtrlC = ^C; Two = ^M^J;
+{$endregion}
+type PInt = ^Integer;
+label again;
+var X: Integer; P: PInt; S: string;
+begin
+  X := N;
+again:
+  Writeln(DOUBLED, ' ', Ord(CtrlC), ' ', Length(Two));
+  if X < 9 then begin Inc(X); goto again end;
+  P := @X;
+  Writeln(P^, ' ', Length('ab'^M'c'));
+  {$if N > 5} Writeln('large') {$else} Writeln('small') {$endif};
+  S := `one
+  two ``x``
+three`;
+  Writeln(S);
+  {$multilinestringtrimleft 6}
+  S := `a
+        b
+      c`;
+  Writeln(S);
+  S := '''
+    Hello
+      there
+
+    end
+    ''';
+  Writeln(S, '|');
+  {$multilinestringlineending crlf}
+  Writeln(Length(`a
+b`))
+end.
+""", "14 3 2\n16 3 2\n18 3 2\n9 4\nlarge\none\n  two `x`\nthree\na\n  b\nc\n"
+     "Hello\n  there\n\nend|\n4\n")
+    reject(compiler, work, "program Loop; {$macro on}{$define A := A} var x: A; begin end.", "expands without end")
+    reject(compiler, work, "program Text; begin Writeln(`abc) end.", "unterminated multiline string")
+    reject(compiler, work, "program Indent; begin Writeln(\'\'\'\n a\n  \'\'\') end.", "indented less")
+    reject(compiler, work, "program Unknown; {$nosuchthing} begin end.", "unsupported compiler directive")

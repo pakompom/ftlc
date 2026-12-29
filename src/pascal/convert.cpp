@@ -77,6 +77,8 @@ Routine* callback_target(const Expr& arg, Type* t) {
     return nullptr;
 }
 
+bool character_array(const Type* t) { return t->kind == Kind::Array && t->base->kind == Kind::Char; }
+
 bool inherits(Type* source, Type* target, u32 limit) {
     for (Type* t = source; t; t = t->base) {
         if (t == target) return true;
@@ -345,6 +347,10 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     // representations have identical lengths. Open array views are bound
     // by the call, never by a general value conversion.
     if (!cast && t->kind == Kind::Array && from->kind == Kind::Array) invalid();
+    // Text fills a character array from its first element. The rest is
+    // cleared, and what does not fit is dropped.
+    if (!cast && character_array(t) && (from->str() || (from->kind == Kind::Char && e.constant)))
+        return result("ps_char_array<" + t->cpp + ">(" + convert_impl::typed_string(c, e, t->base->wide) + ")");
     if (!cast && t->kind == Kind::Dynamic && from->kind == Kind::Dynamic && !same_storage(t, from)) invalid();
     if (t->kind == Kind::Set && from->kind == Kind::Set) {
         Type* element = e.set_base(b.set);

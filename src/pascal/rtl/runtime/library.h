@@ -473,6 +473,25 @@ PS_RTL int64_t ps_block(PsBinaryFile& file, const void* data, int64_t count,
     if (exact && size_t(done) != bytes) ps_io_fail(writing ? 101 : 100, check);
     return done / file.width;
 }
+// Operations on closed files and directories only record their status.
+PS_LOCAL void ps_file_status(int failed) {
+    if (failed) ps_io_fail(errno == ENOENT ? 2 : errno == ENOTDIR ? 3 : errno == EEXIST || errno == EACCES || errno == ENOTEMPTY ? 5 : 101, false);
+}
+template<class F> void ps_erase(F& file) { if (!ps_io_pending(false)) ps_file_status(unlink(file.path.data())); }
+template<class F> void ps_rename(F& file, const PsStr& name) {
+    if (ps_io_pending(false)) return;
+    int failed = rename(file.path.data(), name.data());
+    ps_file_status(failed);
+    if (!failed) file.path = name;
+}
+PS_RTL void ps_truncate(PsBinaryFile& file) {
+    if (ps_io_pending(false)) return;
+    if (file.fd < 0) ps_io_fail(103, false);
+    else ps_file_status(ftruncate(file.fd, lseek(file.fd, 0, SEEK_CUR)));
+}
+PS_RTL void ps_mkdir(const PsStr& path) { if (!ps_io_pending(false)) ps_file_status(mkdir(path.data(), 0777)); }
+PS_RTL void ps_rmdir(const PsStr& path) { if (!ps_io_pending(false)) ps_file_status(rmdir(path.data())); }
+PS_RTL void ps_chdir(const PsStr& path) { if (!ps_io_pending(false)) ps_file_status(chdir(path.data())); }
 PS_RTL bool ps_file_exists(const PsStr& path) {
     struct stat s;
     return stat(path.data(),&s)==0 && !S_ISDIR(s.st_mode);

@@ -41,6 +41,11 @@ PS_RTL void ps_shutdown() {
     ps_shutdown();
     exit(ps_exitcode);
 }
+[[noreturn]] PS_RTL void ps_run_error(int code) {
+    fflush(stdout);
+    fprintf(stderr, "Runtime error %d at $%016llX\n", code, (unsigned long long)(uintptr_t)__builtin_return_address(0));
+    ps_halt(code);
+}
 PS_RTL PsStr ps_param(int i) { return i >= 0 && i < ps_argc ? PsStr(ps_argv[i]) : PsStr(); }
 [[noreturn]] void ps_assertion_failed(const PsStr& message);
 [[noreturn]] void ps_io_failed(int status, const PsStr& message);
@@ -70,6 +75,9 @@ struct PsCritical {
     void init() { lock = new std::recursive_mutex(); }
     void done() { delete lock; lock = nullptr; }
 };
+template<class T> T ps_exchange(T& cell, T value) { return __atomic_exchange_n(&cell, value, __ATOMIC_SEQ_CST); }
+template<class T> T ps_exchange_add(T& cell, T value) { return __atomic_fetch_add(&cell, value, __ATOMIC_SEQ_CST); }
+inline void ps_memory_barrier() { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 template<class T> T ps_compare_exchange(T& cell, T value, T expected) {
     __atomic_compare_exchange_n(&cell, &expected, value, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
     return expected;
@@ -187,6 +195,7 @@ PS_RTL bool ps_io_pending(bool check) {
     if (check) ps_io_fail(ps_ioresult(), true);
     return true;
 }
+PS_RTL void ps_io_check() { ps_io_pending(true); }
 PS_RTL bool ps_text_ready(PsFile& file, bool output, bool check) {
     if (ps_io_pending(check)) return false;
     if (!file.stream) ps_io_fail(103, check);

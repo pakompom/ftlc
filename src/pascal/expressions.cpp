@@ -281,6 +281,11 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
     if (!t->array() && !t->str() && t->kind != Kind::Pointer) error(*at, "value is not indexable");
     Type* elem = t->str() ? (t->wide ? p.b.wch : p.b.ch) : t->base;
     if (e.is_type) return selected_type(elem);
+    if (p.pos->mode.range_check && index.constant && (t->kind == Kind::Array || t->kind == Kind::ShortString)) {
+        i64 low = t->kind == Kind::Array ? t->low : 0;
+        if (index.value < low || index.value > t->high)
+            error(*(index.origin ? index.origin : at), "index is outside " + std::to_string(low) + ".." + std::to_string(t->high));
+    }
     if (index.type->kind == Kind::Char && index.type->bytes == 1)
         index = p.convert(std::move(index), p.b.u8, true);
     bool fixed = t->kind == Kind::Array && e.sym && e.sym->role == Role::Var;
@@ -587,8 +592,14 @@ Expr Parser::lookup(At at) {
     const String& name = at->text();
     if (c.generic_routines && !is(".")) {
         auto* found = find_generic(at);
-        if (found && (generic_arity(true) || (at->mode.implicit_generics && is("(") && !scope->lookup(name, binding_limit))))
-            return generic_member(nullptr, found, at);
+        // A plain routine of the same name wins, unless it is only the one
+        // that System declares for everybody.
+        auto deducible = [&] {
+            if (!at->mode.implicit_generics || !is("(")) return false;
+            auto* plain = scope->lookup(name, binding_limit);
+            return !plain || (plain->scope == &c.system && found->scope != &c.system);
+        };
+        if (found && (generic_arity(true) || deducible())) return generic_member(nullptr, found, at);
     }
     // A handler nested inside a with can introduce a nearer binding.
     // Conversely, fields added by a nested with hide the handler variable

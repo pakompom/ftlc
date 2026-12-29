@@ -892,11 +892,10 @@ void Compiler::setup() {
     pi.literal = pi.demand.constant = true;
     setup_objects();
     setup_platform();
+    // The runtime defines the storage of the variables above.
+    system.vars.clear();
     // The rest is ordinary Pascal, declared in the same scope.
-    system_text = scanner.scan_text("<system>", String(library_unit("system")), "delphi");
-    Parser p(*this, &system, system_text.tokens.data(), &system_text.tokens.back());
-    while (!p.take("interface")) ++p.pos;
-    p.declarations(true);
+    load("<system>", String(library_unit("system")));
 }
 
 } // namespace Ftl::Pascal

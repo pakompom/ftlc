@@ -77,6 +77,8 @@ inline unsigned ps_bit_scan(std::uint64_t x, bool reverse) {
     return reverse ? std::bit_width(x) - 1 : std::countr_zero(x);
 }
 
+template<class T> inline T ps_popcount(T x) { return T(__builtin_popcountll(x)); }
+
 template<class T> inline T ps_sqr(T a) { return a * a; }
 inline double ps_frac(double x) { return x - std::trunc(x); }
 

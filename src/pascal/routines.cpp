@@ -360,6 +360,7 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
         } else if (is("inline")) { inline_at = next(); r->inline_hint = inline_at->mode.inlining; }
         else if (take("noinline")) r->no_inline = true;
         else if (take("noreturn")) r->no_return = true;
+        else if (c.active_module && c.active_module->builtin && take("iocheck")) r->io_check = true;
         else if (is("varargs")) { varargs_at = next(); r->varargs = true; }
         else if (take("external")) {
             if (r->nested) error(*r->at, "a nested routine cannot be external");

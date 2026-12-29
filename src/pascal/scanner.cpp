@@ -364,6 +364,8 @@ static Optional<bool> switch_flag(Mode& m, StringView key, const Token* at = nul
     OPTION(key == "x" || key == "extendedsyntax", extended_syntax)
     OPTION(key == "pointermath", pointer_math)
     OPTION(key == "scopedenums", scoped_enums)
+    OPTION(key == "coperators", c_operators)
+    OPTION(key == "m" || key == "typeinfo", published)
     OPTION(key == "inline", inlining)
     OPTION(key == "legacypc24", pc24)
     OPTION(key == "pc24compact", compact)
@@ -373,12 +375,23 @@ static Optional<bool> switch_flag(Mode& m, StringView key, const Token* at = nul
     return {};
 }
 
+// Settings that only decide how text becomes tokens.
+struct Lexical {
+    static constexpr u16 trim_all = 0xffff;
+    bool multiline = true, macros = false, goto_labels = true;
+    bool legacy_ifend = false; // $IF ends with $IFEND, the others with $ENDIF
+    bool trim_auto = false; // strip continuation lines to the opening quote's column
+    u16 trim = 0; // leading blanks to drop from each continuation line
+    StringView newline = "\n"; // written for each line end, empty to keep the source's
+};
+
 struct Input {
     Words& words;
     const String* path;
     StringView source;
     usize pos = 0;
     u32 line = 1, column = 1;
+    const Lexical* lexical = nullptr;
 
     char peek(usize delta = 0) const { return pos + delta < source.size() ? source[pos + delta] : 0; }
     bool done() const { return pos == source.size(); }
@@ -439,12 +452,103 @@ struct Input {
         }
         return value;
     }
+    // Copy one line end, normalized unless the source's own is wanted.
+    void line_end(String& value) {
+        usize start = pos;
+        take();
+        value += lexical->newline.empty() ? since(start) : lexical->newline;
+    }
+    bool at_line_end() const { return peek() == '\r' || peek() == '\n'; }
+
+    // `...` spans lines and doubles any backtick inside.
+    void backtick(const Token& start, String& value) {
+        auto trim = [&] {
+            for (u32 n = lexical->trim_auto ? start.column : lexical->trim; n && (peek() == ' ' || peek() == '\t'); --n) take();
+        };
+        take();
+        trim();
+        for (;;) {
+            if (done()) error(start, "unterminated multiline string");
+            if (at_line_end()) {
+                line_end(value);
+                trim();
+                continue;
+            }
+            char c = take();
+            if (c == '`') {
+                if (peek() != '`') return;
+                take();
+            }
+            value += c;
+        }
+    }
+
+    // An odd run of at least three quotes at the end of a line opens a text
+    // block. A line with the same quotes closes it, and their indentation is
+    // removed from every line. The outermost line ends are not included.
+    usize block_quotes() const {
+        usize n = 0;
+        while (peek(n) == '\'') ++n;
+        char next = peek(n);
+        return n > 2 && n % 2 && (next == '\r' || next == '\n') ? n : 0;
+    }
+    void block(const Token& start, usize quotes, String& value) {
+        for (usize i = 0; i < quotes; ++i) take();
+        take();
+        struct Line { usize at, size; u32 number; };
+        Vec<Line> lines;
+        usize indent = 0;
+        for (;;) {
+            usize from = pos, blanks = 0;
+            u32 number = line;
+            while (peek() == ' ' || peek() == '\t') take(), ++blanks;
+            usize n = 0;
+            while (n <= quotes && peek(n) == '\'') ++n;
+            if (n == quotes) {
+                while (n--) take();
+                indent = blanks;
+                break;
+            }
+            while (!done() && !at_line_end()) take();
+            if (done()) error(start, "unterminated multiline string");
+            lines.push_back({from, pos - from, number});
+            take();
+        }
+        for (usize i = 0; i < lines.size(); ++i) {
+            StringView text = source.substr(lines[i].at, lines[i].size);
+            for (usize n = 0; n < min(indent, text.size()); ++n)
+                if (text[n] != ' ' && text[n] != '\t') {
+                    Token bad = start;
+                    bad.line = lines[i].number;
+                    bad.column = u32(n + 1);
+                    error(bad, "line is indented less than the end of the multiline string", &start, "string starts here");
+                }
+            if (i) value += lexical->newline.empty() ? StringView("\n") : lexical->newline;
+            value += text.substr(min(indent, text.size()));
+        }
+    }
     void text(Token& tok) {
         tok.kind = TK::Text;
         String value;
-        while (peek() == '\'' || peek() == '#') {
+        while (peek() == '\'' || peek() == '#' || peek() == '^' || (peek() == '`' && lexical && lexical->multiline)) {
             // Adjacent components share a token but each can fail separately.
             Token part = here(tok.mode);
+            if (peek() == '^') {
+                take();
+                if (done() || at_line_end()) error(part, "expected a control character after '^'");
+                char c = take();
+                if (c >= 'a' && c <= 'z') c -= 32;
+                value += char(c ^ 64);
+                continue;
+            }
+            if (peek() == '`') {
+                backtick(part, value);
+                continue;
+            }
+            if (usize quotes = lexical && lexical->multiline ? block_quotes() : 0) {
+                block(part, quotes, value);
+                continue;
+            }
             if (take() == '#') {
                 if (!number_start(peek())) error(part, "expected character code after '#'");
                 u64 code = number(part, true);
@@ -484,7 +588,7 @@ struct Input {
             tok.kind = TK::Id;
             tok.word = words.identifier(since(start));
         } else if (number_start(c)) number(tok, false);
-        else if (c == '\'' || c == '#') text(tok);
+        else if (c == '\'' || c == '#' || (c == '`' && lexical && lexical->multiline)) text(tok);
         else if (u8(c) < 32 || u8(c) == 127)
             error(tok, "unexpected control character #" + std::to_string(u8(c)));
         else {
@@ -753,9 +857,30 @@ struct Condition {
     }
 };
 
+// Whether "^x" in front of the input is a control character. After a value it
+// dereferences, and in a type it forms a pointer.
+static bool control_character(const Input& input, const Vec<Token>& before) {
+    char after = input.peek(2);
+    if (input.peek() != '^' || before.empty() || letter(after) || digit(after)) return false;
+    const Token& last = before.back();
+    if (last.kind == TK::Id) return last.text() == "in" || last.text() == "case";
+    const String& s = last.text();
+    if (last.kind != TK::Symbol || s == ")" || s == "]" || s == "^" || s == "." || s == "@" || s == ":") return false;
+    if (s != "=") return true;
+    // "X = ^M" depends on the kind of the declaration.
+    for (usize i = before.size(); i--;) {
+        const String& word = before[i].text();
+        if (before[i].kind != TK::Id) continue;
+        if (word == "type") return false;
+        if (word == "const" || word == "begin") return true;
+    }
+    return false;
+}
+
 struct Branch {
     Token at;
     bool parent, taken, saw_else = false;
+    bool expression = false; // opened by $IF
     Vec<Token> assertion;
     String message;
 };
@@ -768,7 +893,11 @@ struct State {
     Vec<Token>& tokens = result.tokens;
     Defines defines;
     Mode mode;
-    Vec<Mode> saved;
+    Lexical lexical;
+    // {$define name := text}. Expanded where the name occurs.
+    StringMap<String> macros;
+    unsigned expansions = 0;
+    Vec<Mode> saved; // {$push} covers the switches on tokens alone, as in FPC
     Vec<Branch> branches;
     bool active = true;
 
@@ -786,6 +915,8 @@ struct State {
         mode.auto_deref = mode.delphi;
         mode.enum_size = mode.delphi ? 1 : 4;
         mode.pack_set = mode.delphi ? 1 : 0;
+        mode.published = false;
+        lexical.multiline = name != "fpc";
         defines.erase("fpc_delphi");
         defines.erase("fpc_objfpc");
         defines.erase("fpc_fpc");
@@ -902,12 +1033,118 @@ struct State {
         return true;
     }
 
+    // Settings without an effect on the programs built here.
+    static bool ignored(StringView cmd) {
+        static const UnorderedSet<StringView> names = {
+            "codepage", "apptype", "imagebase", "asmmode", "setpeflags", "setpeosversion",
+            "setpeuserversion", "setpesubsysversion", "optimization", "excessprecision", "linkframework", "linklib",
+            "warn", "warnings", "notes", "hints", "note", "hint", "o", "d", "debuginfo", "l", "localsymbols", "y",
+            "referenceinfo", "definitioninfo", "region", "endregion", "description", "copyright", "version",
+            "screenname", "appid", "appname", "threadname", "smartlink", "s", "stackchecking", "v", "varstringchecks",
+            "p", "openstrings", "f", "farcalls", "g", "importeddata", "k", "n", "e", "u", "floatingpointemulation",
+            "fputype", "mmx", "saturation", "maxfpuregisters", "minfpconstprec", "profile", "pic",
+            "externalsym", "nodefine", "hppemit", "weakpackageunit", "denypackageunit", "libexport", 
+            "memory", "maxstacksize", "minstacksize", "objectchecks", "implicitexceptions", "ieeeerrors",
+            "safefpuexceptions", "checkfpuexceptions", "wait", "asmcpu", "varparacopyoutcheck", "stringchecks",
+            "checkcasecoverage", "librarypath", "objectpath", "frameworkpath",
+        };
+        return names.contains(cmd);
+    }
+
+    // "{$R+,Q-}" sets several one-letter switches.
+    bool switches(Token at, StringView raw, unsigned prefix, unsigned depth) {
+        if (raw.size() < 5 || !letter(raw[0]) || (raw[1] != '+' && raw[1] != '-') || trim(raw.substr(2)).substr(0, 1) != ",")
+            return false;
+        while (!raw.empty()) {
+            usize n = raw.find(',');
+            StringView part = trim(raw.substr(0, n));
+            if (part.size() != 2) error(at, "expected a switch in compiler directive");
+            directive(at, part, prefix, depth);
+            raw = n == StringView::npos ? StringView() : raw.substr(n + 1);
+        }
+        return true;
+    }
+
+    void line_ending(const Token& at, const String& arg) {
+        if (arg == "cr") lexical.newline = "\r";
+        else if (arg == "crlf") lexical.newline = "\r\n";
+        else if (arg == "lf") lexical.newline = "\n";
+        else if (arg == "platform" || arg == "native") lexical.newline = target_os_windows ? "\r\n" : "\n";
+        else if (arg == "source") lexical.newline = {};
+        else error(at, "unknown line ending '" + arg + "'");
+    }
+
+    // Extended type information is only visible through the RTTI unit, which
+    // the library does not have. Check the directive and leave it at that.
+    void rtti(const Token& at, Token first, StringView value) {
+        Input input{scanner.words, at.file, value, 0, first.line, first.column};
+        Token next;
+        auto read = [&] {
+            while (!input.done() && space(input.peek())) input.take();
+            next = input.here(mode);
+            if (!input.done()) input.token(next);
+        };
+        auto accept = [&](StringView word) {
+            if (next.text() != word) return false;
+            read();
+            return true;
+        };
+        auto expect = [&](StringView word) {
+            if (!accept(word)) error(next.kind == TK::End ? at : next, "expected '" + String(word) + "' in $RTTI");
+        };
+        read();
+        if (!accept("inherit")) expect("explicit");
+        while (accept("methods") || accept("properties") || accept("fields")) {
+            expect("(");
+            bool list = accept("[");
+            do {
+                if (list && next.text() == "]") break;
+                const String& word = next.text();
+                bool known = list ? word == "vcprivate" || word == "vcprotected" || word == "vcpublic" || word == "vcpublished"
+                                  : word.starts_with("defaultmethodrttivisibility") || word.starts_with("defaultfieldrttivisibility") ||
+                                    word.starts_with("defaultpropertyrttivisibility");
+                if (!known) error(next, "expected a visibility class in $RTTI");
+                read();
+            } while (accept(","));
+            if (list) expect("]");
+            expect(")");
+        }
+        if (next.kind != TK::End) error(next, "unexpected text in $RTTI");
+    }
+
+    void message(const Token& at, StringView value) {
+        usize n = 0;
+        while (n < value.size() && letter(value[n])) ++n;
+        String level = fold(value.substr(0, n));
+        StringView text = trim(value.substr(n));
+        if (text.size() > 1 && text.front() == '\'' && text.back() == '\'') text = text.substr(1, text.size() - 2);
+        if (level == "error" || level == "fatal") error(at, String(text));
+        if (level == "warn" || level == "warning") warn_at(Warn::Cpp, at, String(text));
+        else if (!level.empty() && level != "hint" && level != "note" && level != "info")
+            error(at, "unknown message level '" + level + "'");
+    }
+
+    // The text of a macro takes the place of its name. Its tokens keep the
+    // position of that name.
+    void expand(const Token& at, const String& text, unsigned depth) {
+        if (++expansions > 64) error(at, "macro '" + at.spelling() + "' expands without end");
+        usize first = tokens.size();
+        file(*at.file, text, depth + 1);
+        for (usize i = first; i < tokens.size(); ++i) {
+            tokens[i].file = at.file;
+            tokens[i].line = at.line;
+            tokens[i].column = at.column;
+        }
+        --expansions;
+    }
+
     void directive(Token at, StringView body, unsigned prefix, unsigned depth) {
         StringView raw = trim(body);
         if (raw.empty()) error(at, "expected compiler directive after '$'");
         if (raw.find('\0') != StringView::npos) error(at, "NUL in compiler directive");
         usize n = 0;
         while (n < raw.size() && !space(raw[n]) && raw[n] != '(' && raw[n] != '+' && raw[n] != '-') ++n;
+        if (active && switches(at, raw, prefix, depth)) return;
         String cmd = fold(raw.substr(0, n));
         StringView value = trim(raw.substr(n));
         String arg = fold(value);
@@ -925,7 +1162,7 @@ struct State {
             return start.here(mode);
         };
         if (cmd == "if" || cmd == "ifdef" || cmd == "ifndef" || cmd == "ifopt") {
-            Branch branch{at, active, false, false, {}, {}};
+            Branch branch{at, active, false, false, cmd == "if", {}, {}};
             active = active && test(argument(), cmd, value, &branch.assertion);
             if (!branch.assertion.empty()) branch.at = branch.assertion.front();
             branch.taken = active;
@@ -940,6 +1177,8 @@ struct State {
         } else if (cmd == "endif" || cmd == "ifend") {
             if (branches.empty()) error(at, "unmatched $" + cmd);
             Branch b = take_back(branches);
+            if (lexical.legacy_ifend && b.expression != (cmd == "ifend"))
+                error(at, b.expression ? "expected $IFEND to close $IF" : "expected $ENDIF", &b.at, "opened here");
             active = b.parent;
             if (!b.assertion.empty()) {
                 if (b.message.empty()) error(b.at, "expected $FATAL after type-dependent $IF");
@@ -954,7 +1193,20 @@ struct State {
             }
         } else if (!active) return;
         else if (cmd == "define" || cmd == "undef") {
+            usize assign = cmd == "define" ? value.find(":=") : StringView::npos;
+            if (assign != StringView::npos) {
+                String name = fold(trim(value.substr(0, assign)));
+                StringView text = trim(value.substr(assign + 2));
+                check_symbol(at, name);
+                int number = 0;
+                auto [end, failed] = std::from_chars(text.data(), text.data() + text.size(), number);
+                defines[name].reset();
+                if (failed == std::errc() && end == text.data() + text.size()) defines[name] = number;
+                macros[name] = String(text);
+                return;
+            }
             check_symbol(at, arg);
+            macros.erase(arg);
             if (cmd == "define") defines[arg].reset();
             else defines.erase(arg);
         } else if (cmd == "include" || (cmd == "i" && arg != "+" && arg != "-")) {
@@ -970,7 +1222,31 @@ struct State {
             if (scanner.options.verbose)
                 std::fprintf(stderr, "%s:%u:%u: %s\n", at.file->c_str(), at.line, at.column, String(value).c_str());
         } else if (cmd == "mode") dialect(at, arg);
-        else if (cmd == "push") saved.push_back(mode);
+        else if (cmd == "message") message(at, value);
+        else if (cmd == "macro") lexical.macros = flag(at, arg);
+        else if (cmd == "legacyifend") lexical.legacy_ifend = flag(at, arg);
+        else if (cmd == "rtti") rtti(at, argument(), value);
+        else if (cmd == "codealign") {
+            usize n = arg.find('=');
+            unsigned bytes = 0;
+            for (char c : StringView(arg).substr(n == String::npos ? 0 : n + 1)) {
+                if (!digit(c) || bytes > 65536) error(at, "invalid code alignment");
+                bytes = bytes * 10 + (c - '0');
+            }
+            if (bytes & (bytes - 1)) error(at, "code alignment must be a power of two");
+        }
+        else if (cmd == "goto") lexical.goto_labels = flag(at, arg);
+        else if (cmd == "textblock" || cmd == "multilinestringlineending") line_ending(at, arg);
+        else if (cmd == "multilinestringtrimleft") {
+            lexical.trim_auto = arg == "auto";
+            lexical.trim = arg == "all" ? Lexical::trim_all : 0;
+            if (!arg.empty() && digit(arg[0]) &&
+                std::from_chars(arg.data(), arg.data() + arg.size(), lexical.trim).ec != std::errc())
+                error(at, "indentation to remove exceeds 65535");
+        } else if (cmd == "m" && arg != "+" && arg != "-") return; // stack and heap sizes
+        else if (cmd == "zerobasedstrings" || cmd == "bitpacking" || cmd == "checkpointer") {
+            if (flag(at, arg)) error(at, "unsupported compiler directive $" + String(raw));
+        } else if (cmd == "push") saved.push_back(mode);
         else if (cmd == "pop") {
             if (saved.empty()) error(at, "$POP without $PUSH");
             mode = take_back(saved);
@@ -1018,16 +1294,14 @@ struct State {
                 warn_at(Warn::Cpp, at, "unknown mode switch 'pointermath', use the {$POINTERMATH ON} directive");
             else if (arg == "statementexpressions") mode.statement_expressions = enabled;
             else if (arg == "recordcomposition") mode.record_composition = enabled;
+            else if (arg == "multilinestrings") lexical.multiline = enabled;
             // These extensions are already enabled by the parser in every
             // supported dialect. Do not silently accept disabling them.
             else if (enabled && (arg == "out" || arg == "result" || arg == "exceptions")) return;
             else if (arg != "objectivec1" && arg != "advancedrecords")
                 error(at, "unsupported mode switch '" + arg + "'");
-        } else if (cmd != "codepage" && cmd != "apptype" && cmd != "imagebase" && cmd != "asmmode"
-                 && cmd != "setpeflags" && cmd != "optimization" && cmd != "excessprecision"
-                 && cmd != "linkframework" && cmd != "linklib" && cmd != "warn" && cmd != "warnings"
-                 && cmd != "notes" && cmd != "hints" && cmd != "o" && cmd != "d")
-            error(at, "unsupported compiler directive $" + String(raw));
+        } else if (cmd == "l" && arg != "+" && arg != "-") error(at, "cannot link the object file '" + String(value) + "'");
+        else if (!ignored(cmd)) error(at, "unsupported compiler directive $" + String(raw));
     }
 
     void comment(Input& input, const Token& at, unsigned depth) {
@@ -1060,6 +1334,7 @@ struct State {
 
     void file(const String& path, const String& source, unsigned depth) {
         Input input{scanner.words, arena().make<String>(path), source};
+        input.lexical = &lexical;
         if (source.starts_with("\xef\xbb\xbf")) input.pos = 3;
         if (!depth) tokens.reserve(source.size() / 4 + 1);
         while (!input.done()) {
@@ -1084,7 +1359,13 @@ struct State {
                         if (input.take() == '\'') break;
                 }
             } else {
-                input.token(tok);
+                if (c == '^' && control_character(input, tokens)) input.text(tok);
+                else input.token(tok);
+                if (lexical.macros && tok.kind == TK::Id && !macros.empty())
+                    if (auto it = macros.find(tok.text()); it != macros.end()) {
+                        expand(tok, it->second, depth);
+                        continue;
+                    }
                 tokens.push_back(std::move(tok));
             }
         }

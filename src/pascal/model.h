@@ -398,6 +398,7 @@ inline bool compatible_ordinal(Type* a, Type* b) {
 // cannot establish type identity (e.g. Single, Integer and Cardinal).
 bool same_storage(Type* a, Type* b);
 bool inherits(Type* source, Type* target, u32 limit = UINT32_MAX);
+bool character_array(const Type* t);
 // Old-style objects convert to an ancestor by value, reference and pointer.
 inline bool object_upcast(Type* source, Type* target) {
     if (source->kind == Kind::Pointer && target->kind == Kind::Pointer) source = source->base, target = target->base;
@@ -446,6 +447,7 @@ struct Routine {
     bool accessor_body = false;
     bool saved_selector = false;
     generic::Instance* instance = nullptr; // specialized routine, named by its own scope
+    bool io_check = false; // a library routine that can set IOResult
     bool class_init = false; // class constructor or destructor, run by its unit
     unsigned specialization_depth = 0;
     unsigned locals = 0;
@@ -538,7 +540,6 @@ struct Compiler {
     Vec<Resource> resources;
     Builtins b{};
     Scope system;
-    Scanned system_text;
     Vec<Unique<Token>> synthetics;
     Vec<Unique<DefaultArgument>> default_values;
     Vec<Unique<Vec<Symbol*>>> overload_sets;
