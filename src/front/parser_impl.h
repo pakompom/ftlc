@@ -3840,6 +3840,11 @@ class Parser : TokenCursor, ParseState, SoftState {
         bool methods;
     };
     Vec<LateNx> late_nx_;
+    struct TemplateNx {
+        Vec<Var*>* params;
+        usize at = 0;
+    };
+    TemplateNx* template_nx_ = nullptr;
     bool nx_defer_ok_ = false;
     bool no_rewrite_ = false;
     usize nx_defer_at_ = 0;
@@ -3851,6 +3856,8 @@ class Parser : TokenCursor, ParseState, SoftState {
         Vec<Var*> params;
         Vec<u32> packs;
         i8 eager;
+        bool resolving = false, recursive = false;
+        const LazyBody* specialization = nullptr;
     };
     Vec<NxDefer> nx_defer_;
     UnorderedMap<StructDef*, UnorderedMap<u32, Vec<Func*>>> nx_deferred_;

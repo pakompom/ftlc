@@ -4490,7 +4490,9 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                         StringView fn = name && *name ? interner().name(*name) : StringView();
                         char c8 = fn.size() > 8 ? fn[8] : ' ';
                         bool op = fn.starts_with("operator") && !std::isalnum(u8(c8)) && c8 != '_';
-                        if (defer_nx && name && *name && !op && !fn.starts_with("~"))
+                        if (template_nx_ && template_nx_->params == params)
+                            template_nx_->at = at, defer_nx = true;
+                        else if (defer_nx && name && *name && !op && !fn.starts_with("~"))
                             deferred_nx_at = at;
                         else
                             defer_nx = false;

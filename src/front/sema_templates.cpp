@@ -6541,6 +6541,8 @@ void Parser::decl_defaults(TemplateDef* td, const Vec<TArg>& args, Vec<Var*>& pa
     softly([&] {
         push_scope();
         bind_params(td->params, args);
+        TemplateNx skip{&dp};
+        Override pending(template_nx_, &skip);
         reparse_params(td, dp);
         return true;
     });
@@ -6606,6 +6608,8 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
                 }
             pos_ = td->pos;
             Vec<Var*> params;
+            TemplateNx skip{&params};
+            Override pending(template_nx_, td->runtime ? nullptr : &skip);
             bool explicit_conv;
             if (td->is_ctor) {
                 skip_to_ctor_name();
@@ -6651,6 +6655,12 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
             if (k2 == key) pos_ = at, member_spec = true;
     SrcLoc loc = peek().loc();
     usize decl_from = pos_;
+    // Exception specifications don't participate in overload ranking. Looking
+    // inside one while forming candidates can re-enter this same overload set.
+    // Track the outer parameter list so nested function types are still parsed.
+    Vec<Var*> params;
+    TemplateNx spec{&params};
+    Override pending(template_nx_, td->runtime ? nullptr : &spec);
     if (!td->owner) cur_class_ = nullptr;
     if (!td->owner && !friend_tmpls_.contains(td)) body_class_ = nullptr;
     if (td->owner) {
@@ -6671,7 +6681,6 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
             td->func_inst[key] = nullptr, ++td->func_epoch;
             return leave(nullptr);
         };
-        Vec<Var*> params;
         Type* ty;
         u32 name = td->name;
         bool is_static = false, xobj = false, is_inline = false;
@@ -6761,6 +6770,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
         trailing_ret_ = false;
         while (is_ident(S_override) || is_ident(S_final)) next();
         f->lazy = arena().make<LazyBody>(pos_, params, std::move(b));
+        if (spec.at) defer_nx(f, nullptr, spec.at, params);
         if (td->deleted && interner().name(f->method).starts_with("operator ")) deleted_convs_.insert(f);
         f->inst_depth = inst_depth;
         td->func_inst.emplace(std::move(key), f), ++td->func_epoch;
@@ -6772,7 +6782,6 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     decl_types_lazy_ = !td->runtime;
     DeclSpec ds = decl_spec();
     u32 name;
-    Vec<Var*> params;
     Type* ty = declarator(ds, &name, &params);
     usize def_from = 0;
     decl_types_lazy_ = false;
@@ -6791,6 +6800,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
         pos_ = td->def->pos;
         def_from = pos_;
         Vec<Var*> params2;
+        spec = {&params2};
         decl_types_lazy_ = !td->runtime;
         ds = decl_spec();
         ty = declarator(ds, &name, &params2);
@@ -6798,6 +6808,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
         for (usize i = 0; i < params.size() && i < params2.size(); ++i)
             if (!params2[i]->dflt_pos) params2[i]->dflt_pos = params[i]->dflt_pos;
         params = std::move(params2);
+        spec.params = &params;
     }
     if (ty->kind != TypeKind::Func) fatal(loc, "template is not a function");
     bool sig_noexcept = last_noexcept_;
@@ -6813,13 +6824,15 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     u32 instance_name = interner().intern(iname);
     // A declaration can leave scope at the end of its unit. An external
     // specialization still owns one address and one set of statics,
-    // whether the next definition is in a header or a source file.
+    // whether the next definition is in a header or a source file. Compare
+    // the free function's signature and return type: its own noexcept may
+    // still be pending, but noexcept inside a parameter type matters.
     if (tu_count_ && td->pos >= tu_start_ && !td->runtime && !ds.is_static && !td->fwd_decl && !anonymous_namespace(td->ns)) {
         for (u32 i = last_function_named(instance_name); i != UINT32_MAX; i = earlier_named_[i]) {
             Func* g = prog_.funcs[i];
             TemplateDef* prev = g->inst_of;
             if (!prev || prev->pos >= tu_start_ || prev->runtime || prev->owner || (g->attrs & FnAttr::Internal)
-                || prev->sig_shape != td->sig_shape || !same_type(g->ty, ty)
+                || prev->sig_shape != td->sig_shape || !same_signature(g->ty, ty) || !same_type(g->ty->base, ty->base)
                 || tu_first_difference(prev->pos, td->pos, true) != SIZE_MAX) continue;
             td->func_inst.emplace(std::move(key), g), ++td->func_epoch;
             pop_scope();
@@ -6854,6 +6867,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     if (decl_contracts) [[unlikely]] declare_contracts(f, decl_contracts, decl_params, false, std::move(decl_bindings));
     if (def_contracts) [[unlikely]] declare_contracts(f, def_contracts, params, td->def != nullptr, b);
     f->lazy = arena().make<LazyBody>(pos_, params, std::move(b));
+    if (spec.at) defer_nx(f, nullptr, spec.at, params);
     prog_.funcs.push_back(f);
     f->inst_depth = inst_depth;
     td->func_inst.emplace(std::move(key), f), ++td->func_epoch;

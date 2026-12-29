@@ -4002,21 +4002,34 @@ usize Parser::settle_member_nx(Type* ft, Vec<Var*>& params) {
 }
 
 void Parser::defer_nx(Func* f, Type* cls, usize at, ListRef<Var*> params) {
-    nx_defer_.push_back({f, cls, at, params.vec(), packs_of(f->ty), -1});
+    // A function template carries its own bindings. Don't put its overloads
+    // in the class-wide list, which resolves every method with the same name.
+    // make_method has prepended the ABI receiver by this point. Only replay
+    // written parameters, or it would shadow the cv-qualified this below.
+    Vec<Var*> written(params.begin() + (cls ? 0 : f->hidden), params.end());
+    nx_defer_.push_back({f, cls ? cls : f->cls, at, std::move(written), packs_of(f->ty), -1});
+    if (!cls) nx_defer_.back().specialization = f->lazy;
     f->nx_defer = u32(nx_defer_.size());
-    if (f->cls) ++cls->sd->nx_defer, nx_deferred_[cls->sd][f->method].push_back(f);
+    if (cls && f->cls) ++cls->sd->nx_defer, nx_deferred_[cls->sd][f->method].push_back(f);
 }
 
 bool Parser::eval_nx(NxDefer& d, bool& ne) {
-    SavedState s = enter_template(d.cls->sd->ns);
+    SavedState s = enter_template(d.cls ? d.cls->sd->ns : d.f->ns);
     bool sv_s = sfinae_, sv_pat = in_pattern_;
     sfinae_ = in_pattern_ = false;
-    enter_class_scope(d.cls);
+    if (d.cls) enter_class_scope(d.cls);
     cur_class_ = d.cls;
-    declare_this(d.cls, method_cv(d.f));
+    if (d.cls && (!d.specialization || !d.f->is_static)) declare_this(d.cls, method_cv(d.f));
+    else this_var_ = nullptr;
+    if (d.specialization) {
+        body_class_ = nullptr;
+        if (d.cls) push_scope();
+        bind_template_params(d.specialization->bindings);
+    }
     fn_ = global_init_func();
     pos_ = d.at;
     bool evaluated = noexcept_operand(&d.params, d.packs, ne);
+    if (d.specialization && d.cls) pop_scope();
     pop_scope();
     sfinae_ = sv_s, in_pattern_ = sv_pat;
     restore(s);
@@ -4024,10 +4037,25 @@ bool Parser::eval_nx(NxDefer& d, bool& ne) {
 }
 
 void Parser::resolve_nx(Func* f) {
-    NxDefer d = nx_defer_[f->nx_defer - 1];
-    f->nx_defer = 0;
-    if (f->cls) --d.cls->sd->nx_defer;
+    // Only re-entering the selected specialization is a cycle. Diagnose it
+    // outside noexcept_operand's speculative parse, which catches errors.
+    usize i = f->nx_defer - 1;
+    if (nx_defer_[i].resolving) {
+        nx_defer_[i].recursive = true;
+        return;
+    }
+    NxDefer d = nx_defer_[i];
+    if (d.specialization) nx_defer_[i].resolving = true;
+    else {
+        f->nx_defer = 0;
+        if (f->cls) --d.cls->sd->nx_defer;
+    }
     bool ne = true, evaluated = eval_nx(d, ne);
+    if (nx_defer_[i].recursive) {
+        nx_defer_[i].resolving = false;
+        fatal(f->loc, "exception specification of '{}' depends on itself", interner().name(f->name));
+    }
+    f->nx_defer = 0;
     f->is_noexcept = f->ty->nx = ne;
     f->noexcept_false = !ne;
     f->strict_noexcept = evaluated && ne && !f->runtime;
@@ -4040,7 +4068,7 @@ void Parser::verify_deferred_nx(Type* st, usize from) {
     for (auto& [sym, a] : st->sd->bindings)
         if (a.ty && a.ty->is_struct() && a.ty->sd && !a.ty->sd->complete) return;
     for (usize i = from; i < nx_defer_.size(); ++i)
-        if (NxDefer d = nx_defer_[i]; d.cls == st && d.f->nx_defer == i + 1)
+        if (NxDefer d = nx_defer_[i]; !d.specialization && d.cls == st && d.f->nx_defer == i + 1)
             if (bool ne = true; eval_nx(d, ne)) nx_defer_[i].eager = ne;
 }
 

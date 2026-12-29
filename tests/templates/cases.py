@@ -1,3 +1,5 @@
+import subprocess
+
 from separate_support import Program, check
 
 
@@ -37,11 +39,12 @@ def test_repeated_template(compiler, work):
     # The declarations are hidden between source files, but a matching
     # external specialization has one address and one local static.
     definitions = """
-template<int N> int tick() { static int n; return ++n; }
+template<int N> int tick() noexcept(N == 2) { static int n; return ++n; }
 template<int N> static int private_tick() { static int n; return ++n; }
 using Fn = int (*)();
 """
     (work / "tick1.cpp").write_text(definitions + """
+static_assert(!noexcept(tick<1>()));
 Fn first() { return private_tick<1>() == 1 ? &tick<1> : nullptr; }
 """)
     (work / "tick2.cpp").write_text(definitions + """
@@ -76,3 +79,9 @@ def test_template_identity(compiler, work):
     # must not make private targets or comparator types interchangeable.
     for level in ("-O0", "-Odev", "-O3"):
         check(compiler, work, [level, "-std=c++20", "left.cpp", "right.cpp", "identity.cpp"], 3, "")
+
+
+def test_noexcept_overload(compiler, work):
+    check(compiler, work, ["-std=c++20", "dispatch.cpp"], 1, "")
+    bad = subprocess.run([compiler, "-std=c++20", "cycle.cpp"], cwd=work, text=True, capture_output=True)
+    assert bad.returncode and "depends on itself" in bad.stderr, bad
