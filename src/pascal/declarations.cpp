@@ -417,14 +417,16 @@ static void variant_fields(Parser& p, Type* t) {
 static bool property_method(Routine* method, Symbol* prop, bool write) {
     if (method->constructor || method->destructor || method->is_static) return false;
     if (write ? method->result->kind != Kind::Void : !same_storage(method->result, prop->type)) return false;
-    usize n = prop->indices.size() + usize(write);
+    usize n = prop->indices.size() + (prop->fixed_index ? 1 : 0) + usize(write);
     auto& params = method->params;
     if (params.size() < n || (params.size() > n && !params[n].def)) return false;
     for (usize i = 0; i < n; ++i) {
         const Param* index = i < prop->indices.size() ? &prop->indices[i] : nullptr;
         auto pass = [](Pass v) { return v == Pass::Const ? Pass::Value : v; };
         if (pass(params[i].pass) != (index ? pass(index->pass) : Pass::Value)) return false;
-        if (!same_storage(params[i].type, index ? index->type : prop->type)) return false;
+        Type* type = index ? index->type : prop->type;
+        if (i == prop->indices.size() && prop->fixed_index) type = prop->fixed_index->type;
+        if (!same_storage(params[i].type, type)) return false;
     }
     return true;
 }
@@ -468,8 +470,22 @@ static void property(Parser& p, Type* t) {
         if (index.def) error(*index.at, "property index cannot have a default value");
     p.expect(":");
     Type* type = p.parse_type();
+    Unique<Expr> fixed;
+    if (p.take("index")) {
+        At at = p.pos;
+        Expr value = p.constant_value();
+        // Integer selectors bind to Integer even for Byte or Word constants.
+        // Folded literals can have a wider intermediate than their value.
+        if (!value.constant || !value.type->ordinal() ||
+            (value.type->bytes > 4 && (!value.literal || value.value < INT32_MIN || value.value > UINT32_MAX)))
+            error(*at, "property index must be an ordinal constant of at most 32 bits");
+        if (value.type->kind == Kind::Int) value = ordinal_value(p.b.i32, i32(value.value), false);
+        value.origin = at;
+        fixed = std::make_unique<Expr>(std::move(value));
+    }
     Symbol* prop = p.c.define(t->members, id, Role::Property, type);
     prop->indices = std::move(indices);
+    prop->fixed_index = std::move(fixed);
     if (p.take("read")) prop->reader = property_path(p, t, prop, false);
     if (p.take("write")) prop->writer = property_path(p, t, prop, true);
     if (prop->reader.empty() && prop->writer.empty()) p.fail("expected property accessor");

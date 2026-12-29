@@ -176,6 +176,79 @@ end.
         reject(compiler, work, source, "no matching virtual method", files=private, flags=[mode])
 
 
+def test_property_index_specifier(compiler, work):
+    files = {"grid.pas": """
+unit Grid;
+interface
+type
+  TChannel = (Left, Right);
+  TBase = class
+  private
+    FValue: Integer;
+    function Fetch(I: Integer): Integer; overload;
+    procedure Put(const I: Integer; Value: Integer); overload;
+    procedure Put(Row: Integer; Channel: TChannel; Value: Integer); overload;
+  protected
+    function Fetch(Row: Integer; Channel: TChannel): Integer; overload; virtual;
+  public
+    property X: Integer index Byte(2) read Fetch write Put;
+    property Y: Integer index 1-3 read Fetch write Put;
+    property Raw: Integer index 0 read FValue;
+    property Items[Row: Integer]: Integer index Right read Fetch write Put; default;
+  end;
+implementation
+function TBase.Fetch(I: Integer): Integer;
+begin Result := FValue+I end;
+function TBase.Fetch(Row: Integer; Channel: TChannel): Integer;
+begin Result := Row*10+Ord(Channel)+FValue end;
+procedure TBase.Put(const I: Integer; Value: Integer);
+begin FValue := I*10+Value end;
+procedure TBase.Put(Row: Integer; Channel: TChannel; Value: Integer);
+begin FValue := Row*100+Ord(Channel)*10+Value end;
+end.
+"""}
+    source = """
+program Mixed;
+uses Grid;
+type TChild = class(TBase)
+  function Fetch(Row: Integer; Channel: TChannel): Integer; override;
+end;
+function TChild.Fetch(Row: Integer; Channel: TChannel): Integer;
+begin Result := inherited Fetch(Row,Channel)+7 end;
+var A: TChild;
+begin
+  A := TChild.Create;
+  A.X := 5;
+  WriteLn(A.Raw, ' ', A.X, ' ', A.Y);
+  A.Y := 3;
+  WriteLn(A.Raw);
+  A[2] := 5;
+  WriteLn(A.Raw, ' ', A.Items[3], ' ', A[1]);
+  A.Free
+end.
+"""
+    for flags in (("-Mdelphi",), ("-Mobjfpc", "--separate")):
+        check(compiler, work, source, "25 27 23\n-17\n215 253 233\n", files=files, flags=flags)
+
+
+def test_invalid_property_index(compiler, work):
+    source = """program WrongIndex;
+var V: Integer;
+type TBase = class
+  function Fetch(N: Integer): Integer; virtual; abstract;
+  property X: Integer index %s read Fetch;
+end;
+begin end.
+"""
+    for value in ("2.5", "Int64(1)", "4294967296"):
+        reject(compiler, work, source % value, "main.pas:5:29: error: property index must be an ordinal constant")
+    reject(compiler, work, source % "V", "main.pas:5:29: error: expected a constant expression")
+    reject(compiler, work, source % "True", "incompatible property accessor 'Fetch'")
+    reject(compiler, work, source.replace("N: Integer", "var N: Integer") % "1", "incompatible property accessor")
+    reject(compiler, work, source.replace("read Fetch;", "read Fetch; default;") % "1",
+           "default property must be indexed")
+
+
 def test_property_order(compiler, work):
     source = """
 program Order;

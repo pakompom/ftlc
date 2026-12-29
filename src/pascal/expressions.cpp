@@ -213,6 +213,9 @@ static Expr property(Parser& p, Expr e, const Vec<Symbol*>& path, bool write, Ex
     dest.origin = at;
     if (dest.sym && dest.sym->role == Role::Routine) {
         dest.bound_accessor = true;
+        // Fixed selectors follow any explicit indices and precede the
+        // setter value. Field-backed accessors take no implicit argument.
+        if (e.sym->fixed_index) e.items.push_back(*e.sym->fixed_index);
         if (value) e.items.push_back(*value);
         return p.call(std::move(dest), std::move(e.items));
     }
