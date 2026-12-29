@@ -359,3 +359,51 @@ class procedure TDepth<T>.Grow;
 begin TDepth<TDepth<T>>.Grow end;
 begin TDepth<Integer>.Grow end.
 """, "generic specialization nesting exceeds")
+
+
+def test_delphi_type_overloads(compiler, work):
+    files = {"sizedboxes.pas": """
+unit SizedBoxes;
+{$mode delphi}
+interface
+type
+  TCell<T> = class
+    class function Width: Integer; static;
+  end;
+  TCell = record Value: Byte end;
+  TCell<T, U> = class
+    class function Width: Integer; static;
+  end;
+  PCell = ^TCell;
+implementation
+class function TCell<T>.Width: Integer;
+begin Result := SizeOf(T) end;
+class function TCell<T, U>.Width: Integer;
+begin Result := SizeOf(T) + SizeOf(U) end;
+end.
+"""}
+    source = """
+program UseBoxes;
+{$mode delphi}
+uses SizedBoxes;
+var B: TCell; P: PCell;
+begin
+  B.Value := 42; P := @B;
+  Writeln(P^.Value, ' ', TCell<Word>.Width, ' ', SizedBoxes.TCell<Integer, Byte>.Width,
+          ' ', TCell<TCell<Byte, Byte>>.Width)
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "42 2 5 8\n", files=files, flags=flags)
+    reject(compiler, work, """
+program Duplicate;
+{$mode delphi}
+type TBox<T> = record end; TBox<U> = class end;
+begin end.
+""", "duplicate identifier 'TBox'")
+    reject(compiler, work, """
+program Pointer;
+{$mode objfpc}
+type generic TBox<T> = record end; PBox = ^TBox;
+begin end.
+""", "generic type requires type arguments")

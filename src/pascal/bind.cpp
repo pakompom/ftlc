@@ -275,8 +275,17 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
         if (auto* member = s->visible_member(s->owner, name))
             error(*at, "duplicate identifier '" + at->spelling() + "'", member->at, "member declared here");
     }
-    if (prev && (role != Role::Routine || prev->role != Role::Routine))
-        error(*at, "duplicate identifier '" + at->spelling() + "'", prev->at, "previous declaration here");
+    if (prev && (role != Role::Routine || prev->role != Role::Routine)) {
+        Symbol* conflict = prev;
+        if (role == Role::Type && prev->role == Role::Type && prev->scope == s && at->mode.delphi) {
+            auto arity = [](Type* type) -> usize {
+                return type->kind == Kind::Generic ? type->generic->parameters.size() : 0;
+            };
+            while (conflict && arity(conflict->type) != arity(t)) conflict = conflict->overload;
+        }
+        if (conflict)
+            error(*at, "duplicate identifier '" + at->spelling() + "'", conflict->at, "previous declaration here");
+    }
     Symbol* sym = new Symbol;
     symbols.emplace_back(sym);
     ++declaration_order;

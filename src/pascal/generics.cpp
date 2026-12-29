@@ -184,6 +184,22 @@ struct Instance {
 Generic::Generic() = default;
 Generic::~Generic() = default;
 
+// A Delphi type name can denote an ordinary type and several generics.
+// Choose the visible chain first, then resolve arity after parsing the
+// arguments. Commas in a nested specialization do not count here.
+Symbol* Symbol::type_variant(bool arguments) {
+    for (auto* s = this; s; s = s->overload)
+        if ((s->type->kind == Kind::Generic) == arguments) return s;
+    return this;
+}
+
+Generic* Generic::by_arity(usize count) {
+    for (auto* s = binding; s; s = s->overload)
+        if (s->type->kind == Kind::Generic && s->type->generic->parameters.size() == count)
+            return s->type->generic;
+    return this;
+}
+
 void Compiler::prepare_generics() {
     // A specialization can precede its method definitions. Complete it
     // once the defining unit is bound, including any newly requested types.
@@ -253,6 +269,8 @@ Type* Parser::specialization(Type* type, At at, bool explicit_specialize) {
     else if (generic_depth > 1 && pos->kind == TK::Symbol && take("shr")) pending_angle = true;
     else expect(">");
     --generic_depth;
+    declaration = declaration->by_arity(arguments.size());
+    declaration->binding->warn_deprecated(at);
     Type* result = c.specialize(declaration, arguments, at);
     if (constant_context && c.generic_owner && result->generic_owner)
         error(*at, "dependent declaration expressions in generic types are unsupported");

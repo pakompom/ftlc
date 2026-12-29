@@ -154,8 +154,10 @@ struct Types {
     void include(Scope* scope) {
         for (auto& [name, s] : scope->names) {
             add(s->type);
-            for (auto* sym = s; sym; sym = sym->overload)
+            for (auto* sym = s; sym; sym = sym->overload) {
+                if (sym->role == Role::Type) add(sym->type);
                 if (sym->routine) signature(sym->routine);
+            }
         }
     }
 };

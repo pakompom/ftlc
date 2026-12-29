@@ -89,15 +89,16 @@ static bool more_declarations(Parser& p) {
 
 // Parameters and fields can shadow types of the same name. A type position
 // searches for a type declaration, never an object field or parameter.
-static Type* visible_type(Scope* scope, At id, u32 limit, bool warn = false) {
+static Type* visible_type(Scope* scope, At id, u32 limit, bool arguments = false, bool warn = false) {
     for (Scope* s = scope; s; s = s->parent) {
         Symbol* sym = s->lookup(id->text(), limit);
         if (!sym) break;
         if (sym->role == Role::Var && sym->type->kind == Kind::Forward)
             error(*id, "variable '" + id->spelling() + "' is not a type", sym->at, "variable declared here");
         if (sym->role == Role::Type) {
+            sym = sym->type_variant(arguments);
             scope->require_access(sym, id);
-            if (warn) sym->warn_deprecated(id);
+            if (warn && sym->type->kind != Kind::Generic) sym->warn_deprecated(id);
             return sym->type;
         }
     }
@@ -107,14 +108,15 @@ static Type* visible_type(Scope* scope, At id, u32 limit, bool warn = false) {
 static Type* lookup_type(Parser& p) {
     bool explicit_specialize = !p.pos->mode.delphi && p.take("specialize");
     At id = p.ident();
-    Type* t = visible_type(p.scope, id, p.binding_limit, true);
+    Type* t = visible_type(p.scope, id, p.binding_limit, p.is("<"), true);
     if (!t && p.is(".")) {
         Scope* members = p.unit_qualifier(id);
         if (!members) error(*id, "unknown unit '" + id->spelling() + "'");
         id = p.ident();
         Symbol* sym = members->qualified(id->text(), p.binding_limit);
         if (sym && sym->role == Role::Type) {
-            sym->warn_deprecated(id);
+            sym = sym->type_variant(p.is("<"));
+            if (sym->type->kind != Kind::Generic) sym->warn_deprecated(id);
             t = sym->type;
         }
     }
@@ -125,7 +127,8 @@ static Type* lookup_type(Parser& p) {
         if (!sym)
             if (auto* hidden = t->member(id->text())) p.scope->require_access(hidden, id, nullptr, t);
         if (!sym || sym->role != Role::Type) error(*id, "unknown nested type '" + id->spelling() + "'");
-        sym->warn_deprecated(id);
+        sym = sym->type_variant(p.is("<"));
+        if (sym->type->kind != Kind::Generic) sym->warn_deprecated(id);
         t = sym->type;
         t = p.specialization(t, id);
     }
@@ -211,7 +214,6 @@ static void type_section(Parser& p, bool member = false) {
             g->scope = p.c.scope(p.scope);
             Type* generic_type = p.c.type(Kind::Generic, id);
             generic_type->generic = generic_type->generic_owner = g;
-            Symbol* binding = p.c.define(p.scope, id, Role::Type, generic_type);
             p.c.generic_owner = g;
             Scope* enclosing = p.scope;
             p.scope = g->scope;
@@ -228,19 +230,22 @@ static void type_section(Parser& p, bool member = false) {
                 p.expect(">");
                 p.expect("=");
             }
+            g->binding = p.c.define(enclosing, id, Role::Type, generic_type);
             p.c.define(p.scope, id, Role::Type, p.b.pending_type);
             g->body = p.parse_type(id);
             p.scope->local(id->text())->type = g->body;
             p.scope = enclosing;
             p.c.generic_owner = nullptr;
-            end_type(p, binding);
+            end_type(p, g->binding);
             continue;
         }
         p.expect("=");
         // A definition already hides imported and enclosing aliases of
         // the same name. Pointer targets can still wait for this section.
         Symbol* binding = p.scope->local(id->text());
-        if (!binding) binding = p.c.define(p.scope, id, Role::Type, p.b.pending_type);
+        if (binding && binding->role == Role::Type) binding = binding->type_variant(false);
+        if (!binding || binding->type->kind == Kind::Generic)
+            binding = p.c.define(p.scope, id, Role::Type, p.b.pending_type);
         Type* t = p.parse_type(id);
         if (binding->at != id)
             error(*id, "duplicate identifier '" + id->spelling() + "'", binding->at, "previous declaration here");
@@ -256,6 +261,8 @@ static void type_section(Parser& p, bool member = false) {
     for (auto& [ptr, scope] : pending) {
         Type* target = visible_type(scope, ptr->at, p.binding_limit);
         if (!target) error(*ptr->at, "unknown pointer target '" + ptr->at->spelling() + "'");
+        if (target->kind == Kind::Generic)
+            error(*ptr->at, "generic type requires type arguments", target->at, "generic declared here");
         if (ptr->kind == Kind::ClassRef) {
             if (target->kind != Kind::Class) error(*ptr->at, "expected a class type");
             if (!target->meta) target->meta = ptr;
@@ -360,17 +367,17 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
         Symbol* sym = scope->lookup(id->text(), binding_limit);
         if (!sym || sym->role != Role::Type)
             error(*id, "unknown method owner '" + id->spelling() + "'");
-        owner = sym->type;
+        owner = sym->type_variant(is("<"))->type;
         if (owner->kind == Kind::Generic) {
             Generic* declaration = owner->generic;
             if (take("<")) {
-                usize i = 0;
-                do {
-                    At parameter = ident();
-                    if (i == declaration->parameters.size() || parameter->text() != declaration->parameters[i++]->name)
-                        error(*parameter, "generic method owner parameters differ from declaration");
-                } while (take(","));
-                if (i != declaration->parameters.size()) fail("wrong number of generic owner parameters");
+                Vec<At> names;
+                do names.push_back(ident()); while (take(","));
+                declaration = declaration->by_arity(names.size());
+                if (names.size() != declaration->parameters.size()) fail("wrong number of generic owner parameters");
+                for (usize i = 0; i < names.size(); ++i)
+                    if (names[i]->text() != declaration->parameters[i]->name)
+                        error(*names[i], "generic method owner parameters differ from declaration");
                 expect(">");
             } else if (id->mode.delphi) error(*id, "generic method owner requires type parameters");
             owner = declaration->body;
@@ -690,6 +697,7 @@ static Type* aggregate(Parser& p, At named, Kind k, bool packed) {
     Type* type = nullptr;
     if (named) {
         Symbol* old = p.scope->local(named->text());
+        if (old && old->role == Role::Type) old = old->type_variant(false);
         if (old && old->role == Role::Type && old->type->kind == k && !old->type->members
             && k != Kind::Record && !p.is(";")) {
             type = old->type;

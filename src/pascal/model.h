@@ -164,6 +164,7 @@ struct Symbol {
     At at = nullptr;
     At deprecated = nullptr; // directive or its optional message, local to this name
     void warn_deprecated(At use) const;
+    Symbol* type_variant(bool arguments);
     u32 declared_at = 0; // binding order, independent of source files and emitted names
     Role role = Role::Var;
     String name, cpp;
@@ -264,6 +265,8 @@ struct Generic {
     ~Generic();
     At at;
     Scope* scope;
+    Symbol* binding = nullptr;
+    Generic* by_arity(usize count);
     Type* body = nullptr;
     Vec<Type*> parameters;
     Vec<Unique<generic::Instance>> instances;
