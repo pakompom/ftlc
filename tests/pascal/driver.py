@@ -258,13 +258,26 @@ end.
     main.write_text(main.read_text().replace("Run(7)", "Run(9)"))
     owner = build("29\n31\n", 1)
     assert owner | supplier | consumer == all_objects
+    # User and State originally tie in size. A private helper must neither
+    # change the public declarations nor move User to a different object.
+    user.write_text(user.read_text().replace("uses State;", """uses State;
+function Scale(V: Integer): Integer;
+begin Result := V * 3 end;""").replace("I * 2", "Scale(I)"))
+    assert build("38\n40\n", 1) == consumer
+    # A nested declaration in State must not renumber User's private helper.
+    state.write_text(state.read_text().replace("implementation\nprocedure Add(I: Integer);",
+        """implementation
+procedure Add(I: Integer);
+  function Delta: Integer;
+  begin Result := I + 2 end;""").replace("I + 1", "Delta"))
+    assert build("39\n42\n", 1) == supplier
     next(iter(supplier)).unlink()
-    assert build("29\n31\n", 1) == supplier
+    assert build("39\n42\n", 1) == supplier
     # A layout edit must invalidate code that directly accesses the field.
     state.write_text(state.read_text().replace("record Value", "record Extra, Value"))
-    build("29\n31\n", 3)
-    build("29\n31\n", 0)
-    build("29\n31\n", 3, "--cache=off")
+    build("39\n42\n", 3)
+    build("39\n42\n", 0)
+    build("39\n42\n", 3, "--cache=off")
 
 
 def test_separate_object(compiler, work):
@@ -335,6 +348,60 @@ end.
     unit.write_text(unit.read_text().replace("Result := 3", "Result := 4"))
     build(1, "6 4\n")
     build(0, "6 4\n")
+    # Imported inline code calls a private, out-of-line function. A caller
+    # needs its declaration but does not depend on its implementation.
+    unit.write_text(unit.read_text().replace("function Adjust", """function Bias: Integer; noinline;
+begin Result := 2 end;
+function Adjust""").replace("N - Offset", "N - Bias"))
+    build(2, "10 4\n")
+    unit.write_text(unit.read_text().replace("Result := 2 end", "Result := 1 end"))
+    build(1, "12 4\n")
+
+
+def test_inline_interface_dispatch(compiler, work):
+    # The only native reference to the implementation is its address in
+    # the interface table, which is emitted in the program's object.
+    (work / "main.pas").write_text("""
+program Main;
+uses Readers;
+var R: IRead;
+begin R := OpenReader; WriteLn(R.Value) end.
+""")
+    unit = work / "Readers.pas"
+    unit.write_text("""
+unit Readers;
+interface
+type IRead = interface
+  ['{11223344-2222-3333-4444-555555555555}']
+  function Value: Integer;
+end;
+function OpenReader: IRead;
+implementation
+type TReader = class(TInterfacedObject, IRead)
+  function Value: Integer; inline;
+end;
+function ReadData: Integer; noinline;
+begin Result := 8 end;
+function TReader.Value: Integer;
+begin Result := ReadData + 5 end;
+function OpenReader: IRead;
+begin Result := TReader.Create end;
+end.
+""")
+
+    def build(compiled, output):
+        run = subprocess.run([compiler, "--separate", "-O3", "--time=json", "main.pas", "-o", "app"],
+                             cwd=work, text=True, capture_output=True)
+        assert run.returncode == 0, run
+        stats = json.loads(run.stderr)
+        assert (stats["compiled"], stats["inputs"]) == (compiled, 2), stats
+        assert subprocess.check_output([work / "app"], cwd=work, text=True) == output
+
+    build(2, "13\n")
+    unit.write_text(unit.read_text().replace("ReadData + 5", "ReadData + 7"))
+    build(2, "15\n")
+    unit.write_text(unit.read_text().replace("Result := 8", "Result := 10"))
+    build(1, "17\n")
 
 
 def test_c_callback(compiler, work):

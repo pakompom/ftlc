@@ -67,7 +67,7 @@ Module* Compiler::load(const String& path, const String& builtin) {
     modules.emplace_back(m);
     m->builtin = !builtin.empty();
     m->path = path;
-    m->prefix = fresh("ps_unit");
+    m->prefix = split_units ? "pu" + std::to_string(modules.size()) : fresh("ps_unit");
     m->tokens = m->builtin ? scanner.scan_text(path, builtin) : scanner.scan(path);
     m->exports = scope(&system, m);
     m->impl = scope(m->exports);
@@ -146,6 +146,7 @@ Translation translate(const String& path, const Options& options, bool separate)
     diag_set_source("", 0);
     diag_resolve_warning_groups(false);
     Compiler compiler(options);
+    compiler.split_units = separate;
     compiler.setup();
     Module* root = compiler.load(path);
     for (usize i = 0; i < compiler.modules.size(); ++i)

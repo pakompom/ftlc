@@ -209,7 +209,7 @@ static void prepare_class(Type* t) {
 
 static String iid(Type* t) { return quoted(t->guid.empty() ? t->tag : t->guid); }
 
-static String interface_tables(Type* t) {
+static String interface_tables(Compiler& c, Type* t) {
     if (t->interfaces.empty()) return {};
     String tables;
     String entries;
@@ -232,6 +232,9 @@ static String interface_tables(Type* t) {
                     }
                 }
                 if (!impl) error(*t->at, "missing interface method '" + method->name + "'");
+                // A method can be called solely through this table. Its
+                // inline definition must be visible to the metadata owner.
+                if (impl->slot < 0) c.reference(impl);
                 String direct = impl->slot >= 0 ? "nullptr" : "(PsCode)&" + impl->cpp;
                 tables += "{" + direct + "," + std::to_string(impl->slot) + "},";
             }
@@ -365,7 +368,7 @@ String Compiler::emit_vtables() {
         auto* t = item.get();
         if (t->kind != Kind::Class) continue;
         String tag = t->tag;
-        out += objects::interface_tables(t);
+        out += objects::interface_tables(*this, t);
         out += "PsCode " + tag + "_slots[] = {";
         for (Routine* method : t->slots)
             out += method->abstract ? "nullptr," : "(PsCode)&" + method->cpp + ",";

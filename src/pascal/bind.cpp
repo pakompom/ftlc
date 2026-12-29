@@ -187,9 +187,13 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     sym->name = name;
     // Body edits must not rename subsequent globals or unrelated routines.
     // Nested procedures can refer to their parent's local storage.
-    if (s->routine && role != Role::Field)
-        sym->cpp = s->routine->cpp + "_v" + std::to_string(++s->routine->locals);
-    else sym->cpp = fresh(role == Role::Field ? "f" : "v");
+    // declare() supplies the routine's actual name. A discarded name here
+    // would still renumber every subsequent global in a separate build.
+    if (!split_units || role != Role::Routine) {
+        if (s->routine && role != Role::Field)
+            sym->cpp = s->routine->cpp + "_v" + std::to_string(++s->routine->locals);
+        else sym->cpp = fresh(role == Role::Field ? "f" : "v");
+    }
     sym->role = role;
     sym->type = t;
     sym->scope = s;
@@ -290,7 +294,7 @@ Routine* Compiler::routine(At at) {
     routines.emplace_back(r);
     r->at = at;
     if (at) r->name = at->text();
-    r->cpp = "ps_fn" + std::to_string(routines.size());
+    if (!split_units) r->cpp = "ps_fn" + std::to_string(routines.size());
     r->result = b.nothing;
     return r;
 }
@@ -312,6 +316,24 @@ static bool same_default(const Expr& a, const Expr& b) {
     if (a.type->kind == Kind::Set && b.type->kind == Kind::Set && !a.text.empty() && !b.text.empty())
         return a.text == b.text;
     return a.code == b.code;
+}
+
+// A private routine can be called from an inline body copied to another
+// unit. Inserting a different helper must not rename that call target.
+static String private_routine_name(Module* m, const Symbol* sym) {
+    String name = m->prefix + "p";
+    for (u8 c : sym->name) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) name += char(c);
+        else {
+            constexpr auto digits = "0123456789abcdef";
+            name += '_';
+            name += digits[c >> 4];
+            name += digits[c & 15];
+        }
+    }
+    unsigned index = 0;
+    for (auto* p = sym->overload; p; p = p->overload) ++index;
+    return name + "_o" + std::to_string(index);
 }
 
 Routine* Compiler::declare(Scope* s, Routine* r, bool header) {
@@ -367,6 +389,15 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header) {
                 if (matching(r->params, x->routine->params)) error(*r->at, "duplicate routine '" + r->name + "'");
         r->sym = define(dest, r->at, Role::Routine, r->result, r->name);
         r->sym->routine = r;
+        // Allocate once, at the first declaration. A forward's implementation
+        // and a nested routine must not consume top-level names.
+        if (split_units && s->module) {
+            Module* m = s->module;
+            r->implementation_only = !r->owner && !r->nested && s == m->impl && !m->program && !m->builtin;
+            if (r->nested) r->cpp = s->routine->cpp + "_n" + std::to_string(s->routine->children.size());
+            else if (r->implementation_only) r->cpp = private_routine_name(m, r->sym);
+            else r->cpp = m->prefix + "f" + std::to_string(++m->routine_count);
+        }
         if (r->owner) r->owner->methods.push_back(r);
         if (r->nested) s->routine->children.push_back(r);
         else functions.push_back(r);

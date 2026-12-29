@@ -170,13 +170,13 @@ static String emit_block(Compiler& compiler, Module* m, Range range, const Strin
 
 // Group small units so the cost of parsing the shared declarations stays
 // bounded on large projects. Keep whole units together and use declaration
-// counts, so the mapping is stable across body edits and worker counts.
+// counts that exclude private helpers, so adding one cannot move units.
 static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& functions) {
     UnorderedMap<Module*, usize> sizes;
     usize total = 0;
     for (auto* r : functions) {
         Module* m = r->scope ? r->scope->module : nullptr;
-        if (!m || m->builtin || m->program || !r->body) continue;
+        if (!m || m->builtin || m->program || !r->body || r->implementation_only) continue;
         ++sizes[m];
         ++total;
     }
@@ -216,6 +216,7 @@ Translation Compiler::build(bool separate) {
     String declarations, globals;
     for (auto* r : functions) {
         if (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface)) continue;
+        if (result.bodies.size() > 1 && r->local_prototype()) continue;
         if (r->external) {
             if (r->cpp.starts_with("ps_") && (r->owner == b.object || !r->sym->scope->module ||
                                               r->sym->scope->module->builtin)) continue;
@@ -245,6 +246,7 @@ Translation Compiler::build(bool separate) {
         usize group = m ? m->group : 0;
         inline_uses = &uses[group];
         try {
+            if (uses.size() > 1 && r->local_prototype() && !r->share_body()) uses[group].push_back(r);
             if (uses.size() > 1 && r->share_body()) {
                 auto& body = inlines[r];
                 uses[group].push_back(r);
@@ -274,19 +276,26 @@ Translation Compiler::build(bool separate) {
         }
     }
     if (diag_errors()) diag_finish();
+    inline_uses = &uses[0];
+    result.definitions = emit_vtables();
     inline_uses = nullptr;
-    if (!inlines.empty()) for (usize i = 0; i < uses.size(); ++i) {
+    if (uses.size() > 1) for (usize i = 0; i < uses.size(); ++i) {
         // An imported body can itself contain inline calls, including
-        // recursive ones. Include each definition once in first-use order.
+        // recursive ones. It can also refer to a non-inline private helper:
+        // include that prototype without importing the helper's body.
         UnorderedSet<Routine*> seen;
+        String prototypes;
         auto& pending = uses[i];
         for (usize k = 0; k < pending.size(); ++k) {
             auto* r = pending[k];
             if (!seen.insert(r).second) continue;
+            if (r->local_prototype()) prototypes += signature(r, false) + ";\n";
+            if (!r->share_body()) continue;
             const auto& body = inlines.at(r);
             result.bodies[i] += body.text;
             pending.insert(pending.end(), body.calls.begin(), body.calls.end());
         }
+        if (!prototypes.empty()) result.bodies[i].insert(0, prototypes);
     }
     if (heap_stats) result.header += "#define PS_TRACK_HEAP 1\n";
     result.header += runtime();
@@ -296,7 +305,6 @@ Translation Compiler::build(bool separate) {
     result.header += "\n#line 1 \"<Pascal declarations>\"\n";
     result.header += emit_types();
     result.header += declarations;
-    result.definitions = emit_vtables();
     result.definitions += globals;
     String& out = result.bodies[0];
     out += "\n#line 1 \"<Pascal startup>\"\nint main(int argc,char** argv){\nps_argc=argc;ps_argv=argv;\n";

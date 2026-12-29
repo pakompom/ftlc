@@ -199,12 +199,14 @@ struct Routine {
     Convention convention = Convention::Default;
     bool nested = false, main = false, no_return = false;
     bool inline_hint = false, no_inline = false, initializer_ref = false;
+    bool implementation_only = false;
     bool saved_selector = false;
     unsigned locals = 0;
     Vec<Routine*> children;
     bool share_body() const {
         return inline_hint && !no_inline && !initializer_ref && !nested && !is_virtual && body;
     }
+    bool local_prototype() const { return implementation_only && !external && !initializer_ref; }
 };
 
 struct Scope {
@@ -238,6 +240,7 @@ struct Module {
     At implementation = nullptr;
     bool program = false, builtin = false, loading = false, visited = false;
     usize group = 0;
+    unsigned routine_count = 0;
     String prefix;
 };
 
@@ -262,11 +265,12 @@ struct Compiler {
     StringMap<Module*> units;
     Vec<Module*> order;
     Vec<Routine*> functions;
+    bool split_units = false;
     Vec<Routine*>* inline_uses = nullptr;
     void reference(Routine* r) {
         if (!r) return;
         if (!inline_uses) r->initializer_ref = true;
-        else if (r->share_body()) inline_uses->push_back(r);
+        else if (r->share_body() || r->local_prototype()) inline_uses->push_back(r);
     }
     Vec<Pair<Scope*, Token>> assertions;
     bool heap_stats = false;
