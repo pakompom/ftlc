@@ -23,6 +23,7 @@ public:
     void scan(StringView text);
     // Names outside the units' own namespace are not tracked.
     bool contains(StringView name) const { return !name.starts_with("u") || names.contains(name); }
+    const UnorderedSet<StringView>& all() const { return names; }
 };
 
 struct Parser;
@@ -788,6 +789,7 @@ bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b);
 bool matching(const Vec<Param>& a, const Vec<Param>& b);
 bool is_intrinsic(StringView name);
 String param_type(const Param& p);
+String unit_id(const Module* m);
 // The frame through which one routine reaches another nested routine.
 String nested_frame(Routine* caller, Routine* target, At at);
 String quoted(StringView s);

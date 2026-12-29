@@ -117,6 +117,9 @@ String Compiler::emit_scope(Scope* s, bool global) {
     return out;
 }
 
+// Identifies a unit in every object of the program.
+String unit_id(const Module* m) { return std::to_string(Words::hash(m->name)) + "ULL"; }
+
 // Class variables, typed constants and class constructors of specializations
 // that only a routine body asked for. The linker joins identical copies.
 String Compiler::emit_late_storage() {
@@ -124,7 +127,8 @@ String Compiler::emit_late_storage() {
     for (auto* v : late_variables)
         if (!v->absolute) out += "inline " + storage(v) + global_value(v);
     for (auto* r : late_class_inits)
-        out += "inline PsLateClass " + r->cpp + "_late{&" + r->cpp + "," + (r->destructor ? "true" : "false") + "};\n";
+        out += "inline PsLateClass " + r->cpp + "_late{&" + r->cpp + "," +
+               unit_id(r->scope->module) + "," + (r->destructor ? "true" : "false") + "};\n";
     return out;
 }
 
@@ -369,7 +373,7 @@ static void* ps_resource_data(const PsStr& type, const PsStr& name, int64_t& siz
 void Compiler::emit_startup(String& out, const String& run) {
     out += "\n#line 1 \"<Pascal startup>\"\nint main(int argc,char** argv){\nps_argc=argc;ps_argv=argv;\n";
     out += "static void (*finishers[" + std::to_string(order.size()) + "])();ps_finish=finishers;\n";
-    out += "try { try {\nps_run_late_classes(false);\n" + run + "} catch (...) { ps_shutdown(); throw; }\n";
+    out += "try { try {\n" + run + "} catch (...) { ps_shutdown(); throw; }\n";
     out += "ps_shutdown();\n} catch (PsException& ex) {\n";
     out += "fprintf(stderr,\"Unhandled exception %s\",ex.object->vmt->name);\n";
     if (auto it = units.find("sysutils"); it != units.end()) {

@@ -44,6 +44,12 @@ private:
     // routine body asked for. Several groups can contain identical copies.
     usize known_types, known_functions;
 
+    // Units with generics, whose specializations can register late class
+    // constructors. Specializations that the declarations ask for have their
+    // storage in group zero and their code with the generic.
+    UnorderedSet<const Module*> generic_units;
+    UnorderedSet<String> known_instances;
+
     usize current = 0;
     Body* output = nullptr;
     UnorderedMap<Routine*, Body> inlines;
@@ -63,6 +69,7 @@ private:
     // Units whose private declarations a group refers to.
     UnorderedSet<Module*> sources(usize group, const Vec<Routine*>& uses) const;
     String declarations(usize group, const Vec<Routine*>& uses, const UnorderedSet<Module*>& from, Mentions& used);
+    String instances(const Mentions& used) const;
     String imported(const Vec<Routine*>& uses);
 
     const Unit& hashes(Module* m) const { return units.at(m); }
@@ -70,6 +77,7 @@ private:
     Hash128 hash(Range range, Vec<Range> skip = {}) const;
     Hash128 hash(Routine* r) const;
     Hash128 visible(Module* m);
+    Hash128 own(Module* m) const;
     bool reads_heap_status() const;
     String result(Routine* r) const;
     bool unchanged(const String& imports);

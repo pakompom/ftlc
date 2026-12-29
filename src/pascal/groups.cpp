@@ -65,6 +65,10 @@ Groups::Groups(Compiler& compiler, bool separate) : c(compiler), whole(!separate
     known_types = c.types.size();
     known_functions = c.functions.size();
     for (u32 i = 0; i < known_functions; ++i) c.functions[i]->order = i;
+    for (const auto& g : c.generics) {
+        generic_units.insert(g->module);
+        for (const auto& instance : g->instances) known_instances.insert(instance->names.prefix);
+    }
     c.groups = this;
     c.dynamic_classes = separate && !c.generics.empty();
     c.import_accessors = count() > 1 && c.options.import_accessors;
@@ -235,6 +239,10 @@ String Groups::startup(usize group, Body& out) {
         for (auto* r : m->class_inits)
             if (r->destructor) cleanup = r->cpp + "();\n" + cleanup;
             else run += r->cpp + "();\n";
+        if (generic_units.contains(m)) {
+            cleanup = "ps_run_late_classes(" + unit_id(m) + ",true);\n" + cleanup;
+            run += "ps_run_late_classes(" + unit_id(m) + ",false);\n";
+        }
         if (group) cleanup.clear();
         if (!group)
             for (Scope* scope : {m->exports, m->impl})
@@ -401,6 +409,7 @@ Program::Group Groups::translate(usize group) {
     if (!whole)
         for (StringView text : {StringView(late_tables), StringView(metadata), StringView(storage), StringView(body.text)})
             used.scan(text);
+    String specialized = whole ? String() : instances(used);
     String types = declarations(group, uses, from, used) + late_tables;
     String& out = result.source;
     StringView prelude = runtime();
@@ -417,7 +426,7 @@ Program::Group Groups::translate(usize group) {
     out += body.text;
     if (!whole) {
         hash_units();
-        result.imports = imported(foreign);
+        result.imports = imported(foreign) + specialized;
     }
     if (c.options.verbose)
         std::fprintf(stderr, "Pascal: group %zu, %zu modules, %zu routines, %zu bytes\n", group, c.order.size(),
@@ -474,8 +483,10 @@ void Groups::hash_units() {
     });
 }
 
-// A copied body can call private routines of its own unit. Their headers
-// decide which overload it means, so any with a matching name count too.
+// A copied body refers to declarations of its own unit. The headers of its
+// routines, both private and exported, decide which overload it means and
+// supply default arguments. Any with a matching name count, and so does
+// whether the body comes after the declaration. Operators have no name.
 Hash128 Groups::hash(Routine* r) const {
     Hasher h;
     Hash128 text = hash(r->source);
@@ -484,14 +495,31 @@ Hash128 Groups::hash(Routine* r) const {
     if (m)
         for (At at = r->source.begin; at < r->source.end; ++at) {
             if (at->kind != TK::Id) continue;
-            auto it = m->impl->names.find(at->text());
-            if (it == m->impl->names.end()) continue;
-            for (auto* s = it->second; s; s = s->overload)
-                if (s->routine && s->routine != r) {
+            for (const Scope* scope : {m->impl, m->exports}) {
+                auto it = scope->names.find(at->text());
+                if (it == scope->names.end()) continue;
+                for (auto* s = it->second; s; s = s->overload) {
+                    h.add_u64(s->declared_at <= r->binding_limit);
+                    if (!s->routine || s->routine == r) continue;
                     Hash128 header = hash(s->routine->header);
                     h.add_u64(header.lo).add_u64(header.hi);
                 }
+            }
         }
+    if (m)
+        for (usize i = 0; i < m->exported.size(); ++i)
+            if (!m->exported[i].name) h.add_u64(hashes(m).exported[i].lo).add_u64(hashes(m).exported[i].hi);
+    return h.finish();
+}
+
+// The complete unit, as the bodies of its generics see it.
+Hash128 Groups::own(Module* m) const {
+    const Unit& unit = hashes(m);
+    Hasher h;
+    auto add = [&](Hash128 x) { h.add_u64(x.lo).add_u64(x.hi); };
+    add(unit.interface);
+    for (Hash128 x : unit.exported) add(x);
+    add(unit.implementation);
     return h.finish();
 }
 
@@ -529,6 +557,27 @@ String Groups::result(Routine* r) const {
     return Hasher().add(it->second.text).finish().hex();
 }
 
+// An object defines the late specializations it uses and refers to the known
+// ones. A declaration elsewhere can turn one kind into the other.
+String Groups::instances(const Mentions& used) const {
+    OrderedMap<String, char> found;
+    for (const auto& g : c.generics)
+        for (const auto& instance : g->instances)
+            if (!known_instances.contains(instance->names.prefix)) found.emplace(instance->names.prefix, 'L');
+    // The prefix ends with a hash of the arguments, between underscores.
+    constexpr usize suffix = 18;
+    if (!known_instances.empty())
+        for (StringView name : used.all())
+            for (usize i = name.find('_'); i != StringView::npos && i + suffix <= name.size(); i = name.find('_', i + 1)) {
+                if (name[i + suffix - 1] != '_') continue;
+                String prefix(name.substr(0, i + suffix));
+                if (known_instances.contains(prefix)) found.emplace(std::move(prefix), 'K');
+            }
+    String out;
+    for (const auto& [prefix, kind] : found) out += String(1, kind) + " " + prefix + " -\n";
+    return out;
+}
+
 String Groups::imported(const Vec<Routine*>& uses) {
     String out;
     auto line = [&](char kind, const String& name, const String& value) {
@@ -544,7 +593,7 @@ String Groups::imported(const Vec<Routine*>& uses) {
         if (auto* m = module_of(c.functions[i])) generic.insert(m);
     for (auto* m : c.order) {
         if (copied.contains(m)) line('D', m->name, hashes(m).declarations.hex() + visible(m).hex());
-        if (generic.contains(m)) line('G', m->name, hashes(m).implementation.hex() + visible(m).hex());
+        if (generic.contains(m)) line('G', m->name, own(m).hex() + visible(m).hex());
         for (auto* t : m->class_tests)
             if (t->class_count) line('C', t->tag, std::to_string(t->class_id) + "+" + std::to_string(t->class_count));
     }
@@ -578,8 +627,9 @@ bool Groups::unchanged(const String& imports) {
             Module* m = nullptr;
             for (auto* unit : c.order) if (unit->name == name) m = unit;
             if (!m) return false;
-            const auto& unit = hashes(m);
-            if ((kind == 'D' ? unit.declarations : unit.implementation).hex() + visible(m).hex() != value) return false;
+            if ((kind == 'D' ? hashes(m).declarations : own(m)).hex() + visible(m).hex() != value) return false;
+        } else if (kind == 'K' || kind == 'L') {
+            if (known_instances.contains(name) != (kind == 'K')) return false;
         } else if (kind == 'C') {
             bool same = false;
             for (usize i = 0; i < known_types && !same; ++i) {
@@ -627,7 +677,7 @@ String Groups::key(usize group, const String& imports) {
         Mentions used;
         for (StringView text : {StringView(types), StringView(root().metadata), StringView(root().storage)}) used.scan(text);
         for (auto* m : c.order) {
-            h.field(m->name).add_u64(bool(m->initialization) + 2 * bool(m->finalization));
+            h.field(m->name).add_u64(bool(m->initialization) + 2 * bool(m->finalization) + 4 * generic_units.contains(m));
             for (auto* r : m->class_inits) h.field(r->cpp);
         }
         for (auto* r : c.functions)
