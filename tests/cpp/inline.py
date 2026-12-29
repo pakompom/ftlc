@@ -12,6 +12,7 @@ def test_loop_leaf(compiler, work):
     ir = subprocess.check_output([compiler, "-O3", "--emit-ir", "scan.cpp"], cwd=work, text=True)
     scan = ir.split("func scan(", 1)[1].split("\n}", 1)[0]
     assert "Call @Cursor::advance" not in scan, scan
+    assert "Call @at " not in scan and "Call @fail" in scan, scan
 
 
 def test_loop_exception(compiler, work):
