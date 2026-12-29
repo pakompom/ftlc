@@ -261,8 +261,26 @@ template<class C> struct PsText {
         resize(size());
         return data()[i];
     }
+    uint16_t code_page() const {
+        uint16_t cp = header()->codepage;
+        return cp ? cp : ps_default_codepage;
+    }
+    // Equal bytes can mean different characters. Neither string is empty.
+    bool mixed(const PsText& b) const {
+        if constexpr (sizeof(C) != 1) return false;
+        else return ptr && b.ptr && header()->codepage != b.header()->codepage && code_page() != b.code_page();
+    }
+    __attribute__((noinline, cold)) int compare_mixed(const PsText& b) const {
+        intptr_t i = 0, j = 0, n = size(), m = b.size();
+        while (i < n && j < m) {
+            unsigned x = ps_decode(ptr, i, n, code_page()), y = ps_decode(b.ptr, j, m, b.code_page());
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return (i < n) - (j < m);
+    }
     __attribute__((noinline)) int compare(const PsText& b) const {
         if (ptr == b.ptr) return 0;
+        if (mixed(b)) return compare_mixed(b);
         intptr_t len = size(), other = b.size();
         intptr_t n = len < other ? len : other;
         if constexpr (sizeof(C) == 1) {
@@ -272,8 +290,10 @@ template<class C> struct PsText {
         return (len > other) - (len < other);
     }
     __attribute__((noinline)) bool equal(const PsText& b) const {
+        if (ptr == b.ptr) return true;
+        if (mixed(b)) return !compare_mixed(b);
         intptr_t n = size();
-        return ptr == b.ptr || (n == b.size() && memcmp(ptr, b.ptr, n * sizeof(C)) == 0);
+        return n == b.size() && memcmp(ptr, b.ptr, n * sizeof(C)) == 0;
     }
     bool operator==(const PsText& s) const { return equal(s); }
     bool operator!=(const PsText& s) const { return !equal(s); }
@@ -289,8 +309,12 @@ using PsWide = PsText<char16_t>;
 template<class C> struct PsPart {
     C* ptr;
     PsPart(const PsText<C>& s) : ptr(s.ptr) {}
+    static const PsText<C>& view(C* const& text) { return *(const PsText<C>*)&text; }
     intptr_t size() const { return ptr ? ((PsStringHeader*)ptr - 1)->length : 0; }
 };
+
+PS_LOCAL void ps_set_code_page(PsStr& s, uint16_t cp, bool convert);
+PS_LOCAL char* ps_join_mixed(const PsPart<char>* parts, intptr_t count);
 
 // Copy every operand once into a block of the final size. A sole nonempty
 // operand is shared. The result takes the code page of the first operand.
@@ -304,6 +328,8 @@ C* ps_join(const PsPart<C>* parts, intptr_t count) {
         if (n > INTPTR_MAX - total) throw std::bad_alloc();
         total += n;
         if (!used++) only = parts[i].ptr;
+        else if constexpr (sizeof(C) == 1)
+            if (PsPart<C>::view(only).mixed(PsPart<C>::view(parts[i].ptr))) return ps_join_mixed(parts, count);
     }
     if (used < 2) return (C*)ps_retain(only);
     C* text = PsText<C>::allocate(total);
@@ -331,7 +357,8 @@ void ps_append_parts(PsText<C>& s, const PsPart<C>* parts, intptr_t count) {
     intptr_t length = s.size(), total = length;
     for (intptr_t i = 1; grow && i < count; ++i) {
         intptr_t n = parts[i].size();
-        grow = parts[i].ptr != s.ptr && n < INTPTR_MAX / 4 && total < INTPTR_MAX / 4;
+        grow = parts[i].ptr != s.ptr && n < INTPTR_MAX / 4 && total < INTPTR_MAX / 4 &&
+               !s.mixed(PsPart<C>::view(parts[i].ptr));
         total += n;
     }
     if (!grow) {
@@ -393,6 +420,18 @@ PS_LOCAL void ps_set_code_page(PsStr& s, uint16_t cp, bool convert) {
     }
     ps_unique(s);
     s.header()->codepage = cp;
+}
+// Text in several encodings is joined in the default one.
+PS_LOCAL __attribute__((noinline, cold)) char* ps_join_mixed(const PsPart<char>* parts, intptr_t count) {
+    PsStr all;
+    for (intptr_t i = 0; i < count; ++i) {
+        PsStr part(PsPart<char>::view(parts[i].ptr));
+        ps_set_code_page(part, ps_default_codepage, true);
+        all = all + part;
+    }
+    char* text = all.ptr;
+    all.ptr = nullptr;
+    return text;
 }
 template<class C>
 void ps_setstring(PsText<C>& s, const void* ptr, intptr_t count) {
@@ -613,7 +652,10 @@ template<class T> struct PsDyn {
     }
 };
 
+// Only a join of two nonempty arrays makes a new one.
 template<class T> PsDyn<T> ps_concat(const PsDyn<T>& a, const PsDyn<T>& b) {
+    if (!b.size()) return a;
+    if (!a.size()) return b;
     PsDyn<T> result;
     result.resize(a.size() + b.size());
     for (intptr_t i = 0; i < a.size(); ++i) result[i] = a[i];

@@ -400,7 +400,8 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     if (r->class_init && (!r->params.empty() || r->is_virtual))
         error(*r->at, "a class constructor cannot have parameters or be virtual");
     r = c.declare(scope, r, prototype, keyword->text() == "function" && r->result == b.nothing);
-    r->header = {keyword, pos};
+    // The first declaration has the default arguments.
+    if (prototype || !r->header) r->header = {keyword, pos};
     // A replayed generic is part of the text around its declaration.
     bool written = !c.specialization_depth;
     if (prototype) {

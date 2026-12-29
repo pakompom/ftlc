@@ -104,9 +104,12 @@ Generic* Generic::by_arity(usize count) {
 // A description that is the same in every translation of the program.
 String Compiler::type_key(const Type* t) const {
     String key = std::to_string(int(t->kind)) + t->cpp;
+    // A declaration makes a type of its own, whatever it looks like.
+    if (t->at) return key + "@" + t->tag;
+    if (t->kind == Kind::Array) key += "[" + std::to_string(t->low) + "]";
     if (t->base && (t->kind == Kind::Pointer || t->array() || t->kind == Kind::Set || t->kind == Kind::ClassRef))
         return key + "<" + type_key(t->base) + ">";
-    if (t->kind == Kind::Enum || t->at) key += "@" + t->tag;
+    if (t->kind == Kind::Enum) key += "@" + t->tag;
     return key;
 }
 

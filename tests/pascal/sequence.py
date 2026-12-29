@@ -463,3 +463,46 @@ end.
 """
     for flags in ((), ("--separate",)):
         check(compiler, work, source, "42\n42 1\n", flags=flags, levels=("-O3",))
+
+
+def test_dynamic_array_joins(compiler, work):
+    # The elements of a constructor are read once, before a later operand.
+    check(compiler, work, """
+program Twice;
+{$mode delphi}
+type TA = array of Integer;
+var A: TA; N: Integer;
+function Next: Integer;
+begin Inc(N); Result := N end;
+function Rest: TA;
+begin Inc(N); Result := [N * 10] end;
+procedure Show(const A: TA);
+var I: Integer;
+begin
+  Write(N, ':');
+  for I in A do Write(' ', I);
+  WriteLn;
+  N := 0
+end;
+begin
+  A := [4]; A := [Next] + A; Show(A);
+  A := [Next] + Rest; Show(A);
+  A := Rest + [Next, Next]; Show(A);
+  A := Concat([Next], Rest, [Next]); Show(A)
+end.
+""", "1: 1 4\n2: 1 20\n3: 10 2 3\n3: 1 20 3\n")
+    # A join with nothing shares the other array, like an assignment.
+    check(compiler, work, """
+program Sharing;
+{$mode delphi}
+type TA = array of Integer;
+var A, B, E: TA;
+begin
+  E := nil;
+  A := [4]; B := A + E; B[0] := 5; WriteLn(A[0]);
+  A := [4]; B := Concat(E, A); B[0] := 5; WriteLn(A[0]);
+  A := [4]; B := Concat(E, A, E); B[0] := 5; WriteLn(A[0]);
+  A := [4]; B := A + []; B[0] := 5; WriteLn(A[0]);
+  A := [4]; B := A + A; B[0] := 5; WriteLn(A[0])
+end.
+""", "5\n5\n5\n5\n4\n")

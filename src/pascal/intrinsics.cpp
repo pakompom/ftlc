@@ -870,10 +870,18 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     }
     if (name == "pos" || name == "concat") {
         if (name == "pos") count(2, 3);
-        else if (t->kind == Kind::Dynamic) {
-            String code = x;
-            for (usize i = 1; i < n; ++i) code = "ps_concat(" + code + "," + as(i, t) + ")";
-            return pure(t, code);
+        else if (auto array = std::ranges::find_if(args, [](const Expr& e) { return e.type->kind == Kind::Dynamic; });
+                 array != args.end()) {
+            Type* type = array->type;
+            // Read the operands from left to right, before joining any.
+            String prefix, code;
+            bool sequence = std::ranges::any_of(args, [](const Expr& e) { return e.effect; });
+            for (usize i = 0; i < n; ++i) {
+                Expr part = convert(args[i], type);
+                String value = sequence ? capture(prefix, part, type, part.code) : part.code;
+                code = i ? "ps_concat(" + code + "," + value + ")" : value;
+            }
+            return pure(type, prefix.empty() ? code : sequenced(prefix, code));
         }
         Type* s = b.str;
         for (const Expr& part : args)

@@ -471,3 +471,36 @@ end.
 """, "1234 caption\n")
     # Syntax checking builds FTLC's indirect-call dispatchers for these slots.
     subprocess.run([compiler, "-fsyntax-only", "main.pas"], cwd=work, check=True)
+
+
+def test_interfaces_with_one_guid(compiler, work):
+    # Both declarations name one interface. The descendant implements it.
+    for flags in ((), ("--separate",)):
+        check(compiler, work, """
+program SameGuid;
+{$mode delphi}
+type
+  IA = interface
+    ['{DEADBEEF-1942-5948-A3AF-FF1900115544}']
+    function Get: Integer;
+  end;
+  IB = interface
+    ['{DEADBEEF-1942-5948-A3AF-FF1900115544}']
+    function Get: Integer;
+  end;
+  TBase = class(TInterfacedObject, IA)
+    function Get: Integer;
+  end;
+  TChild = class(TBase, IB)
+    function Get: Integer; reintroduce;
+  end;
+function TBase.Get: Integer; begin Result := 1 end;
+function TChild.Get: Integer; begin Result := 2 end;
+var X: TChild; A: IA; B: IB;
+begin
+  X := TChild.Create;
+  A := X as IA;
+  B := X as IB;
+  WriteLn(A.Get, ' ', B.Get)
+end.
+""", "2 2\n", flags=flags)

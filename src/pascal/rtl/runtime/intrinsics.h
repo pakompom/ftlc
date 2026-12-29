@@ -15,16 +15,18 @@ void* ps_exitproc;
 struct PsLateClass* ps_late_class;
 #endif
 // The class constructor or destructor of a specialization that the startup
-// code does not know. Constructors run before all units.
+// code does not know. It runs together with those of the generic's unit.
 struct PsLateClass {
     void (*run)();
+    uint64_t unit;
     bool finish;
     PsLateClass* next;
-    PsLateClass(void (*f)(), bool end) : run(f), finish(end), next(ps_late_class) { ps_late_class = this; }
+    PsLateClass(void (*f)(), uint64_t owner, bool end)
+        : run(f), unit(owner), finish(end), next(ps_late_class) { ps_late_class = this; }
 };
-PS_RTL void ps_run_late_classes(bool finish) {
+PS_RTL void ps_run_late_classes(uint64_t unit, bool finish) {
     for (auto* p = ps_late_class; p; p = p->next)
-        if (p->finish == finish) p->run();
+        if (p->unit == unit && p->finish == finish) p->run();
 }
 // Units started so far, in order. Each entry leaves the list before it runs,
 // so Halt inside a finalization section continues with the remaining ones.
@@ -34,7 +36,6 @@ PS_RTL void ps_shutdown() {
         ((void(*)())p)();
     }
     while (ps_finish_count) ps_finish[--ps_finish_count]();
-    ps_run_late_classes(true);
 }
 [[noreturn]] PS_RTL void ps_halt(int code) {
     ps_exitcode = code;

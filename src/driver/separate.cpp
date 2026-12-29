@@ -355,6 +355,9 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
                               k != count ? key : Hash128{}, pack, opt.time_json || opt.time_phases);
         Track::recorder = nullptr;
         if (dirty.size() == 1) reused = pack.funcs.hits.load(), generated = pack.funcs.misses.load();
+        // The key of a group covers the Pascal sources. The generated text only
+        // borrows the program's path, so the file itself may be replaced.
+        if (opt.pascal_program) erase_if(rec.entries, [&](const auto& e) { return e.path == opt.input; });
         if (!rc && reuse) {
             // Publish after the atomic object rename. Tie the manifest to
             // that inode so a missing or replaced object forces a rebuild.

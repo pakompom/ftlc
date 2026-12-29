@@ -257,6 +257,12 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     if (!l || !r) error(*at, "missing operand for '" + op + "'");
     if (overloadable(l, r))
         if (auto overloaded = operator_call(at, op, {left, right})) return std::move(*overloaded);
+    // The elements belong to an array from here on. Saving the operand must
+    // not turn them into a set first.
+    if (op == "+" && mode.array_operators) {
+        if (left.array_constructor && r->kind == Kind::Dynamic) left = convert(std::move(left), l = r);
+        else if (right.array_constructor && l->kind == Kind::Dynamic) right = convert(std::move(right), r = l);
+    }
     bool cmp = relation(op);
     bool boolean = l->kind == Kind::Bool && r->kind == Kind::Bool;
     bool lazy = boolean && !mode.bool_complete && (op == "and" || op == "or");

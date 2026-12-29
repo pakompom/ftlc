@@ -102,6 +102,7 @@ enum class RelocKind : u8 {
     TableAbs32,  TpOff32,       A64Call26,   A64MovAbs32,  A64MovTpOff32,  A64AdrPage21,
     A64Lo12,     FuncTable64,   TableRel32,  ImageMark,    ImageOff32,
     A64TpSub12,
+    A64TpNear12,
 #if defined(FTL_OS_MACOS)
     A64PagePair,
 #endif
@@ -188,6 +189,13 @@ struct LinkImage {
 Vec<Pair<const char*, String>> dwarf_sections(
     const LinkImage& img, u64 text, const IR::Module& m, const Vec<u64>& glob_addr
 );
+
+// Nearly every function that calls another looks at the state of a pending
+// exception. The Darwin linker keeps these variables next to the thread
+// pointer, where a single instruction reaches them.
+inline bool near_thread_pointer(const IR::Global& g) {
+    return target_os_macos && g.tls && g.zero && g.size <= 8 && g.name.starts_with("__ftl_exc_");
+}
 
 inline i32 add_tcb_global(IR::Module& m) {
     if (target_os_unix && !m.native_object && none_of(m.funcs, [](const auto* f) { return f->name == "__ftl_clone"; }))

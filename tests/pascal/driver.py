@@ -849,3 +849,142 @@ end.
     unit.write_text(unit.read_text().replace("Result := Data[0]", "Result := Data[1]"))
     build(1, "9 4 9 3")
     build(0, "9 4 9 3")
+
+
+def test_replaced_program_file(compiler, work):
+    (work / "Calc.pas").write_text("""unit Calc;
+{$mode delphi}
+interface
+function Value: Integer;
+implementation
+function Value: Integer;
+begin Result := 11 end;
+end.
+""")
+    main = work / "main.pas"
+    main.write_text("""program Main;
+{$mode delphi}
+uses Calc;
+begin WriteLn(Value) end.
+""")
+    build = _track_objects(compiler, work, 2)
+    build(2, "11\n")
+    main.write_text(main.read_text() + "{comment}\n")
+    build(0, "11\n")
+    # Many editors write a new file and rename it.
+    (work / "next.pas").write_text(main.read_text())
+    (work / "next.pas").replace(main)
+    build(0, "11\n")
+    (work / "next.pas").write_text(main.read_text().replace("Value)", "Value + 1)"))
+    (work / "next.pas").replace(main)
+    build(1, "12\n")
+
+
+def test_specialization_ownership(compiler, work):
+    # A declaration anywhere moves the storage of a specialization from the
+    # objects that use it to the program, and back.
+    (work / "Defs.pas").write_text("""unit Defs;
+{$mode delphi}
+interface
+var Calls: Integer;
+type TBox<T> = class
+  class var N: Integer;
+  class constructor Init;
+end;
+implementation
+class constructor TBox<T>.Init;
+begin Inc(Calls); N := 17 end;
+initialization
+  Inc(Calls, 100)
+end.
+""")
+    (work / "Other.pas").write_text("""unit Other;
+{$mode delphi}
+interface
+procedure UseBox;
+implementation
+uses Defs;
+procedure UseBox;
+begin WriteLn(TBox<Integer>.N) end;
+end.
+""")
+    main = work / "main.pas"
+    main.write_text("""program Main;
+{$mode delphi}
+uses Defs, Other;
+begin UseBox; WriteLn(Calls) end.
+""")
+    build = _track_objects(compiler, work, 3)
+    build(3, "17\n101\n")
+    body = main.read_text()
+    main.write_text(body.replace("begin UseBox", "type TIntBox = TBox<Integer>;\nbegin UseBox"))
+    build(3, "17\n101\n")
+    build(0, "17\n101\n")
+    main.write_text(body)
+    build(3, "17\n101\n")
+
+
+def test_copied_body_lookups(compiler, work):
+    # The program contains a copy of Value. It must notice when the same text
+    # comes to mean something else.
+    (work / "main.pas").write_text("""program Main;
+{$mode delphi}
+uses Calc;
+begin WriteLn(Value) end.
+""")
+    calc = work / "Calc.pas"
+    calc.write_text("""unit Calc;
+{$mode delphi}
+interface
+function Value: Integer; inline;
+function ReadData(N: Integer = 11): Integer;
+implementation
+function ReadData(N: Integer): Integer;
+begin Result := N end;
+function Value: Integer;
+begin Result := ReadData() end;
+end.
+""")
+    build = _track_objects(compiler, work, 2)
+    build(2, "11\n")
+    calc.write_text(calc.read_text().replace("= 11", "= 22"))
+    build(2, "22\n")
+    build(0, "22\n")
+
+
+def test_copied_body_declaration_order(compiler, work):
+    (work / "main.pas").write_text("""program Main;
+{$mode delphi}
+uses Calc;
+begin WriteLn(Value) end.
+""")
+    (work / "Other.pas").write_text("""unit Other;
+{$mode delphi}
+interface
+function ReadData: Integer;
+implementation
+function ReadData: Integer;
+begin Result := 11 end;
+end.
+""")
+    calc = work / "Calc.pas"
+    calc.write_text("""unit Calc;
+{$mode delphi}
+interface
+function Value: Integer; inline;
+implementation
+uses Other;
+function Value: Integer;
+begin Result := ReadData end;
+function ReadData: Integer;
+begin Result := 22 end;
+end.
+""")
+    build = _track_objects(compiler, work, 3)
+    build(3, "11\n")
+    private = "function ReadData: Integer;\nbegin Result := 22 end;\n"
+    text = calc.read_text()
+    assert private in text
+    calc.write_text(text.replace(private, "").replace("uses Other;\n", "uses Other;\n" + private))
+    build(2, "22\n")
+    build(0, "22\n")

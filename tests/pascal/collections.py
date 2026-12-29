@@ -105,3 +105,25 @@ begin WriteLn(System.SysUtils.IntToStr(4), System.SysUtils.UpperCase('a'), Syste
 """
     for flags in BOTH:
         check(compiler, work, source, expected, flags=flags)
+
+
+def test_dynamic_array_keys(compiler, work):
+    check(compiler, work, """
+program ByteKeys;
+{$mode delphi}
+uses Generics.Collections;
+type TKey = array of Byte;
+var A, B: TKey; D: TDictionary<TKey, Integer>; N: Integer;
+begin
+  A := [1, 2, 3];
+  B := [1, 2, 3];
+  D := TDictionary<TKey, Integer>.Create;
+  D.Add(A, 77);
+  if D.TryGetValue(B, N) then WriteLn(N) else WriteLn('miss');
+  D.AddOrSetValue(B, 99);
+  WriteLn(D.Count, ' ', D[A]);
+  B := [1, 2]; if D.ContainsKey(B) then WriteLn('prefix');
+  B := nil; if D.ContainsKey(B) then WriteLn('empty');
+  D.Free
+end.
+""", "77\n1 99\n")

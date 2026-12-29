@@ -509,7 +509,8 @@ end.
 
 def test_specializations_requested_by_bodies(compiler, work):
     # Several objects ask for the same types without a common declaration.
-    # They must share class variables, class constructors and identity.
+    # They must share class variables, class constructors and identity. The
+    # class that the program declares starts first and ends last.
     boxes = """
 unit boxes;
 {$mode delphi}
@@ -579,8 +580,8 @@ TRUE FALSE #101log 101 5
 8101
 #102log102
 closed 101log
-closed 102log
 closed 101log
+closed 102log
 """
     for flags in ((), ("--separate",)):
         check(compiler, work, source, expected, files={"boxes.pas": boxes, "left.pas": left, "right.pas": right}, flags=flags)
@@ -612,3 +613,77 @@ type THandle = Word;
 implementation
 end.
 """})
+
+
+def test_array_type_identity(compiler, work):
+    # Two array types with the same layout are still two types.
+    files = {"Defs.pas": """
+unit Defs;
+{$mode delphi}
+interface
+type
+  TZero = array[0..1] of Integer;
+  TOne = array[1..2] of Integer;
+  TState<T> = class
+    class var N: Integer;
+  end;
+implementation
+end.
+""", "Other.pas": """
+unit Other;
+{$mode delphi}
+interface
+procedure Update;
+implementation
+uses Defs;
+procedure Update;
+begin TState<TOne>.N := 2 end;
+end.
+"""}
+    for flags in ((), ("--separate",)):
+        check(compiler, work, """
+program Main;
+{$mode delphi}
+uses Defs, Other;
+begin
+  TState<TZero>.N := 1;
+  Update;
+  WriteLn(TState<TZero>.N);
+  WriteLn(TypeInfo(TZero) = TypeInfo(TOne))
+end.
+""", "1\nFALSE\n", files=files, flags=flags)
+
+
+def test_generic_class_constructor_order(compiler, work):
+    config = """
+unit Config;
+{$mode delphi}
+interface
+var Seed: Integer;
+implementation
+initialization Seed := 42
+finalization Seed := -1
+end.
+"""
+    source = """
+program Main;
+{$mode delphi}
+uses Config;
+type
+  TCache<T> = class
+    class var N: Integer;
+    class constructor Init;
+    class destructor Done;
+  end;
+class constructor TCache<T>.Init;
+begin N := Seed end;
+class destructor TCache<T>.Done;
+begin WriteLn(Seed) end;
+begin WriteLn(TCache<Integer>.N) end.
+"""
+    # Only the program's body, or also a declaration, asks for the class.
+    alias = source.replace("begin WriteLn(TC", "type TIntCache = TCache<Integer>;\nbegin WriteLn(TC")
+    assert alias != source
+    for text in (source, alias):
+        for flags in ((), ("--separate",)):
+            check(compiler, work, text, "42\n42\n", files={"Config.pas": config}, flags=flags)

@@ -23,6 +23,7 @@ public:
     void scan(StringView text);
     // Names outside the units' own namespace are not tracked.
     bool contains(StringView name) const { return !name.starts_with("u") || names.contains(name); }
+    const UnorderedSet<StringView>& all() const { return names; }
 };
 
 struct Parser;
@@ -305,7 +306,14 @@ struct Type {
     String tag; // C++ struct tag
     String objc_name;
     String guid;
-    String interface_id() const { return tag + "_id"; } // the text that identifies it
+    // The text that identifies it. Interfaces with the same GUID share one.
+    String interface_id() const {
+        if (guid.empty()) return tag + "_id";
+        String id = "ps_iid_";
+        for (char ch : guid)
+            if (ch != '{' && ch != '}') id += ch == '-' ? '_' : ch >= 'a' && ch <= 'z' ? char(ch - 32) : ch;
+        return id;
+    }
     String class_table() const { return "((PsVmt*)&" + tag + "_vmt)"; }
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
     bool real() const { return kind == Kind::Float; }
@@ -782,6 +790,7 @@ bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b);
 bool matching(const Vec<Param>& a, const Vec<Param>& b);
 bool is_intrinsic(StringView name);
 String param_type(const Param& p);
+String unit_id(const Module* m);
 // The frame through which one routine reaches another nested routine.
 String nested_frame(Routine* caller, Routine* target, At at);
 String quoted(StringView s);

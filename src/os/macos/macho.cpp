@@ -259,14 +259,22 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     for (bool zero : {true, false})
         for (usize i = 0; i < m.globals.size(); ++i) {
             const auto& g = m.globals[i];
-            if (!g.tls || !glob_live[i] || g.zero != zero) continue;
+            if (!g.tls || !glob_live[i] || g.zero != zero || near_thread_pointer(g)) continue;
             data.align(g.align);
             glob_addr[i] = data.end();
             if (!zero && !tls_init_start) tls_init_start = glob_addr[i];
             if (zero) data.data.resize(data.data.size() + g.size, 0);
             else data.put(g.data.data(), g.data.size());
         }
-    data.align(tls_align);
+    u64 near = 0;
+    for (usize i = 0; i < m.globals.size(); ++i) near += 8 * (glob_live[i] && near_thread_pointer(m.globals[i]));
+    data.align(8);
+    while ((data.end() + near) % tls_align) data.data.resize(data.data.size() + 8);
+    for (usize i = 0; i < m.globals.size(); ++i)
+        if (glob_live[i] && near_thread_pointer(m.globals[i])) {
+            glob_addr[i] = data.end();
+            data.data.resize(data.data.size() + 8);
+        }
     u64 tcb = data.end(), tls_size = tcb - tls_start, tls_init = tls_init_start ? tcb - tls_init_start : 0;
     glob_addr[img.tcb] = tcb;
     data.data.resize(data.data.size() + 64 + tls_init, 0);
@@ -363,6 +371,10 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 patch(at, (v & 0xFFFF) << 5), patch(at + 4, (v >> 16) << 5);
                 break;
             }
+            case RelocKind::A64TpNear12:
+                if (tcb - addr >= 4096) fatal("internal: a thread-local variable is not near the thread pointer");
+                patch(at, u32(tcb - addr) << 10);
+                break;
             case RelocKind::A64AdrPage21: adrp(at, pc, addr); break;
             case RelocKind::A64PagePair:
                 adrp(at, pc, addr);

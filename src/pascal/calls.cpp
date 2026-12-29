@@ -75,15 +75,16 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
     if (t->kind == Kind::Open || (t->kind == Kind::Dynamic && arg.array_constructor)) {
         if (a == c.b.set) {
             if (!arg.array_constructor) return Invalid;
-            if (t->base == c.b.vararg) return Convert4;
+            if (t->base == c.b.vararg) return Equivalent;
             Match worst = Equivalent;
             for (const Expr& item : arg.items) {
                 Match level = cost(p, item, t->base, false, rank);
                 if (level < 0) return Invalid;
                 worst = max(worst, level);
             }
-            // Unlike a dynamic array, an open one takes the elements in place.
-            return t->kind == Kind::Open || worst >= Convert4 ? worst : Match(worst + 1);
+            // A list of arbitrary values takes them as they are. An open array
+            // comes next, and a dynamic array has to be allocated.
+            return min(Convert4, Match(max(Equivalent, worst) + (t->kind == Kind::Open ? 1 : 2)));
         }
         if (a->array() && same_storage(a->base, t->base)) return Equivalent;
         if (same_storage(a, t->base)) return Convert1;
