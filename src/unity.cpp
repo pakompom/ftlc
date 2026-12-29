@@ -146,6 +146,7 @@
 #include "pascal/rtl/strutils.cpp"
 #include "pascal/rtl/images.cpp"
 #include "pascal/convert.cpp"
+#include "pascal/arguments.cpp"
 #include "pascal/calls.cpp"
 #include "pascal/expressions.cpp"
 #include "pascal/rtl/zlib.cpp"

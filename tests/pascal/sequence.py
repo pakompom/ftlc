@@ -1,4 +1,82 @@
-from pascal.support import check
+from pascal.support import check, reject
+
+
+def test_open_argument_order(compiler, work):
+    check(compiler, work, """
+program OpenArguments;
+{$mode delphi}
+{$delphiorder on}
+type TPair = array[1..2] of Integer;
+     TVector = array of Integer;
+var Trace: Integer; Data: TPair;
+function Step(N: Integer): Integer;
+begin Trace := 10 * Trace + N; Result := N end;
+function Pair(N: Integer): TPair;
+begin Result[1] := Step(N); Result[2] := 42 end;
+function Vector(N: Integer): TVector;
+begin SetLength(Result, 2); Result[0] := Step(N); Result[1] := 43 end;
+procedure Show(A: Integer; const B: array of Integer; C: Integer);
+begin WriteLn(Trace, ' ', A, ' ', Length(B), ' ', B[0], ' ', C); Trace := 0 end;
+function First(const A: array of Integer): Integer;
+begin Result := Step(A[0]) end;
+procedure Raw(A: Integer; const B; C: Integer);
+begin WriteLn(Trace, ' ', A, ' ', Integer(B), ' ', C); Trace := 0 end;
+begin
+  Data[1] := 1; Data[2] := 12;
+  Show(Step(1), [Step(2), Step(3)], Step(4));
+  Show(Step(1), Data[Step(2)], Step(3));
+  Show(Step(1), Pair(2), Step(3));
+  Show(Step(1), Vector(2), Step(3));
+  Show(Step(1), Slice(Pair(4), Step(2)), Step(3));
+  Show(Step(1), Slice(Vector(4), Step(2)), Step(3));
+  Raw(Step(1), Data[Step(2)], Step(3));
+  Raw(Step(1), Step(2), Step(3));
+  Raw(First(Data), Data[1], Step(2))
+end.
+""", "4231 1 2 2 4\n321 1 1 12 3\n231 1 2 2 3\n231 1 2 2 3\n"
+     "3241 1 2 4 3\n3241 1 2 4 3\n321 1 12 3\n321 1 2 3\n12 1 1 2\n",
+          flags=("--separate",))
+    reject(compiler, work, """
+procedure Show(const A: array of Integer); begin end;
+begin Show([1..3]) end.
+""", "expected an open array")
+    reject(compiler, work, """
+procedure Change(var A: array of Integer); begin A := [1,2] end;
+begin end.
+""", "cannot assign to an open array parameter")
+
+
+def test_open_argument_storage(compiler, work):
+    check(compiler, work, """
+program OpenStorage;
+{$mode objfpc}{$H+}
+uses SysUtils;
+type TPair = array[1..2] of Integer;
+var Calls: Integer; Data: TPair; Saved: AnsiString;
+function Step(N: Integer): Integer;
+begin Inc(Calls); Result := N end;
+function Text(N: Integer): string;
+begin Result := 'text' + IntToStr(Step(N)) end;
+function GetSaved: AnsiString;
+begin Result := Saved end;
+procedure Raw(const S);
+begin WriteLn(Pointer(S) = Pointer(Saved)) end;
+procedure ReadText(const A: array of string; N: Integer);
+begin WriteLn(A[0], '/', A[1], '/', N) end;
+procedure Fmt(const A: array of const; N: Integer);
+begin WriteLn(Format('%s-%d', A), '/', N) end;
+procedure Change(var A: array of Integer; N: Integer);
+begin Inc(A[0], N); WriteLn(Length(A), ' ', A[0]) end;
+begin
+  Saved := Text(0); Raw(Saved); Raw(GetSaved);
+  ReadText([Text(1), Text(2)], Step(3));
+  Fmt([Text(4), Step(5)], Step(6));
+  Data[1] := 4; Data[2] := 5;
+  Change(Slice(Data, Step(1)), Step(2));
+  Change(Data[Step(1)], Step(2));
+  WriteLn(Data[1], ' ', Data[2], ' ', Calls)
+end.
+""", "TRUE\nTRUE\ntext1/text2/3\ntext4-5/6\n1 6\n1 8\n8 5 11\n")
 
 
 def test_pointer_owners(compiler, work):

@@ -102,7 +102,8 @@ struct Expr {
     String receiver;
     Type* owner = nullptr;
     const Vec<Symbol*>* candidates = nullptr; // only when overloads span lexical scopes
-    Vec<Expr> items; // untyped bracket construction
+    Vec<Expr> items; // constructor elements, property indices or the two Slice operands
+    bool slice = false;
     Type* set_element = nullptr; // inferred ordinal type, untyped for mixed open-array constructors
     At duplicate_element = nullptr;
     Shared<const PrintFormat> format;

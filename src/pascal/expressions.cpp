@@ -853,6 +853,8 @@ Assignment Parser::assignment(Expr dest, Expr value) {
         return {Assignment::Setter, std::move(dest), std::move(setter)};
     }
     if (!dest.writable()) error(*target, "expected writable assignment target");
+    if (dest.type->kind == Kind::Open)
+        error(*target, "cannot assign to an open array parameter as a whole");
     bool prepare = pos->mode.delphi_order && dest.effect && !value.demand.constant &&
         (dest.type->real() ? dest.demand.score >= 0x1c03 :
          (dest.type->ordinal() || dest.type->pointer()) && left_first(":=", dest.demand, value.demand));

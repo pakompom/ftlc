@@ -233,21 +233,11 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         if (t->pointer() || t->kind == Kind::Proc || (cast && t->ordinal())) return result("((" + t->cpp + ")nullptr)");
         invalid();
     }
-    if (t->kind == Kind::Open && from->kind == Kind::Set) {
-        if (e.items.empty()) return result(t->cpp + "{}");
-        String list;
-        for (auto& item : e.items) list += convert(item, t->base).code + ",";
-        return result(t->cpp + "(PsArray<" + t->base->cpp + "," + std::to_string(e.items.size()) + ">{{" + list + "}})");
-    }
     // Fixed arrays have nominal type identity, including when their C++
-    // representations have identical lengths. Dynamic and open arrays are
-    // compatible by element type.
+    // representations have identical lengths. Open array views are bound
+    // by the call, never by a general value conversion.
     if (!cast && t->kind == Kind::Array && from->kind == Kind::Array) invalid();
     if (!cast && t->kind == Kind::Dynamic && from->kind == Kind::Dynamic && !same_storage(t, from)) invalid();
-    if (t->kind == Kind::Open && from->array()) {
-        if (!same_storage(t->base, from->base)) invalid();
-        return result(t->cpp + "(" + e.code + ")");
-    }
     if (t->kind == Kind::Set && from->kind == Kind::Set) {
         Type* element = e.set_base(b.set);
         if (!cast && element && !compatible_ordinal(t->base, element)) invalid();

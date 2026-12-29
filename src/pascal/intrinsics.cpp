@@ -532,9 +532,13 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         exact(2);
         if (!t->array()) error(site(0), "Slice requires an array and an element count");
         Type* view = c.array(Kind::Open, t->base);
+        if (args[1].type->kind == Kind::Proc) args[1] = convert(std::move(args[1]), b.i64);
         Expr slice = pure(view, "ps_slice(" + view->cpp + "(" + x + ")," + integer(1) + ","
-            + flag(pos->mode.range_check) + ")");
+            + flag(mode.range_check) + ")");
         slice.writable_view = a.writable() || a.writable_view;
+        slice.slice = true;
+        slice.origin = at;
+        slice.items = std::move(args);
         return slice;
     }
     if (name.starts_with("bsf") || name.starts_with("bsr")) {
