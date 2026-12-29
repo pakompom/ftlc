@@ -42,12 +42,7 @@ void Parser::uses() {
             String file = c.scanner.find_unit(name, scope->module->path, path);
             if (!file.empty()) unit = c.load(file);
             else {
-                String source = path.empty() ? builtin_unit(name) : String();
-                if (source.empty() && path.empty()) source = fcl_unit(name);
-                if (source.empty() && path.empty()) source = zlib_unit(name);
-                if (source.empty() && path.empty()) source = text_unit(name);
-                if (source.empty() && path.empty()) source = platform_unit(name);
-                if (source.empty() && path.empty()) source = image_unit(name);
+                String source(path.empty() ? library_unit(name) : StringView());
                 if (source.empty()) error(*at, "cannot find unit '" + name + "'");
                 unit = c.load("<" + name + ">", source);
             }

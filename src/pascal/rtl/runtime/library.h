@@ -1,5 +1,3 @@
-// MIT License, see LICENSE
-R"pas(
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -771,4 +769,3 @@ PS_RTL void ps_thread_dispose(void* state) {
     ps_free(t->failure);
     delete t;
 }
-)pas"

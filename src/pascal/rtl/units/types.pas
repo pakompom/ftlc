@@ -1,0 +1,153 @@
+unit Types;
+interface
+type
+  TPoint = record X, Y: Integer end;
+  PPoint = ^TPoint;
+  TPointF = record X, Y: Single end;
+  PPointF = ^TPointF;
+  TSize = record cx, cy: Integer end;
+  PSize = ^TSize;
+  TRect = record
+    function IsEmpty: Boolean;
+    function CenterPoint: TPoint;
+    procedure Intersect(const R: TRect);
+    function GetWidth: Integer;
+    function GetHeight: Integer;
+    procedure SetWidth(V: Integer);
+    procedure SetHeight(V: Integer);
+    property Width: Integer read GetWidth write SetWidth;
+    property Height: Integer read GetHeight write SetHeight;
+    case Integer of
+      0: (Left, Top, Right, Bottom: Integer);
+      1: (TopLeft, BottomRight: TPoint);
+  end;
+  PRect = ^TRect;
+  TRectF = record
+    case Integer of
+      0: (Left, Top, Right, Bottom: Single);
+      1: (TopLeft, BottomRight: TPointF);
+  end;
+  PRectF = ^TRectF;
+  TIntegerDynArray = array of Integer;
+  TByteDynArray = array of Byte;
+  TStringDynArray = array of string;
+  TRTLStringDynArray = TStringDynArray;
+  TObjectDynArray = array of TObject;
+function Point(X,Y: Integer): TPoint;
+function PointF(X,Y: Single): TPointF;
+function Rect(L,T,R,B: Integer): TRect;
+function RectF(L,T,R,B: Single): TRectF;
+function Bounds(X,Y,W,H: Integer): TRect;
+function EqualRect(const A,B: TRect): Boolean;
+function PtInRect(const R: TRect; const P: TPoint): Boolean;
+function IsRectEmpty(const R: TRect): Boolean;
+function IntersectRect(var R: TRect; const A,B: TRect): Boolean; overload;
+function IntersectRect(var R: TRectF; const A,B: TRectF): Boolean; overload;
+function IntersectRect(var R: TRectF; const A: TRect; const B: TRectF): Boolean; overload;
+function IntersectRect(var R: TRectF; const A: TRectF; const B: TRect): Boolean; overload;
+function IntersectRect(const A,B: TRect): Boolean; overload;
+function UnionRect(var R: TRect; const A,B: TRect): Boolean;
+function InflateRect(var R: TRect; DX,DY: Integer): Boolean;
+function OffsetRect(var R: TRect; DX,DY: Integer): Boolean;
+implementation
+function TRect.IsEmpty: Boolean;
+begin Result := (Right<=Left) or (Bottom<=Top) end;
+procedure TRect.Intersect(const R: TRect);
+begin IntersectRect(Self,Self,R) end;
+function TRect.CenterPoint: TPoint;
+begin
+  Result.X := Left + (Right-Left) div 2;
+  Result.Y := Top + (Bottom-Top) div 2
+end;
+function Bounds(X,Y,W,H: Integer): TRect;
+begin Result := Rect(X,Y,X+W,Y+H) end;
+function TRect.GetWidth: Integer;
+begin Result := Right - Left end;
+function TRect.GetHeight: Integer;
+begin Result := Bottom - Top end;
+procedure TRect.SetWidth(V: Integer);
+begin Right := Left + V end;
+procedure TRect.SetHeight(V: Integer);
+begin Bottom := Top + V end;
+function Point(X,Y: Integer): TPoint;
+begin Result.X := X; Result.Y := Y end;
+function PointF(X,Y: Single): TPointF;
+begin Result.X := X; Result.Y := Y end;
+function Rect(L,T,R,B: Integer): TRect;
+begin
+  Result.Left := L; Result.Top := T;
+  Result.Right := R; Result.Bottom := B
+end;
+function RectF(L,T,R,B: Single): TRectF;
+begin
+  Result.Left := L; Result.Top := T;
+  Result.Right := R; Result.Bottom := B
+end;
+function EqualRect(const A,B: TRect): Boolean;
+begin
+  Result := (A.Left = B.Left) and (A.Right = B.Right) and
+            (A.Top = B.Top) and (A.Bottom = B.Bottom)
+end;
+function PtInRect(const R: TRect; const P: TPoint): Boolean;
+begin
+  Result := (P.X >= R.Left) and (P.X < R.Right) and
+            (P.Y >= R.Top) and (P.Y < R.Bottom)
+end;
+function IsRectEmpty(const R: TRect): Boolean;
+begin Result := (R.Left >= R.Right) or (R.Top >= R.Bottom) end;
+function IntersectRect(var R: TRect; const A,B: TRect): Boolean;
+var C: TRect;
+begin
+  C := A;
+  if C.Left < B.Left then C.Left := B.Left;
+  if C.Top < B.Top then C.Top := B.Top;
+  if C.Right > B.Right then C.Right := B.Right;
+  if C.Bottom > B.Bottom then C.Bottom := B.Bottom;
+  Result := not IsRectEmpty(C);
+  if Result then R := C else R := Rect(0,0,0,0)
+end;
+function IntersectRect(const A,B: TRect): Boolean;
+begin
+  Result := (A.Left < B.Right) and (A.Right > B.Left) and
+            (A.Top < B.Bottom) and (A.Bottom > B.Top)
+end;
+function IntersectRect(var R: TRectF; const A,B: TRectF): Boolean;
+var C: TRectF;
+begin
+  C := A;
+  if C.Left < B.Left then C.Left := B.Left;
+  if C.Top < B.Top then C.Top := B.Top;
+  if C.Right > B.Right then C.Right := B.Right;
+  if C.Bottom > B.Bottom then C.Bottom := B.Bottom;
+  Result := (C.Left<C.Right) and (C.Top<C.Bottom);
+  if Result then R := C else R := RectF(0,0,0,0)
+end;
+function IntersectRect(var R: TRectF; const A: TRect; const B: TRectF): Boolean;
+begin Result := IntersectRect(R,RectF(A.Left,A.Top,A.Right,A.Bottom),B) end;
+function IntersectRect(var R: TRectF; const A: TRectF; const B: TRect): Boolean;
+begin Result := IntersectRect(R,A,RectF(B.Left,B.Top,B.Right,B.Bottom)) end;
+function UnionRect(var R: TRect; const A,B: TRect): Boolean;
+var C: TRect;
+begin
+  C := A;
+  if IsRectEmpty(A) then C := B
+  else if not IsRectEmpty(B) then begin
+    if C.Left > B.Left then C.Left := B.Left;
+    if C.Top > B.Top then C.Top := B.Top;
+    if C.Right < B.Right then C.Right := B.Right;
+    if C.Bottom < B.Bottom then C.Bottom := B.Bottom;
+  end;
+  Result := not IsRectEmpty(C);
+  if Result then R := C else R := Rect(0,0,0,0)
+end;
+function InflateRect(var R: TRect; DX,DY: Integer): Boolean;
+begin
+  Dec(R.Left, DX); Dec(R.Top, DY); Inc(R.Right, DX); Inc(R.Bottom, DY);
+  Result := True
+end;
+function OffsetRect(var R: TRect; DX,DY: Integer): Boolean;
+begin
+  Inc(R.Left, DX); Inc(R.Top, DY); Inc(R.Right, DX); Inc(R.Bottom, DY);
+  Result := True
+end;
+end.

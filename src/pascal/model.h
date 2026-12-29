@@ -599,16 +599,12 @@ i64 type_bytes(Type* t);
 i64 delphi_stride(Type* t);
 bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b);
 bool matching(const Vec<Param>& a, const Vec<Param>& b);
-String image_unit(StringView name);
-String fcl_unit(StringView name);
-String text_unit(StringView name);
-String platform_unit(StringView name);
 bool is_intrinsic(StringView name);
 String param_type(const Param& p);
 String quoted(StringView s);
 Vec<u16> utf16_literal(StringView s);
-String builtin_unit(StringView name);
-String zlib_unit(StringView name);
-String runtime();
+StringView library_unit(StringView name);
+StringView runtime();
+StringView image_runtime();
 
 } // namespace Ftl::Pascal

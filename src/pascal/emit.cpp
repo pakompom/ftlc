@@ -4,36 +4,6 @@
 
 namespace Ftl::Pascal {
 
-// This prelude is compiled with the program. No runtime source search path
-// or Pascal installation is consulted when the compiler is run.
-String runtime() {
-    return R"pas(
-#include <cstdint>
-#include <cstddef>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <cmath>
-#include <cerrno>
-#include <ctime>
-#include <limits>
-#include <new>
-#include <initializer_list>
-#include <type_traits>
-#include <exception>
-#include <stdexcept>
-#include <mutex>
-)pas"
-#include "pascal/rtl/heap.inc"
-#include "pascal/rtl/values.inc"
-#include "pascal/rtl/numbers.inc"
-#include "pascal/rtl/objects.inc"
-#include "pascal/rtl/intrinsics.inc"
-#include "pascal/rtl/library.inc"
-#include "pascal/rtl/platform.inc"
-    ;
-}
-
 String param_type(const Param& p) {
     if (p.type->kind == Kind::Untyped) return p.pass == Pass::Const ? "const void*" : "void*";
     String cpp = p.type->cpp;
@@ -323,9 +293,7 @@ Translation Compiler::build(bool separate) {
     if (diag_errors()) diag_finish();
     if (heap_stats) result.header += "#define PS_TRACK_HEAP 1\n";
     result.header += runtime();
-    if (units.contains("fpwritejpeg")) result.header +=
-#include "pascal/rtl/images.inc"
-    ;
+    if (units.contains("fpwritejpeg")) result.header += image_runtime();
     groups.finish();
     if (!scanner.resources.empty() || units.contains("classes"))
         result.definitions += emit_resources(scanner.resources);

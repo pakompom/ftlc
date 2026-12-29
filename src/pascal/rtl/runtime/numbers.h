@@ -1,5 +1,3 @@
-// MIT License, see LICENSE
-R"pas(
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -324,4 +322,3 @@ inline double ps_random() { return float(double(ps_next_random()) * 0x1p-32); }
 inline std::int32_t ps_random(std::int32_t limit) {
     return std::int32_t((std::uint64_t(ps_next_random()) * std::uint32_t(limit)) >> 32);
 }
-)pas"

@@ -1,5 +1,3 @@
-// MIT License, see LICENSE
-R"pas(
 #include <sys/utsname.h>
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
@@ -36,4 +34,3 @@ template<class T> int ps_fp_uname(T& out) {
     return uname((struct utsname*)&out);
 #endif
 }
-)pas"

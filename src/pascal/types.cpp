@@ -84,6 +84,15 @@ void Compiler::setup_objects() {
     add("AfterConstruction", "ps_iface_after", b.nothing, false, true)->is_override = true;
 }
 
+void Compiler::setup_platform() {
+    Type* heap = type(Kind::Record, synthetic("TFPCHeapStatus"));
+    heap->members = scope(&system);
+    heap->members->owner = heap;
+    for (auto* name : {"MaxHeapSize", "MaxHeapUsed", "CurrHeapSize", "CurrHeapUsed", "CurrHeapFree"})
+        heap->fields.push_back(define(heap->members, synthetic(name), Role::Field, b.u64));
+    define(&system, heap->at, Role::Type, heap);
+}
+
 namespace objects {
 
 struct Layout {

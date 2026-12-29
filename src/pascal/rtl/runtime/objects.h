@@ -1,5 +1,3 @@
-// MIT License, see LICENSE
-R"pas(
 // An object has one table pointer at offset zero. A class reference is
 // the table itself. The first five slots correspond to TObject below.
 struct PsObject;
@@ -217,4 +215,3 @@ template<class F> struct PsMethod {
         return code(data, (A&&)args...);
     }
 };
-)pas"

@@ -1,5 +1,3 @@
-// MIT License, see LICENSE
-R"pas(
 // Baseline sequential JPEG with three full-resolution components. The
 // caller receives the finished file before touching its output stream.
 struct PsJpeg {
@@ -171,4 +169,3 @@ PS_LOCAL PsStr ps_encode_jpeg(void* pixels, int w, int h, int quality) {
     PsJpeg writer;
     return writer.encode((const unsigned char*)pixels, w,h,quality);
 }
-)pas"

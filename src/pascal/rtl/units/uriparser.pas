@@ -1,30 +1,3 @@
-// MIT License, see LICENSE
-#include "pascal/model.h"
-
-namespace Ftl::Pascal {
-
-String strutils_unit();
-
-String text_unit(StringView name) {
-    if (name == "strings") return R"pas(
-unit Strings;
-interface
-function StrEnd(P: PAnsiChar): PAnsiChar;
-function StrCopy(Dest, Source: PAnsiChar): PAnsiChar;
-implementation
-function StrEnd(P: PAnsiChar): PAnsiChar;
-begin Result := P + StrLen(P) end;
-function StrCopy(Dest, Source: PAnsiChar): PAnsiChar;
-begin
-  Move(Source^, Dest^, StrLen(Source) + 1);
-  Result := Dest
-end;
-end.
-)pas";
-
-    if (name == "strutils") return strutils_unit();
-
-    if (name == "uriparser") return R"pas(
 unit URIParser;
 interface
 function FilenameToURI(const Filename: string; Encode: Boolean = True): string;
@@ -74,8 +47,3 @@ begin
   SetLength(Result, N)
 end;
 end.
-)pas";
-    return {};
-}
-
-} // namespace Ftl::Pascal

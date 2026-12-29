@@ -1,10 +1,3 @@
-// MIT License, see LICENSE
-#include "pascal/model.h"
-
-namespace Ftl::Pascal {
-
-String strutils_unit() {
-    return R"pas(
 unit StrUtils;
 interface
 uses SysUtils, Types;
@@ -686,7 +679,3 @@ begin
   P := I
 end;
 end.
-)pas";
-}
-
-} // namespace Ftl::Pascal

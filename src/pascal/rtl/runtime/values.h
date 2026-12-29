@@ -1,5 +1,3 @@
-R"pas(
-
 // Each managed value occupies one pointer, pointing directly at element zero.
 // The reference count and length live before the pointer, including on 64-bit.
 struct PsStringHeader {
@@ -596,4 +594,3 @@ template<int Min, int Bytes> struct PsSet {
     }
     bool operator>=(const PsSet& b) const { return b <= *this; }
 };
-)pas"

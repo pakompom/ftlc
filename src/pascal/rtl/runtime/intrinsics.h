@@ -1,5 +1,3 @@
-// MIT License, see LICENSE
-R"pas(
 #include <pthread.h>
 #include <unistd.h>
 
@@ -441,4 +439,3 @@ template<class T> void ps_read_enum(PsFile& file, T& out, std::initializer_list<
     char token[256];
     if (ps_read_token(file, token, check) && ps_val_enum(token, out, names)) ps_io_fail(106, check);
 }
-)pas"

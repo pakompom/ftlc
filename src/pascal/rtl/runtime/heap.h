@@ -1,5 +1,3 @@
-// MIT License, see LICENSE
-R"pas(
 // Each partition sees the same runtime functions and can inline calls.
 // Only the owner (PS_IMPORT_RUNTIME=0) defines mutable runtime state.
 // A single translation unit keeps the ordinary inlining policy.
@@ -87,4 +85,3 @@ inline void* ps_reallocate(void* p, size_t bytes) { return realloc(p, bytes); }
 template<class T> T* ps_new() { return new T{}; }
 template<class T> void ps_dispose(T* p) { delete p; }
 #endif
-)pas"
