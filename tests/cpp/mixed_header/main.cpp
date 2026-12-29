@@ -3,4 +3,8 @@
 #include "record.h"
 int first();
 int second();
-int main() { return first() != 1 || second() != 2 || record.value != 1; }
+const int* first_limit();
+int main() {
+    if (first_limit() == &limit || &limit != &config::limit) return 1;
+    return first() != 1 || second() != 2 || record.value != 1;
+}

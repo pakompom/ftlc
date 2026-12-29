@@ -1075,8 +1075,8 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         if ((kind != EntryKind::Namespace || p) && in_tu_main(at)
             && ((kind != EntryKind::Func && kind != EntryKind::Var) || decl_internal_)) {
             tu_local(sym, p, at);
-            // Mixed builds keep C++ header entries until the C group.
-            // They still need internal linkage and per-read selection.
+            // Group lifetime applies to the name. The object still needs
+            // a separate copy in each C++ translation unit.
             header_static = kind == EntryKind::Var && cxx() && in_group_header(at);
             if (Type* ty = cxx() ? nullptr : kind == EntryKind::Type ? static_cast<Type*>(p)
                                    : kind == EntryKind::Var ? static_cast<Var*>(p)->ty
@@ -1089,13 +1089,12 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         } else if (kind == EntryKind::Var && !in_runtime() && !bringing_) {
             // A using-declaration imports a name even in an anonymous namespace.
             // Only the original declaration determines the object's linkage.
-            if (decl_internal_ || (cur_ns_ && nss_[cur_ns_].sym == 0)) {
-                header_statics_.push_back({sym, static_cast<Var*>(p)});
-                header_static = true;
-            } else if (!user_extern_c_ && !in_group_header(at))
+            if (decl_internal_ || (cur_ns_ && nss_[cur_ns_].sym == 0)) header_static = true;
+            else if (!user_extern_c_ && !in_group_header(at))
                 unit_edit(UnitEdit::Var, sym, p, cur_ns_, at);
         }
         if (header_static) {
+            header_statics_.push_back({sym, static_cast<Var*>(p)});
             static_cast<Var*>(p)->header_static = 1;
             if (Var* o = !stack.empty() && stack.back().depth == 0 && stack.back().ns == cur_ns_
                         && stack.back().kind == EntryKind::Var ? static_cast<Var*>(stack.back().p) : nullptr;

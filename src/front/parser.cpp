@@ -1789,6 +1789,10 @@ void Parser::end_translation_unit() {
     finish_noproto_calls(false);
     bool group_end = unit_langs_ ? lang_at(pos_ - 1) != lang_at(pos_) || !lang_at(pos_ - 1) : !cxx();
     if (group_end) {
+        // The group logs remember the original declarations. Remove the
+        // current copies and their aliases before switching languages.
+        for (auto [sym, v] : header_statics_)
+            erase_if(table_[sym], [&](const Entry& e) { return !e.depth && e.p == v; });
         header_statics_.clear();
         tu_local_.insert(tu_local_.end(), group_local_.begin(), group_local_.end());
         tu_tags_.insert(tu_tags_.end(), group_tags_.begin(), group_tags_.end());

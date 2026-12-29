@@ -67,7 +67,10 @@ Var* Parser::header_static_pick(Var* v) const {
 
 [[gnu::noinline]] Var* Parser::header_static_use(Var* v, SrcLoc loc) {
     if (v->header_static == 2) v = header_static_pick(v);
-    if (fn_ && !in_tu_main(fn_ == global_init_ || fn_ == tls_lazy_ ? loc : fn_->loc)) v->header_code_use = true;
+    if (fn_) {
+        SrcLoc at = fn_ == global_init_ || fn_ == tls_lazy_ ? loc : fn_->loc;
+        if (!in_tu_main(at) || in_group_header(at)) v->header_code_use = true;
+    }
     return v;
 }
 
