@@ -188,3 +188,73 @@ end.
         reject(compiler, work, invalid, "incompatible types", flags=[mode])
         reject(compiler, work, invalid.replace("Q := A", "Q := @A[1]"),
                "no matching overload", flags=[mode])
+
+
+def test_string_pointer_casts(compiler, work):
+    # A cast between character widths exposes the block as it is. Only a
+    # pointer of the string's own width replaces an empty string's nil.
+    source = """
+program Casts;
+type
+  PBytes = ^TBytes;
+  TBytes = array[0..15] of Byte;
+  TName = type WideString;
+const
+  Fixed: WideString = 'Hull';
+var
+  W, E: WideString;
+  U: UnicodeString;
+  A, B: AnsiString;
+  N: TName;
+
+procedure Dump(P: Pointer; Count: Integer);
+var
+  I: Integer;
+begin
+  for I := 0 to Count - 1 do Write(PBytes(P)^[I], ' ');
+  WriteLn;
+end;
+
+function Get: WideString;
+begin
+  Result := W + 'x';
+end;
+
+function Same(P, Q: PAnsiChar; Count: Integer): Boolean;
+begin
+  while (Count > 0) and (P^ = Q^) do begin Inc(P); Inc(Q); Dec(Count) end;
+  Result := Count = 0;
+end;
+
+begin
+  W := 'Hull'; U := W; A := 'Hull'; N := W; E := ''; B := '';
+  Dump(PAnsiChar(W), 10);
+  Dump(PAnsiChar(U), 10);
+  Dump(PAnsiChar(N), 10);
+  Dump(PAnsiChar(Fixed), 10);
+  Dump(PAnsiChar(Get), 12);
+  Dump(PAnsiChar(WideString(A)), 10);
+  Dump(PAnsiChar(AnsiString(W)), 5);
+  Dump(PAnsiChar('Hull'), 5);
+  Dump(PWideChar(W), 10);
+  Dump(PWideChar(A), 5);
+  WriteLn(Same(PAnsiChar(W), PAnsiChar(Fixed), 8), ' ', Same(PAnsiChar(W), PAnsiChar(A), 4));
+  WriteLn(PAnsiChar(E) = nil, ' ', PWideChar(E) = nil, ' ', PWideChar(B) = nil, ' ', PAnsiChar(B) = nil);
+end.
+"""
+    wide = "72 0 117 0 108 0 108 0 "
+    narrow = "72 117 108 108 0 \n"
+    expected = (wide + "0 0 \n") * 4 + wide + "120 0 0 0 \n" + wide + "0 0 \n" + narrow * 2 \
+        + wide + "0 0 \n" + narrow + "TRUE FALSE\nTRUE FALSE TRUE FALSE\n"
+    for mode in MODES:
+        check(compiler, work, source, expected, flags=(mode,))
+    reject(compiler, work, """
+program Short;
+var
+  S: ShortString;
+  P: PAnsiChar;
+begin
+  S := 'Hull';
+  P := PAnsiChar(S)
+end.
+""", "expected 'pchar' but got 'shortstring'")
