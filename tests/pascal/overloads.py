@@ -167,3 +167,26 @@ begin %s end.
         reject(compiler, work, source % stmt, "incompatible signature")
     for stmt in ["Fn := ForeignFn", "Fn := P"]:
         reject(compiler, work, source % stmt, "incompatible types")
+
+
+def test_array_constructor_overloads(compiler, work):
+    check(compiler, work, """
+program PickArray;
+{$mode delphi}
+type
+  TI = array of Integer;
+  TD = array of Double;
+procedure Pick(const A: array of const); overload; begin WriteLn('variadic') end;
+procedure Pick(const A: TI); overload; begin WriteLn('dynamic') end;
+procedure Open(const A: TI); overload; begin WriteLn('dynamic') end;
+procedure Open(const A: array of Integer); overload; begin WriteLn('open') end;
+procedure Wide(const A: array of Int64); overload; begin WriteLn('open') end;
+procedure Wide(const A: array of const); overload; begin WriteLn('variadic') end;
+procedure Real(const A: TD); overload; begin WriteLn('real') end;
+procedure Real(const A: TI); overload; begin WriteLn('integer') end;
+begin
+  Pick([1]); Pick([]); Pick(TI.Create(1));
+  Open([1]); Wide([1]);
+  Real([1]); Real([1.5])
+end.
+""", "variadic\nvariadic\ndynamic\nopen\nvariadic\ninteger\nreal\n")

@@ -429,3 +429,32 @@ begin
   try B.Show except on E: Exception do WriteLn(E.ClassName) end;
 end.
 """, "destroy early\nctor\ndestroy late\nafter\ndestroy fine\nEAbstractError\n")
+
+
+def test_inline_array_finalization(compiler, work):
+    source = """
+program Clear;
+{$mode delphi}
+type
+  TItem = class(TInterfacedObject)
+    Id: Integer;
+    constructor Create(I: Integer);
+    destructor Destroy; override;
+  end;
+  TPair = array[0..1] of IInterface;
+constructor TItem.Create(I: Integer);
+begin inherited Create; Id := I end;
+destructor TItem.Destroy;
+begin Write(Id); inherited Destroy end;
+procedure Run;
+begin
+  var Pair: TPair;
+  Pair[0] := TItem.Create(1);
+  Pair[1] := TItem.Create(2)
+end;
+begin Run; WriteLn end.
+"""
+    ordinary = source.replace("begin\n  var Pair: TPair;", "var Pair: TPair;\nbegin")
+    assert ordinary != source
+    for text in (source, ordinary):
+        check(compiler, work, text, "12\n")

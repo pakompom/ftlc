@@ -192,7 +192,13 @@ struct Writer {
             if (s.symbol->boxed) {
                 out += s.symbol->box_reference();
                 if (!s.store) out += s.symbol->cpp + "=" + s.symbol->type->cpp + "{};";
-            } else out += s.symbol->type->cpp + " " + s.symbol->cpp + "{};";
+            } else {
+                out += s.symbol->type->cpp + " " + s.symbol->cpp + "{};";
+                FinalizationOrder order;
+                order.add(s.symbol->type);
+                if (order.required())
+                    out += "PsOrderedClear<" + s.symbol->type->cpp + "> " + s.symbol->cpp + "_clear{" + s.symbol->cpp + "};";
+            }
             out += "\n";
             if (s.store) store(*s.store);
             break;

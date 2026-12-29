@@ -82,3 +82,28 @@ file:///D:/a%20b
 file:///a!$&'()*+,;=:@/~_-.
 file:///caf%C3%A9.txt
 """)
+
+
+def test_mixed_code_pages(compiler, work):
+    check(compiler, work, """
+program CodePages;
+{$mode delphi}
+uses cwstring;
+var A, B, C: RawByteString; W: UnicodeString;
+begin
+  SetMultiByteConversionCodePage(65001);
+  SetLength(A, 1); A[1] := AnsiChar(192); SetCodePage(A, 1251, False);
+  SetLength(B, 1); B[1] := AnsiChar(192); SetCodePage(B, 1252, False);
+  WriteLn(A = B);
+  C := A + B;
+  W := UnicodeString(C);
+  WriteLn(StringCodePage(C), ' ', Ord(W[1]), ' ', Ord(W[2]));
+  A := A + B;
+  W := UnicodeString(A);
+  WriteLn(StringCodePage(A), ' ', Ord(W[1]), ' ', Ord(W[2]))
+;
+  A := AnsiString('x'); SetLength(A, 1); A[1] := AnsiChar(192); SetCodePage(A, 1251, False);
+  B := UTF8Encode(WideChar(1040)); WriteLn(A = B, ' ', A < B);
+  C := A; C := C + A; WriteLn(StringCodePage(C), ' ', Length(C))
+end.
+""", "FALSE\n65001 1040 192\n65001 1040 192\nTRUE FALSE\n1251 2\n")

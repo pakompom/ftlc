@@ -305,7 +305,14 @@ struct Type {
     String tag; // C++ struct tag
     String objc_name;
     String guid;
-    String interface_id() const { return tag + "_id"; } // the text that identifies it
+    // The text that identifies it. Interfaces with the same GUID share one.
+    String interface_id() const {
+        if (guid.empty()) return tag + "_id";
+        String id = "ps_iid_";
+        for (char ch : guid)
+            if (ch != '{' && ch != '}') id += ch == '-' ? '_' : ch >= 'a' && ch <= 'z' ? char(ch - 32) : ch;
+        return id;
+    }
     String class_table() const { return "((PsVmt*)&" + tag + "_vmt)"; }
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
     bool real() const { return kind == Kind::Float; }

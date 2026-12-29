@@ -1,9 +1,16 @@
 
 // Default comparison, equality and hashing of any type in the generic
-// containers. Text compares by content and numbers by value. References
-// compare by identity and every other type by its bytes.
+// containers. Text compares by content and numbers by value. A dynamic array
+// compares the bytes of its elements. References compare by identity and
+// every other type by its bytes.
+template<class T> constexpr bool ps_is_dynamic = false;
+template<class T> constexpr bool ps_is_dynamic<PsDyn<T>> = true;
 template<class T> int ps_compare_values(const T& a, const T& b) {
-    if constexpr (requires { a.compare(b); }) {
+    if constexpr (ps_is_dynamic<T>) {
+        intptr_t n = a.size() < b.size() ? a.size() : b.size();
+        int order = n ? memcmp((const void*)a.data(), (const void*)b.data(), n * sizeof(*a.data())) : 0;
+        return order ? (order > 0) - (order < 0) : (a.size() > b.size()) - (a.size() < b.size());
+    } else if constexpr (requires { a.compare(b); }) {
         int n = a.compare(b);
         return (n > 0) - (n < 0);
     } else if constexpr (requires { a < b; }) return (b < a) - (a < b);
@@ -40,7 +47,7 @@ template<class T> int32_t ps_hash_value(const T& v) {
         return (int32_t)ps_hash_bytes(&d, sizeof d);
     } else if constexpr (std::is_pointer_v<T>) return (int32_t)ps_hash_bits((uint64_t)(uintptr_t)v);
     else if constexpr (std::is_integral_v<T> || std::is_enum_v<T>) return (int32_t)ps_hash_bits((uint64_t)v);
-    else if constexpr (requires { v.compare(v); v.data(); v.size(); })
+    else if constexpr (ps_is_dynamic<T> || requires { v.compare(v); v.data(); v.size(); })
         return (int32_t)ps_hash_bytes(v.data(), v.size() * (intptr_t)sizeof(*v.data()));
     else return (int32_t)ps_hash_bytes(&v, sizeof(T));
 }

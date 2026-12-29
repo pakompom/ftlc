@@ -418,11 +418,12 @@ void Compiler::number_classes() {
 String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
     String out;
     bool objc = false;
+    UnorderedSet<String> interfaces;
     for (usize i = 0; i < types.size(); ++i) {
         auto* t = types[i].get();
         if (selected && !selected->contains(t)) continue;
         if (t->kind == Kind::Record || t->kind == Kind::Class) out += "struct " + t->tag + ";\n";
-        if (t->kind == Kind::Interface)
+        if (t->kind == Kind::Interface && interfaces.insert(t->interface_id()).second)
             out += "inline const char " + t->interface_id() + "[] = " + quoted(t->guid.empty() ? t->tag : t->guid) + ";\n";
         if ((t->kind == Kind::Class || t->has_vmt) && i < known) out += "extern " + objects::class_table(t) + ";\n";
         if (!t->objc_name.empty()) objc = true;
