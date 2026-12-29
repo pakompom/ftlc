@@ -1,8 +1,8 @@
 #pragma once
-extern "C" int load(int);
+#include "load.h"
 struct Record {
     int value;
-    Record(int n) : value(load(n)) {}
+    Record(int n) : value(load({n})) {}
     ~Record() {}
 };
 const Record record = NUMBER;

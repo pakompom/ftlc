@@ -1,1 +1,2 @@
-int load(int n) { return n; }
+#include "load.h"
+int load(NumberData n) { return n.value; }
