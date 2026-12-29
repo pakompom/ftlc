@@ -282,7 +282,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             return result("((char*)" + from->interface_id() + ")");
         if (from->kind == Kind::Class && (t->kind == Kind::ClassRef || t == b.ptr)) {
             if (!cast && t != b.ptr && !inherits(from, t->base, binding_limit)) invalid();
-            return result("&" + from->tag + "_vmt");
+            return result(from->class_table());
         }
         if (from->kind != Kind::Class)
             error(*(e.origin ? e.origin : pos), "expected a value, got a type name '" + display_type(from) + "'");
@@ -386,13 +386,15 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         else bytes += char(e.value);
         return result("((char*)" + quoted(bytes) + ")");
     }
-    if (convert_impl::character_pointer(t) && from->str()) {
+    // Between strings and pointers of different character widths, a cast is
+    // only another view of the same block, and an empty string is nil.
+    if (convert_impl::character_pointer(t) && from->str() && (e.literal || from->wide == t->base->wide)) {
         if (e.literal) {
             if (cast && constant_context) invalid();
             if (t->base->wide) return result("((char16_t*)" + wide_literal(utf16_literal(e.text)) + ")");
             return result("((char*)" + quoted(e.text) + ")");
         }
-        if (!cast) invalid();
+        if (!cast || from->kind == Kind::ShortString) invalid();
         String owner = convert_impl::typed_string(c, e, t->base->wide);
         Expr r = result("(" + owner + ").data()");
         r.borrow = std::make_shared<Projection>(t->base->wide ? b.wide : b.str,

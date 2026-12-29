@@ -306,6 +306,7 @@ struct Type {
     String objc_name;
     String guid;
     String interface_id() const { return tag + "_id"; } // the text that identifies it
+    String class_table() const { return "((PsVmt*)&" + tag + "_vmt)"; }
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
     bool real() const { return kind == Kind::Float; }
     bool str() const { return kind == Kind::String || kind == Kind::ShortString; }

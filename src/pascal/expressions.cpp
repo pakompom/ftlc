@@ -127,7 +127,7 @@ static void capture_storage(Routine* proc, Symbol* s, At at) {
 // A class or class reference type can also stand for its metaclass value.
 static String type_code(const Type* t) {
     const Type* cls = t->kind == Kind::ClassRef ? t->base : t;
-    return cls->kind == Kind::Class ? "&" + cls->tag + "_vmt" : t->cpp;
+    return cls->kind == Kind::Class ? cls->class_table() : t->cpp;
 }
 
 static Expr symbol(Parser& p, Symbol* s, At at) {

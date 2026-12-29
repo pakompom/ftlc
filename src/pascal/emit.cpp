@@ -376,7 +376,7 @@ void Compiler::emit_startup(String& out, const String& run) {
         auto* exc = it->second->exports->local("exception");
         if (exc && exc->type->member("message")) {
             auto* t = exc->type;
-            out += "if(ps_is(ex.object,&" + t->tag + "_vmt)) fprintf(stderr,\": %s\",((" + t->cpp + ")ex.object)->"
+            out += "if(ps_is(ex.object," + t->class_table() + ")) fprintf(stderr,\": %s\",((" + t->cpp + ")ex.object)->"
                 + t->member("message")->cpp + ".data());\n";
         }
     }

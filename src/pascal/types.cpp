@@ -95,6 +95,11 @@ void Compiler::setup_platform() {
 
 namespace objects {
 
+// The methods follow the class header, one load away from the object.
+static String class_table(const Type* t) {
+    return "PsClass<" + std::to_string(max<usize>(1, t->slots.size())) + "> " + t->tag + "_vmt";
+}
+
 struct Layout {
     i64 size = 0;
     int align = 1;
@@ -419,7 +424,7 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
         if (t->kind == Kind::Record || t->kind == Kind::Class) out += "struct " + t->tag + ";\n";
         if (t->kind == Kind::Interface)
             out += "inline const char " + t->interface_id() + "[] = " + quoted(t->guid.empty() ? t->tag : t->guid) + ";\n";
-        if ((t->kind == Kind::Class || t->has_vmt) && i < known) out += "extern PsVmt " + t->tag + "_vmt;\n";
+        if ((t->kind == Kind::Class || t->has_vmt) && i < known) out += "extern " + objects::class_table(t) + ";\n";
         if (!t->objc_name.empty()) objc = true;
     }
     if (objc) out += "extern \"C\" void* objc_getClass(const char*);\n"
@@ -471,19 +476,16 @@ String Compiler::emit_vtables(usize begin, usize end) {
         String tag = t->tag;
         out += objects::interface_tables(*this, t, linkage);
         out += linkage;
-        out += "PsCode " + tag + "_slots[] = {";
-        for (Routine* method : t->slots)
-            out += method->abstract ? "(PsCode)&ps_abstract_error," : "(PsCode)&" + method->cpp + ",";
-        if (t->slots.empty()) out += "nullptr";
-        out += "};\n";
-        out += linkage;
-        out += "PsVmt " + tag + "_vmt = {";
-        out += t->base && (t->base->has_vmt || !t->object_type) ? "&" + t->base->tag + "_vmt," : "nullptr,";
+        out += objects::class_table(t) + " = {{";
+        out += t->base && (t->base->has_vmt || !t->object_type) ? t->base->class_table() + "," : "nullptr,";
         // The owner of an old-style object manages its storage.
         out += quoted(t->at->spelling()) + ",sizeof(" + tag + ")," +
                (t->object_type ? "nullptr,nullptr" : "ps_initialize<" + tag + ">,ps_finalize<" + tag + ">")
-            + "," + tag + "_slots," + (t->interfaces.empty() ? "nullptr" : tag + "_interfaces")
-            + "," + (late ? "PS_UNNUMBERED" : std::to_string(t->class_id)) + "," + std::to_string(t->class_count) + "};\n";
+            + "," + (t->interfaces.empty() ? "nullptr" : tag + "_interfaces")
+            + "," + (late ? "PS_UNNUMBERED" : std::to_string(t->class_id)) + "," + std::to_string(t->class_count) + "},{";
+        for (Routine* method : t->slots)
+            out += method->abstract ? "(PsCode)&ps_abstract_error," : "(PsCode)&" + method->cpp + ",";
+        out += "}};\n";
     }
     if (late) return out;
 
@@ -496,7 +498,7 @@ String Compiler::emit_vtables(usize begin, usize end) {
         auto* field = sym ? sym->type->member("message") : nullptr;
         if (field && field->role == Role::Field && field->type == b.str) {
             Type* t = sym->type;
-            out += "auto* ex = ps_initialize<" + t->tag + ">(&" + t->tag + "_vmt);\n"
+            out += "auto* ex = ps_initialize<" + t->tag + ">(" + t->class_table() + ");\n"
                 "((" + t->cpp + ")ex)->" + field->cpp + " = " + text + ";\n";
             if (!status)
                 if (auto* code = t->member("errorcode"); code && code->role == Role::Field)
@@ -543,10 +545,17 @@ String Parser::emit_call(Routine* r, Expr callee, const Vec<String>& args) {
         return sequenced(callee.owner->cpp + " " + cell + "{};" + r->cpp + "(&" + cell + list + ");", cell);
     }
     if (r->constructor && r->owner->object_type && !callee.inherited && self != "(*ps_self)")
-        return "ps_object_init(" + self + ",&" + callee.owner->tag + "_vmt,&" + r->cpp + list + ")";
+        return "ps_object_init(" + self + "," + callee.owner->class_table() + ",&" + r->cpp + list + ")";
     if (r->constructor && meta && !callee.inherited) {
-        String tag = callee.owner->base->tag;
-        return "ps_construct<" + tag + ">(" + self + ",&" + r->cpp + "," + std::to_string(r->slot) + list + ")";
+        // Classes are plain pointers here, so that constructors with similar
+        // parameters share one copy of the helper.
+        String types;
+        for (const Param& p : r->params) {
+            bool object = p.type->kind == Kind::Class && p.pass != Pass::Var && p.pass != Pass::Out && p.pass != Pass::ConstRef;
+            types += (types.empty() ? "" : ",") + (object ? "PsObject*" : param_type(p));
+        }
+        return "((" + callee.owner->base->cpp + ")ps_construct<" + types + ">(" + self + ",(void(*)(PsObject*" +
+            (types.empty() ? "" : "," + types) + "))&" + r->cpp + "," + std::to_string(r->slot) + list + "))";
     }
     if (r->constructor && !callee.inherited && !r->owner->object_type && callee.owner->kind == Kind::Record &&
         self != "ps_self" && self != "(*ps_self)") {

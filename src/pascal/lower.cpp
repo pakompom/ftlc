@@ -51,7 +51,7 @@ struct Writer {
             out += "PsExceptionScope ps_handler(&ps_ex);\n";
             for (usize i = 1; i < s.parts.size(); ++i) {
                 const auto& handler = s.parts[i];
-                if (handler.match) out += "if(ps_is(ps_ex.object,&" + handler.match->tag + "_vmt))";
+                if (handler.match) out += "if(ps_is(ps_ex.object," + handler.match->class_table() + "))";
                 out += "{\n";
                 if (handler.symbol) {
                     const String& type = handler.match->cpp;
