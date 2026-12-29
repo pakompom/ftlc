@@ -45,3 +45,12 @@ def test_library_cleanup(compiler, work):
     ir = subprocess.check_output([compiler, "-O3", "--emit-ir", "main.cpp", "-lz"], cwd=work, text=True)
     chain = ir.split("func chain(", 1)[1].split("\n}", 1)[0]
     assert chain.count(" = GlobalAddr ") == 1, chain
+
+
+def test_cleanup_order(compiler, work):
+    check(compiler, work, ["main.cpp"], 1, (work / "expected.txt").read_text())
+    ir = subprocess.check_output([compiler, "-O3", "--emit-ir", "main.cpp"], cwd=work, text=True)
+    # Exceptional paths share the releases they have in common. With a copy
+    # for each call that can throw, this function had almost 300 calls.
+    nested = ir.split("func nested(", 1)[1].split("\n}", 1)[0]
+    assert nested.count("Call @") < 200, nested

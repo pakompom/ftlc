@@ -2180,8 +2180,60 @@ class Lowerer {
         }
         store(Types::int_type, exc_flag_addr(), iconst(1, Ty::I32));
     }
+    // Cleanups that run the same steps before the same landing share them.
+    // Each call has its own copy of the expressions, so compare structure.
+    struct CleanupStep {
+        const Expr* step;
+        Block* next;
+        Block* block;
+    };
+    UnorderedMap<u64, Vec<CleanupStep>> cleanup_steps_;
+    static bool same_step(const Expr* x, const Expr* y) {
+        for (; x != y; x = x->a, y = y->a) {
+            if (!x || !y || x->kind != y->kind || x->ty != y->ty || x->ival != y->ival || x->var != y->var
+                || x->xvalue != y->xvalue || x->lv_comma != y->lv_comma || x->bit_width != y->bit_width
+                || x->bit_offset != y->bit_offset || x->op_by_name != y->op_by_name || x->moved != y->moved
+                || x->vec_elem != y->vec_elem || x->builtin_fp != y->builtin_fp || x->builtin_mem != y->builtin_mem
+                || !same_step(x->b, y->b)) return false;
+            if (Expr::has_args(x->kind)) {
+                const auto &p = x->cargs(), &q = y->cargs();
+                if (p.size() != q.size()) return false;
+                for (usize i = 0; i < p.size(); ++i)
+                    if (!same_step(p[i], q[i])) return false;
+            } else if (x->kind == ExprKind::Cond) {
+                if (!same_step(x->c, y->c)) return false;
+            } else if (x->c != y->c) return false;
+        }
+        return true;
+    }
+    static u64 step_hash(const Expr* e) {
+        u64 h = 0;
+        for (; e; e = e->a) {
+            h = (h ^ u64(e->kind) ^ u64(e->ival) ^ u64(reinterpret_cast<uintptr_t>(e->var))) * 0x9e3779b97f4a7c15;
+            h ^= h >> 29;
+            if (e->b) h += step_hash(e->b);
+            for (const Expr* x : e->cargs()) h = h * 31 + step_hash(x);
+        }
+        return h;
+    }
+    Block* cleanup_block(Expr* cleanup, Block* next) {
+        if (cleanup->kind == ExprKind::Int) return next;
+        if (cleanup->kind == ExprKind::Comma) return cleanup_block(cleanup->a, cleanup_block(cleanup->b, next));
+        auto& steps = cleanup_steps_[step_hash(cleanup) ^ reinterpret_cast<uintptr_t>(next)];
+        for (const CleanupStep& s : steps)
+            if (s.next == next && same_step(s.step, cleanup)) return s.block;
+        Block* saved = cur_;
+        Block* block = new_block();
+        steps.push_back({cleanup, next, block});
+        set_block(block);
+        unwind(cleanup);
+        br(next);
+        set_block(saved);
+        return block;
+    }
     void exc_check(Expr* cleanup, bool always = false) {
-        Block* l = new_block();
+        bool terminate = landings_.empty() && src_->strict_noexcept && prog_.uncaught;
+        Block* l = terminate ? landing() : cleanup_block(cleanup, landing());
         Block* cont = new_block();
         if (always) {
             br(l);
@@ -2189,10 +2241,6 @@ class Lowerer {
             Inst* flag = load(Types::int_type, exc_flag_addr());
             cond_br(emit(Op::Ne, Ty::I32, {flag, iconst(0, Ty::I32)}), l, cont);
         }
-        set_block(l);
-        bool terminate = landings_.empty() && src_->strict_noexcept && prog_.uncaught;
-        if (cleanup->kind != ExprKind::Int && !terminate) unwind(cleanup);
-        br(landing());
         set_block(cont);
     }
     void try_stmt(Stmt* s) {
@@ -2219,8 +2267,8 @@ class Lowerer {
             br(after);
             set_block(next);
         }
-        if (Expr* cleanup = s->try_cleanup(); cleanup && cleanup->kind != ExprKind::Int) unwind(cleanup);
-        br(landing());
+        Expr* cleanup = s->try_cleanup();
+        br(cleanup ? cleanup_block(cleanup, landing()) : landing());
         set_block(after);
     }
 
