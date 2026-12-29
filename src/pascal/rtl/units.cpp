@@ -470,6 +470,29 @@ type
   EArgumentException = class(Exception) end;
   EArgumentOutOfRangeException = class(EArgumentException) end;
   TBytes = array of Byte;
+  EEncodingError = class(Exception) end;
+  TEncoding = class
+  private
+    FCodePage: Integer;
+    FStandard: Boolean;
+    function Decode(const B: TBytes; Index, Count: Integer): AnsiString;
+  public
+    class function Default: TEncoding; static;
+    class function UTF8: TEncoding; static;
+    class function Unicode: TEncoding; static;
+    class function BigEndianUnicode: TEncoding; static;
+    class function GetEncoding(CodePage: Integer): TEncoding; static;
+    class function IsStandardEncoding(E: TEncoding): Boolean; static;
+    function GetBytes(const S: UnicodeString): TBytes;
+    function GetAnsiBytes(const S: AnsiString): TBytes;
+    function GetString(const B: TBytes): UnicodeString; overload;
+    function GetString(const B: TBytes; Index, Count: Integer): UnicodeString; overload;
+    function GetAnsiString(const B: TBytes): AnsiString; overload;
+    function GetAnsiString(const B: TBytes; Index, Count: Integer): AnsiString; overload;
+    function GetPreamble: TBytes;
+    property CodePage: Integer read FCodePage;
+  end;
+
   TByteArray = array[0..32767] of Byte;
   PByteArray = ^TByteArray;
   TStringArray = array of string;
@@ -597,6 +620,7 @@ procedure RaiseLastOSError;
 function FileCreate(const Name: string; Rights: Integer = &666): THandle; overload;
 function FileCreate(const Name: string; Share, Rights: Integer): THandle; overload; external name 'ps_file_create';
 function FileOpen(const Name: string; Mode: Integer): THandle; external name 'ps_file_open';
+function FileTruncate(Handle: THandle; Size: Int64): Boolean; external name 'ps_file_truncate';
 function FileFlush(Handle: THandle): Boolean; external name 'ps_file_flush';
 function FileGetAttr(const Name: string): Integer; external name 'ps_file_attributes';
 procedure FileClose(Handle: THandle); external name 'ps_file_close';
@@ -663,6 +687,117 @@ function NextSearch(Handle: Pointer; out Name: string; out Attr: Integer;
 procedure CloseSearch(Handle: Pointer); external name 'ps_find_close';
 function TryFormat(const Fmt: string; const Args: array of const; out S: string): Boolean;
   external name 'ps_try_format';
+var
+  StandardDefault, StandardUTF8, StandardUnicode, StandardBE, Standard1251, Standard1252: Pointer;
+class function TEncoding.GetEncoding(CodePage: Integer): TEncoding;
+begin
+  if CodePage = 0 then CodePage := DefaultSystemCodePage;
+  case CodePage of
+    65001, 1200, 1201, 1251, 1252: ;
+    else raise EEncodingError.Create('Unsupported code page')
+  end;
+  Result := TEncoding.Create;
+  Result.FCodePage := CodePage
+end;
+class function TEncoding.IsStandardEncoding(E: TEncoding): Boolean;
+begin Result := (E <> nil) and E.FStandard end;
+
+{ Publish immutable shared encodings only when requested. }
+function StandardEncoding(var Slot: Pointer; Code: Integer): TEncoding;
+var Existing: Pointer;
+begin
+  Result := TEncoding(InterlockedCompareExchange(Slot,nil,nil));
+  if Result <> nil then Exit;
+  Result := TEncoding.GetEncoding(Code);
+  Result.FStandard := True;
+  Existing := InterlockedCompareExchange(Slot,Pointer(Result),nil);
+  if Existing <> nil then begin
+    Result.Free;
+    Result := TEncoding(Existing)
+  end
+end;
+class function TEncoding.Default: TEncoding;
+begin
+  case DefaultSystemCodePage of
+    1251: Result := StandardEncoding(Standard1251,1251);
+    1252: Result := StandardEncoding(Standard1252,1252);
+    0, 65001: Result := StandardEncoding(StandardDefault,65001);
+    else raise EEncodingError.Create('Unsupported default code page')
+  end
+end;
+class function TEncoding.UTF8: TEncoding;
+begin Result := StandardEncoding(StandardUTF8,65001) end;
+class function TEncoding.Unicode: TEncoding;
+begin Result := StandardEncoding(StandardUnicode,1200) end;
+class function TEncoding.BigEndianUnicode: TEncoding;
+begin Result := StandardEncoding(StandardBE,1201) end;
+
+function TEncoding.GetPreamble: TBytes;
+begin
+  case FCodePage of
+    65001: begin SetLength(Result,3); Result[0] := $EF; Result[1] := $BB; Result[2] := $BF end;
+    1200: begin SetLength(Result,2); Result[0] := $FF; Result[1] := $FE end;
+    1201: begin SetLength(Result,2); Result[0] := $FE; Result[1] := $FF end
+  end
+end;
+function TEncoding.GetBytes(const S: UnicodeString): TBytes;
+var I: Integer;
+begin
+  if (FCodePage <> 1200) and (FCodePage <> 1201) then Exit(GetAnsiBytes(UTF8Encode(S)));
+  SetLength(Result,2*Length(S));
+  if FCodePage = 1200 then begin
+    if Length(S) > 0 then Move(S[1],Result[0],Length(Result))
+  end else
+    for I := 1 to Length(S) do begin
+      Result[2*I-2] := Ord(S[I]) shr 8;
+      Result[2*I-1] := Byte(Ord(S[I]))
+    end
+end;
+function TEncoding.GetAnsiBytes(const S: AnsiString): TBytes;
+var A: AnsiString;
+begin
+  if (FCodePage = 1200) or (FCodePage = 1201) then Exit(GetBytes(UnicodeString(S)));
+  A := S;
+  SetCodePage(A,FCodePage,True);
+  SetLength(Result,Length(A));
+  if Length(A) > 0 then Move(A[1],Result[0],Length(A))
+end;
+
+procedure CheckByteRange(const B: TBytes; Index, Count: Integer);
+begin
+  if (Index < 0) or (Count < 0) or (Index > Length(B)) or (Count > Length(B)-Index) then
+    raise EEncodingError.Create('Byte range outside array')
+end;
+function TEncoding.Decode(const B: TBytes; Index, Count: Integer): AnsiString;
+begin
+  CheckByteRange(B,Index,Count);
+  if Count = 0 then Exit('');
+  SetString(Result,PAnsiChar(@B[Index]),Count);
+  SetCodePage(Result,FCodePage,False)
+end;
+function TEncoding.GetString(const B: TBytes): UnicodeString;
+begin Result := GetString(B,0,Length(B)) end;
+function TEncoding.GetString(const B: TBytes; Index, Count: Integer): UnicodeString;
+var I: Integer;
+begin
+  if (FCodePage <> 1200) and (FCodePage <> 1201) then Exit(UnicodeString(Decode(B,Index,Count)));
+  CheckByteRange(B,Index,Count);
+  SetLength(Result,Count div 2);
+  if FCodePage = 1200 then begin
+    if Count >= 2 then Move(B[Index],Result[1],2*Length(Result))
+  end else
+    for I := 1 to Length(Result) do
+      Result[I] := WideChar(Word(B[Index+2*I-2]) shl 8 or B[Index+2*I-1])
+end;
+function TEncoding.GetAnsiString(const B: TBytes): AnsiString;
+begin Result := GetAnsiString(B,0,Length(B)) end;
+function TEncoding.GetAnsiString(const B: TBytes; Index, Count: Integer): AnsiString;
+begin
+  if (FCodePage = 1200) or (FCodePage = 1201) then Result := UTF8Encode(GetString(B,Index,Count))
+  else Result := Decode(B,Index,Count);
+  SetCodePage(Result,DefaultSystemCodePage,True)
+end;
+
 constructor Exception.Create(const Msg: string);
 begin
   inherited Create;
@@ -981,6 +1116,13 @@ initialization
   BackTraceStrFunc := @SysBackTraceStr;
   DefaultFormatSettings.DecimalSeparator := '.';
   DefaultFormatSettings.ThousandSeparator := ',';
+finalization
+  TEncoding(StandardDefault).Free;
+  TEncoding(StandardUTF8).Free;
+  TEncoding(StandardUnicode).Free;
+  TEncoding(StandardBE).Free;
+  TEncoding(Standard1251).Free;
+  TEncoding(Standard1252).Free;
 end.
 )pas";
 
@@ -1861,6 +2003,9 @@ interface
 uses Types, SysUtils;
 const
   fmCreate = $FF00;
+  fmOpenRead = SysUtils.fmOpenRead;
+  fmOpenWrite = SysUtils.fmOpenWrite;
+  fmOpenReadWrite = SysUtils.fmOpenReadWrite;
   soFromBeginning = 0;
   soFromCurrent = 1;
   soFromEnd = 2;
@@ -2041,22 +2186,37 @@ type
   EWriteError = class(EStreamError) end;
   EFOpenError = class(EStreamError) end;
   EFCreateError = class(EStreamError) end;
+  TSeekOrigin = (soBeginning, soCurrent, soEnd);
   TStream = class(TObject)
+  private
+    FRedirectingSeek: Boolean;
   protected
-    function GetPosition: Int64;
+    function GetPosition: Int64; virtual;
     procedure SetPosition(V: Int64);
     function GetSize: Int64; virtual;
+    procedure SetSize(const NewSize: Int64); virtual;
   public
-    function Read(var Buffer; Count: Integer): Integer; virtual; abstract;
-    function Write(const Buffer; Count: Integer): Integer; virtual; abstract;
-    function Seek(Offset: Int64; Origin: Integer): Int64; virtual; abstract;
-    procedure ReadBuffer(var Buffer; Count: Integer);
-    procedure WriteBuffer(const Buffer; Count: Integer);
+    function Read(var Buffer; Count: Integer): Integer; virtual; overload;
+    function Read(var Buffer: TBytes; Count: Integer): Integer; overload;
+    function Read(Buffer: TBytes; Offset, Count: Integer): Integer; overload;
+    function Write(const Buffer; Count: Integer): Integer; virtual; overload;
+    function Write(const Buffer: TBytes; Count: Integer): Integer; overload;
+    function Write(const Buffer: TBytes; Offset, Count: Integer): Integer; overload;
+    function Seek(Offset: LongInt; Origin: Word): LongInt; virtual; overload;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; virtual; overload;
+    procedure ReadBuffer(var Buffer; Count: NativeInt); overload;
+    procedure ReadBuffer(var Buffer: TBytes; Count: NativeInt); overload;
+    procedure ReadBuffer(var Buffer: TBytes; Offset, Count: NativeInt); overload;
+    procedure WriteBuffer(const Buffer; Count: NativeInt); overload;
+    procedure WriteBuffer(const Buffer: TBytes; Count: NativeInt); overload;
+    procedure WriteBuffer(const Buffer: TBytes; Offset, Count: NativeInt); overload;
     function ReadByte: Byte;
     procedure WriteByte(B: Byte);
+    function ReadAnsiString: AnsiString; overload;
+    procedure WriteAnsiString(const S: AnsiString); virtual;
     function CopyFrom(Source: TStream; Count: Int64): Int64;
     property Position: Int64 read GetPosition write SetPosition;
-    property Size: Int64 read GetSize;
+    property Size: Int64 read GetSize write SetSize;
   end;
   TOwnerStream = class(TStream)
   protected
@@ -2071,11 +2231,12 @@ type
   THandleStream = class(TStream)
   protected
     FHandle: THandle;
+    procedure SetSize(const NewSize: Int64); override;
   public
     constructor Create(AHandle: THandle);
-    function Read(var Buffer; Count: Integer): Integer; override;
-    function Write(const Buffer; Count: Integer): Integer; override;
-    function Seek(Offset: Int64; Origin: Integer): Int64; override;
+    function Read(var Buffer; Count: Integer): Integer; override; overload;
+    function Write(const Buffer; Count: Integer): Integer; override; overload;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override; overload;
     property Handle: THandle read FHandle;
   end;
   TFileStream = class(THandleStream)
@@ -2083,17 +2244,68 @@ type
     constructor Create(const FileName: string; Mode: Integer);
     destructor Destroy; override;
   end;
-  TMemoryStream = class(TStream)
+  TCustomMemoryStream = class(TStream)
+  private
+    FMemory: Pointer;
+    FSize, FPosition: Int64;
+    FSizeBoundsSeek: Boolean;
+  protected
+    function GetPosition: Int64; override;
+    function GetSize: Int64; override;
+    procedure SetPointer(P: Pointer; ASize: PtrInt);
+  public
+    function Read(var Buffer; Count: Integer): Integer; override; overload;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override; overload;
+    procedure SaveToStream(Stream: TStream);
+    procedure SaveToFile(const FileName: string);
+    property Memory: Pointer read FMemory;
+    property SizeBoundsSeek: Boolean read FSizeBoundsSeek write FSizeBoundsSeek;
+  end;
+  TMemoryStream = class(TCustomMemoryStream)
   private
     FData: TBytes;
-    FPosition: Int64;
-    function GetMemory: Pointer;
+    procedure Resize(NewSize: Int64);
   public
-    function Read(var Buffer; Count: Integer): Integer; override;
-    function Write(const Buffer; Count: Integer): Integer; override;
-    function Seek(Offset: Int64; Origin: Integer): Int64; override;
+    function Write(const Buffer; Count: Integer): Integer; override; overload;
+    procedure SetSize(const NewSize: Int64); override;
     procedure Clear;
-    property Memory: Pointer read GetMemory;
+    procedure LoadFromStream(Stream: TStream);
+    procedure LoadFromFile(const FileName: string);
+  end;
+  TBytesStream = class(TMemoryStream)
+  public
+    constructor Create(const ABytes: TBytes); virtual; overload;
+    property Bytes: TBytes read FData;
+  end;
+  TStringStream = class(TBytesStream)
+  private
+    FEncoding: TEncoding;
+    FOwnsEncoding: Boolean;
+    function GetDataString: AnsiString;
+    function GetUnicodeDataString: UnicodeString;
+    function Available(Count: Integer): Integer;
+  public
+    constructor Create; overload;
+    constructor Create(const ABytes: TBytes); override; overload;
+    constructor Create(const S: AnsiString); overload;
+    constructor Create(const S: UnicodeString); overload;
+    constructor Create(const S: AnsiString; AEncoding: TEncoding; AOwnsEncoding: Boolean = True); overload;
+    constructor Create(const S: UnicodeString; AEncoding: TEncoding; AOwnsEncoding: Boolean = True); overload;
+    constructor Create(const S: AnsiString; ACodePage: Integer); overload;
+    constructor Create(const S: UnicodeString; ACodePage: Integer); overload;
+    constructor CreateRaw(const S: RawByteString);
+    destructor Destroy; override;
+    function ReadString(Count: Integer): string;
+    function ReadAnsiString(Count: Integer): AnsiString; overload;
+    function ReadUnicodeString(Count: Integer): UnicodeString;
+    procedure WriteString(const S: string);
+    procedure WriteAnsiString(const S: AnsiString); override;
+    procedure WriteUnicodeString(const S: UnicodeString);
+    property DataString: string read GetDataString;
+    property AnsiDataString: AnsiString read GetDataString;
+    property UnicodeDataString: UnicodeString read GetUnicodeDataString;
+    property Encoding: TEncoding read FEncoding;
+    property OwnsEncoding: Boolean read FOwnsEncoding;
   end;
   EStringListError = class(Exception) end;
   TMissingNameValueSeparatorAction = (mnvaValue, mnvaName, mnvaEmpty, mnvaError);
@@ -2722,23 +2934,114 @@ begin LockList; try FList.Remove(Item) finally UnlockList end end;
 procedure TThreadList.Clear;
 begin LockList; try FList.Clear finally UnlockList end end;
 function TStream.GetPosition: Int64;
-begin Result := Seek(0,soFromCurrent) end;
+begin Result := Seek(0,soCurrent) end;
 procedure TStream.SetPosition(V: Int64);
-begin Seek(V,soFromBeginning) end;
+begin Seek(V,soBeginning) end;
 function TStream.GetSize: Int64;
 var Old: Int64;
 begin
   Old := GetPosition;
-  Result := Seek(0,soFromEnd);
+  Result := Seek(0,soEnd);
   SetPosition(Old)
 end;
-procedure TStream.ReadBuffer(var Buffer; Count: Integer);
+procedure TStream.SetSize(const NewSize: Int64);
+begin raise EStreamError.Create('Cannot resize stream') end;
+
+{ Descendants may implement either Seek signature. Break the fallback
+  cycle when neither is implemented. }
+function TStream.Seek(Offset: LongInt; Origin: Word): LongInt;
 begin
-  if (Count > 0) and (Read(Buffer,Count) <> Count) then raise EReadError.Create('Stream read error')
+  if FRedirectingSeek then raise EStreamError.Create('Cannot seek stream');
+  FRedirectingSeek := True;
+  try Result := Seek(Int64(Offset),TSeekOrigin(Origin))
+  finally FRedirectingSeek := False end
 end;
-procedure TStream.WriteBuffer(const Buffer; Count: Integer);
+function TStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
 begin
-  if (Count > 0) and (Write(Buffer,Count) <> Count) then raise EWriteError.Create('Stream write error')
+  if (Offset < Low(LongInt)) or (Offset > High(LongInt)) then raise ERangeError.Create('Seek offset out of range');
+  Result := Seek(LongInt(Offset),Word(Origin))
+end;
+function TStream.Read(var Buffer; Count: Integer): Integer;
+begin raise EReadError.Create('Cannot read stream') end;
+function TStream.Write(const Buffer; Count: Integer): Integer;
+begin raise EWriteError.Create('Cannot write stream') end;
+
+procedure CheckBuffer(const Buffer: TBytes; Offset, Count: NativeInt);
+begin
+  if (Offset < 0) or (Count < 0) or (Offset > Length(Buffer)) or (Count > Length(Buffer)-Offset) then
+    raise EStreamError.Create('Invalid stream buffer range')
+end;
+function TStream.Read(var Buffer: TBytes; Count: Integer): Integer;
+begin Result := Read(Buffer,0,Count) end;
+function TStream.Read(Buffer: TBytes; Offset, Count: Integer): Integer;
+begin
+  CheckBuffer(Buffer,Offset,Count);
+  if Count = 0 then Exit(0);
+  Result := Read(Buffer[Offset],Count)
+end;
+function TStream.Write(const Buffer: TBytes; Count: Integer): Integer;
+begin Result := Write(Buffer,0,Count) end;
+function TStream.Write(const Buffer: TBytes; Offset, Count: Integer): Integer;
+begin
+  CheckBuffer(Buffer,Offset,Count);
+  if Count = 0 then Exit(0);
+  Result := Write(Buffer[Offset],Count)
+end;
+procedure TStream.ReadBuffer(var Buffer; Count: NativeInt);
+var P: PByte; Chunk, N: Integer;
+begin
+  P := @Buffer;
+  while Count > 0 do begin
+    Chunk := High(Integer);
+    if Count < Chunk then Chunk := Count;
+    N := Read(P^,Chunk);
+    if N <= 0 then raise EReadError.Create('Stream read error');
+    Inc(P,N);
+    Dec(Count,N)
+  end
+end;
+procedure TStream.ReadBuffer(var Buffer: TBytes; Count: NativeInt);
+begin ReadBuffer(Buffer,0,Count) end;
+procedure TStream.ReadBuffer(var Buffer: TBytes; Offset, Count: NativeInt);
+begin
+  CheckBuffer(Buffer,Offset,Count);
+  if Count > 0 then ReadBuffer(Buffer[Offset],Count)
+end;
+procedure TStream.WriteBuffer(const Buffer; Count: NativeInt);
+var P: PByte; Chunk, N: Integer;
+begin
+  P := @Buffer;
+  while Count > 0 do begin
+    Chunk := High(Integer);
+    if Count < Chunk then Chunk := Count;
+    N := Write(P^,Chunk);
+    if N <= 0 then raise EWriteError.Create('Stream write error');
+    Inc(P,N);
+    Dec(Count,N)
+  end
+end;
+procedure TStream.WriteBuffer(const Buffer: TBytes; Count: NativeInt);
+begin WriteBuffer(Buffer,0,Count) end;
+procedure TStream.WriteBuffer(const Buffer: TBytes; Offset, Count: NativeInt);
+begin
+  CheckBuffer(Buffer,Offset,Count);
+  if Count > 0 then WriteBuffer(Buffer[Offset],Count)
+end;
+function TStream.ReadAnsiString: AnsiString;
+var N: Integer;
+begin
+  ReadBuffer(N,SizeOf(N));
+  if N < 0 then raise EReadError.Create('Invalid string length');
+  SetLength(Result,N);
+  if N > 0 then ReadBuffer(Result[1],N)
+end;
+procedure TStream.WriteAnsiString(const S: AnsiString);
+var N: Integer;
+begin
+  if Length(S) > High(Integer) then raise EWriteError.Create('String too large');
+  N := Length(S);
+  WriteBuffer(N,SizeOf(N));
+  if N > 0 then WriteBuffer(S[1],N)
 end;
 function TStream.ReadByte: Byte;
 begin ReadBuffer(Result,1) end;
@@ -2764,6 +3067,11 @@ destructor TOwnerStream.Destroy;
 begin if FOwner then FreeAndNil(FSource); inherited Destroy end;
 constructor THandleStream.Create(AHandle: THandle);
 begin inherited Create; FHandle := AHandle end;
+procedure THandleStream.SetSize(const NewSize: Int64);
+begin
+  if not FileTruncate(FHandle,NewSize) then raise EInOutError.Create('Cannot resize file');
+  Position := NewSize
+end;
 function THandleStream.Read(var Buffer; Count: Integer): Integer;
 begin
   Result := FileRead(FHandle,Buffer,Count);
@@ -2774,8 +3082,8 @@ begin
   Result := FileWrite(FHandle,Buffer,Count);
   if Result < 0 then Result := 0
 end;
-function THandleStream.Seek(Offset: Int64; Origin: Integer): Int64;
-begin Result := FileSeek(FHandle,Offset,Origin) end;
+function THandleStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+begin Result := FileSeek(FHandle,Offset,Ord(Origin)) end;
 constructor TFileStream.Create(const FileName: string; Mode: Integer);
 begin
   inherited Create(-1);
@@ -2792,38 +3100,160 @@ begin
   if FHandle >= 0 then FileClose(FHandle);
   inherited Destroy
 end;
-function TMemoryStream.GetMemory: Pointer;
-begin if Length(FData)=0 then Exit(nil); Result := @FData[0] end;
-function TMemoryStream.Read(var Buffer; Count: Integer): Integer;
+function TCustomMemoryStream.GetPosition: Int64;
+begin Result := FPosition end;
+function TCustomMemoryStream.GetSize: Int64;
+begin Result := FSize end;
+procedure TCustomMemoryStream.SetPointer(P: Pointer; ASize: PtrInt);
+begin FMemory := P; FSize := ASize end;
+function TCustomMemoryStream.Read(var Buffer; Count: Integer): Integer;
 begin
-  if (Count <= 0) or (FPosition >= Length(FData)) then Exit(0);
-  if Count > Length(FData)-FPosition then Count := Length(FData)-FPosition;
-  Move(FData[FPosition],Buffer,Count);
+  if (Count <= 0) or (FPosition < 0) or (FPosition >= FSize) then Exit(0);
+  if Count > FSize-FPosition then Count := FSize-FPosition;
+  Move(PByte(FMemory)[FPosition],Buffer,Count);
   Inc(FPosition,Count);
   Result := Count
 end;
-function TMemoryStream.Write(const Buffer; Count: Integer): Integer;
+function TCustomMemoryStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
 begin
-  if Count <= 0 then Exit(0);
-  if FPosition > High(Int64)-Count then raise EWriteError.Create('Stream too large');
-  if FPosition+Count > Length(FData) then SetLength(FData,FPosition+Count);
+  case Origin of
+    soBeginning: FPosition := Offset;
+    soCurrent: Inc(FPosition,Offset);
+    soEnd: FPosition := FSize + Offset
+  end;
+  if FSizeBoundsSeek and (FPosition > FSize) then FPosition := FSize;
+  Result := FPosition
+end;
+procedure TCustomMemoryStream.SaveToStream(Stream: TStream);
+begin if FSize > 0 then Stream.WriteBuffer(FMemory^,FSize) end;
+procedure TCustomMemoryStream.SaveToFile(const FileName: string);
+var F: TFileStream;
+begin
+  F := TFileStream.Create(FileName,fmCreate);
+  try SaveToStream(F) finally F.Free end
+end;
+procedure TMemoryStream.Resize(NewSize: Int64);
+var Capacity, Growth: PtrInt;
+begin
+  if (NewSize < 0) or (NewSize > High(PtrInt)-4095) then raise EStreamError.Create('Invalid stream size');
+  Capacity := NewSize;
+  Growth := Length(FData) div 4;
+  if (NewSize > Length(FData)) and (NewSize-Length(FData) < Growth) and
+     (Length(FData) <= High(PtrInt)-4095-Growth) then Capacity := Length(FData)+Growth;
+  Capacity := (Capacity+4095) and not PtrInt(4095);
+  if Capacity <> Length(FData) then SetLength(FData,Capacity);
+  SetPointer(Pointer(FData),NewSize)
+end;
+procedure TMemoryStream.SetSize(const NewSize: Int64);
+begin
+  Resize(NewSize);
+  if FPosition > FSize then FPosition := FSize
+end;
+function TMemoryStream.Write(const Buffer; Count: Integer): Integer;
+var KeepAlive: TBytes;
+begin
+  if (Count <= 0) or (FPosition < 0) then Exit(0);
+  if FPosition > High(PtrInt)-Count then raise EWriteError.Create('Stream too large');
+  if FPosition+Count > Length(FData) then begin
+    { Buffer may point into the storage replaced during growth. }
+    KeepAlive := FData;
+    Resize(FPosition+Count)
+  end else if FPosition+Count > FSize then FSize := FPosition+Count;
   Move(Buffer,FData[FPosition],Count);
   Inc(FPosition,Count);
   Result := Count
 end;
-function TMemoryStream.Seek(Offset: Int64; Origin: Integer): Int64;
-begin
-  case Origin of
-    soFromBeginning: Result := Offset;
-    soFromCurrent: Result := FPosition + Offset;
-    soFromEnd: Result := Length(FData) + Offset
-    else Exit(-1)
-  end;
-  if Result < 0 then Exit(-1);
-  FPosition := Result
-end;
 procedure TMemoryStream.Clear;
-begin SetLength(FData,0); FPosition := 0 end;
+begin Resize(0); FPosition := 0 end;
+procedure TMemoryStream.LoadFromStream(Stream: TStream);
+begin
+  Stream.Position := 0;
+  SetSize(Stream.Size);
+  if FSize > 0 then Stream.ReadBuffer(FData[0],FSize)
+end;
+procedure TMemoryStream.LoadFromFile(const FileName: string);
+var F: TFileStream;
+begin
+  F := TFileStream.Create(FileName,fmOpenRead or fmShareDenyWrite);
+  try LoadFromStream(F) finally F.Free end
+end;
+constructor TBytesStream.Create(const ABytes: TBytes);
+begin
+  inherited Create;
+  FData := ABytes;
+  SetPointer(Pointer(FData),Length(FData))
+end;
+constructor TStringStream.Create;
+begin inherited Create; FEncoding := TEncoding.Default end;
+constructor TStringStream.Create(const ABytes: TBytes);
+begin inherited Create(ABytes); FEncoding := TEncoding.Default end;
+constructor TStringStream.Create(const S: AnsiString);
+begin Create(S,TEncoding.Default,False) end;
+constructor TStringStream.Create(const S: UnicodeString);
+begin Create(S,TEncoding.Unicode,False) end;
+constructor TStringStream.Create(const S: AnsiString; AEncoding: TEncoding; AOwnsEncoding: Boolean);
+begin
+  if AEncoding = nil then raise EEncodingError.Create('Missing encoding');
+  FEncoding := AEncoding;
+  FOwnsEncoding := AOwnsEncoding and not TEncoding.IsStandardEncoding(AEncoding);
+  inherited Create(AEncoding.GetAnsiBytes(S))
+end;
+constructor TStringStream.Create(const S: UnicodeString; AEncoding: TEncoding; AOwnsEncoding: Boolean);
+begin
+  if AEncoding = nil then raise EEncodingError.Create('Missing encoding');
+  FEncoding := AEncoding;
+  FOwnsEncoding := AOwnsEncoding and not TEncoding.IsStandardEncoding(AEncoding);
+  inherited Create(AEncoding.GetBytes(S))
+end;
+constructor TStringStream.Create(const S: AnsiString; ACodePage: Integer);
+begin Create(S,TEncoding.GetEncoding(ACodePage),True) end;
+constructor TStringStream.Create(const S: UnicodeString; ACodePage: Integer);
+begin Create(S,TEncoding.GetEncoding(ACodePage),True) end;
+constructor TStringStream.CreateRaw(const S: RawByteString);
+var Data: TBytes;
+begin
+  if (StringCodePage(S)=0) or (StringCodePage(S)=DefaultSystemCodePage) then FEncoding := TEncoding.Default
+  else begin FEncoding := TEncoding.GetEncoding(StringCodePage(S)); FOwnsEncoding := True end;
+  SetLength(Data,Length(S));
+  if Length(S) > 0 then Move(S[1],Data[0],Length(S));
+  inherited Create(Data)
+end;
+destructor TStringStream.Destroy;
+begin if FOwnsEncoding then FEncoding.Free; inherited Destroy end;
+function TStringStream.GetDataString: AnsiString;
+begin Result := FEncoding.GetAnsiString(FData,0,FSize) end;
+function TStringStream.GetUnicodeDataString: UnicodeString;
+begin Result := FEncoding.GetString(FData,0,FSize) end;
+function TStringStream.Available(Count: Integer): Integer;
+begin
+  if (Count <= 0) or (FPosition < 0) or (FPosition >= FSize) then Exit(0);
+  if Count > FSize-FPosition then Count := FSize-FPosition;
+  Result := Count
+end;
+function TStringStream.ReadString(Count: Integer): string;
+begin Result := ReadAnsiString(Count) end;
+function TStringStream.ReadAnsiString(Count: Integer): AnsiString;
+begin
+  Count := Available(Count);
+  if Count = 0 then Exit('');
+  Result := FEncoding.GetAnsiString(FData,FPosition,Count);
+  Inc(FPosition,Count)
+end;
+function TStringStream.ReadUnicodeString(Count: Integer): UnicodeString;
+begin
+  Count := Available(Count);
+  if Count = 0 then Exit('');
+  Result := FEncoding.GetString(FData,FPosition,Count);
+  Inc(FPosition,Count)
+end;
+procedure TStringStream.WriteString(const S: string);
+begin WriteAnsiString(S) end;
+procedure TStringStream.WriteAnsiString(const S: AnsiString);
+var B: TBytes;
+begin B := FEncoding.GetAnsiBytes(S); WriteBuffer(B,Length(B)) end;
+procedure TStringStream.WriteUnicodeString(const S: UnicodeString);
+var B: TBytes;
+begin B := FEncoding.GetBytes(S); WriteBuffer(B,Length(B)) end;
 constructor TStrings.Create;
 begin
   inherited Create;

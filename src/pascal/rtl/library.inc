@@ -415,6 +415,7 @@ PS_RTL int ps_file_create(const PsStr& name,int share,int rights) {
 }
 PS_RTL void ps_file_close(int fd) { close(fd); }
 PS_RTL bool ps_file_flush(int fd) { return fsync(fd)==0; }
+PS_RTL bool ps_file_truncate(int fd,int64_t size) { return ftruncate(fd,size)==0; }
 PS_RTL int ps_file_read(int fd,void* p,int n) { return n<0 ? -1 : int(read(fd,p,n)); }
 PS_RTL int ps_file_write(int fd,const void* p,int n) { return n<0 ? -1 : int(write(fd,p,n)); }
 PS_RTL int64_t ps_file_seek(int fd,int64_t offset,int origin) { return lseek(fd,offset,origin); }

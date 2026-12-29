@@ -24,7 +24,7 @@ type
     destructor Destroy; override;
     function Read(var Buffer; Count: Integer): Integer; override;
     function Write(const Buffer; Count: Integer): Integer; override;
-    function Seek(Offset: Int64; Origin: Integer): Int64; override;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override; overload;
     property Capacity: Integer read GetCapacity write SetCapacity;
     property BufferSize: Integer read FUsed;
     property BufferPos: Integer read FSent;
@@ -75,9 +75,9 @@ begin
     Inc(Result,N)
   end
 end;
-function TWriteBufStream.Seek(Offset: Int64; Origin: Integer): Int64;
+function TWriteBufStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
 begin
-  if (Origin <> soFromCurrent) or (Offset <> 0) then raise EStreamError.Create('Invalid seek');
+  if (Origin <> soCurrent) or (Offset <> 0) then raise EStreamError.Create('Invalid seek');
   Result := FPosition
 end;
 end.
