@@ -22,7 +22,7 @@ String operator_text(StringView op) {
 }
 
 IntType operand_type(const Expr& e) {
-    return {u8(e.type->bytes), e.type->uns, e.literal && e.constant, e.value, e.nonnegative};
+    return {u8(e.type->bytes), e.type->uns, e.constant, e.explicit_ordinal, e.nonnegative, e.value};
 }
 
 Optional<X87Bits> real_value(const Expr& e) {
@@ -71,50 +71,61 @@ bool constant_compare(StringView op, bool eq, bool lt, bool gt) {
     return gt || eq;
 }
 
-// Fold with the same width and signedness used for a runtime operation.
-// Unsigned temporaries keep host overflow out of the compiler.
-Expr fold_integer(At at, Type* t, i64 a, i64 b) {
+Expr negate_integer(Compiler& c, At at, const Expr& e) {
+    if (at->mode.integer32 && e.type->bytes <= 4 && e.value == INT32_MIN)
+        error(*at, "integer overflow in constant expression");
+    // The magnitude of Low(Int64) is representable as a QWord.
+    if (!e.type->uns && e.value == INT64_MIN) return c.integer_literal(at, __int128(1) << 63);
+    return c.integer_literal(at, i64(0 - u64(e.value)));
+}
+
+// Source constants are folded before the runtime register width takes
+// effect. In particular a constant shift uses all 64 bits, even when its
+// result will be stored in an Integer. Runtime shifts still mask the count.
+Expr fold_integer(Compiler& c, At at, Type* t, const Expr& left, const Expr& right) {
     StringView op = at->text();
-    unsigned bits = 8 * t->bytes;
-    u64 mask = ~u64{0} >> (64 - bits);
-    u64 x = u64(a) & mask, y = u64(b) & mask;
-    u64 r;
-    bool overflow = false;
-    if (op == "+") r = x + y;
-    else if (op == "-") r = x - y;
-    else if (op == "*") r = x * y;
-    else if (op == "or") r = x | y;
-    else if (op == "and") r = x & y;
-    else if (op == "xor") r = x ^ y;
-    else if (op == "shl") r = x << (y & (bits - 1));
-    else if (op == "shr") r = x >> (y & (bits - 1));
-    else if (op == "div" || op == "mod") {
-        if (!y) error(*at, "division by zero in constant expression");
-        if (t->uns) r = op == "div" ? x / y : x % y;
-        else {
-            if (x == (u64{1} << (bits - 1)) && y == mask)
-                error(*at, "integer overflow in constant expression");
-            r = u64(op == "div" ? a / b : a % b);
-        }
-    } else error(*at, "invalid integer operation");
-    if (op == "+" || op == "-" || op == "*") {
-        if (t->uns)
-            overflow = op == "+" ? x > mask - y : op == "-" ? x < y : y && x > mask / y;
-        else {
-            i64 value;
-            if (op == "+") overflow = __builtin_add_overflow(a, b, &value);
-            if (op == "-") overflow = __builtin_sub_overflow(a, b, &value);
-            if (op == "*") overflow = __builtin_mul_overflow(a, b, &value);
-            if (bits < 64) {
-                i64 top = i64{1} << (bits - 1);
-                overflow |= value < -top || value >= top;
-            }
-        }
+    u64 a = u64(left.value), b = u64(right.value);
+    if (op == "shl" || op == "shr") {
+        if (at->mode.integer32) b &= t->bytes * 8 - 1;
+        u64 bits = b >= 64 ? 0 : op == "shl" ? a << b : a >> b;
+        // A narrow operand first promotes to a signed or unsigned 32-bit
+        // operand. Otherwise keep the source constant's interpretation.
+        bool uns = left.type->bytes < 4 ? left.type->uns : left.unsigned_bits;
+        return c.integer_literal(at, uns ? __int128(bits) : __int128(i64(bits)), uns);
     }
-    if (overflow) error(*at, "integer overflow in constant expression");
-    r &= mask;
-    if (!t->uns && (r >> (bits - 1))) r |= ~mask;
-    return ordinal_value(t, i64(r));
+    if (op == "or" || op == "and" || op == "xor") {
+        u64 bits = op == "or" ? a | b : op == "and" ? a & b : a ^ b;
+        bool uns = t->uns || (op == "and" && (left.type == c.b.u64 || right.type == c.b.u64));
+        return c.integer_literal(at, uns ? __int128(bits) : __int128(i64(bits)), uns);
+    }
+    bool divide = op == "div" || op == "mod";
+    // Plain constant division simplifies before promotion. The Delphi
+    // integer mode promotes first, including its identity cases.
+    Type* tx = divide && !at->mode.integer32 ? left.type : t;
+    Type* ty = divide && !at->mode.integer32 ? right.type : t;
+    if (divide && at->mode.integer32 && t->bytes == 8 &&
+        ((left.value < 0 && !left.type->uns) || (right.value < 0 && !right.type->uns)))
+        tx = ty = c.b.i64;
+    __int128 x = tx->uns ? __int128(a) : left.value;
+    __int128 y = ty->uns ? __int128(b) : right.value;
+    __int128 n;
+    if (op == "+") n = x + y;
+    else if (op == "-") n = x - y;
+    else if (op == "*") {
+        if (__builtin_mul_overflow(x, y, &n)) error(*at, "integer overflow in constant expression");
+    } else if (divide) {
+        if (!y) error(*at, "division by zero in constant expression");
+        if (y == 1 || y == -1) {
+            if (op == "mod") return ordinal_value(tx, 0, false);
+            if (y == -1) return negate_integer(c, at, left);
+            if (tx == left.type) return left;
+            return ordinal_value(tx, left.value, false);
+        }
+        n = op == "div" ? x / y : x % y;
+    } else error(*at, "invalid integer operation");
+    if (at->mode.integer32 && t->bytes == 4 && (n < t->low || n > t->high))
+        error(*at, "integer overflow in constant expression");
+    return c.integer_literal(at, n);
 }
 
 bool text_operand(const Type* t) {
@@ -139,8 +150,7 @@ Expr Parser::unary(At at, Expr e) {
         bool logical = t->kind == Kind::Bool;
         if (e.constant) {
             if (logical) return ordinal_value(t, !e.value);
-            u64 mask = t->uns ? ~u64{0} >> (64 - t->bytes * 8) : ~u64{0};
-            return ordinal_value(t, i64(~u64(e.value) & mask));
+            return ordinal_value(t->uns && t->bytes == 8 ? b.u64 : b.i64, ~e.value, false);
         }
         e.code = "((" + t->cpp + ")" + (logical ? "!" : "~") + "(" + e.code + "))";
         e.nonnegative = false;
@@ -162,12 +172,7 @@ Expr Parser::unary(At at, Expr e) {
         e.code = "(-(" + e.code + "))";
         return e;
     }
-    if (e.constant) {
-        if ((!t->uns && e.value == INT64_MIN) || (t->uns && u64(e.value) > (u64{1} << 63)))
-            error(*at, "integer overflow in constant expression");
-        i64 n = i64(0 - u64(e.value));
-        return ordinal_value(n >= INT32_MIN && n <= INT32_MAX ? b.i32 : b.i64, n);
-    }
+    if (e.constant) return negate_integer(c, at, e);
     // An unsigned subword variable negates in a Cardinal register. A
     // full Cardinal instead needs Int64 to represent its negative range.
     Type* dest = b.i64;
@@ -540,7 +545,7 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     if (!shift && !arithmetic && !divide && op != "and" && op != "or" && op != "xor") invalid();
     IntType width = integer_result(op, operand_type(left), operand_type(right), mode.integer32);
     Type* t = c.integer(width.bytes, width.uns);
-    if (left.constant && right.constant) return fold_integer(at, t, left.value, right.value);
+    if (left.constant && right.constant) return fold_integer(c, at, t, left, right);
     String checked = mode.overflow_check ? "true" : "false";
     String args = "<" + t->cpp + ">(" + left.code + "," + right.code;
     auto arithmetic_result = [&](String code) {

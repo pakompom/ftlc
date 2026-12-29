@@ -33,19 +33,8 @@ struct Rank {
     }
 };
 
-// FPC infers the smallest ordinal that contains an integer literal when
-// resolving overloads. This does not change arithmetic promotion rules.
 static Type* argument_type(Compiler& c, const Expr& e) {
     if (e.is_type && e.type->kind == Kind::Class) return c.meta(e.type);
-    if (e.literal && e.constant && e.type->kind == Kind::Int) {
-        if (e.type->uns && e.value < 0) return c.b.u64;
-        for (int bytes : {1, 2, 4}) {
-            i64 limit = i64(1) << (bytes * 8 - 1);
-            if (e.value >= -limit && e.value < limit) return c.integer(bytes, false);
-            if (e.value >= 0 && e.value < 2 * limit) return c.integer(bytes, true);
-        }
-        return c.b.i64;
-    }
     if (e.literal && e.real) {
         double d = x87_to_f64(*e.real);
         return (double)(float)d == d ? c.b.single : c.b.dbl;

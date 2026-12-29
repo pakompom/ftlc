@@ -198,7 +198,11 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     if (cast && t->ordinal()) {
         if (e.numeric_address && t->kind == Kind::Int && (from == b.nil || from->kind == Kind::Pointer))
             return convert(ordinal_value(b.u64, e.value, false), t, true);
-        if (e.constant) e.literal = false;
+        if (e.constant) {
+            e.literal = false;
+            e.unsigned_bits = t->uns;
+            e.explicit_ordinal = true;
+        }
         if (from != t && !e.demand.bound) e.demand.calllike = false;
         e.demand.bound = e.demand.narrow_result = false;
     }
@@ -356,7 +360,9 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         u64 n = u64(e.value);
         if (bits < 64) n &= (u64(1) << bits) - 1;
         if (!t->uns && bits < 64 && n >> (bits - 1)) n |= (~u64(0)) << bits;
-        return ordinal_value(t, i64(n), false);
+        Expr r = ordinal_value(t, i64(n), false);
+        r.explicit_ordinal = cast;
+        return r;
     }
     if (!cast && pos->mode.range_check && from->ordinal() && t->ordinal() &&
         (t->bytes < from->bytes || t->uns != from->uns || t->base)) {

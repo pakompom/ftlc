@@ -692,8 +692,7 @@ Expr Parser::primary(Type* expected) {
     if (at->kind == TK::Integer) {
         ++pos;
         u64 n = std::strtoull(at->text().c_str(), nullptr, 10);
-        Type* t = n <= INT32_MAX ? b.i32 : n <= UINT32_MAX ? b.u32 : n <= INT64_MAX ? b.i64 : b.u64;
-        return ordinal_value(t, i64(n));
+        return c.integer_literal(at, at->text()[0] == '-' ? __int128(i64(n)) : __int128(n));
     }
     if (at->kind == TK::Real) {
         ++pos;

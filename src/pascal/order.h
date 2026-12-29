@@ -111,9 +111,12 @@ inline Demand binary_demand(StringView op, Demand a, Demand b, bool real = false
 struct IntType {
     u8 bytes = 4;
     bool uns = false;
-    bool literal = false; // Only untyped literals can use their exact range.
-    i64 value = 0;
+    bool constant = false;
+    bool explicit_cast = false;
     bool nonnegative = false;
+    i64 value = 0;
+
+    bool exact_range() const { return constant && !explicit_cast; }
 };
 
 inline IntType integer_result(StringView op, IntType a, IntType b, bool integer32) {
@@ -134,17 +137,17 @@ inline IntType integer_result(StringView op, IntType a, IntType b, bool integer3
     // A Byte sum still selects the Integer overload, but scaling that
     // nonnegative sum can require a full unsigned 32-bit result.
     auto high = [](IntType x) -> i64 {
-        if (x.literal) return x.value;
+        if (x.exact_range()) return x.value;
         return (i64{1} << (x.bytes * 8 - !x.uns)) - 1;
     };
-    auto positive = [](IntType x) { return x.literal ? x.value >= 0 : x.uns || x.nonnegative; };
+    auto positive = [](IntType x) { return x.exact_range() ? x.value >= 0 : x.uns || x.nonnegative; };
     bool both = positive(a) && positive(b);
     i64 x = high(a), y = high(b);
     if (x > 2147483647 || y > 2147483647) return {u8(both ? 4 : 8), both};
-    bool nonnegative = both && op != "-" && !(a.literal && b.literal);
+    bool nonnegative = both && op != "-" && !(a.constant && b.constant);
     if (nonnegative && ((op == "+" && x + y > 2147483647) || (op == "*" && x * y > 2147483647)))
         return {4, true};
-    return {4, false, false, 0, nonnegative};
+    return {4, false, false, false, nonnegative};
 }
 
 // A Pascal real literal can distinguish adjacent binary80 values even when

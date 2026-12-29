@@ -80,6 +80,8 @@ struct Expr {
     Symbol* sym = nullptr;
     Symbol* storage = nullptr; // fixed offset within this declaration, also retained by @
     bool constant = false; // known integer/ordinal
+    bool unsigned_bits = false; // signedness of the full constant before narrowing its inferred type
+    bool explicit_ordinal = false; // force the full range of the cast type in Delphi integer arithmetic
     u32 prepared_call = 0; // 1-based index into the current parser's saved argument plans
     u32 use = 0; // direct storage operand in the current statement, one-based
     bool terminates = false; // a direct call with no normal continuation
@@ -261,14 +263,14 @@ bool same_storage(Type* a, Type* b);
 bool inherits(Type* source, Type* target);
 Routine* callback_target(const Expr& arg, Type* t);
 
-// Keep typed constants (e.g. High(Cardinal)) distinct from untyped
-// literals for arithmetic promotions, even when their values are equal.
+// Typed values such as High(Cardinal) retain their declared width.
 inline Expr ordinal_value(Type* t, i64 value, bool literal = true) {
     String code;
     if (t->kind == Kind::Bool) code = value ? "true" : "false";
     else code = "((" + t->cpp + ")" + std::to_string(u64(value)) + "ULL)";
     Expr e(t, std::move(code));
     e.constant = e.demand.constant = true;
+    e.unsigned_bits = t->uns;
     e.literal = literal;
     e.value = value;
     return e;
@@ -392,6 +394,7 @@ struct Compiler {
     Type* pointer(Type* base, bool pointer_math = false);
     Type* meta(Type* base);
     Type* integer(int bytes, bool uns);
+    Expr integer_literal(At at, __int128 value, bool unsigned_bits = false);
     Type* array(Kind k, Type* base, i64 lo = 0, i64 hi = -1);
     Type* set_type(Type* base, i64 lo, i64 hi, At at);
     Routine* routine(At at);

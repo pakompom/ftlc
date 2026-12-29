@@ -195,6 +195,33 @@ end.
 """, "0 4294967296\n0 2147483647\n4294967296\n")
 
 
+def test_integer_constant_width(compiler, work):
+    check(compiler, work, """
+program constants;
+const
+  Big = 1 shl 32;
+  SignedHigh = 1 shl 63;
+  UnsignedHigh = QWord(1) shl 63;
+  Stored: Integer = 1;
+begin
+  Writeln(Big, ' ', SignedHigh, ' ', UnsignedHigh);
+  Writeln(1 shl 64, ' ', 1 shl (-1), ' ', (-1) shr 1, ' ', Stored shl 33);
+  Writeln(SizeOf(1 + 2), ' ', SizeOf(Integer(1)), ' ', SizeOf(Big), ' ', SizeOf(Stored));
+  Writeln($FFFFFFFFFFFFFFFF, ' ', 18446744073709551615, ' ', High(Cardinal) + 1);
+  {$delphiinteger32 on}
+  Writeln(1 shl 33, ' ', Integer(1) shl 31, ' ', Cardinal(1) - Integer(2))
+end.
+""", "4294967296 -9223372036854775808 9223372036854775808\n0 0 9223372036854775807 2\n"
+     "1 4 8 4\n-1 18446744073709551615 4294967296\n2 2147483648 -1\n", flags=("--separate",))
+
+
+def test_integer_constant_overflow(compiler, work):
+    for expr in ("High(Integer) + 1", "High(Cardinal) + High(Integer)", "Cardinal(1) - 2",
+                 "High(QWord) * High(QWord)", "Low(Int64) - 1"):
+        reject(compiler, work, "program bad; {$delphiinteger32 on} const N = " + expr + "; begin end.",
+               "integer overflow in constant expression")
+
+
 def test_random_sequence(compiler, work):
     check(compiler, work, """
 program sequence;
@@ -227,10 +254,10 @@ begin
   b := $FFFFFFFF;
   c := Low(Integer);
   Writeln(Int64(-a), ' ', Int64(-b), ' ', Int64(-c));
-  Writeln(not Byte(1), ' ', SizeOf(+a));
+  Writeln(not Byte(1), ' ', not a, ' ', SizeOf(+a));
   Writeln(Int64((a div 1) * 100000000))
 end.
-""", "4294967041 -4294967295 -2147483648\n254 4\n4025163520\n")
+""", "4294967041 -4294967295 -2147483648\n-2 0 4\n4025163520\n")
 
 
 def test_delphi_order(compiler, work):

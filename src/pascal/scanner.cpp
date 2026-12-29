@@ -311,6 +311,8 @@ struct Input {
         if (!character) {
             tok.kind = TK::Integer;
             if (pos == start + 1) tok.word = scanner.literal(since(start));
+            else if (!digit(source[start]) && value > INT64_MAX)
+                tok.word = scanner.literal(std::to_string(i64(value)));
             else tok.word = scanner.literal(std::to_string(value));
         }
         return value;

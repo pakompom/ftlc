@@ -608,13 +608,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
             // Pred/Succ on an integer constant produces a new integer
             // literal. Only a runtime operand keeps its original width.
             __int128 n = t->uns ? __int128(u64(a.value)) : a.value;
-            n += step;
-            for (int bytes = 1; bytes <= 8; bytes *= 2) {
-                __int128 sign = __int128(1) << (bytes * 8 - 1);
-                if (-sign <= n && n < sign) return ordinal_value(c.integer(bytes, false), i64(n));
-                if (0 <= n && n < 2 * sign) return ordinal_value(c.integer(bytes, true), i64(n));
-            }
-            error(*(a.origin ? a.origin : pos), "integer overflow in constant expression");
+            return c.integer_literal(a.origin ? a.origin : pos, n + step);
         }
         if (step && a.constant && t->kind != Kind::Int && (step > 0 ? a.value >= t->high : a.value <= t->low))
             error(*(a.origin ? a.origin : pos), "constant outside range of '" + display_type(t) + "'");

@@ -340,6 +340,19 @@ Type* Compiler::integer(int bytes, bool uns) {
     }
 }
 
+// A literal, including the result of folding, has the smallest ordinal
+// type that holds its value. Prefer signed when both ranges fit.
+Expr Compiler::integer_literal(At at, __int128 value, bool unsigned_bits) {
+    for (int bytes = 1; bytes <= 8; bytes *= 2) {
+        __int128 sign = __int128(1) << (bytes * 8 - 1);
+        if (value < -sign || value >= 2 * sign) continue;
+        auto e = ordinal_value(integer(bytes, value >= sign), i64(value));
+        e.unsigned_bits = unsigned_bits || value > INT64_MAX;
+        return e;
+    }
+    error(*at, "integer overflow in constant expression");
+}
+
 Type* Compiler::array(Kind k, Type* base, i64 lo, i64 hi) {
     Type* t = type(k);
     t->low = lo;
