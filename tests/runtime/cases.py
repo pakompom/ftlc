@@ -78,6 +78,22 @@ int main() {{ return lib::read() != 17; }}
         check(compiler, work, ["use.cpp", "definition.cpp"], 2 if decl else 1, "")
 
 
+def test_thread_offsets(compiler, work):
+    check(compiler, work, ["-g", "access.c", "main.c"], 2, "")
+    if arm64:
+        # A separate object has a signed, link-time TLS displacement.
+        # Adjacent accesses can share a thread base and add their own
+        # displacements as part of each load/store.
+        for symbol, op in (("read_value", "ldr"), ("write_value", "str")):
+            code = disassembly(work, "test", symbol)
+            assert code.lower().count("tpidr") == 1, code
+            assert sum(op in line and "sxtw" in line for line in code.splitlines()) == 2, code
+        # A read followed by a write needs each address to survive its
+        # first use. Both addresses can still use the same thread base.
+        code = disassembly(work, "test", "replace_value")
+        assert code.lower().count("tpidr") == 1, code
+
+
 def test_block_extern(compiler, work):
     # An undefined weak symbol has a null address. The inline reader still needs
     # the definition from the other object, including after a relink.
