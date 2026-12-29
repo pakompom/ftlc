@@ -230,6 +230,7 @@ struct Type {
     // release is special because it can synchronously run user code.
     bool managed = false, releases_interfaces = false;
     u32 class_id = 0, class_count = 0;
+    u32 completed_at = 0; // forward class/interface completion in declaration order
     String tag; // C++ struct tag
     String objc_name;
     String guid;
@@ -289,7 +290,7 @@ inline bool compatible_ordinal(Type* a, Type* b) {
 // Var parameters alias their caller's storage. Equal byte counts alone
 // cannot establish type identity (e.g. Single, Integer and Cardinal).
 bool same_storage(Type* a, Type* b);
-bool inherits(Type* source, Type* target);
+bool inherits(Type* source, Type* target, u32 limit = UINT32_MAX);
 Routine* callback_target(const Expr& arg, Type* t);
 
 // Typed values such as High(Cardinal) retain their declared width.
@@ -402,7 +403,8 @@ struct Compiler {
     unsigned method_depth = 0;
     usize prepared_types = 0;
     Vec<Unique<Symbol>> symbols;
-    u32 binding_limit() const { return u32(symbols.size()); }
+    u32 declaration_order = 0;
+    u32 binding_limit() const { return declaration_order; }
     Vec<Unique<Scope>> scopes;
     Vec<Unique<Routine>> routines;
     Vec<Unique<Module>> modules;

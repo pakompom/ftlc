@@ -43,7 +43,8 @@ static Type* argument_type(Compiler& c, const Expr& e) {
     return e.type;
 }
 
-static Match cost(Compiler& c, const Expr& arg, Type* t, bool ref, Rank& rank) {
+static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
+    Compiler& c = p.c;
     Type* a = argument_type(c, arg);
     if (ref && !arg.writable_argument(t)) return Invalid;
     if (arg.sym && arg.sym->routine && t->kind == Kind::Proc)
@@ -53,14 +54,14 @@ static Match cost(Compiler& c, const Expr& arg, Type* t, bool ref, Rank& rank) {
         while (auto* s = choices.next()) {
             auto* r = s->routine;
             if (r->params.empty() || r->params[0].def)
-                return cost(c, Expr(r->result, {}), t, ref, rank);
+                return cost(p, Expr(r->result, {}), t, ref, rank);
         }
         return Invalid;
     }
     if (a == t) return Exact;
     if (a->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped) {
         if (!a->params.empty() && !a->params[0].def) return Invalid;
-        Match level = cost(c, Expr(a->result, {}), t, ref, rank);
+        Match level = cost(p, Expr(a->result, {}), t, ref, rank);
         return level == Exact ? Equivalent : level;
     }
     if (t->kind == Kind::Untyped)
@@ -71,7 +72,7 @@ static Match cost(Compiler& c, const Expr& arg, Type* t, bool ref, Rank& rank) {
             if (t->base == c.b.vararg) return Convert4;
             Match worst = Equivalent;
             for (const Expr& item : arg.items) {
-                Match level = cost(c, item, t->base, false, rank);
+                Match level = cost(p, item, t->base, false, rank);
                 if (level < 0) return Invalid;
                 worst = max(worst, level);
             }
@@ -103,6 +104,7 @@ static Match cost(Compiler& c, const Expr& arg, Type* t, bool ref, Rank& rank) {
         t = t->base;
     }
     if (a->kind == Kind::Class && t->kind == Kind::Class) {
+        if (a->completed_at > p.binding_limit) return Invalid;
         int depth = 1;
         for (Type* parent = a->base; parent; parent = parent->base, ++depth)
             if (parent == t) { rank.depth += depth; return Convert1; }
@@ -127,7 +129,7 @@ static Match cost(Compiler& c, const Expr& arg, Type* t, bool ref, Rank& rank) {
     }
     if (a == c.b.ptr && t->kind == Kind::Proc && !t->of_object) return Convert1;
     if (t->kind == Kind::Char && arg.literal && a->str() && utf16_literal(arg.text).size() == 1) return Convert1;
-    if (t->kind == Kind::Interface && (a->kind == Kind::Class || a->kind == Kind::Interface) && inherits(a, t)) return Convert1;
+    if (t->kind == Kind::Interface && (a->kind == Kind::Class || a->kind == Kind::Interface) && inherits(a, t, p.binding_limit)) return Convert1;
     return Invalid;
 }
 
@@ -208,7 +210,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
         for (usize i = 0; i < min(args.size(), params.size()); ++i) {
             auto& param = params[i];
             bool ref = param.pass == Pass::Var || param.pass == Pass::Out;
-            Match level = cost(c, args[i], param.type, ref, rank);
+            Match level = cost(p, args[i], param.type, ref, rank);
             // Probe a single implicit conversion without binding a call or
             // reporting failures in discarded candidates. A conversion's
             // own argument must be accepted without another user conversion.

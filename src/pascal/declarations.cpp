@@ -251,9 +251,20 @@ static void type_section(Parser& p, bool member = false) {
     }
     for (usize i = first; i < p.c.types.size(); ++i) {
         Type* t = p.c.types[i].get();
-        if ((t->kind == Kind::Class || t->kind == Kind::Interface) && !t->members)
+        if ((t->kind == Kind::Class || t->kind == Kind::Interface) && !t->members && t->at->mode.delphi)
             error(*t->at, "incomplete type '" + t->at->spelling() + "'");
         if (changed) refresh_reference(t, pending.front().first->at);
+    }
+}
+
+// Class references have a fixed representation before their members are known.
+// In ObjFPC they can cross const, var and routine declarations, but must complete in
+// their own lexical declaration scope (and before a unit's implementation).
+static void complete_types(Scope* scope) {
+    for (const auto& [name, sym] : scope->names) {
+        Type* t = sym->type;
+        if (sym->role == Role::Type && (t->kind == Kind::Class || t->kind == Kind::Interface) && !t->members)
+            error(*t->at, "incomplete type '" + t->at->spelling() + "'");
     }
 }
 
@@ -605,6 +616,17 @@ static void property(Parser& p, Type* t) {
     if (p.take("read")) prop->reader = property_path(p, t, prop, false);
     if (p.take("write")) prop->writer = property_path(p, t, prop, true);
     if (prop->reader.empty() && prop->writer.empty()) p.fail("expected property accessor");
+    // These are streaming metadata, not instance initializers. Keep checking
+    // their types even though property RTTI/streaming is not implemented.
+    if (p.take("default")) {
+        At at = p.pos;
+        if (!prop->indices.empty() || !(type->ordinal() || (type->kind == Kind::Set && type->bytes <= 4)))
+            error(*at, "property cannot have a default value");
+        Expr value = p.constant_value(type);
+        if (value.constant && (value.value < INT32_MIN || value.value > i64(UINT32_MAX)))
+            error(*at, "property default must fit in 32 bits");
+        p.convert(std::move(value), type);
+    } else p.take("nodefault");
     p.expect(";");
     if (p.take("default")) {
         if (prop->indices.empty()) error(*id, "default property must be indexed");
@@ -638,6 +660,7 @@ static Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             type = old->type;
             old->at = id;
             type->at = id;
+            type->completed_at = ++p.c.declaration_order;
         }
     }
     if (!type) {
@@ -653,7 +676,10 @@ static Type* aggregate(Parser& p, At named, Kind k, bool packed) {
     }
     type->packed = packed;
     type->alignment = packed ? 1 : keyword->mode.alignment;
-    if ((k == Kind::Class || k == Kind::Interface) && p.is(";")) return type;
+    if ((k == Kind::Class || k == Kind::Interface) && p.is(";")) {
+        type->completed_at = UINT32_MAX;
+        return type;
+    }
     type->members = p.c.scope(p.scope);
     type->members->owner = type;
     if (k == Kind::Helper) {
@@ -739,6 +765,7 @@ static Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         else if (k == Kind::Helper) p.fail("a record helper cannot add fields");
         else field_group(p, type, -1, "end");
     }
+    complete_types(type->members);
     p.scope = enclosing;
     return type;
 }
@@ -1035,6 +1062,7 @@ void Parser::declarations(bool interface_only) {
             parse_routine(interface_only, nullptr, class_method);
         } else break;
     }
+    decl::complete_types(scope);
 }
 
 } // namespace Ftl::Pascal

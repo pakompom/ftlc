@@ -213,6 +213,8 @@ Symbol* Type::member(const String& name) const {
 // A helper extends lookup in the scopes where it is visible. Only the
 // nearest applicable helper participates, even if another defines the name.
 Symbol* Scope::member(Type* receiver, const String& name, u32 limit) const {
+    Type* instance = receiver->kind == Kind::ClassRef ? receiver->base : receiver;
+    if (instance->completed_at > limit) return nullptr;
     if (receiver->has_helpers) {
         auto active = [&](const Scope* s) -> Type* {
             for (usize i = s->helpers.size(); i; --i) {
@@ -270,6 +272,7 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
         error(*at, "duplicate identifier '" + at->spelling() + "'", prev->at, "previous declaration here");
     Symbol* sym = new Symbol;
     symbols.emplace_back(sym);
+    ++declaration_order;
     if (s != &system) sym->declared_at = binding_limit();
     sym->at = at;
     sym->name = name;

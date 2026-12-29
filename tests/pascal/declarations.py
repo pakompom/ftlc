@@ -1037,3 +1037,120 @@ program BadVirtual;
 type T = class procedure Stop; virtual; noreturn; end;
 begin end.
 """, "noreturn is not allowed")
+
+
+def test_forward_class_declaration_scope(compiler, work):
+    source = """
+program ForwardScope;
+{$mode objfpc}
+type
+  TProduct = class;
+  TFactory = class of TProduct;
+  TProducts = array[0..1] of TProduct;
+  TAlias = TProduct;
+const ReferenceSize = SizeOf(TProduct);
+var Items: TProducts;
+function PassThrough(Value: TAlias): TProduct;
+begin Result := Value end;
+function Factory: TFactory;
+begin Result := TProduct end;
+type
+  TProduct = class
+    Value: Integer;
+  end;
+  TContainer = class
+  type
+    TChild = class;
+    TChildClass = class of TChild;
+  type
+    TChild = class end;
+  end;
+var Maker: TFactory; ChildMaker: TContainer.TChildClass;
+    Child: TContainer.TChild;
+begin
+  Maker := Factory;
+  Items[1] := Maker.Create;
+  Items[1].Value := 42;
+  WriteLn(PassThrough(Items[1]).Value, ' ', ReferenceSize);
+  Items[1].Free;
+  ChildMaker := TContainer.TChild;
+  Child := ChildMaker.Create;
+  WriteLn(Child <> nil);
+  Child.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "42 8\nTRUE\n", flags=flags)
+
+
+def test_forward_class_incomplete_uses(compiler, work):
+    for declarations, message in (
+        ("type T = class; const N = 1; var V: T;", "incomplete type 'T'"),
+        ("type T = class; const N = 1; type U = class(T) end; T = class end;",
+         "incomplete ancestor type 'T'"),
+        ("type T = class; const N = 1; type T = record end;", "duplicate identifier 'T'"),
+        ("type TOuter = class type TInner = class; end; TInner = class end;",
+         "incomplete type 'TInner'"),
+        ("type T = class; procedure Early(V: T); begin V.Free end; type T = class end;",
+         "unknown member 'Free'"),
+        ("type T = class; procedure Early(V: T); begin V.Value := 1 end;"
+         "type T = class Value: Integer end;", "unknown member 'Value'"),
+        ("type T = class; procedure Early(V: T); var O: TObject; begin O := V end;"
+         "type T = class end;", "incompatible types"),
+    ):
+        reject(compiler, work, "program Bad; {$mode objfpc} " + declarations + " begin end.", message)
+    reject(compiler, work, "program Bad; uses ForwardUnit; begin end.", "incomplete type 'T'",
+           files={"forwardunit.pas": """
+unit ForwardUnit;
+{$mode objfpc}
+interface
+type T = class;
+implementation
+type T = class end;
+end.
+"""})
+
+    reject(compiler, work, "program Bad; {$mode delphi} type T = class; const N = 1;"
+           "type T = class end; begin end.", "incomplete type 'T'")
+
+
+def test_property_default_metadata(compiler, work):
+    source = """
+program PropertyDefaults;
+type
+  TChoice = (First, Second);
+  TChoices = set of TChoice;
+  TBox = class
+    FValue: Integer;
+    FChoice: TChoice;
+    FChoices: TChoices;
+    FEnabled: Boolean;
+    property Value: Integer read FValue write FValue default 37;
+    property Choice: TChoice read FChoice write FChoice default Second;
+    property Choices: TChoices read FChoices write FChoices default [First, Second];
+    property Enabled: Boolean read FEnabled write FEnabled default True;
+    property Other: Integer read FValue write FValue nodefault;
+  end;
+var Box: TBox;
+begin
+  Box := TBox.Create;
+  WriteLn(Box.Value, ' ', Ord(Box.Choice), ' ', Box.Choices = [], ' ', Box.Enabled);
+  Box.Value := 42;
+  Box.Choice := Second;
+  Box.Choices := [First, Second];
+  Box.Enabled := True;
+  WriteLn(Box.Other, ' ', Ord(Box.Choice), ' ', Box.Choices = [First, Second], ' ', Box.Enabled);
+  Box.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "0 0 TRUE FALSE\n42 1 TRUE TRUE\n", flags=flags)
+    for typ, value, message in (
+        ("String", "'text'", "property cannot have a default value"),
+        ("Double", "1.0", "property cannot have a default value"),
+        ("Boolean", "1", "incompatible types"),
+        ("Integer", "Field", "expected a constant expression"),
+        ("Int64", "4294967296", "property default must fit in 32 bits"),
+    ):
+        reject(compiler, work, "program Bad; type T = class Field: " + typ + ";"
+               "property Value: " + typ + " read Field default " + value + "; end; begin end.", message)

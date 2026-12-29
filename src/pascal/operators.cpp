@@ -291,7 +291,7 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         }
         Type* target = r->kind == Kind::ClassRef ? r->base : r;
         if (!target || target->kind != Kind::Class || (!right.is_type && r->kind != Kind::ClassRef)) invalid();
-        if (l->kind == Kind::Class && !inherits(l, target) && !inherits(target, l)) invalid();
+        if (l->kind == Kind::Class && !inherits(l, target, binding_limit) && !inherits(target, l, binding_limit)) invalid();
         if (op == "is" && right.is_type && c.active_module) {
             c.active_module->class_tests.push_back(target);
             return result(b.boolean, target->tag + "_is((PsObject*)(" + left.code + "))");
@@ -430,7 +430,7 @@ Expr Parser::binary(At at, Expr left, Expr right) {
             if (lk == rk && (lk == Kind::Class || lk == Kind::ClassRef)) {
                 Type* a = l->kind == Kind::ClassRef ? l->base : l;
                 Type* b = r->kind == Kind::ClassRef ? r->base : r;
-                if (!inherits(a, b) && !inherits(b, a)) invalid();
+                if (!inherits(a, b, binding_limit) && !inherits(b, a, binding_limit)) invalid();
             }
         }
         if (left.numeric_address && right.numeric_address) {

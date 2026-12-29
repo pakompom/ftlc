@@ -66,12 +66,13 @@ Routine* callback_target(const Expr& arg, Type* t) {
     return nullptr;
 }
 
-bool inherits(Type* source, Type* target) {
+bool inherits(Type* source, Type* target, u32 limit) {
     for (Type* t = source; t; t = t->base) {
         if (t == target) return true;
+        if (t->completed_at > limit) return false;
         if (target->kind == Kind::Interface)
             for (auto* iface : t->interfaces)
-                if (inherits(iface, target)) return true;
+                if (inherits(iface, target, limit)) return true;
     }
     return false;
 }
@@ -89,10 +90,10 @@ static float single_constant(X87Bits v) {
     return std::bit_cast<float>(u32(mag.lo) | (u32(v.se >> 15) << 31));
 }
 
-static bool pointer_assignment(Type* source, Type* target) {
+static bool pointer_assignment(Type* source, Type* target, u32 limit) {
     if (source->kind != target->kind) return false;
-    if (target->kind == Kind::Class) return inherits(source, target);
-    if (target->kind == Kind::ClassRef) return inherits(source->base, target->base);
+    if (target->kind == Kind::Class) return inherits(source, target, limit);
+    if (target->kind == Kind::ClassRef) return inherits(source->base, target->base, limit);
     return same_storage(source, target);
 }
 
@@ -200,7 +201,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         if (from->kind == Kind::Interface && t == b.pchar)
             return result("((char*)" + quoted(from->guid.empty() ? from->tag : from->guid) + ")");
         if (from->kind == Kind::Class && (t->kind == Kind::ClassRef || t == b.ptr)) {
-            if (!cast && t != b.ptr && !inherits(from, t->base)) invalid();
+            if (!cast && t != b.ptr && !inherits(from, t->base, binding_limit)) invalid();
             return result("&" + from->tag + "_vmt");
         }
         if (from->kind != Kind::Class)
@@ -243,7 +244,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     if (t->kind == Kind::Interface) {
         if (from == b.nil) return result("PsInterface{}");
         if (from->kind != Kind::Class && from->kind != Kind::Interface) invalid();
-        if (!cast && !inherits(from, t)) invalid();
+        if (!cast && !inherits(from, t, binding_limit)) invalid();
         return result("ps_interface((PsObject*)(" + e.code + ")," + quoted(t->guid.empty() ? t->tag : t->guid) + ")");
     }
     if (from == b.nil) {
@@ -379,7 +380,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return result("ps_checked_cast<" + t->cpp + ">(" + e.code + "," + lo + "," + hi + ")");
     }
     if (!cast && t->pointer() && from->pointer() && from != b.ptr && t != b.ptr &&
-        !e.untyped_address && !convert_impl::pointer_assignment(from, t)) invalid();
+        !e.untyped_address && !convert_impl::pointer_assignment(from, t, binding_limit)) invalid();
     if (!cast && t->kind == Kind::Class && from->kind == Kind::Interface) invalid();
     if (!cast && t->kind == Kind::Proc && !same_storage(t, from) &&
         (t->of_object || (from != b.ptr && !e.untyped_address))) invalid();
