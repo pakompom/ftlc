@@ -61,6 +61,17 @@ bool inherits(Type* source, Type* target) {
 
 namespace convert_impl {
 
+// A legacy constant enters Single storage directly from binary80. Going
+// through Double first can turn a point on either side of a midpoint into
+// a tie. Use the same nearest-even packer as real literals, including when
+// the result is subnormal. Pack the magnitude and apply the binary32 sign.
+static float single_constant(X87Bits v) {
+    if (v.top_exponent()) return float(x87_to_f64(v));
+    int exp = max(1, v.se & 0x7fff) - 16383;
+    SfBits mag = sf_round(false, v.m, 0, exp - 127, false, {24, 127});
+    return std::bit_cast<float>(u32(mag.lo) | (u32(v.se >> 15) << 31));
+}
+
 static bool pointer_assignment(Type* source, Type* target) {
     if (source->kind != target->kind) return false;
     if (target->kind == Kind::Class) return inherits(source, target);
@@ -305,9 +316,10 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             bool neg = !from->uns && e.value < 0;
             v = x87_from_u64(neg ? u64(0) - u64(e.value) : u64(e.value), neg);
         }
-        double d = x87_to_f64(v);
-        if (t == b.single) d = double(float(d));
-        if (!t->extended) v = x87_from_double(d);
+        if (t->bytes == 4) {
+            bool legacy = (e.origin ? e.origin : pos)->mode.pc24;
+            v = x87_from_double(legacy ? convert_impl::single_constant(v) : float(x87_to_f64(v)));
+        } else if (!t->extended) v = x87_from_double(x87_to_f64(v));
         Expr r = result("((" + t->cpp + ")" + real_code(v) + ")");
         r.real = v;
         r.demand.constant = true;

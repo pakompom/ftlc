@@ -35,6 +35,27 @@ end.
 """, "0 1\n1\n388\n")
 
 
+def test_pc24_single_storage(compiler, work):
+    check(compiler, work, """
+program Narrow;
+{$legacypc24 on}
+type TReal = type Single;
+var X: Single; Y: TReal;
+procedure Bits(V: Single);
+begin Write(LongWord(V), ' ') end;
+begin
+  X := 1.0000000596046447755; Bits(X);
+  Bits(Single(1.0000001788139343261));
+  Y := -1.0000000596046447755; Bits(Y);
+  Bits(Single(Double(1.0000000596046447755)));
+  Bits(Single(1.000000059604644775390625));
+  Bits(7.006492321624085356e-46);
+  {$legacypc24 off}
+  Writeln(LongWord(Single(1.0000000596046447755)))
+end.
+""", "1065353217 1065353217 3212836865 1065353216 1065353216 1 1065353216\n")
+
+
 def test_pc24_inverse_trig(compiler, work):
     check(compiler, work, """
 program Angles;
