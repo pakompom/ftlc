@@ -15,7 +15,7 @@ CaseLabels::CaseLabels(Parser& parser) : p(parser), value(p.fresh()) {
     if (finished() || p.is(";")) p.fail("expected case label");
 }
 
-String CaseLabels::capture() const {
+String CaseLabels::capture(const String& value, const Expr& selector) {
     Type* t = selector.type;
     String cast = t->kind == Kind::Char && !t->wide ? "(unsigned char)" : "";
     return "auto " + value + "=" + cast + "(" + selector.code + ");\n";
@@ -35,7 +35,7 @@ static void add_case_range(At at, OrderedMap<Key, Key>& intervals, Key lo, Key h
     intervals.emplace(lo, hi);
 }
 
-String CaseLabels::condition(bool* matches) {
+Vec<Expr> CaseLabels::patterns(bool* matches) {
     Type* t = selector.type;
     auto label = [&]() {
         At at = p.pos;
@@ -48,9 +48,8 @@ String CaseLabels::condition(bool* matches) {
         if (t->kind == Kind::Char && !t->wide) e.code = "(unsigned char)(" + e.code + ")";
         return e;
     };
-    String condition;
+    Vec<Expr> patterns;
     do {
-        if (!condition.empty()) condition += "||";
         At at = p.pos;
         Expr lo = label();
         bool range = p.take("..");
@@ -67,10 +66,22 @@ String CaseLabels::condition(bool* matches) {
             add_case_range(at, strings, lo.text, hi.text);
             if (matches && selector.literal) *matches |= lo.text <= selector.text && selector.text <= hi.text;
         }
-        if (range) condition += "(" + value + ">=(" + lo.code + ")&&" + value + "<=(" + hi.code + "))";
-        else condition += "(" + value + "==(" + lo.code + "))";
+        patterns.push_back(std::move(lo));
+        patterns.push_back(range ? std::move(hi) : Expr{});
     } while (p.take(","));
     p.expect(":");
+    return patterns;
+}
+
+String CaseLabels::test(const String& value, const Vec<Expr>& patterns) {
+    String condition;
+    for (usize i = 0; i < patterns.size(); i += 2) {
+        const auto& lo = patterns[i];
+        const auto& hi = patterns[i + 1];
+        if (i) condition += "||";
+        if (hi.type) condition += "(" + value + ">=(" + lo.code + ")&&" + value + "<=(" + hi.code + "))";
+        else condition += "(" + value + "==(" + lo.code + "))";
+    }
     return condition;
 }
 
@@ -112,7 +123,19 @@ static Expr text(Builtins& b, const String& s) {
     return e;
 }
 
-static Expr symbol(Symbol* s) {
+static void capture_storage(Routine* proc, Symbol* s, At at) {
+    // An absolute alias has no cell. Its expression names the original
+    // storage, possibly through a chain of record or array aliases.
+    while (s && s->absolute) s = s->absolute_target;
+    if (!s || !s->scope || !s->scope->routine) return;
+    for (auto* r = proc; r != s->scope->routine; r = r->parent) {
+        if (!r->parent) error(*at, "variable belongs to an unrelated routine");
+        auto& captures = r->parent->captures;
+        if (std::find(captures.begin(), captures.end(), s) == captures.end()) captures.push_back(s);
+    }
+}
+
+static Expr symbol(Parser& p, Symbol* s, At at) {
     if (s->role == Role::Var) s->referenced = true;
     if (s->role == Role::Const && !s->typed_const) {
         Expr e = s->value;
@@ -123,11 +146,19 @@ static Expr symbol(Symbol* s) {
         return e;
     }
     Expr e = s->value.type ? s->value : Expr(s->type, s->cpp);
+    if (p.proc && p.proc->nested && (s->role == Role::Var || s->role == Role::Result || s->typed_const))
+        capture_storage(p.proc, s, at);
+    if (s->routine && s->routine->nested) e.origin = at;
     e.sym = s;
     e.is_type = s->role == Role::Type;
     e.lvalue = s->role == Role::Var || s->role == Role::Const || s->role == Role::Result;
     e.readonly = s->readonly;
     if (e.lvalue) e.storage = s;
+    if (p.uses_in_statement && (s->role == Role::Var || s->role == Role::Result) &&
+        s->scope->routine && s->scope->routine == p.proc) {
+        p.uses_in_statement->push_back({s, at, Access::Read});
+        e.use = p.uses_in_statement->size();
+    }
     if (e.is_type) e.code = e.type->kind == Kind::Class ? "&" + e.type->tag + "_vmt" : e.type->cpp;
     if (e.lvalue && !e.type->real()) e.demand.score = 0x40;
     e.demand.extended = e.type->extended;
@@ -135,44 +166,53 @@ static Expr symbol(Symbol* s) {
 }
 
 static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nullptr) {
-    p.scope->require_access(sym, at, accessor);
+    p.scope->require_access(sym, at, accessor, base.type);
     if (sym->composed) {
         // Composition exposes members with the visibility of "contains".
         // Its backing field can independently be strict private.
         Expr child = member(p, std::move(base), sym->composed, at, sym->scope->owner);
         return member(p, std::move(child), sym->composed->type->member(sym->name), at);
     }
-    if (sym->role == Role::Type || sym->role == Role::Const) return symbol(sym);
+    if (sym->role == Role::Type || sym->role == Role::Const) return symbol(p, sym, at);
     Type* owner = base.type;
     if (base.is_type && owner->kind == Kind::Class) owner = p.c.meta(owner);
-    Expr e = symbol(sym);
+    Expr e = symbol(p, sym, at);
     e.receiver = base.code;
     e.owner = owner;
+    e.type_receiver = base.is_type;
+    if (owner->kind == Kind::Record) e.storage = base.storage;
     e.effect = base.effect;
     e.demand = base.demand;
     if (owner->kind == Kind::Record && base.readonly) e.readonly = true;
+    if (base.is_type || owner->kind == Kind::ClassRef) {
+        if (sym->role == Role::Field) error(*at, "instance field requires an object");
+        if (sym->role == Role::Property) error(*at, "instance property requires an object");
+    }
     if (sym->role == Role::Field) {
-        if (base.is_type) p.fail("instance field requires an object");
         e.code = "(" + base.code + ")" + (owner->kind == Kind::Record ? "." : "->") + sym->cpp;
         e.lvalue = owner->kind != Kind::Record || base.lvalue;
-        if (owner->kind == Kind::Record) e.storage = base.storage;
         e.demand.score |= 0x40;
         e.demand.extended = e.type->extended;
     }
     return e;
 }
 
-static Expr property(Parser& p, Expr e, const String& path, bool write, Expr* value = nullptr) {
+static Expr property(Parser& p, Expr e, const Vec<Symbol*>& path, bool write, Expr* value = nullptr) {
     if (path.empty()) p.fail(write ? "property is read-only" : "property is write-only");
-    Expr dest(e.owner, e.receiver, true);
+    At at = e.origin ? e.origin : p.pos;
+    if (e.items.size() != e.sym->indices.size()) error(*at, "wrong number of property indices");
+    // Accessors belong to the declaration. A new field or nonvirtual
+    // method on a descendant cannot redirect an inherited property.
+    Type* declaring = e.sym->scope->owner;
+    Expr dest(declaring, e.receiver, true);
     dest.readonly = e.readonly;
-    for (usize start = 0; start < path.size();) {
-        usize dot = path.find('.', start);
-        dest = p.field(std::move(dest), p.c.synthetic(path.substr(start, dot - start)), e.sym->scope->owner);
-        if (dot == String::npos) break;
-        start = dot + 1;
-    }
+    dest.storage = e.storage;
+    dest.demand = e.demand;
+    dest.effect = e.effect;
+    for (Symbol* field : path) dest = member(p, std::move(dest), field, at, declaring);
+    dest.origin = at;
     if (dest.sym && dest.sym->role == Role::Routine) {
+        dest.bound_accessor = true;
         if (value) e.items.push_back(*value);
         return p.call(std::move(dest), std::move(e.items));
     }
@@ -181,24 +221,48 @@ static Expr property(Parser& p, Expr e, const String& path, bool write, Expr* va
     return dest;
 }
 
-static Expr indexed(Parser& p, Expr e, Expr index) {
+// A field, pointee or element selected from a type in an inquiry has
+// neither a storage location nor a runtime expression.
+static Expr selected_type(Type* t) {
+    Expr selected(t, {});
+    selected.is_type = true;
+    return selected;
+}
+
+static Expr dereference(Parser& p, const Expr& e) {
+    Type* t = e.type->base;
+    if (e.is_type) return selected_type(t);
+    Expr ref(t, t == p.b.untyped ? "(*(unsigned char*)(" + e.code + "))" : "(*(" + e.code + "))", true);
+    if (!e.lvalue) ref.borrow = e.borrow;
+    ref.effect = e.effect;
+    ref.demand = {u16(e.demand.score | 0x40), t->extended};
+    return ref;
+}
+
+static Expr indexed(Parser& p, Expr e, Expr index, At at) {
     Type* t = e.type;
-    // In Delphi, p[i] for p: ^array[L..H] of T denotes p^[i].
-    if (t->kind == Kind::Pointer && t->base->kind == Kind::Array) {
-        e.code = "(*(" + e.code + "))";
-        t = e.type = t->base;
-        e.lvalue = true;
-        e.readonly = false;
-        e.sym = nullptr;
-        e.storage = nullptr;
-        e.demand.score |= 0x40;
+    if (t->kind == Kind::Pointer) {
+        if (t == p.b.ptr || e.untyped_address)
+            error(*at, "cannot index an untyped pointer");
+        // With AUTODEREF, p[i] indexes p^ itself. Otherwise it indexes
+        // successive pointed-to values, which may each be an entire array.
+        if (at->mode.auto_deref && t->base->array()) {
+            e = dereference(p, e);
+            t = e.type;
+        } else if (!at->mode.pointer_math && !t->pointer_math && t->base->kind != Kind::Char)
+            error(*at, "indexing '" + display_type(t) + "' requires {$POINTERMATH ON}");
     }
     if (index.is_type || !index.type->ordinal()) p.fail("expected an ordinal index");
     if (t->index ? !compatible_ordinal(index.type, t->index) : index.type->kind != Kind::Int)
         p.fail("incompatible index type");
+    if (!t->array() && !t->str() && t->kind != Kind::Pointer) error(*at, "value is not indexable");
+    Type* elem = t->str() ? (t->wide ? p.b.wch : p.b.ch) : t->base;
+    if (e.is_type) return selected_type(elem);
     if (index.type->kind == Kind::Char && index.type->bytes == 1)
         index.code = "(unsigned char)(" + index.code + ")";
     bool fixed = t->kind == Kind::Array && e.sym && e.sym->role == Role::Var;
+    bool borrowed = e.borrow && !e.lvalue && t->kind == Kind::Pointer;
+    bool index_first = false;
     String before;
     if (p.pos->mode.delphi_order && !index.constant && t->kind != Kind::Open) {
         if (t->array()) {
@@ -214,20 +278,24 @@ static Expr indexed(Parser& p, Expr e, Expr index) {
         // the index, then obtain the address of the selected element.
         if (!fixed && (e.effect || index.effect) && (e.lvalue || t->kind == Kind::Pointer) &&
             !left_first("[]", e.demand, index.demand)) {
-            String temp = p.fresh();
-            before = "(*({auto " + temp + "=(" + index.code + ");&(";
-            index.code = temp;
+            index_first = true;
+            if (!borrowed) {
+                String temp = p.fresh();
+                before = "(*({auto " + temp + "=(" + index.code + ");&(";
+                index.code = temp;
+            }
         }
     }
     String sub = index.code;
     if (t->kind == Kind::Array && t->low != 0) sub = "((int64_t)(" + sub + ")-(" + std::to_string(t->low) + "))";
     if (t->str()) sub = "((int64_t)(" + sub + ")-1)";
-    Type* elem = t->str() ? (t->wide ? p.b.wch : p.b.ch) : t->base;
     String root = "(" + e.code + ")";
-    if (t == p.b.ptr) elem = p.b.u8, root = "((unsigned char*)" + root + ")";
-    else if (!t->array() && !t->str() && t->kind != Kind::Pointer) p.fail("value is not indexable");
     bool indirect = t->kind == Kind::Pointer || t->kind == Kind::Dynamic;
     Expr r(elem, root + "[" + sub + "]", e.lvalue || indirect);
+    if (borrowed) {
+        r.borrow = e.borrow->offset(t, sub, false, index_first);
+        if (index_first) r.code = "(*(" + elem->cpp + "*)" + r.borrow->project(p, t) + ")";
+    }
     if ((t->kind == Kind::Array || t->kind == Kind::ShortString) && index.constant) r.storage = e.storage;
     // A const dynamic array protects its handle, not the shared elements.
     // A fixed or open array parameter and a string protect their elements.
@@ -264,7 +332,10 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
             // Leave bare routines unresolved when any candidate accepts a
             // callback. The other actuals can decide the winning signature.
             if (s && s->routine) {
-                for (auto* next = s->overload; next; next = next->overload) {
+                Overloads choices(*callee);
+                choices.next();
+                while (auto* next = choices.next()) {
+                    if (!p.scope->accessible(next, callee->owner)) continue;
                     const auto& other = next->routine->params;
                     if (args.size() < other.size() && other[args.size()].type->kind == Kind::Proc) {
                         hint = other[args.size()].type;
@@ -276,7 +347,25 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
         }
         const auto* sym = callee ? callee->sym : nullptr;
         bool intrinsic = sym && sym->role == Role::Intrinsic;
-        Expr a = p.expression(0, hint);
+        // Type inquiries and disabled assertions bind and typecheck the
+        // argument, but do not evaluate even its innermost calls or reads.
+        auto* uses = p.uses_in_statement;
+        bool type_query = intrinsic && (sym->name == "sizeof" || sym->name == "typeinfo" || sym->name == "low");
+        bool bound = intrinsic && (sym->name == "high" || sym->name == "length");
+        if (type_query || (intrinsic && sym->name == "assert" && !p.pos->mode.assertions)) p.uses_in_statement = nullptr;
+        usize before = uses ? uses->size() : 0;
+        Expr a = p.expression(0, hint, type_query || bound ? Designator::TypeQuery : Designator::Value);
+        p.uses_in_statement = uses;
+        if (bound && uses) {
+            // Some queries depend on the type alone, even if the argument
+            // contains a call, an array index or a dereference.
+            Kind k = a.type->kind;
+            if (k == Kind::Array || (sym->name == "high" ?
+                    a.type->ordinal() || k == Kind::Set || k == Kind::ShortString : k == Kind::Char)) {
+                uses->resize(before);
+                a.use = 0;
+            }
+        }
         bool write = intrinsic && (sym->name == "write" || sym->name == "writeln");
         if (write && a.type->kind == Kind::Proc && !a.is_type)
             a = p.call(std::move(a), {});
@@ -362,10 +451,10 @@ static Expr choice(Parser& p, Type* expected) {
     } else {
         p.expect("case");
         CaseLabels labels(p);
-        body = labels.capture();
+        body = CaseLabels::capture(labels.value, labels.selector);
         while (!labels.finished()) {
             bool matches = false;
-            branch(labels.condition(&matches));
+            branch(CaseLabels::test(labels.value, labels.patterns(&matches)));
             if (matches) selected = branches.size() - 1;
             if (!labels.finished()) p.expect(";");
         }
@@ -406,9 +495,22 @@ static Expr choice(Parser& p, Type* expected) {
 
 Expr Parser::lookup(At at) {
     const String& name = at->text();
+    // A handler nested inside a with can introduce a nearer binding.
+    // Conversely, fields added by a nested with hide the handler variable
+    // and may also hide a unit qualifier.
+    Scope* layer = scope;
+    for (usize i = withs.size(); i; --i) {
+        const auto& receiver = withs[i - 1];
+        while (layer && layer != receiver.scope) {
+            if (auto* s = layer->local(name, binding_limit)) return expr::symbol(*this, s, at);
+            layer = layer->parent;
+        }
+        const Expr& v = receiver.value;
+        if (auto* s = scope->member(v.type, name, binding_limit)) return expr::member(*this, v, s, at);
+    }
     Scope* where = scope;
     bool qualified = false;
-    if (is(".") && (name == "system" || c.units.contains(name) || peek(2) == ".") && !scope->lookup(name)) {
+    if (is(".") && (name == "system" || c.units.contains(name) || peek(2) == ".") && !scope->lookup(name, binding_limit)) {
         if (Scope* unit = unit_qualifier(at)) {
             where = unit;
             at = ident();
@@ -417,30 +519,32 @@ Expr Parser::lookup(At at) {
     }
     const String& id = at->text();
     if (!qualified) {
-        for (usize i = withs.size(); i; --i) {
-            const Expr& v = withs[i - 1];
-            if (auto* s = scope->member(v.type, id)) return expr::member(*this, v, s, at);
-        }
         // A function's own name on the left hand side is its result cell.
         if (!is("(")) {
             for (auto* s = scope; s && s->routine; s = s->parent) {
-                if (s->routine->name == id && s->local("result")) return expr::symbol(s->local("result"));
-                if (s->local(id)) break;
+                if (s->routine->scope == s && s->routine->name == id && s->local("result"))
+                    return expr::symbol(*this, s->local("result"), at);
+                if (s->local(id, binding_limit)) break;
             }
         }
     }
-    Symbol* sym = qualified ? where->qualified(id) : where->lookup(id);
+    Vec<Symbol*> candidates;
+    Symbol* sym = where->lookup(id, binding_limit, &candidates, qualified);
     if (!sym && (!qualified || where == &c.system) && is_intrinsic(id))
-        sym = c.define(&c.system, at, Role::Intrinsic, b.nothing);
-    if (!sym) where->unknown(at, nullptr, qualified);
+        sym = c.define(&c.system, nullptr, Role::Intrinsic, b.nothing, id);
+    if (!sym) where->unknown(at, nullptr, qualified, binding_limit);
     if (sym->scope->owner && (sym->role == Role::Field || sym->role == Role::Property || sym->role == Role::Routine)) {
         Scope* frame = scope;
         while (frame && !frame->owner) frame = frame->parent;
         if (!frame) error(*at, "member requires an object");
-        Expr self = frame->local("self") ? expr::symbol(frame->local("self")) : Expr(frame->owner, frame->owner->tag);
+        Expr self = frame->local("self") ? expr::symbol(*this, frame->local("self"), at) : Expr(frame->owner, frame->owner->tag);
         return expr::member(*this, self, sym, at);
     }
-    Expr e = expr::symbol(sym);
+    Expr e = expr::symbol(*this, sym, at);
+    if (candidates.size() > 1) {
+        c.overload_sets.emplace_back(new Vec<Symbol*>(std::move(candidates)));
+        e.candidates = c.overload_sets.back().get();
+    }
     // A direct floating load occupies no address register. Reaching an
     // enclosing frame or a by-reference argument does.
     if (e.lvalue && e.type->real() && sym->scope->routine) {
@@ -452,7 +556,7 @@ Expr Parser::lookup(At at) {
     return e;
 }
 
-Expr Parser::field(Expr base, At name, Type* accessor) {
+Expr Parser::field(Expr base, At name, bool type_query) {
     if (!base.is_type && base.type == b.str && name->text() == "split") {
         expect("(");
         Expr sep = expression(0, b.ch);
@@ -467,11 +571,15 @@ Expr Parser::field(Expr base, At name, Type* accessor) {
         result.demand = call_demand({{base.demand}, {sep.demand}});
         return result;
     }
-    if (base.type->kind == Kind::Pointer && base.type->base && base.type->base->kind == Kind::Record)
-        base = Expr(base.type->base, "(*(" + base.code + "))", true);
-    Symbol* sym = scope->member(base.type, name->text());
-    if (!sym) scope->unknown(name, base.type);
-    return expr::member(*this, std::move(base), sym, name, accessor);
+    if (base.type->kind == Kind::Pointer && name->mode.auto_deref && !base.untyped_address)
+        base = expr::dereference(*this, base);
+    Symbol* sym = scope->member(base.type, name->text(), binding_limit);
+    if (!sym) scope->unknown(name, base.type, false, binding_limit);
+    if (type_query && base.is_type && sym->role == Role::Field) {
+        scope->require_access(sym, name, nullptr, base.type);
+        return expr::selected_type(sym->type);
+    }
+    return expr::member(*this, std::move(base), sym, name);
 }
 
 i64 Parser::ordinal() {
@@ -562,13 +670,13 @@ Expr Parser::primary(Type* expected) {
         Routine* current = frame->routine;
         bool named = pos->kind == TK::Id && !is("end") && !is("else") && !is("until");
         String id = named ? ident()->text() : current->name;
-        Symbol* s = owner->member(id);
+        Symbol* s = scope->visible_member(owner, id);
         if (!s) error(*at, "unknown inherited method '" + id + "'");
-        Expr e = expr::member(*this, expr::symbol(frame->local("self")), s, at);
+        Expr e = expr::member(*this, expr::symbol(*this, frame->local("self"), at), s, at);
         e.inherited = true;
         if (named) return e;
         Vec<Expr> args;
-        for (auto& param : current->params) args.push_back(expr::symbol(frame->local(param.name)));
+        for (auto& param : current->params) args.push_back(expr::symbol(*this, frame->local(param.name), at));
         return call(e, std::move(args));
     }
     if (take("true")) return ordinal_value(b.boolean, 1);
@@ -602,7 +710,8 @@ Expr Parser::primary(Type* expected) {
     fail("expected expression");
 }
 
-Expr Parser::postfix(Expr e, Type* expected, bool inquiry) {
+Expr Parser::postfix(Expr e, Type* expected, Designator context) {
+    bool type_query = context == Designator::TypeQuery;
     bool address = e.address;
     e.address = false;
     for (;;) {
@@ -621,7 +730,8 @@ Expr Parser::postfix(Expr e, Type* expected, bool inquiry) {
         }
         // In "type of x(y)" only a callable x consumes the arguments.
         // Otherwise the parentheses cast y to the inferred type.
-        if (inquiry && is("(") && !routine && e.type->kind != Kind::Proc && !e.is_type) return e;
+        if (context == Designator::TypeOf && is("(") && !routine && e.type->kind != Kind::Proc && !e.is_type) return e;
+        if (type_query && e.is_type && e.code.empty() && is("(")) fail("expected a type name for cast");
         if (take("(")) {
             auto args = expr::arguments(*this, ")", &e);
             if (e.is_type) {
@@ -635,6 +745,8 @@ Expr Parser::postfix(Expr e, Type* expected, bool inquiry) {
         }
         if (routine) {
             if (e.sym->routine && (address || (expected && expected->kind == Kind::Proc))) {
+                if (e.sym->routine->nested && !e.sym->routine->external)
+                    error(*(e.origin ? e.origin : pos), "cannot take the address of a nested routine");
                 e.address = true;
                 // Keep the routine symbol until the enclosing overload is
                 // selected. Its first candidate need not have the right signature.
@@ -650,30 +762,32 @@ Expr Parser::postfix(Expr e, Type* expected, bool inquiry) {
         }
         if (take(".")) {
             At field_name = ident();
-            e = field(std::move(e), field_name);
+            e = field(std::move(e), field_name, type_query);
             e.origin = field_name;
             continue;
         }
+        // A type may be followed through a field, index or pointer in
+        // SizeOf and similar queries. It never denotes runtime storage.
+        if (!type_query && e.is_type && (is("^") || is("[")))
+            error(*(e.origin ? e.origin : pos), "expected a variable, got a type");
         if (take("^")) {
             if (e.type->kind != Kind::Pointer) fail("cannot dereference a non-pointer");
-            Type* t = e.type->base;
-            Expr ref(t, t == b.untyped ? "(*(unsigned char*)(" + e.code + "))" : "(*(" + e.code + "))", true);
-            ref.effect = e.effect;
-            ref.demand = {u16(e.demand.score | 0x40), t->extended};
-            e = std::move(ref);
+            e = expr::dereference(*this, e);
             continue;
         }
         if (is("[")) {
             Type* t = e.type;
             while (t && t->kind == Kind::Class && !t->default_prop) t = t->base;
             if (t && t->default_prop) {
-                e = expr::member(*this, e, t->default_prop, pos);
+                // FPC permits the implicit [] accessor independently of
+                // whether the property name is visible at this site.
+                e = expr::member(*this, e, t->default_prop, pos, t);
                 continue;
             }
-            ++pos;
+            At bracket = next();
             do {
                 Expr index = expression();
-                e = expr::indexed(*this, std::move(e), std::move(index));
+                e = expr::indexed(*this, std::move(e), std::move(index), bracket);
             } while (take(","));
             expect("]");
             continue;
@@ -690,9 +804,11 @@ Expr Parser::postfix(Expr e, Type* expected, bool inquiry) {
             }
             // Pascal const restricts the parameter, not the pointer type
             // produced by @. Keep that distinction across the ABI boundary.
-            Type* ptr = c.pointer(e.type);
+            Type* ptr = c.pointer(e.type, pos->mode.pointer_math);
+            access(e, Access::Address);
             Expr ref(ptr, "((" + ptr->cpp + ")&(" + (e.readonly ? e.code : e.target()) + "))");
             ref.storage = e.storage;
+            ref.borrow = e.borrow;
             ref.untyped_address = !pos->mode.typed_address;
             ref.effect = e.effect;
             ref.demand.score = e.demand.score;
@@ -702,16 +818,21 @@ Expr Parser::postfix(Expr e, Type* expected, bool inquiry) {
     }
 }
 
-Expr Parser::expression(int min_precedence, Type* expected) {
+Expr Parser::expression(int min_precedence, Type* expected, Designator context) {
     At start = pos;
     Expr e = primary(expected);
     if (!e.origin) e.origin = start;
     // An address of a routine has already been resolved, including the
     // receiver of a bound method. Don't implicitly call it again.
-    if (!e.address) e = postfix(std::move(e), expected);
+    if (!e.address) e = postfix(std::move(e), expected, context);
     while (!done() && expr::precedence(pos) >= min_precedence) {
         At op = next();
+        auto* uses = uses_in_statement;
+        if (e.type == b.boolean && e.constant && !op->mode.bool_complete &&
+            ((op->text() == "and" && !e.value) || (op->text() == "or" && e.value)))
+            uses_in_statement = nullptr;
         Expr rhs = expression(expr::precedence(op) + 1);
+        uses_in_statement = uses;
         if (e.prepared_call && rhs.constant && (op->text() == "shl" || op->text() == "shr"))
             e = prepared_unary(std::move(e), [&](Expr v) { return binary(op, std::move(v), rhs); });
         else e = binary(op, std::move(e), std::move(rhs));
@@ -720,23 +841,24 @@ Expr Parser::expression(int min_precedence, Type* expected) {
     return e;
 }
 
-String Parser::assignment(Expr dest, Expr value) {
+Assignment Parser::assignment(Expr dest, Expr value) {
     At target = dest.origin ? dest.origin : pos;
     if (dest.readonly) error(*target, "cannot modify a read-only value");
     if (dest.sym && dest.sym->role == Role::Property && dest.sym->writer.empty())
         error(*target, "property is read-only", dest.sym->at, "property declared here");
-    if (dest.sym && dest.sym->role == Role::Property)
-        return expr::property(*this, dest, dest.sym->writer, true, &value).code + ";";
+    if (dest.sym && dest.sym->role == Role::Property) {
+        auto setter = expr::property(*this, dest, dest.sym->writer, true, &value);
+        return {Assignment::Setter, std::move(dest), std::move(setter)};
+    }
     if (!dest.writable()) error(*target, "expected writable assignment target");
     bool prepare = pos->mode.delphi_order && dest.effect && !value.demand.constant &&
         (dest.type->real() ? dest.demand.score >= 0x1c03 :
          (dest.type->ordinal() || dest.type->pointer()) && left_first(":=", dest.demand, value.demand));
-    String rhs = convert(std::move(value), dest.type).code;
-    if (prepare) {
-        String addr = fresh();
-        return "{auto* " + addr + "=&(" + dest.target() + ");*" + addr + "=" + rhs + ";}";
-    }
-    return dest.target() + " = " + rhs + ";";
+    if (dest.sym && dest.sym == value.sym && !dest.effect && !value.effect && dest.code == value.code)
+        warn_at(Warn::SelfAssign, *target, "'" + dest.sym->at->spelling() + "' is assigned to itself");
+    access(dest, Access::Write);
+    Expr rhs = convert(std::move(value), dest.type);
+    return {prepare ? Assignment::AddressFirst : Assignment::ValueFirst, std::move(dest), std::move(rhs)};
 }
 
 } // namespace Ftl::Pascal

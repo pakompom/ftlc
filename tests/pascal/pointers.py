@@ -1,0 +1,190 @@
+from pascal.support import check, reject
+
+
+MODES = ("-Mdelphi", "-Mobjfpc")
+
+
+def test_pointer_switches(compiler, work):
+    files = {"cells.pas": """
+unit Cells;
+interface
+type
+  {$POINTERMATH OFF}
+  PPlain = ^Integer;
+  {$POINTERMATH ON}
+  PCell = ^Integer;
+implementation
+end.
+"""}
+    source = """
+program Index;
+uses Cells;
+{$POINTERMATH OFF}
+type PAlias = PCell;
+var
+  A: array[0..3] of Integer;
+  P: PAlias;
+  Q: PPlain;
+begin
+  Q := @A[0];
+  Inc(Q);
+  Q^ := 2;
+  {$PUSH}{$POINTERMATH ON}
+  Q[1] := 4;
+  Q := 2 + Q;
+  {$POP}
+  Q^ := 8;
+  P := @A[0];
+  P[0] := 1;
+  P := P + 3;
+  WriteLn((P - 3)^, ' ', P[-2], ' ', P[-1], ' ', P^)
+end.
+"""
+    for mode in MODES:
+        check(compiler, work, source, "1 2 4 8\n", files=files, flags=[mode, "--separate"])
+        for expr in ("Q + 1", "1 + Q", "Q - 1", "Q[0]"):
+            reject(compiler, work, source.replace("Q^ := 8", f"WriteLn(SizeOf({expr}))"),
+                   "requires {$POINTERMATH ON}", files=files, flags=[mode])
+    defaults = """
+program DefaultMath;
+type PValue = ^Integer;
+var A: array[0..1] of Integer; P: PValue;
+begin P := @A[0]; P[1] := 42; WriteLn((P + 1)^) end.
+"""
+    reject(compiler, work, defaults, "requires {$POINTERMATH ON}", flags=["-Mdelphi"])
+    check(compiler, work, defaults, "42\n", flags=["-Mobjfpc"])
+
+
+def test_pointer_relations(compiler, work):
+    source = """
+program Compare;
+type
+  {$POINTERMATH ON}
+  PLeft = ^Integer;
+  PRight = ^Word;
+  {$POINTERMATH OFF}
+var A: array[0..1] of Integer; P: PLeft; Q: PRight;
+begin
+  P := @A[0]; Q := PRight(@A[1]);
+  if (P < Q) and (P <= Q) and (Q > P) and (Q >= P) then WriteLn(42)
+end.
+"""
+    one = source.replace("PRight =", "{$POINTERMATH OFF} PRight =")
+    active = one.replace("begin", "begin {$POINTERMATH ON}")
+    check(compiler, work, source, "42\n", flags=["-Mdelphi"])
+    check(compiler, work, active, "42\n", flags=["-Mdelphi"])
+    reject(compiler, work, one, "incompatible operands for '<'", flags=["-Mdelphi"])
+    reject(compiler, work, active, "incompatible operands for '<'", flags=["-Mobjfpc"])
+    for mode in MODES:
+        for op in ("=", "<>", "-"):
+            expr = f"WriteLn(P {op} Q)"
+            reject(compiler, work, active.split("  if")[0] + expr + " end.",
+                   f"incompatible operands for '{op}'", flags=[mode])
+
+
+def test_pointer_difference(compiler, work):
+    source = """
+program Distance;
+{$POINTERMATH ON}
+var A: array[1..4] of Integer; P: PInteger; Q: Pointer;
+begin
+  P := @A[1]; Q := @A[4];
+  WriteLn(P - Q, ' ', Q - P, ' ', (P + 3) - P);
+  {$T-}
+  WriteLn(@A[4] - @A[1], ' ', P - @A[4], ' ', @A[4] - P);
+  WriteLn(PtrInt(@A[1] + 1) - PtrInt(P), ' ', PtrInt(PInteger(@A[1]) + 1) - PtrInt(P));
+  {$T+}
+  WriteLn(@A[4] - @A[1], ' ', P - @A[4], ' ', @A[4] - P);
+  WriteLn(PtrInt(@A[1] + 1) - PtrInt(P));
+  WriteLn(PInteger(16) - nil, ' ', nil - PInteger(16), ' ', nil - nil)
+end.
+"""
+    for mode in MODES:
+        check(compiler, work, source, "-12 3 3\n12 -12 3\n1 4\n3 -3 3\n4\n16 -4 0\n", flags=[mode])
+        for expr in ("Q[0]", "(@A[1])[0]"):
+            reject(compiler, work, source.replace("{$T-}", "{$T-} WriteLn(" + expr + ");"),
+                   "cannot index an untyped pointer", flags=[mode])
+
+
+def test_pointer_dereference(compiler, work):
+    template = """
+program Columns;
+%s
+{$POINTERMATH ON}
+type
+  TRow = array[1..3] of Integer;
+  PRow = ^TRow;
+  TPoint = record X: Integer end;
+var A: array[0..1] of TRow; P: PRow; R: ^TPoint; Point: TPoint;
+begin
+  P := @A[0]; R := @Point;
+  %s
+  WriteLn(SizeOf(P[1]), ' ', A[0,2], ' ', A[1,2], ' ', Point.X)
+end.
+"""
+    auto = "P[2] := 5; R.X := 7;"
+    explicit = "P[1,2] := 6; R^.X := 8;"
+    for mode in MODES:
+        on = "" if mode == "-Mdelphi" else "{$MODESWITCH AUTODEREF}"
+        off = "{$MODESWITCH AUTODEREF-}" if mode == "-Mdelphi" else ""
+        check(compiler, work, template % (on, auto), "4 5 0 7\n", flags=[mode])
+        check(compiler, work, template % (off, explicit), "12 0 6 8\n", flags=[mode])
+        reject(compiler, work, template % (off, "R.X := 7;"), "unknown member", flags=[mode])
+
+
+def test_pointer_exceptions(compiler, work):
+    source = """
+program Characters;
+{$POINTERMATH OFF}
+type PCode = ^Char; PWide = ^WideChar;
+var A: array[0..1] of Char; W: array[0..1] of WideChar;
+    P: PCode; Q: PWide; B: PByte;
+begin
+  P := @A[0]; Q := @W[0]; B := PByte(P);
+  P[0] := 'a'; (P + 1)^ := 'b'; Q[1] := WideChar(99);
+  WriteLn(P[1], ' ', Ord(Q[1]), ' ', B[0])
+end.
+"""
+    for mode in MODES:
+        check(compiler, work, source, "b 99 97\n", flags=[mode])
+        for expr in ("P + 1", "P - P", "P < P"):
+            reject(compiler, work, "program Ops; {$X-} var P: PInteger; begin "
+                   f"WriteLn(SizeOf({expr})) end.", "requires extended syntax", flags=[mode])
+
+
+def test_pointer_constants(compiler, work):
+    source = """
+program Positions;
+const
+  Limit = PtrInt(PInteger(16) + 1);
+  Before = Ord(Pointer(-1) < Pointer(16));
+  Equal = Ord(PInteger(16) + 2 = PInteger(24));
+type TBuffer = array[Before..Limit - Equal] of Byte;
+begin WriteLn(SizeOf(TBuffer)) end.
+"""
+    for mode in MODES:
+        check(compiler, work, source, "20\n", flags=[mode])
+        reject(compiler, work, source.replace("PtrInt(PInteger(16) + 1)", "PInteger(16) - nil"),
+               "expected a constant expression", flags=[mode])
+
+
+def test_pointer_array_argument(compiler, work):
+    source = """
+program Data;
+procedure Use(P: PInteger); overload;
+begin WriteLn(P^) end;
+procedure Use(N: Integer); overload;
+begin WriteLn(N) end;
+var A: array[0..2] of Integer; Q: PInteger;
+begin
+  Q := A;
+  Q^ := 42;
+  Use(A)
+end.
+"""
+    for mode in MODES:
+        check(compiler, work, source, "42\n", flags=[mode])
+        invalid = source.replace("0..2", "1..2")
+        reject(compiler, work, invalid, "incompatible types", flags=[mode])
+        reject(compiler, work, invalid.replace("Q := A", "Q := @A[1]"),
+               "no matching overload", flags=[mode])

@@ -1901,7 +1901,7 @@ type
   EFOpenError = class(EStreamError) end;
   EFCreateError = class(EStreamError) end;
   TStream = class(TObject)
-  private
+  protected
     function GetPosition: Int64;
     procedure SetPosition(V: Int64);
     function GetSize: Int64; virtual;

@@ -154,6 +154,8 @@
 #include "pascal/operators.cpp"
 #include "pascal/intrinsics.cpp"
 #include "pascal/statements.cpp"
+#include "pascal/flow.cpp"
+#include "pascal/lower.cpp"
 #include "pascal/emit.cpp"
 #include "pascal/units.cpp"
 #include "driver/main.cpp"

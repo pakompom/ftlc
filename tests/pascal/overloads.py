@@ -39,6 +39,62 @@ begin Pick(%s) end.
     reject(compiler, work, source % ("I: Integer", "D: Double", "True"), "no matching overload")
 
 
+def test_overload_declaring_scope(compiler, work):
+    source = """
+program Resolve;
+uses First, Second;
+procedure Split(const X: Single; var A,B: Single); overload;
+begin A := X; B := 8 end;
+var V: Integer; S,A,B: Single; D,C,E: Double;
+begin
+  V := 1;
+  Write(Pair(V), Pair(1), Pick(nil), Second.Pick(nil), PublicPick);
+  S := 4; D := 6;
+  Split(S,A,B);
+  Split(D,C,E);
+  WriteLn(Trunc(A), Trunc(B), Trunc(C), Trunc(E))
+end.
+"""
+    files = {"first.pas": """
+unit First;
+interface
+function Pair(X: Integer): Integer; overload;
+function Pick(X: PInteger): Integer; overload;
+procedure Split(X: Single; out A,B: Single); overload;
+procedure Split(X: Double; out A,B: Double); overload;
+implementation
+function Pair(X: Integer): Integer; begin Result := 1 end;
+function Pick(X: PInteger): Integer; begin Result := 2 end;
+procedure Split(X: Single; out A,B: Single); begin A := 0; B := 0 end;
+procedure Split(X: Double; out A,B: Double); begin A := X; B := 9 end;
+end.
+""", "second.pas": """
+unit Second;
+interface
+function Pair(var X: Integer): Integer; overload;
+function Pick(X: PByte): Integer; overload;
+function PublicPick: Integer;
+implementation
+function Pair(var X: Integer): Integer; begin Result := 3 end;
+function Pick(X: PByte): Integer; begin Result := 5 end;
+function Pick(X: PWord): Integer; overload; begin Result := 7 end;
+function PublicPick: Integer; begin Result := Pick(nil) end;
+end.
+"""}
+    check(compiler, work, source, "315554869\n", files=files)
+    check(compiler, work, source.replace("First, Second", "Second, First"),
+          "112554869\n", flags=("--separate", "-Mobjfpc"))
+    # A third scope introduces the name but has no viable candidate.
+    # The two units have equal distance, so neither pointer type wins.
+    reject(compiler, work, """
+program Tie;
+uses First, Second;
+function Pick(X, Y: Integer): Integer; overload;
+begin Result := 1 end;
+begin WriteLn(Pick(nil)) end.
+""", "ambiguous call to 'Pick'")
+
+
 def test_overload_addresses(compiler, work):
     check(compiler, work, """
 program Addresses;

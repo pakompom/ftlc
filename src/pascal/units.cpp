@@ -34,7 +34,8 @@ void Parser::uses() {
             if (pos->kind != TK::Text) fail("expected unit path after 'in'");
             path = next()->text();
         }
-        if (name == "system") continue;
+        if (scope->unit(name) || name == "system")
+            error(*at, "duplicate unit '" + name + "' in uses clause");
         Module* unit;
         auto it = c.units.find(name);
         if (it == c.units.end()) {
@@ -155,9 +156,12 @@ Translation translate(const String& path, const Options& options, bool separate)
         compiler.implementation(compiler.modules[i].get());
     compiler.visit(root);
     compiler.prepare_types();
-    for (auto& [s, token] : compiler.assertions) {
-        auto condition = compiler.scanner.scan_assertion(token);
+    for (auto& [s, token, limit, condition] : compiler.assertions) {
+        // Keep token addresses valid as long as any symbols originating
+        // here, even after the assertion has been checked.
+        condition = compiler.scanner.scan_assertion(token);
         Parser parser(compiler, s, condition.data(), &condition.back());
+        parser.binding_limit = limit;
         Expr value = parser.expression();
         if (!parser.done() || !value.constant) error(token, "expected a constant layout assertion");
         if (value.value) error(token, token.spelling());

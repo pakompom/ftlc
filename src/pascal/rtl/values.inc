@@ -103,6 +103,12 @@ PS_LOCAL int ps_encode(char* p, unsigned c) {
 template<class T, intptr_t N> struct PsArray;
 template<int N> struct PsShort;
 
+// Keep a string or dynamic array alive across a sequenced pointer offset.
+template<class T> struct PsProjected {
+    T owner;
+    void* address;
+};
+
 template<class C> struct PsText {
     C* ptr = nullptr;
     PsStringHeader* header() const { return (PsStringHeader*)ptr - 1; }

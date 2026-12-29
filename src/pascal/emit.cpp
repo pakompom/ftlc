@@ -176,6 +176,7 @@ String Compiler::emit_routine(Routine* r) {
         out += "std::function<" + child->result->cpp + parameter_list(child, false) + "> " + child->cpp + ";\n";
     for (auto* child : r->children) out += emit_routine(child);
     Parser p(*this, r->scope, r->body);
+    p.binding_limit = r->binding_limit;
     out += p.routine_body();
     if (!p.done()) p.fail("unexpected input in routine body");
     // A reference can come from an inner routine as well as this body.

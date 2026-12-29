@@ -27,6 +27,40 @@ end.
 """, "text1 text2 3 4 53\ntext6text7\n")
 
 
+def test_projected_owners(compiler, work):
+    check(compiler, work, """
+program Projections;
+{$mode delphi}
+{$pointermath on}
+{$delphiorder on}
+var Trace: Integer;
+function Step(Id: Integer): Integer;
+begin Trace := Trace * 10 + Id; Result := 1 end;
+function Text(Id: Integer): AnsiString;
+begin
+  Trace := Trace * 10 + Id;
+  Result := 'abcdefg';
+  Result := Result + '!'
+end;
+procedure Show(P: PChar; Tag: Integer);
+begin WriteLn(P[0], ' ', Trace); Trace := 0 end;
+procedure ReadOnly(constref C: Char; Tag: Integer);
+begin WriteLn(C, ' ', Trace); Trace := 0 end;
+procedure Change(var C: Char; Tag: Integer);
+begin C := 'z'; WriteLn(C, ' ', Trace); Trace := 0 end;
+begin
+  Show(PChar(Text(1)) + 1, Step(2));
+  Show(PChar(PByte(Pointer(PChar(Text(1)) + Step(2))) + Step(3)), Step(4));
+  Show(Step(1) + PChar(Text(2)), Step(3));
+  ReadOnly((PChar(Text(1)) + Step(2))^, Step(3));
+  ReadOnly(PChar(Text(1))[Step(2)], Step(3));
+  Change(PChar(Text(1))[Step(2)], Step(3));
+  Show(@PChar(Text(1))[Step(2)], Step(3));
+  WriteLn((PChar(Text(1)) + Step(2) - Step(3))^, ' ', Trace)
+end.
+""", "b 21\nc 1234\nb 123\nb 123\nb 213\nz 213\nb 213\na 123\n")
+
+
 def test_ordered_call_unwind(compiler, work):
     check(compiler, work, """
 program Unwind;

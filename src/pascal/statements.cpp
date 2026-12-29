@@ -1,67 +1,20 @@
 // MIT License, see LICENSE
-#include "pascal/model.h"
+#include "pascal/body.h"
 
 namespace Ftl::Pascal {
-namespace {
+namespace body {
 
-// Only jumps that leave the protected block need forwarding. In particular,
-// a Break in a loop *inside* a try must not run that try's cleanup yet.
-enum class Jump { Leave, Break, Continue };
-struct ProtectedBlock {
-    String name;
-    int loops;
-    bool used[3] = {};
-};
-
-struct Statements {
+struct Binder {
     Parser& p;
-    int loops = 0, handlers = 0;
-    ProtectedBlock* block = nullptr;
-    int finally_loops = -1;
-    int region = 0, next_region = 0;
-    int conditions = 0, result_writes = 0;
-    bool simple_result = true, selector_result = false;
-    struct Label {
-        At first_use = nullptr;
-        int region = 0;
-        bool defined = false;
-    };
-    UnorderedMap<Symbol*, Label> labels;
 
-    explicit Statements(Parser& parser) : p(parser) {}
-
-    String label(bool go) {
-        At name = p.next();
-        Symbol* s = p.scope->lookup(name->text());
-        if (!s || s->role != Role::Label || s->scope->routine != p.scope->routine)
-            error(*name, "undeclared label '" + name->text() + "'");
-        Label& state = labels[s];
-        if (!state.first_use) {
-            state.first_use = name;
-            state.region = region;
-        } else if (state.region != region) {
-            error(*(go ? name : state.first_use), "goto crosses an exception block boundary");
+    Statement list(At begin = nullptr) {
+        Statement s(begin ? Op::Block : Op::List, begin);
+        while (!stop()) {
+            if (p.take(";")) continue;
+            s.parts.push_back(one());
+            if (!stop()) p.expect(";");
         }
-        if (go) return "goto " + s->cpp + ";\n";
-        if (state.defined) error(*name, "duplicate label '" + name->text() + "'");
-        state.defined = true;
-        p.expect(":");
-        return s->cpp + ":;\n" + one();
-    }
-
-    String finish(String code) const {
-        for (const auto& [s, state] : labels)
-            if (!state.defined) error(*state.first_use, "undefined label '" + s->name + "'");
-        return code;
-    }
-
-    String condition() {
-        At at = p.pos;
-        Expr value = p.expression(0, p.b.boolean);
-        if (value.type && value.type->kind == Kind::Proc && !value.is_type) value = p.call(value, {});
-        if (!value.type || value.type->kind != Kind::Bool || value.is_type)
-            error(*at, "expected a Boolean condition");
-        return value.code;
+        return s;
     }
 
     bool stop() const {
@@ -69,44 +22,45 @@ struct Statements {
             || p.is("finally") || p.is("finalization");
     }
 
-    String list() {
-        String out;
-        while (!stop()) {
-            if (p.take(";")) continue;
-            out += one();
-            if (!stop()) p.expect(";");
+    void label(Statement& s, bool go) {
+        At name = p.next();
+        Symbol* sym = p.scope->lookup(name->text(), p.binding_limit);
+        if (!sym || sym->role != Role::Label || sym->scope->routine != p.scope->routine)
+            error(*name, "undeclared label '" + name->text() + "'");
+        s.op = go ? Op::Goto : Op::Label;
+        s.symbol = sym;
+        s.at = name;
+        if (!go) {
+            p.expect(":");
+            s.parts.push_back(one());
         }
-        return out;
     }
 
-    String jump(Jump j, At at = nullptr) {
-        if (!at) at = p.pos;
-        if (finally_loops >= 0 && (j == Jump::Leave || finally_loops == loops))
-            error(*at, "cannot jump out of a finally block");
-        if (j != Jump::Leave && !loops) error(*at, "Break and Continue require a loop");
-        if (block && (j == Jump::Leave || block->loops == loops)) {
-            block->used[int(j)] = true;
-            return "{" + block->name + "=" + std::to_string(int(j) + 1) + ";goto " + block->name + "_done;}\n";
-        }
-        if (j == Jump::Leave) return "goto ps_return;\n";
-        return j == Jump::Break ? "break;\n" : "continue;\n";
+    Expr condition() {
+        At at = p.pos;
+        Expr value = p.expression(0, p.b.boolean);
+        if (value.type && value.type->kind == Kind::Proc && !value.is_type) value = p.call(std::move(value), {});
+        if (!value.type || value.type->kind != Kind::Bool || value.is_type)
+            error(*at, "expected a Boolean condition");
+        return value;
     }
 
-    String leave(At at) {
-        String code;
-        if (p.take("(") && !p.take(")")) {
-            Type* t = p.proc ? p.proc->result : nullptr;
-            if (!t || t->kind == Kind::Void) error(*at, "Exit with a value requires a function");
-            Expr value = p.expression(0, t);
-            p.expect(")");
-            code = p.assignment(Expr(t, p.proc->scope->local("result")->cpp, true), value);
-        }
-        return "{" + code + jump(Jump::Leave, at) + "}\n";
+    void leave(Statement& s) {
+        s.op = Op::Exit;
+        if (!p.take("(") || p.take(")")) return;
+        Type* t = p.proc ? p.proc->result : nullptr;
+        if (!t || t->kind == Kind::Void) error(*s.at, "Exit with a value requires a function");
+        Expr value = p.expression(0, t);
+        p.expect(")");
+        auto* result = p.proc->scope->local("result");
+        Expr cell(t, result->cpp, true);
+        cell.sym = cell.storage = result;
+        cell.origin = s.at;
+        s.assign(p.assignment(std::move(cell), std::move(value)));
     }
 
-    String loop_body(Symbol* counter = nullptr) {
-        // Mark the actual declaration so var/out calls and intrinsics see the
-        // same restriction as assignments. Restore it on diagnostic recovery.
+    void loop_body(Statement& s, Symbol* counter) {
+        // Var/out calls, intrinsics and assignments all see this restriction.
         struct Guard {
             Symbol* counter;
             ~Guard() { if (counter) counter->readonly = false; }
@@ -114,105 +68,112 @@ struct Statements {
         if (counter && counter->role == Role::Field) counter = nullptr;
         Guard guard{counter};
         if (counter) counter->readonly = true;
-        ++loops;
-        String body = one();
-        --loops;
-        return body;
+        s.parts.push_back(one());
     }
 
-    String enumerator(const Expr& var, const Expr& values, At at) {
-        // Resolve the implicit calls without consuming tokens in the loop body.
+    void enumerator(Statement& s, Expr var, Expr values, At at) {
+        // Bind the implicit calls now so the emitted loop needs no lookup.
         Parser q(p.c, p.scope, at, at);
+        q.binding_limit = p.binding_limit;
         auto member = [&](const Expr& value, const char* name) {
             if (!value.type || !value.type->member(name))
                 error(*at, "missing enumerator member '" + String(name) + "'");
             return q.postfix(q.field(value, p.c.synthetic(name)));
         };
-        String source = p.fresh(), iter = p.fresh();
-        String out = values.type->kind == Kind::Record && values.lvalue ? "{auto& " : "{auto ";
-        out += source + "=" + values.code + ";\n";
-        Expr init = member(Expr(values.type, source, true), "getenumerator");
+        s.op = Op::Enumerator;
+        s.temp = p.fresh("ps_seq");
+        Expr init = member(Expr(values.type, s.temp, true), "getenumerator");
         if (!init.type || (init.type->kind != Kind::Class && init.type->kind != Kind::Record))
             error(*at, "GetEnumerator must return an object or record");
-        out += "auto " + iter + "=" + init.code + ";\n";
-        if (init.type->kind == Kind::Class) {
-            String guard = p.fresh();
-            out += "struct " + guard + "{PsObject* p;~" + guard + "(){ps_free(p);}} "
-                + p.fresh() + "{(PsObject*)" + iter + "};\n";
-        }
-        Expr cursor(init.type, iter, true);
+        Expr cursor(init.type, s.temp + "_iter", true);
         Expr advance = member(cursor, "movenext");
         if (!advance.type || advance.type->kind != Kind::Bool) error(*at, "MoveNext must return Boolean");
-        out += "while(" + advance.code + "){\n" + q.assignment(var, member(cursor, "current"));
-        return out + loop_body(var.sym) + "}}\n";
+        s.args.push_back(std::move(values));
+        s.args.push_back(std::move(init));
+        s.args.push_back(std::move(advance));
+        auto* counter = var.sym;
+        s.assign(q.assignment(std::move(var), member(cursor, "current")));
+        loop_body(s, counter);
     }
 
-    String for_in(const Expr& var) {
+    void for_in(Statement& s, Expr var) {
         At at = p.pos;
         Expr values = p.expression();
         p.expect("do");
+        p.access(var, Access::Write);
         Type* t = values.type;
         if (values.is_type) {
             if (!t->ordinal()) error(*at, "expected an ordinal type or enumerable value");
-            return counted(var, p.intrinsic("low", {values}), p.intrinsic("high", {values}), false, at, at);
+            if (t->kind == Kind::Enum) {
+                i64 next = t->low;
+                for (auto* entry : t->fields) {
+                    if (entry->value.value < t->low || entry->value.value > t->high) continue;
+                    if (entry->value.value != next)
+                        error(*at, "cannot enumerate an enumeration with gaps");
+                    next = i64(u64(next) + 1);
+                }
+            }
+            Expr first = p.intrinsic("low", {values});
+            Expr last = p.intrinsic("high", {values});
+            return counted(s, std::move(var), std::move(first), std::move(last), at, at);
         }
-        if (t->kind == Kind::Class || t->kind == Kind::Record) return enumerator(var, values, at);
+        if (t->kind == Kind::Class || t->kind == Kind::Record)
+            return enumerator(s, std::move(var), std::move(values), at);
         Parser q(p.c, p.scope, at, at);
-        // Nonordinal constructors are arrays. Materialize the storage once so
-        // iteration keeps the order and lifetime of its managed elements.
+        q.binding_limit = p.binding_limit;
+        // A nonordinal constructor is an array. A fixed array variable
+        // remains borrowed, but a constructor owns its managed elements.
         if (t == p.b.set && values.set_element == p.b.untyped && !values.items.empty()) {
             t = p.c.array(Kind::Array, var.type, 0, i64(values.items.size()) - 1);
             String items;
             for (auto& item : values.items) items += q.convert(std::move(item), var.type).code + ",";
             values = Expr(t, t->cpp + "{{" + items + "}}");
         }
-        String seq = p.fresh(), i = p.fresh();
-        String out = (values.lvalue && t->kind == Kind::Array ? "{auto& " : "{auto ") + seq + "=" + values.code + ";\n";
+        s.op = Op::Elements;
+        s.temp = p.fresh("ps_seq");
         Expr element;
         if (t->kind == Kind::Set) {
-            out += "for(int " + i + "=" + std::to_string(t->low) + ";" + i + "<=" + std::to_string(t->high)
-                + ";++" + i + ")if(" + seq + ".has(" + i + ")){\n";
             Type* member = values.set_base(p.b.set);
-            if (!member) return out + loop_body(var.sym) + "}}\n"; // empty set
-            if (member == p.b.untyped)
-                error(*at, "set elements are incompatible with the loop variable");
-            element = Expr(member, i);
+            if (member == p.b.untyped) error(*at, "set elements are incompatible with the loop variable");
+            if (member) element = Expr(member, s.temp + "_i");
         } else if (t->array() || t->str()) {
-            out += "for(long long " + i + "=0;" + i + "<" + seq + ".size();++" + i + "){\n";
             Type* item = t->str() ? (t->wide ? p.b.wch : p.b.ch) : t->base;
-            element = Expr(item, seq + "[" + i + "]", true);
+            element = Expr(item, s.temp + "_item", true);
         } else error(*at, "expected an enumerable value after 'in'");
-        out += q.assignment(var, element);
-        return out + loop_body(var.sym) + "}}\n";
+        auto* counter = var.sym;
+        s.args.push_back(std::move(values));
+        if (element.type) s.assign(q.assignment(std::move(var), std::move(element)));
+        loop_body(s, counter);
     }
 
-    String for_loop() {
+    void for_loop(Statement& s) {
         At at = p.pos;
         Expr var = p.expression(5);
         if (!var.writable()) error(*at, "expected a writable loop variable");
-        if (p.take("in")) return for_in(var);
+        if (p.take("in")) return for_in(s, std::move(var));
         p.expect(":=");
-        Symbol* s = var.sym;
-        if (!s || (s->role != Role::Var && s->role != Role::Result) || s->threadvar ||
-            (s->scope->routine && s->scope->routine != p.proc))
+        Symbol* counter = var.sym;
+        if (!counter || (counter->role != Role::Var && counter->role != Role::Result) || counter->threadvar ||
+            (counter->scope->routine && counter->scope->routine != p.proc))
             error(*at, "for loop requires a simple local or global variable");
-        if (s->scope->routine)
-            for (const auto& param : s->scope->routine->params)
-                if (param.name == s->name && param.pass != Pass::Value)
+        if (counter->scope->routine)
+            for (const auto& param : counter->scope->routine->params)
+                if (param.name == counter->name && param.pass != Pass::Value)
                     error(*at, "a reference parameter cannot be a for loop counter");
         if (!var.type->ordinal()) error(*at, "for loop counter must have an ordinal type");
         At initial = p.pos;
         Expr first = p.expression(0, var.type);
-        bool down = p.take("downto");
-        if (!down) p.expect("to");
+        s.down = p.take("downto");
+        if (!s.down) p.expect("to");
         At final = p.pos;
         Expr last = p.expression(0, var.type);
         p.expect("do");
-        return counted(var, first, last, down, initial, final);
+        p.access(var, Access::Write);
+        counted(s, std::move(var), std::move(first), std::move(last), initial, final);
     }
 
     Expr bound_value(Expr value, Type* t, At at) {
-        if (t->kind == Kind::Char && value.type->str() && value.literal) value = p.convert(value, t);
+        if (t->kind == Kind::Char && value.type->str() && value.literal) value = p.convert(std::move(value), t);
         if (value.is_type || !compatible_ordinal(value.type, t))
             error(*at, "loop bound is incompatible with the counter type");
         if (value.constant) {
@@ -221,30 +182,22 @@ struct Statements {
                                : (n >= 0 || !value.type->uns) && n >= t->low && n <= t->high;
             if (!fits) error(*at, "constant loop bound is outside the counter's range");
         }
-        return p.convert(value, t);
+        return p.convert(std::move(value), t);
     }
 
-    String counted(const Expr& var, Expr first, Expr last, bool down, At first_at, At last_at) {
+    void counted(Statement& s, Expr var, Expr first, Expr last, At initial, At final) {
+        s.op = Op::Counted;
+        auto* counter = var.sym;
         Type* t = var.type;
-        first = bound_value(first, t, first_at);
-        last = bound_value(last, t, last_at);
-        // Evaluate both bounds once, in source order. Test one past the end
-        // with unsigned arithmetic so Continue shares a single back edge.
-        // Only assign the visible counter on entry to a real iteration.
-        String lo = p.fresh(), hi = p.fresh(), i = p.fresh(), next = p.fresh();
-        String bound = t == p.b.ch ? "unsigned char" : t->cpp;
-        String u = t->bytes > 4 ? "uint64_t" : "uint32_t";
-        String step = down ? "-1" : "+1";
-        String out = "{" + bound + " " + lo + "=" + first.code + ";" + bound + " " + hi + "=" + last.code
-            + ";if(" + lo + (down ? ">=" : "<=") + hi + "){auto& " + i + "=" + var.target() + ";"
-            + u + " " + next + "=(" + u + ")" + lo + ";do{" + i + "=(" + t->cpp + ")" + next + ";\n";
-        out += loop_body(var.sym);
-        return out + "}while((" + next + "=(" + u + ")(" + bound + ")" + i + step + ")!=(" + u + ")" + hi
-            + step + ");}}\n";
+        s.args.push_back(std::move(var));
+        s.args.push_back(bound_value(std::move(first), t, initial));
+        s.args.push_back(bound_value(std::move(last), t, final));
+        loop_body(s, counter);
     }
 
-    String with() {
-        String out = "{\n";
+    void with(Statement& s) {
+        s.op = Op::With;
+        s.temp = p.fresh("ps_with");
         usize depth = p.withs.size();
         do {
             At at = p.pos;
@@ -253,236 +206,180 @@ struct Statements {
                 || (e.type->kind != Kind::Record && e.type->kind != Kind::Class && e.type->kind != Kind::ClassRef
                            && e.type->kind != Kind::Interface))
                 error(*at, "expected a record or object after 'with'");
-            // A class expression holds the pointer at entry even if its
-            // original variable is reassigned. A record instead aliases it.
-            String local = p.fresh();
-            out += e.lvalue && e.type->kind == Kind::Record ? "auto& " : "auto ";
-            out += local + "=" + e.code + ";\n";
-            p.withs.emplace_back(e.type, local, true);
-            p.withs.back().readonly = e.readonly;
-            p.withs.back().is_type = e.is_type;
+            String local = s.temp + "_" + std::to_string(s.args.size());
+            p.withs.push_back({p.scope, Expr(e.type, local, true)});
+            p.withs.back().value.readonly = e.readonly;
+            p.withs.back().value.is_type = e.is_type;
+            s.args.push_back(std::move(e));
         } while (p.take(","));
         p.expect("do");
-        out += one();
+        s.parts.push_back(one());
         p.withs.resize(depth);
-        return out + "}\n";
     }
 
-    String choice() {
+    void choice(Statement& s) {
+        s.op = Op::Case;
         CaseLabels labels(p);
-        String out = "{" + labels.capture();
-        bool first = true;
+        s.temp = labels.value;
         while (!labels.finished()) {
-            String condition = labels.condition();
-            // An if chain preserves Break/Continue targeting an outer loop.
-            out += first ? "if(" : "else if(";
-            first = false;
-            out += condition + "){\n" + one() + "}\n";
+            Statement arm(Op::Arm);
+            arm.args = labels.patterns();
+            arm.parts.push_back(one());
+            s.parts.push_back(std::move(arm));
             if (!labels.finished()) p.expect(";");
         }
         if (p.take("else") || p.take("otherwise")) {
-            if (!first) out += "else ";
-            out += "{\n" + list() + "}\n";
-        }
+            s.exhaustive = true;
+            s.parts.push_back(list());
+        } else s.exhaustive = labels.exhaustive();
+        s.args.push_back(std::move(labels.selector));
         p.expect("end");
-        return out + "}\n";
     }
 
-    String except_handler(const String& ex) {
-        ++handlers;
-        String out;
-        if (p.is("on")) {
-            while (p.take("on")) {
-                At name = nullptr;
-                if (p.peek(1) == ":") {
-                    name = p.ident();
-                    p.expect(":");
-                }
-                At at = p.pos;
-                Type* type = p.parse_type();
-                if (type->kind != Kind::Class) error(*at, "exception handler requires a class type");
-                p.expect("do");
-                out += "if(ps_is(" + ex + ".object,&" + type->tag + "_vmt)){\n";
-                Scope* old = p.scope;
-                if (name) {
-                    p.scope = p.c.scope(old);
-                    Symbol* var = p.c.define(p.scope, name, Role::Var, type);
-                    out += type->cpp + " " + var->cpp + "=(" + type->cpp + ")" + ex + ".object;\n";
-                }
-                out += one();
-                p.scope = old;
-                out += "}else ";
-                if (!p.is("end") && !p.is("else")) {
-                    p.expect(";");
-                    while (p.take(";")) {}
-                }
-            }
-            if (p.take("else")) out += "{\n" + list() + "}\n";
-            else out += "{throw;}\n";
-        } else out = list();
-        --handlers;
-        return out;
-    }
-
-    String protected_statement() {
-        ProtectedBlock here{p.fresh("ps_flow"), loops};
-        ProtectedBlock* outer = block;
-        int old_region = region;
-        region = ++next_region;
-        block = &here;
-        String body = list();
-        block = outer;
-        region = ++next_region;
-        String ex = p.fresh();
-        String before, after;
-        for (int j = 0; j < 3; ++j) {
-            if (!here.used[j]) continue;
-            before = "int " + here.name + "=0;\n";
-            after += "if(" + here.name + "==" + std::to_string(j + 1) + "){" + jump(Jump(j)) + "}\n";
-        }
-        String finish = after.empty() ? "" : here.name + "_done:;\n";
-        String code = "try{\n" + body + "}catch(PsException& " + ex + "){\n";
+    void protected_statement(Statement& s) {
+        s.parts.push_back(list());
         if (p.take("finally")) {
-            // Pin a pending exception while executing the *same* cleanup for
-            // normal completion, nonlocal control flow and exception unwinds.
-            String pending = p.fresh(), active = p.fresh();
-            before += "std::exception_ptr " + pending + "; PsException* " + active + "=nullptr;\n";
-            code += active + "=&" + ex + ";" + pending + "=std::current_exception();\n"
-                + "}catch(...){" + pending + "=std::current_exception();}\n" + finish
-                + "PsExceptionScope " + p.fresh() + "(" + active + ");\n";
-            int old = finally_loops;
-            finally_loops = loops;
-            code += list();
-            finally_loops = old;
-            code += "if(" + pending + ")std::rethrow_exception(" + pending + ");\n";
+            s.op = Op::Finally;
+            s.parts.push_back(list());
         } else {
+            s.op = Op::Except;
             p.expect("except");
-            code += "PsExceptionScope " + p.fresh() + "(&" + ex + ");\n";
-            code += except_handler(ex) + "}\n" + finish;
+            if (!p.is("on")) s.parts.push_back(list());
+            else {
+                while (p.take("on")) {
+                    Statement handler(Op::Handler);
+                    At name = nullptr;
+                    if (p.peek(1) == ":") {
+                        name = p.ident();
+                        p.expect(":");
+                    }
+                    At at = p.pos;
+                    Type* type = handler.match = p.parse_type();
+                    if (type->kind != Kind::Class) error(*at, "exception handler requires a class type");
+                    p.expect("do");
+                    Scope* old = p.scope;
+                    if (name) {
+                        p.scope = p.c.scope(old);
+                        handler.symbol = p.c.define(p.scope, name, Role::Var, type);
+                        handler.symbol->declared_at = 0;
+                    }
+                    handler.parts.push_back(one());
+                    p.scope = old;
+                    s.parts.push_back(std::move(handler));
+                    if (!p.is("end") && !p.is("else")) {
+                        p.expect(";");
+                        while (p.take(";")) {}
+                    }
+                }
+                if (p.take("else")) s.parts.push_back(list());
+            }
         }
         p.expect("end");
-        region = old_region;
-        return "{\n" + before + code + after + "}\n";
     }
 
-    String simple() {
+    void simple(Statement& s) {
         At start = p.pos;
         Expr lhs = p.expression(5);
         if (p.take(":=")) {
+            s.op = Op::Store;
             At rhs = p.pos;
             Expr value = p.expression(0, lhs.type);
-            if (lhs.sym && lhs.sym->role == Role::Result) {
-                ++result_writes;
-                selector_result = value.demand.selector;
-            } else simple_result = false;
             if (value.type == p.b.nothing) error(*rhs, "a procedure does not return a value");
-            if (lhs.writable() && lhs.sym && lhs.sym == value.sym && !lhs.effect && !value.effect &&
-                lhs.sym->role != Role::Property && lhs.code == value.code)
-                warn_at(Warn::SelfAssign, *start, "'" + lhs.sym->at->spelling() + "' is assigned to itself");
-            return p.assignment(std::move(lhs), std::move(value)) + "\n";
+            s.assign(p.assignment(std::move(lhs), std::move(value)));
+            return;
         }
         if (p.is("+=") || p.is("-=") || p.is("*=") || p.is("/=")) {
-            simple_result = false;
             if (!lhs.writable()) error(*start, "expected writable target for compound assignment");
+            s.op = Op::Update;
             Token op = *p.next();
             op.word = p.c.scanner.literal(StringView(op.text()).substr(0, 1));
-            String ref = p.fresh();
-            Expr target(lhs.type, ref, true);
+            s.temp = p.fresh();
+            Expr target(lhs.type, s.temp, true);
             Expr value = p.binary(&op, target, p.expression());
-            return "{auto& " + ref + "=" + lhs.target() + ";" + p.assignment(target, value) + "}\n";
+            p.access(lhs, Access::Update);
+            s.args.push_back(std::move(lhs));
+            s.assign(p.assignment(std::move(target), std::move(value)));
+            return;
         }
-        if (!lhs.invoked && !lhs.is_type && lhs.type && lhs.type->kind == Kind::Proc) lhs = p.call(lhs, {});
+        if (!lhs.invoked && !lhs.is_type && lhs.type && lhs.type->kind == Kind::Proc)
+            lhs = p.call(std::move(lhs), {});
         if (!lhs.invoked || lhs.is_type || lhs.code.empty())
             error(*start, "expected assignment or procedure call");
-        return lhs.code + ";\n";
+        s.op = Op::Call;
+        s.args.push_back(std::move(lhs));
     }
 
-    String dispatch() {
-        At start = p.pos;
-        if (p.take("begin")) {
-            String body = list();
-            p.expect("end");
-            return "{\n" + body + "}\n";
-        }
+    void dispatch(Statement& s) {
         if (p.take("if")) {
-            ++conditions;
-            String cond = condition();
+            s.op = Op::If;
+            s.args.push_back(condition());
             p.expect("then");
-            String out = "if(" + cond + "){\n" + one() + "}\n";
-            if (p.take("else")) out += "else{\n" + one() + "}\n";
-            return out;
-        }
-        if (p.proc && p.proc->inline_hint && (p.is("while") || p.is("repeat") || p.is("for") ||
-            p.is("exit") || p.is("try") || p.is("raise") || p.is("goto") || p.is("case"))) simple_result = false;
-        if (p.take("while")) {
-            String cond = condition();
+            s.parts.push_back(one());
+            if (p.take("else")) s.parts.push_back(one());
+        } else if (p.take("while")) {
+            s.op = Op::While;
+            s.args.push_back(condition());
             p.expect("do");
-            return "while(" + cond + "){\n" + loop_body() + "}\n";
-        }
-        if (p.take("repeat")) {
-            ++loops;
-            String body = list();
-            --loops;
+            s.parts.push_back(one());
+        } else if (p.take("repeat")) {
+            s.op = Op::Repeat;
+            s.parts.push_back(list());
             p.expect("until");
-            return "do{\n" + body + "}while(!(" + condition() + "));\n";
-        }
-        if (p.take("for")) return for_loop();
-        if (p.take("case")) return choice();
-        if (p.take("with")) return with();
-        if (p.take("exit")) return leave(start);
-        if (p.take("break")) return jump(Jump::Break, start);
-        if (p.take("continue")) return jump(Jump::Continue, start);
-        if (p.take("try")) return protected_statement();
-        if (p.take("raise")) {
-            if (p.proc && p.proc->no_return && !region)
-                error(*start, "unprotected raise is not allowed in a noreturn routine");
+            s.args.push_back(condition());
+        } else if (p.take("for")) for_loop(s);
+        else if (p.take("case")) choice(s);
+        else if (p.take("with")) with(s);
+        else if (p.take("exit")) leave(s);
+        else if (p.take("break")) s.op = Op::Break;
+        else if (p.take("continue")) s.op = Op::Continue;
+        else if (p.take("try")) protected_statement(s);
+        else if (p.take("raise")) {
             if (stop() || p.is(";")) {
-                if (!handlers) error(*start, "bare raise requires an exception handler");
-                return "throw;\n";
+                s.op = Op::Reraise;
+                return;
             }
+            s.op = Op::Raise;
             At value = p.pos;
             Expr ex = p.expression();
             if (ex.is_type || !ex.type || ex.type->kind != Kind::Class)
                 error(*value, "raise requires an exception object");
-            return "throw PsException((PsObject*)(" + ex.code + "));\n";
-        }
-        if (p.take("goto")) return label(true);
-        if (p.peek(1) == ":") return label(false);
-        return simple();
+            s.args.push_back(std::move(ex));
+        } else if (p.take("goto")) label(s, true);
+        else if (p.peek(1) == ":") label(s, false);
+        else simple(s);
     }
 
-    String one() {
-        if (stop() || p.is(";")) return ";\n";
+    Statement one() {
+        if (stop() || p.is(";")) return {};
         At start = p.pos;
-        String out = dispatch();
-        if (start->file) return "\n#line " + std::to_string(start->line) + " " + quoted(*start->file) + "\n" + out;
-        return out;
+        if (p.take("begin")) {
+            Statement group = list(start);
+            p.expect("end");
+            return group;
+        }
+        Statement s(Op::Empty, start);
+        auto* old = p.uses_in_statement;
+        p.uses_in_statement = &s.uses;
+        dispatch(s);
+        p.uses_in_statement = old;
+        return s;
     }
 };
 
-} // namespace
+} // namespace body
 
-String Parser::statement() {
-    Statements s(*this);
-    return s.finish(s.one());
-}
 String Parser::statement_list() {
-    Statements s(*this);
-    return s.finish(s.list());
+    auto root = body::Binder{*this}.list();
+    body::analyze(root, proc);
+    return body::lower(root);
 }
 
 String Parser::routine_body() {
-    expect("begin");
-    Statements s(*this);
-    String body = s.finish(s.list());
+    At begin = expect("begin");
+    auto root = body::Binder{*this}.list(begin);
     expect("end");
-    // A scalar inline whose alternatives both assign the result has a
-    // saved result slot in the caller's Delphi argument preparation.
-    if (proc && proc->inline_hint && !proc->no_inline && !proc->owner && s.simple_result &&
-        (proc->result->ordinal() || proc->result->real()))
-        proc->saved_selector = (s.conditions == 1 && s.result_writes == 2) ||
-            (s.conditions == 0 && s.result_writes == 1 && s.selector_result);
-    return "{\n" + body + "}\n";
+    body::analyze(root, proc);
+    return body::lower(root);
 }
 
 } // namespace Ftl::Pascal

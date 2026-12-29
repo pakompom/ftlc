@@ -35,14 +35,31 @@ Vec<u16> utf16_literal(StringView s) {
 }
 
 Routine* callback_target(const Expr& arg, Type* t) {
-    for (auto* s = arg.sym; s; s = s->overload) {
+    // Taking an address only selects overloads belonging to the named
+    // declaration. Direct calls can also search enclosing scopes and uses.
+    const Scope* scope = arg.sym->scope;
+    const Scope* api = scope->module && scope->module->impl == scope ? scope->module->exports : nullptr;
+    bool multiple = false;
+    Overloads choices(arg);
+    // FPC first requires a visible member name. A bound method pointer
+    // then matches the full overload group in that declaring class,
+    // independently of the order of its visibility sections.
+    bool method = arg.sym->routine->owner && t->of_object;
+    if (method) {
+        if (arg.origin && arg.origin->mode.delphi == arg.untyped_address) return nullptr;
+        choices.head = scope->local(arg.sym->name);
+    }
+    while (auto* s = choices.next(method)) {
+        if (!method && s->scope != scope && s->scope != api) break;
+        if (s != arg.sym) multiple = true;
         Routine* r = s->routine;
         if (t->of_object != (r->owner && !r->is_static)) continue;
+        if (t->of_object && arg.type_receiver && !r->class_method) continue;
         if (procedure_abi(t->convention) == procedure_abi(r->convention) &&
             matching(t->params, r->params) && same_storage(t->result, r->result)) return r;
     }
     // An explicit @ of a single free routine yields an untyped code pointer.
-    if (arg.untyped_address && !arg.sym->overload && !t->of_object) {
+    if (arg.untyped_address && !multiple && !t->of_object) {
         Routine* r = arg.sym->routine;
         if (!r->owner || r->is_static) return r;
     }
@@ -118,6 +135,7 @@ static String typed_string(Expr& e, bool wide) {
 
 static String method_value(Routine* r, const Expr& e, Type* t) {
     String self = e.receiver.empty() ? "ps_self" : e.receiver;
+    if (r->class_method && e.owner && e.owner->kind == Kind::Class) self = "ps_class(" + self + ")";
     String fn = "(PsCode)&" + r->cpp;
     if (r->slot >= 0 && !e.inherited) {
         String get = "ps_method(" + self + "," + std::to_string(r->slot) + ")";
@@ -145,8 +163,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         }
         if (from->pointer() && t->pointer()) {
             if (!e.lvalue) r.storage = e.storage;
-            r.pointer_owner = e.pointer_owner;
-            r.pointer_raw = e.pointer_raw;
+            r.borrow = e.borrow;
         }
         return r;
     };
@@ -174,9 +191,13 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             if (!cast && t != b.ptr && !inherits(from, t->base)) invalid();
             return result("&" + from->tag + "_vmt");
         }
+        if (from->kind != Kind::Class)
+            error(*(e.origin ? e.origin : pos), "expected a value, got a type name '" + display_type(from) + "'");
         invalid();
     }
     if (cast && t->ordinal()) {
+        if (e.numeric_address && t->kind == Kind::Int && (from == b.nil || from->kind == Kind::Pointer))
+            return convert(ordinal_value(b.u64, e.value, false), t, true);
         if (e.constant) e.literal = false;
         if (from != t && !e.demand.bound) e.demand.calllike = false;
         e.demand.bound = e.demand.narrow_result = false;
@@ -266,17 +287,16 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         if (!cast) invalid();
         String owner = convert_impl::typed_string(e, t->base->wide);
         Expr r = result("(" + owner + ").data()");
-        r.pointer_owner = std::move(owner);
+        r.borrow = std::make_shared<PointerBorrow>(t->base->wide ? b.wide : b.str,
+                                                  PointerBorrow::Access::Data, std::move(owner));
         return r;
     }
     if (t->kind == Kind::Pointer && (from->str() || from->array())) {
-        if (!cast && !(from->kind == Kind::Array && same_storage(from->base, t->base)) &&
+        if (!cast && !(from->kind == Kind::Array && from->low == 0 && same_storage(from->base, t->base)) &&
             !(from->kind == Kind::Dynamic && t == b.ptr)) invalid();
         Expr r = result("((" + t->cpp + ")(" + e.code + ").raw())");
-        if (from->kind == Kind::String || from->kind == Kind::Dynamic) {
-            r.pointer_owner = e.code;
-            r.pointer_raw = true;
-        }
+        if (from->kind == Kind::String || from->kind == Kind::Dynamic)
+            r.borrow = std::make_shared<PointerBorrow>(from, PointerBorrow::Access::Raw, std::move(e.code));
         return r;
     }
     // A hard cast changes the view of storage. For temporaries, copy the
@@ -351,6 +371,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         (t->of_object || (from != b.ptr && !e.untyped_address))) invalid();
     if (t->cpp == from->cpp) {
         e.type = t;
+        if (cast) e.untyped_address = false;
         return e;
     }
     if (t->kind == Kind::Class && from->kind == Kind::Interface)

@@ -26,6 +26,7 @@ enum class Kind : u8 {
     Record, Class, ClassRef, Interface, Array, Dynamic, Open, Set, Proc, Opaque, Nil, Forward, Helper
 };
 enum class Role : u8 { Type, Var, Const, Routine, Field, Property, Result, Unit, Intrinsic, Label };
+enum class Visibility : u8 { Public, Private, Protected, StrictPrivate, StrictProtected };
 enum class Convention : u8 { Default, Register, Stdcall, Pascal, Cdecl, Cppdecl, Safecall, Syscall };
 
 // Several source conventions share the native calling convention on 64-bit
@@ -35,6 +36,7 @@ inline Convention procedure_abi(Convention cc) {
         ? Convention::Default : cc;
 }
 enum class Pass : u8 { Value, Const, Var, Out, ConstRef };
+enum class Designator : u8 { Value, TypeOf, TypeQuery };
 
 struct Param {
     At at = nullptr;
@@ -42,6 +44,26 @@ struct Param {
     Type* type = nullptr;
     Pass pass = Pass::Value;
     const DefaultArgument* def = nullptr;
+};
+
+// A cast changes the type used by the next offset, never the storage
+// keeping an earlier address alive. Keep the projections in source order
+// until we know the scope in which the consumer will evaluate the value.
+struct PointerBorrow {
+    enum class Access : u8 { Data, Raw };
+    struct Offset {
+        Type* pointer;
+        String index;
+        bool subtract, index_first;
+    };
+    Type* owner;
+    Access access;
+    String initializer;
+    Vec<Offset> offsets;
+    PointerBorrow(Type* t, Access a, String init) : owner(t), access(a), initializer(std::move(init)) {}
+    Shared<const PointerBorrow> offset(Type* ptr, String index, bool subtract, bool index_first) const;
+    String capture(Parser& p, String& prefix, const String& held) const;
+    String project(Parser& p, Type* pointer) const;
 };
 
 struct PrintFormat;
@@ -59,21 +81,25 @@ struct Expr {
     Symbol* storage = nullptr; // fixed offset within this declaration, also retained by @
     bool constant = false; // known integer/ordinal
     u32 prepared_call = 0; // 1-based index into the current parser's saved argument plans
+    u32 use = 0; // direct storage operand in the current statement, one-based
+    bool terminates = false; // a direct call with no normal continuation
     i64 value = 0;
     bool literal = false, nonnegative = false, typed_text = false;
     Optional<X87Bits> real;
     String text; // literal bytes, or a full bitmap for a constant set constructor
     bool is_type = false;
     bool effect = false;
+    bool inherited = false;
+    bool bound_accessor = false;
+    bool type_receiver = false;
     bool array_constructor = false; // plain [a,b] can still bind as an open array
+    bool address = false, untyped_address = false;
     Demand demand;
     String write; // alternate writable lvalue, e.g. detached string element
-    String pointer_owner; // keep a converted managed value alive through a sequenced call
-    bool pointer_raw = false;
+    Shared<const PointerBorrow> borrow; // storage backing a pointer or a dereferenced lvalue
     String receiver;
     Type* owner = nullptr;
-    bool inherited = false;
-    bool address = false, untyped_address = false;
+    const Vec<Symbol*>* candidates = nullptr; // only when overloads span lexical scopes
     Vec<Expr> items; // untyped bracket construction
     Type* set_element = nullptr; // inferred ordinal type, untyped for mixed open-array constructors
     At duplicate_element = nullptr;
@@ -94,6 +120,18 @@ struct PrintFormat {
     Expr width, precision;
 };
 
+enum class Access : u8 { Read, Write, Update, Address, Unevaluated };
+struct StorageUse {
+    Symbol* symbol;
+    At at;
+    Access mode;
+};
+
+struct Assignment {
+    enum Form : u8 { ValueFirst, AddressFirst, Setter } kind;
+    Expr place, value;
+};
+
 struct DefaultArgument {
     // Forward declarations compare the original constant, even when two
     // different constants would round to the same parameter value.
@@ -102,24 +140,46 @@ struct DefaultArgument {
 
 struct Symbol {
     At at = nullptr;
+    u32 declared_at = 0; // binding order, independent of source files and emitted names
     Role role = Role::Var;
     String name, cpp;
     Type* type = nullptr;
     Scope* scope = nullptr;
     Routine* routine = nullptr;
     Symbol* overload = nullptr;
+    Symbol* ancestor = nullptr; // tail of a method group links to the nearest inherited group
     Symbol* composed = nullptr; // nested field through which this member is visible
     Expr value;
     String init;
     bool absolute = false;
+    Symbol* absolute_target = nullptr;
     bool referenced = false;
     bool threadvar = false, typed_const = false, readonly = false;
-    bool strict_private = false;
+    Visibility visibility = Visibility::Public;
     String external_name, library;
-    String reader, writer; // folded field path or method for a property
+    Vec<Symbol*> reader, writer; // fields or method bound where the property was declared
     Vec<Param> indices;
-    bool default_property = false;
+    bool default_property = false, extends_overloads = false;
     int variant = -1; // union arm, -1 for regular fields
+};
+
+// Most names use the declaration chain directly. A use site can also
+// combine several chains, e.g. a unit's public and private overloads.
+struct Overloads {
+    Symbol* head;
+    const Vec<Symbol*>* merged;
+    usize index = 0;
+    explicit Overloads(const Expr& e) : head(e.sym), merged(e.candidates) {}
+    bool multiple() const { return merged || head->overload || head->extends_overloads; }
+    Symbol* next(bool method_pointer = false) {
+        if (merged) return index < merged->size() ? (*merged)[index++] : nullptr;
+        Symbol* item = head;
+        if (item) {
+            head = item->overload;
+            if (!head && (method_pointer || item->extends_overloads)) head = item->ancestor;
+        }
+        return item;
+    }
 };
 
 struct Type {
@@ -132,6 +192,7 @@ struct Type {
     i64 low = 0, high = 0;
     i64 bytes = 0;
     bool uns = false, packed = false, wide = false, extended = false;
+    bool pointer_math = false; // retained from the ^T declaration, independent of the current switch
     int alignment = 8;
     Scope* members = nullptr;
     Vec<Symbol*> fields; // instance fields or enumeration labels in declaration order
@@ -221,6 +282,7 @@ struct Routine {
     Scope* scope = nullptr;
     Symbol* sym = nullptr;
     Range body;
+    u32 binding_limit = UINT32_MAX;
     String external_name, library;
     int slot = -1;
     bool constructor = false, destructor = false, class_method = false, is_static = false;
@@ -233,6 +295,9 @@ struct Routine {
     bool saved_selector = false;
     unsigned locals = 0;
     Vec<Routine*> children;
+    Routine* parent = nullptr;
+    Vec<Symbol*> captures; // storage referenced from this frame's methods
+    bool needs_parent = false;
     bool share_body() const {
         return inline_hint && !no_inline && !initializer_ref && !nested && !is_virtual && body;
     }
@@ -247,15 +312,19 @@ struct Scope {
     StringMap<Symbol*> names;
     Vec<Symbol*> vars;
     Vec<Module*> uses;
-    Vec<Type*> helpers;
-    bool strict_private = false; // visibility of subsequent declarations
-    Symbol* local(const String& name) const;
+    struct Helper { Type* type; u32 declared_at; };
+    Vec<Helper> helpers;
+    Visibility visibility = Visibility::Public;
+    Symbol* local(const String& name, u32 limit = UINT32_MAX) const;
     Scope* unit(const String& name) const;
-    Symbol* qualified(const String& name) const;
-    Symbol* lookup(const String& name) const;
-    Symbol* member(Type* receiver, const String& name) const;
-    void require_access(Symbol* sym, At at, Type* accessor = nullptr) const;
-    [[noreturn]] void unknown(At id, Type* receiver = nullptr, bool qualified = false) const;
+    Symbol* qualified(const String& name, u32 limit = UINT32_MAX) const;
+    Symbol* lookup(const String& name, u32 limit = UINT32_MAX,
+                   Vec<Symbol*>* candidates = nullptr, bool qualified = false) const;
+    Symbol* member(Type* receiver, const String& name, u32 limit = UINT32_MAX) const;
+    bool accessible(Symbol* sym, Type* receiver, Type* accessor = nullptr) const;
+    void require_access(Symbol* sym, At at, Type* accessor = nullptr, Type* receiver = nullptr) const;
+    Symbol* visible_member(Type* receiver, const String& name) const;
+    [[noreturn]] void unknown(At id, Type* receiver = nullptr, bool qualified = false, u32 limit = UINT32_MAX) const;
 };
 
 String display_type(const Type* t);
@@ -277,7 +346,7 @@ struct Module {
 struct Builtins {
     Type *nothing, *untyped, *nil, *boolean, *ch, *wch, *str, *wide, *ptr, *pchar, *pwide;
     Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended;
-    Type *object, *metaclass, *vararg, *set;
+    Type *object, *metaclass, *vararg, *set, *text_file, *binary_file, *pending_type;
 };
 
 struct Compiler {
@@ -287,8 +356,10 @@ struct Compiler {
     Scope system;
     Vec<Unique<Token>> synthetics;
     Vec<Unique<DefaultArgument>> default_values;
+    Vec<Unique<Vec<Symbol*>>> overload_sets;
     Vec<Unique<Type>> types;
     Vec<Unique<Symbol>> symbols;
+    u32 binding_limit() const { return u32(symbols.size()); }
     Vec<Unique<Scope>> scopes;
     Vec<Unique<Routine>> routines;
     Vec<Unique<Module>> modules;
@@ -302,7 +373,13 @@ struct Compiler {
         if (!inline_uses) r->initializer_ref = true;
         else if (r->share_body() || r->local_prototype()) inline_uses->push_back(r);
     }
-    Vec<Pair<Scope*, Token>> assertions;
+    struct Assertion {
+        Scope* scope;
+        Token token;
+        u32 binding_limit;
+        Vec<Token> condition;
+    };
+    Vec<Assertion> assertions;
     bool heap_stats = false;
     int serial = 0, temporary = 0;
     explicit Compiler(const Options& o) : options(o), scanner{o} {}
@@ -311,13 +388,13 @@ struct Compiler {
     Scope* scope(Scope* parent, Module* m = nullptr);
     Symbol* define(Scope* s, At name, Role role, Type* type, String as = {});
     Type* type(Kind k, At at = nullptr, String cpp = {});
-    Type* pointer(Type* base);
+    Type* pointer(Type* base, bool pointer_math = false);
     Type* meta(Type* base);
     Type* integer(int bytes, bool uns);
     Type* array(Kind k, Type* base, i64 lo = 0, i64 hi = -1);
     Type* set_type(Type* base, i64 lo, i64 hi, At at);
     Routine* routine(At at);
-    Routine* declare(Scope* s, Routine* r, bool header);
+    Routine* declare(Scope* s, Routine* r, bool header, bool omitted_result = false);
     void setup();
     void setup_objects();
     void setup_platform();
@@ -340,7 +417,20 @@ struct Parser {
     Routine* proc;
     At pos;
     At end;
+    u32 binding_limit = UINT32_MAX;
     bool constant_context = false;
+    Vec<StorageUse>* uses_in_statement = nullptr;
+    void access(const Expr& e, Access mode) {
+        if (!e.use || !uses_in_statement) return;
+        auto& use = (*uses_in_statement)[e.use - 1];
+        if (mode == Access::Write || mode == Access::Address) {
+            // Forming a destination does not read it. Its new value only
+            // becomes available after binding the RHS or the actuals.
+            use.mode = Access::Unevaluated;
+            uses_in_statement->push_back({use.symbol, use.at, mode});
+        } else use.mode = mode;
+    }
+    void intrinsic_access(const String& name, const Vec<Expr>& args);
     struct PreparedCall { String prefix, value; Demand demand; };
     Vec<PreparedCall> prepared_calls;
     // A scalar wrapper around a saved argument still uses its prepared
@@ -361,7 +451,8 @@ struct Parser {
         normal.prepared_call = id;
         return normal;
     }
-    Vec<Expr> withs;
+    struct WithReceiver { Scope* scope; Expr value; };
+    Vec<WithReceiver> withs;
     Vec<Pair<Type*, Scope*>>* pending_pointers = nullptr;
     Parser(Compiler& c, Scope* s, At p, At e = nullptr)
         : c(c), b(c.b), scope(s), proc(s ? s->routine : nullptr), pos(p), end(e) {}
@@ -378,16 +469,16 @@ struct Parser {
     void uses();
     Scope* unit_qualifier(At first);
     void declarations(bool interface_only = false);
-    Type* parse_type(At named = nullptr, bool parameter = false);
+    Type* parse_type(At named = nullptr);
     Vec<Param> parameters(StringView close = ")");
     void parse_routine(bool header, Type* owner = nullptr, bool class_method = false);
     Range capture_body();
     i64 ordinal();
-    Expr expression(int min_precedence = 0, Type* expected = nullptr);
+    Expr expression(int min_precedence = 0, Type* expected = nullptr, Designator context = Designator::Value);
     Expr primary(Type* expected = nullptr);
-    Expr postfix(Expr e, Type* expected = nullptr, bool inquiry = false);
+    Expr postfix(Expr e, Type* expected = nullptr, Designator context = Designator::Value);
     Expr lookup(At name);
-    Expr field(Expr base, At name, Type* accessor = nullptr);
+    Expr field(Expr base, At name, bool type_query = false);
     Expr call(Expr callee, Vec<Expr> args);
     String capture(String& prefix, const Expr& e, Type* t, const String& value, bool ref = false);
     String sequenced(const String& prefix, const String& code) const;
@@ -397,8 +488,7 @@ struct Parser {
     Expr convert(Expr e, Type* t, bool cast = false);
     Expr initialize(Type* t);
     Expr constant_value(Type* expected = nullptr);
-    String assignment(Expr dest, Expr value); // complete statement
-    String statement();
+    Assignment assignment(Expr dest, Expr value);
     String statement_list();
     String routine_body();
     String emit_call(Routine* r, Expr callee, const Vec<String>& args);
@@ -412,14 +502,16 @@ struct CaseLabels {
     OrderedMap<u64, u64> ordinals;
     OrderedMap<String, String> strings;
     explicit CaseLabels(Parser& parser);
-    String capture() const;
-    String condition(bool* matches = nullptr);
+    Vec<Expr> patterns(bool* matches = nullptr);
+    static String capture(const String& name, const Expr& selector);
+    static String test(const String& name, const Vec<Expr>& patterns);
     bool finished() const;
     bool exhaustive() const;
 };
 
 i64 type_bytes(Type* t);
 i64 delphi_stride(Type* t);
+bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b);
 bool matching(const Vec<Param>& a, const Vec<Param>& b);
 String image_unit(StringView name);
 String fcl_unit(StringView name);

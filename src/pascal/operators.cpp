@@ -220,8 +220,16 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     // Snapshot the first operand when the other can observe or mutate it.
     // Keeping && and || intact is essential for guards around nil values.
     String prefix;
-    bool first = !mode.delphi_order || left_first(op, a, d, real, wide);
-    if (effect && !lazy && !a.constant && !d.constant && !left.is_type && !right.is_type) {
+    // The Delphi register-pressure rule applies to numerical arithmetic.
+    // A pointer and its offset instead evaluate in source order.
+    bool offset = (op == "+" || op == "-") &&
+        ((l->kind == Kind::Pointer && r->kind == Kind::Int) ||
+         (r->kind == Kind::Pointer && l->kind == Kind::Int));
+    bool first = offset || !mode.delphi_order || left_first(op, a, d, real, wide);
+    bool sequence = effect && !lazy && !a.constant && !d.constant && !left.is_type && !right.is_type;
+    bool borrowed_offset = offset && (l->kind == Kind::Pointer ? left.borrow && !left.lvalue
+                                                               : right.borrow && !right.lvalue);
+    if (sequence && !borrowed_offset) {
         Expr& e = first ? left : right;
         e.code = capture(prefix, e, e.type, e.code);
     }
@@ -365,13 +373,21 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     auto address_kind = [](Type* t) {
         return t->pointer() || t->kind == Kind::Proc || t->kind == Kind::Dynamic || t->kind == Kind::Interface;
     };
+    auto raw_pointer = [&](const Expr& e) { return e.type == b.ptr || e.type == b.nil || e.untyped_address; };
+    auto check_pointers = [&](bool ordered) {
+        if (raw_pointer(left) || raw_pointer(right) || same_storage(l, r)) return;
+        // Only Delphi ordering accepts unrelated targets. Equality and
+        // subtraction always require matching targets or a raw address.
+        if (ordered && mode.delphi && (mode.pointer_math || (l->pointer_math && r->pointer_math))) return;
+        error(*at, "incompatible operands for '" + op + "': '" + display_type(l) + "' and '" + display_type(r) + "'");
+    };
     if (cmp && (address_kind(l) || address_kind(r))) {
         if (!address_kind(l) || !address_kind(r)) invalid();
         bool equality = op == "=" || op == "<>";
         if (!equality && ((l != b.nil && l->kind != Kind::Pointer) || (r != b.nil && r->kind != Kind::Pointer)))
             invalid();
-        if (equality && l->kind == Kind::Pointer && r->kind == Kind::Pointer && l != b.ptr && r != b.ptr &&
-            !left.untyped_address && !right.untyped_address && !same_storage(l, r)) invalid();
+        if (!equality && !mode.extended_syntax) error(*at, "pointer ordering requires extended syntax");
+        if (l->kind == Kind::Pointer && r->kind == Kind::Pointer) check_pointers(!equality);
         if ((l->kind == Kind::Dynamic && r->kind != Kind::Dynamic && r != b.nil) ||
             (r->kind == Kind::Dynamic && l->kind != Kind::Dynamic && l != b.nil)) invalid();
         if (l != b.nil && r != b.nil && l != b.ptr && r != b.ptr) {
@@ -383,6 +399,10 @@ Expr Parser::binary(At at, Expr left, Expr right) {
                 Type* b = r->kind == Kind::ClassRef ? r->base : r;
                 if (!inherits(a, b) && !inherits(b, a)) invalid();
             }
+        }
+        if (left.numeric_address && right.numeric_address) {
+            u64 a = left.value, z = right.value;
+            return ordinal_value(b.boolean, constant_compare(op, a == z, a < z, a > z), false);
         }
         if (l->of_object || r->of_object) {
             if (op != "=" && op != "<>") invalid();
@@ -398,20 +418,43 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         };
         return result(b.boolean, infix(addr(left), addr(right)));
     }
-    if ((op == "+" || op == "-") && (l->kind == Kind::Pointer || r->kind == Kind::Pointer)) {
-        if (l->kind == Kind::Pointer && r->kind == Kind::Pointer) {
+    if ((op == "+" || op == "-") && (l->kind == Kind::Pointer || r->kind == Kind::Pointer || l == b.nil)) {
+        if (!mode.extended_syntax) error(*at, "pointer arithmetic requires extended syntax");
+        if ((l->kind == Kind::Pointer || l == b.nil) && (r->kind == Kind::Pointer || r == b.nil)) {
             if (op != "-") invalid();
-            String stride = l->base && l != b.ptr ? "(intptr_t)sizeof(" + l->base->cpp + ")" : "1";
-            return result(b.i64, "(((intptr_t)(" + left.code + ")-(intptr_t)(" + right.code + "))/" + stride + ")");
+            check_pointers(false);
+            // FPC uses the original right operand's stride, even for
+            // mixed typed and untyped pointers. Nil has byte stride.
+            String stride = raw_pointer(right) ? "1" : "(intptr_t)sizeof(" + r->base->cpp + ")";
+            Expr diff = result(b.i64, "((intptr_t)((uintptr_t)(" + left.code + ")-(uintptr_t)(" + right.code + "))/" + stride + ")");
+            diff.static_value = false; // pointer differences are not Pascal constant expressions
+            return diff;
         }
         if (l->kind != Kind::Pointer) {
             if (op == "-") invalid();
             swap(left, right);
             swap(l, r);
+            first = !first;
         }
-        if (r->kind != Kind::Int) invalid();
+        if (r->kind != Kind::Int || l->kind != Kind::Pointer) invalid();
+        if (left.untyped_address) l = b.ptr;
+        if (!mode.pointer_math && !l->pointer_math && l->base != b.ch)
+            error(*at, "arithmetic on '" + display_type(l) + "' requires {$POINTERMATH ON}");
+        if (left.numeric_address && right.constant) {
+            u64 step = u64(right.value) * (l == b.ptr ? 1 : max<i64>(1, type_bytes(l->base)));
+            u64 address = u64(left.value) + (op == "-" ? -step : step);
+            Expr out = result(l, "((" + l->cpp + ")" + std::to_string(address) + "ULL)");
+            out.numeric_address = true;
+            out.value = i64(address);
+            return out;
+        }
         String x = l == b.ptr ? "(unsigned char*)(" + left.code + ")" : left.code;
-        return result(l, "((" + l->cpp + ")" + infix(x, right.code) + ")");
+        Expr out = result(l, "((" + l->cpp + ")" + infix(x, right.code) + ")");
+        if (borrowed_offset) {
+            out.borrow = left.borrow->offset(l, std::move(right.code), op == "-", !first);
+            if (sequence) out.code = out.borrow->project(*this, l);
+        }
+        return out;
     }
     if (real) {
         if ((l->kind != Kind::Int && !l->real()) || (r->kind != Kind::Int && !r->real()) ||

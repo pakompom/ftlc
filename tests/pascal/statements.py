@@ -161,6 +161,25 @@ end.
 """, "314 8 9 10 38248abconetwo012\n")
 
 
+def test_enum_iteration_bounds(compiler, work):
+    check(compiler, work, """
+program Ordered;
+type TStep = (Start = 5, Middle, Finish);
+var I: TStep;
+begin
+  for I in TStep do WriteLn(Ord(I))
+end.
+""", "5\n6\n7\n")
+    reject(compiler, work, """
+program Sparse;
+type TStep = (Start = 5, Finish = 8);
+var I: TStep;
+begin
+  for I in TStep do WriteLn(Ord(I))
+end.
+""", "cannot enumerate an enumeration with gaps")
+
+
 def test_cleanup_flow(compiler, work):
     check(compiler, work, """
 program Cleanup;

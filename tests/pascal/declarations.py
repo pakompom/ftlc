@@ -45,6 +45,161 @@ end.
 """})
 
 
+def test_declaration_point(compiler, work):
+    check(compiler, work, """
+program Earlier;
+uses Prior;
+{$i early.inc}
+const Value = 5;
+type TNumber = LongWord;
+var Prior: Integer = 8;
+function Length(S: String): Integer;
+begin Result := 7 end;
+begin Show; Write(Value, SizeOf(TNumber), Length('abc'), Prior) end.
+""", "333135478", files={
+        "prior.pas": """
+unit Prior;
+interface
+const Value = 3;
+type TNumber = Byte;
+implementation
+end.
+""",
+        "early.inc": """
+{$if SizeOf(TNumber) <> 1}{$fatal bad-size}{$endif}
+procedure Show(X: Integer = Value);
+begin Write(X, Value, Prior.Value, SizeOf(TNumber), Length('abc')) end;
+""",
+    })
+
+
+def test_nested_binding(compiler, work):
+    check(compiler, work, """
+program Nested;
+const K = 1;
+procedure Outer;
+  procedure Later; forward;
+  procedure Early;
+  begin Write(K); Later end;
+  const K = 2;
+  procedure Later;
+  begin Write(K) end;
+begin Early end;
+begin Outer end.
+""", "12")
+
+
+def test_overload_scope(compiler, work):
+    check(compiler, work, """
+program Imports;
+uses First, Second;
+procedure Early;
+begin Write(Pick(Integer(2)), Second.Pick(Integer(2))) end;
+function Pick(X: Integer): Integer; overload;
+begin Result := 7 end;
+begin Early; Write(Pick(Integer(2)), Pick(Int64(2))) end.
+""", "3575", files={
+        "first.pas": """
+unit First;
+interface
+function Pick(X: Integer): Integer;
+implementation
+function Pick(X: Integer): Integer;
+begin Result := 3 end;
+end.
+""",
+        "second.pas": """
+unit Second;
+interface
+function Pick(X: Int64): Integer; overload;
+implementation
+function Pick(X: Int64): Integer;
+begin Result := 5 end;
+end.
+""",
+    })
+    reject(compiler, work, """
+program Callback;
+uses First, Second;
+type TInt = function(X: Integer): Integer;
+var F: TInt;
+begin F := Pick end.
+""", "incompatible signature")
+
+
+def test_implementation_overloads(compiler, work):
+    check(compiler, work, """
+program Client;
+uses Provider;
+begin Early; Late; Write(Pick(Int64(2))) end.
+""", "3353", flags=("--separate",), files={"provider.pas": """
+unit Provider;
+interface
+function Pick(X: Int64): Integer; overload;
+procedure Early;
+procedure Late;
+implementation
+procedure Early;
+begin Write(Provider.Pick(Integer(2))) end;
+function Pick(X: Integer): Integer; overload;
+begin Result := 5 end;
+function Pick(X: Int64): Integer;
+begin Result := 3 end;
+procedure Late;
+begin Write(Pick(Int64(2)), Provider.Pick(Integer(2))) end;
+end.
+"""})
+
+
+def test_handler_with_scope(compiler, work):
+    check(compiler, work, """
+program Handler;
+type TFailure = class X: Integer end;
+     TData = record E: Integer end;
+var R: TData; E: Integer = 9;
+procedure Show;
+begin
+  with R do
+    try raise TFailure.Create
+    except
+      on E: TFailure do begin
+        E.X := 6;
+        Write(E.X);
+        with R do begin E := 3; Write(E) end;
+        Write(E.X)
+      end
+    end;
+  Write(E)
+end;
+begin Show end.
+""", "6369")
+
+
+def test_future_names(compiler, work):
+    for declarations, message in (
+        ("procedure Early; begin Write(K) end; var K: Integer;", "unknown identifier 'K'"),
+        ("procedure Outer; procedure Early; begin Later end; procedure Later; begin end; begin Early end;",
+         "unknown identifier 'Later'"),
+        ("(*$if\n   SizeOf(TNumber) <> 1*){$fatal bad-size}{$endif}\ntype TNumber = Byte;",
+         "main.pas:2:11: error: unknown identifier 'TNumber'"),
+        ("procedure F(X: Integer); forward; procedure F(Y: Integer); begin end;", "parameter name differs"),
+        ("type TFailure = class end; procedure P; begin try raise TFailure.Create except "
+         "on E: TAlias do Write(Assigned(E)) end end; type TAlias = TFailure;", "unknown type 'TAlias'"),
+    ):
+        reject(compiler, work, f"program Future; {declarations} begin end.", message)
+    reject(compiler, work, "program Client; uses Provider; begin Early end.",
+           "unknown identifier 'K'", files={"provider.pas": """
+unit Provider;
+interface
+procedure Early;
+implementation
+procedure Early;
+begin Write(Provider.K) end;
+const K = 1;
+end.
+"""})
+
+
 def test_nested_declarations(compiler, work):
     check(compiler, work, """
 program Inner;
@@ -183,6 +338,8 @@ begin end.
         ("const C = Assigned(1)", "Assigned requires"),
         ("procedure F(X: Integer = Next); begin end", "expected a constant expression"),
         ("procedure F(X: Integer = True); begin end", "incompatible types"),
+        ("procedure F(X: Integer); begin end; procedure F(X: Int64); overload; begin end",
+         "must specify overload"),
         ("procedure F(var X: Integer = 1); begin end", "cannot have a default"),
         ("procedure F(X, Y: Integer = 1); begin end", "only one parameter"),
         ("procedure F(X: Integer = 1; Y: Integer); begin end", "expected a default value"),
@@ -194,6 +351,102 @@ begin end.
          " procedure F(X: TBits = [2,3]); begin end", "default value differs"),
     ):
         reject(compiler, work, template % declaration, diagnostic)
+
+
+def test_variable_and_parameter_scope(compiler, work):
+    check(compiler, work, """
+program Binding;
+type T = Integer;
+procedure Print(T: T);
+begin Write(T) end;
+procedure Show;
+var T: array[1..SizeOf(T)] of Word;
+begin Print(SizeOf(T)) end;
+begin Show end.
+""", "2")
+    for declarations, message in (
+        ("type T = Byte; procedure P; var T: T; begin end;", "variable 'T' is not a type"),
+        ("type T = Byte; procedure P; type T = array of T; begin end;", "incomplete type 'T'"),
+        ("{$mode objfpc} var B: type of B;", "type of refers to an incomplete declaration"),
+        ("const N = 3; procedure P; var I, N: array[1..N] of Byte; begin end;", "ordinal constants"),
+        ("procedure P(A, a: Byte); begin end;", "duplicate identifier 'a'"),
+        ("function F(Result: Byte): Byte; begin end;", "duplicate identifier 'Result'"),
+        ("procedure P(A: Byte); var A: Integer; begin end;", "duplicate identifier 'A'"),
+    ):
+        reject(compiler, work, f"program Bad; {declarations} begin end.", message)
+    shadow = """
+program Shadow;
+type T = class
+  F: Integer;
+  property Value: Integer read F;
+  procedure Put(Value: Integer);
+end;
+procedure T.Put(Value: Integer);
+begin F := Value end;
+var Item: T;
+begin Item := T.Create; Item.Put(7); Write(Item.Value); Item.Free end.
+"""
+    check(compiler, work, shadow, "7", flags=("-Mdelphi",))
+    reject(compiler, work, shadow, "duplicate identifier 'Value'", flags=("-Mobjfpc",))
+
+
+def test_unit_redeclarations(compiler, work):
+    for api, impl, diagnostic in (
+        ("uses Base;", "uses Base;", "duplicate unit"),
+        ("", "uses Provider;", "duplicate unit"),
+        ("const N = 1;", "var N: Integer;", "duplicate identifier"),
+        ("var X: Integer;", "procedure X; begin end;", "duplicate identifier"),
+        ("procedure P; forward;", "procedure P; begin end;", "forward is not allowed"),
+        ("procedure P;", "procedure P; overload; begin end;", "overload missing"),
+        ("procedure P;", "", "missing body"),
+    ):
+        reject(compiler, work, "program Client; uses Provider; begin end.", diagnostic, files={
+            "base.pas": "unit Base; interface implementation end.",
+            "provider.pas": f"unit Provider; interface {api} implementation {impl} end.",
+        })
+
+
+def test_routine_declarations(compiler, work):
+    for declaration, diagnostic in (
+        ("procedure Outer; procedure Inner; external; begin end;", "nested routine cannot be external"),
+        ("procedure P; external; procedure P; begin end;", "external routine is already defined"),
+        ("procedure P; varargs; begin end;", "varargs requires"),
+        ("procedure P; inline; noinline; begin end;", "inline conflicts"),
+        ("type T = class procedure P; abstract; end;", "virtual method"),
+        ("type T = class procedure P; virtual; abstract; end; procedure T.P; begin end;", "cannot have a body"),
+        ("procedure P(var X: Integer); overload; begin end; "
+         "procedure P(out X: Integer); overload; begin end;", "parameter passing modes differ"),
+        ("procedure P(S: String[10]); begin end;", "named parameter"),
+        ("procedure P(V: ^Integer); begin end;", "named parameter"),
+        ("type T = function: array of Integer;", "named parameter"),
+        ("type T = TextFile; procedure P(const F: T); begin end;", "file parameter"),
+        ("function F: File; begin end;", "cannot return a file"),
+    ):
+        reject(compiler, work, f"program Bad; {declaration} begin end.", diagnostic)
+
+
+def test_type_selectors(compiler, work):
+    template = """
+program Selectors;
+type T = record Item: Byte end;
+     P = ^T;
+     A = array[1..3] of T;
+procedure Use(const Data);
+begin end;
+var V: T;
+begin %s end.
+"""
+    check(compiler, work, template % """
+  Write(SizeOf(T.Item), SizeOf(P^), SizeOf(P^.Item), SizeOf(A[2].Item),
+        High(A[1].Item), Low(P^.Item))
+""", "11112550")
+    for stmt, message in (
+        ("V := A[1]", "expected a variable, got a type"),
+        ("V := P^", "expected a variable, got a type"),
+        ("V := T", "expected a value, got a type name"),
+        ("Use(String)", "variable for untyped parameter"),
+    ):
+        reject(compiler, work, template % stmt, message)
 
 
 def test_qualified_names(compiler, work):
@@ -248,6 +501,8 @@ def test_circular_inheritance(compiler, work):
 
 def test_unresolved_class(compiler, work):
     reject(compiler, work, "program Bad; type T = class; var V: T; begin end.", "incomplete type")
+    reject(compiler, work, "program Bad; type B = class; C = class(B) end; B = class end; begin end.",
+           "incomplete ancestor type 'B'")
 
 
 def test_forward_metaclass(compiler, work):
@@ -323,6 +578,23 @@ begin
   WriteLn(I.Addend)
 end.
 """, "42\n", files=files)
+
+
+def test_helper_declaration_point(compiler, work):
+    check(compiler, work, """
+program Helpers;
+type TData = record X: Integer end;
+     TFirst = record helper for TData function Get: Integer; end;
+var R: TData;
+function TFirst.Get: Integer;
+begin Result := 3 end;
+procedure Early;
+begin Write(R.Get) end;
+type TLast = record helper for TData function Get: Integer; end;
+function TLast.Get: Integer;
+begin Result := 5 end;
+begin Early; Write(R.Get) end.
+""", "35")
 
 
 def test_type_helpers(compiler, work):

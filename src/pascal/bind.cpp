@@ -28,12 +28,15 @@ String display_type(const Type* t) {
     }
 }
 
-[[noreturn]] void Scope::unknown(At id, Type* receiver, bool qualified) const {
+[[noreturn]] void Scope::unknown(At id, Type* receiver, bool qualified, u32 limit) const {
+    if (receiver)
+        if (auto* hidden = receiver->member(id->text())) require_access(hidden, id, nullptr, receiver);
     Suggester suggest(id->text().data(), id->text().size());
     auto consider = [&](const Scope* s) {
         if (!s) return;
         for (auto& [name, sym] : s->names)
-            if (sym->role != Role::Result) suggest.consider(name.data(), name.size());
+            if (sym->role != Role::Result && (sym->declared_at <= limit || s->local(name, limit)))
+                suggest.consider(name.data(), name.size());
     };
     if (receiver) {
         for (auto* t = receiver; t; t = t->base) {
@@ -51,8 +54,8 @@ String display_type(const Type* t) {
     String message = receiver ? "unknown member '" + id->spelling() + "' of '" + display_type(receiver) + "'"
                               : "unknown identifier '" + id->spelling() + "'";
     if (suggest.unique()) {
-        Symbol* sym = receiver ? member(receiver, suggest.best()) :
-                      qualified ? this->qualified(suggest.best()) : lookup(suggest.best());
+        Symbol* sym = receiver ? member(receiver, suggest.best(), limit) :
+                      qualified ? this->qualified(suggest.best(), limit) : lookup(suggest.best(), limit);
         if (sym) {
             String name = sym->at && sym->at->text() == sym->name ? sym->at->spelling() : sym->name;
             error(*id, message, sym->at, "'" + name + "' declared here", "did you mean '" + name + "'?");
@@ -76,9 +79,14 @@ String quoted(StringView s) {
     return result + "\"";
 }
 
-Symbol* Scope::local(const String& name) const {
+Symbol* Scope::local(const String& name, u32 limit) const {
     auto it = names.find(name);
-    return it == names.end() ? nullptr : it->second;
+    if (it == names.end()) return nullptr;
+    // Overloads are prepended. A deferred body sees exactly the head
+    // present when its declarations were complete.
+    Symbol* sym = it->second;
+    while (sym && sym->declared_at > limit) sym = sym->overload;
+    return sym;
 }
 
 // The compiler's module table includes transitive dependencies and units
@@ -94,36 +102,94 @@ Scope* Scope::unit(const String& name) const {
     return nullptr;
 }
 
-Symbol* Scope::qualified(const String& name) const {
-    if (auto* s = local(name)) return s;
-    if (module && this == module->impl) return module->exports->local(name);
+Symbol* Scope::qualified(const String& name, u32 limit) const {
+    return lookup(name, limit, nullptr, true);
+}
+
+bool Scope::accessible(Symbol* sym, Type* receiver, Type* accessor) const {
+    Visibility v = sym->visibility;
+    if (v == Visibility::Public) return true;
+    Type* declaring = sym->scope->owner;
+    if (!declaring) return true;
+    Module* here = accessor ? accessor->members->module : module;
+    if (v == Visibility::Private) return sym->scope->module == here;
+    if (receiver && receiver->kind == Kind::ClassRef) receiver = receiver->base;
+    if (!receiver) receiver = declaring;
+    // A unit can access protected members inherited by a descendant
+    // declared there, even when the caller itself is not a method.
+    if (v == Visibility::Protected && (sym->scope->module == here ||
+        (receiver->members && receiver->members->module == here && inherits(receiver, declaring)))) return true;
+    for (auto* s = this; !accessor && s; s = s->parent) accessor = s->owner;
+    for (auto* t = accessor; t; ) {
+        if (t == declaring) return true;
+        Scope* enclosing = t->members ? t->members->parent : nullptr;
+        t = enclosing ? enclosing->owner : nullptr;
+    }
+    // A child method may use strict protected members via Self or an
+    // ancestor-typed expression. A sibling receiver does not qualify.
+    return v != Visibility::StrictPrivate && accessor &&
+           inherits(accessor, receiver) && inherits(receiver, declaring);
+}
+
+void Scope::require_access(Symbol* sym, At at, Type* accessor, Type* receiver) const {
+    if (accessible(sym, receiver, accessor)) return;
+    const char* level = sym->visibility == Visibility::Private ? "private" :
+                        sym->visibility == Visibility::Protected ? "protected" :
+                        sym->visibility == Visibility::StrictPrivate ? "strict private" : "strict protected";
+    String name = sym->at && sym->at->text() == sym->name ? sym->at->spelling() : sym->name;
+    error(*at, String("cannot access ") + level + " member '" + name + "'",
+          sym->at, "member declared here");
+}
+
+Symbol* Scope::visible_member(Type* receiver, const String& name) const {
+    // Inaccessible declarations do not hide visible ancestors, enclosing
+    // variables in a with statement, or a public overload of the same name.
+    for (auto* t = receiver; t; t = t->base) {
+        if (t->members)
+            for (auto* s = t->members->local(name); s; s = s->overload)
+                if (accessible(s, receiver)) return s;
+        if (t->kind != Kind::Class && t->kind != Kind::ClassRef && t->kind != Kind::Interface && t->kind != Kind::Helper) break;
+    }
     return nullptr;
 }
 
-void Scope::require_access(Symbol* sym, At at, Type* accessor) const {
-    if (!sym->strict_private) return;
-    auto* declaring = sym->scope->owner;
-    if (accessor) {
-        if (declaring == accessor) return;
-    } else {
-        for (auto* s = this; s; s = s->parent)
-            if (s->owner == declaring) return;
-    }
-    error(*at, "cannot access strict private member '" + sym->name + "'");
-}
-
-Symbol* Scope::lookup(const String& name) const {
+Symbol* Scope::lookup(const String& name, u32 limit, Vec<Symbol*>* candidates, bool qualified) const {
+    Symbol* first = nullptr;
+    // Keep declaration chains local. Linking an implementation's private
+    // overloads onto its interface would expose them to every importer.
+    auto visit = [&](Symbol* group, bool private_part = false) {
+        if (!group) return false;
+        if (!first) first = group;
+        if (!candidates || !group->routine || group->scope->owner) return true;
+        if (group != first) {
+            if (candidates->empty())
+                for (auto* x = first; x; x = x->overload) candidates->push_back(x);
+            for (auto* x = group; x; x = x->overload) {
+                bool hidden = false;
+                for (auto* nearer : *candidates)
+                    if (matching(nearer->routine->params, x->routine->params)) { hidden = true; break; }
+                if (!hidden) candidates->push_back(x);
+            }
+        }
+        return !private_part && !group->routine->is_overload;
+    };
+    const Scope* visited = nullptr;
     for (auto* s = this; s; s = s->parent) {
-        if (auto* sym = s->local(name)) return sym;
-        if (s->owner)
-            if (auto* sym = s->owner->member(name)) return sym;
-        // A unit's own interface wins over implementation imports.
-        if (s->module && s == s->module->impl && s->parent)
-            if (auto* sym = s->parent->local(name)) return sym;
+        const Scope* api = s->module && s == s->module->impl ? s->module->exports : nullptr;
+        if (s != visited && visit(s->local(name, limit), api != nullptr)) break;
+        if (!qualified && s->owner && visit(visible_member(s->owner, name))) break;
+        // The interface and implementation are one declaration group.
+        // Search both before imports, then skip the interface's locals.
+        if (api) {
+            if (visit(api->local(name, limit))) break;
+            if (first && !first->routine->is_overload) break;
+            visited = api;
+        }
+        if (qualified) break;
         for (usize i = s->uses.size(); i > 0; --i)
-            if (auto* sym = s->uses[i - 1]->exports->local(name)) return sym;
+            if (visit(s->uses[i - 1]->exports->local(name, limit))) return first;
     }
-    return nullptr;
+    return first;
 }
 
 Symbol* Type::member(const String& name) const {
@@ -137,22 +203,24 @@ Symbol* Type::member(const String& name) const {
 
 // A helper extends lookup in the scopes where it is visible. Only the
 // nearest applicable helper participates, even if another defines the name.
-Symbol* Scope::member(Type* receiver, const String& name) const {
+Symbol* Scope::member(Type* receiver, const String& name, u32 limit) const {
     if (receiver->has_helpers) {
         auto active = [&](const Scope* s) -> Type* {
-            for (usize i = s->helpers.size(); i; --i)
-                if (s->helpers[i-1]->base == receiver) return s->helpers[i-1];
+            for (usize i = s->helpers.size(); i; --i) {
+                const auto& helper = s->helpers[i - 1];
+                if (helper.declared_at <= limit && helper.type->base == receiver) return helper.type;
+            }
             return nullptr;
         };
         for (auto* s = this; s; s = s->parent) {
-            if (Type* t = active(s)) return t->member(name);
+            if (Type* t = active(s)) return visible_member(t, name);
             if (s->module && s == s->module->impl)
-                if (Type* t = active(s->module->exports)) return t->member(name);
+                if (Type* t = active(s->module->exports)) return visible_member(t, name);
             for (usize i = s->uses.size(); i; --i)
-                if (Type* t = active(s->uses[i-1]->exports)) return t->member(name);
+                if (Type* t = active(s->uses[i-1]->exports)) return visible_member(t, name);
         }
     }
-    return receiver->member(name);
+    return visible_member(receiver, name);
 }
 
 At Compiler::synthetic(String name) {
@@ -179,10 +247,21 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     if (!at) at = synthetic(as);
     String name = as.empty() ? at->text() : fold(as);
     Symbol* prev = s->local(name);
+    // The implementation extends its own interface. Imports remain
+    // shadowable, and routine overloads keep separate visibility chains.
+    if (!prev && s->module && s == s->module->impl) {
+        Symbol* api = s->module->exports->local(name);
+        if (api && (role != Role::Routine || api->role != Role::Routine)) prev = api;
+    }
+    if (!prev && !at->mode.delphi && s->owner && s->routine && s == s->routine->scope) {
+        if (auto* member = s->visible_member(s->owner, name))
+            error(*at, "duplicate identifier '" + at->spelling() + "'", member->at, "member declared here");
+    }
     if (prev && (role != Role::Routine || prev->role != Role::Routine))
         error(*at, "duplicate identifier '" + at->spelling() + "'", prev->at, "previous declaration here");
     Symbol* sym = new Symbol;
     symbols.emplace_back(sym);
+    if (s != &system) sym->declared_at = binding_limit();
     sym->at = at;
     sym->name = name;
     // Body edits must not rename subsequent globals or unrelated routines.
@@ -197,7 +276,7 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     sym->role = role;
     sym->type = t;
     sym->scope = s;
-    sym->strict_private = s->strict_private;
+    sym->visibility = s->visibility;
     sym->overload = prev;
     s->names[name] = sym;
     if (role == Role::Var || role == Role::Const) s->vars.push_back(sym);
@@ -235,10 +314,11 @@ void Type::refresh_cpp() {
     }
 }
 
-Type* Compiler::pointer(Type* base) {
+Type* Compiler::pointer(Type* base, bool pointer_math) {
     if (base == b.untyped && b.ptr) return b.ptr;
     Type* t = type(Kind::Pointer);
     t->base = base;
+    t->pointer_math = pointer_math;
     t->refresh_cpp();
     return t;
 }
@@ -299,12 +379,17 @@ Routine* Compiler::routine(At at) {
     return r;
 }
 
-bool matching(const Vec<Param>& a, const Vec<Param>& b) {
+bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b) {
     if (a.size() != b.size()) return false;
-    for (usize i = 0; i < a.size(); ++i) {
+    for (usize i = 0; i < a.size(); ++i)
         if (!same_storage(a[i].type, b[i].type)) return false;
+    return true;
+}
+
+bool matching(const Vec<Param>& a, const Vec<Param>& b) {
+    if (!same_parameter_types(a, b)) return false;
+    for (usize i = 0; i < a.size(); ++i)
         if (a[i].pass != b[i].pass) return false;
-    }
     return true;
 }
 
@@ -336,24 +421,66 @@ static String private_routine_name(Module* m, const Symbol* sym) {
     return name + "_o" + std::to_string(index);
 }
 
-Routine* Compiler::declare(Scope* s, Routine* r, bool header) {
+// Keep declaration matching local. Direct calls follow the ancestor link
+// only for overload groups, while a method pointer searches by signature
+// in the complete hierarchy after the name itself has been resolved.
+static void link_methods(Routine* r) {
+    Type* owner = r->owner;
+    if (!owner->base) return;
+    Symbol* parent = owner->base->member(r->name);
+    if (!parent || !parent->routine) return;
+    Symbol* tail = r->sym;
+    while (tail->overload) tail = tail->overload;
+    tail->ancestor = parent;
+    if (r->is_overload) tail->extends_overloads = true;
+    // An overloaded virtual passes its overload directive to a descendant
+    // declaration even when that declaration only says "override".
+    for (auto* s = parent; s; s = s->overload) {
+        if (s->routine->is_virtual && s->routine->is_overload && owner->members->accessible(s, owner)) {
+            tail->extends_overloads = r->is_overload = true;
+            break;
+        }
+    }
+}
+
+Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_result) {
     Scope* dest = r->owner ? r->owner->members : s;
     Symbol* old = dest->local(r->name);
     if (old && old->composed) error(*r->at, "duplicate composed member '" + r->name + "'");
-    if (!old && !r->owner && s->module && s == s->module->impl) old = s->module->exports->local(r->name);
+    Symbol* exported = !r->owner && s->module && s == s->module->impl
+                     ? s->module->exports->local(r->name) : nullptr;
     Routine* prior = nullptr;
     if (!header || r->external) {
-        for (auto* x = old; x && x->role == Role::Routine; x = x->overload) {
-            if (x->routine->body) continue;
-            if (matching(r->params, x->routine->params) || (r->params.empty() && !x->overload && !r->external)) {
-                prior = x->routine;
-                break;
-            }
+        for (auto* group : {old, exported}) {
+            if (!group || group->role != Role::Routine) continue;
+            // Delphi permits repeating just the name. Once a result type or
+            // parameter list is supplied it must match the full declaration.
+            bool abbreviated = r->at->mode.delphi && r->params.empty() && r->result == b.nothing &&
+                               !r->external && !group->overload && !(old && exported);
+            for (auto* x = group; x; x = x->overload)
+                if (!x->routine->body && (abbreviated || matching(r->params, x->routine->params))) {
+                    prior = x->routine;
+                    break;
+                }
+            if (prior) break;
         }
     }
+    if (omitted_result && (!prior || !r->at->mode.delphi || !r->params.empty()))
+        error(*r->at, "missing function result type");
     if (prior) {
+        if (prior->external || prior->abstract)
+            error(*r->at, prior->external ? "external routine is already defined" : "abstract method cannot have a body",
+                  prior->at, "previous declaration");
+        if (r->is_overload && !prior->is_overload && !r->owner)
+            error(*r->at, "overload missing from previous declaration", prior->at, "previous declaration");
+        if (r->constructor != prior->constructor || r->destructor != prior->destructor ||
+            r->class_method != prior->class_method || (r->result == b.nothing && !omitted_result) != (prior->result == b.nothing))
+            error(*r->at, "routine kind differs from declaration of '" + r->name + "'", prior->at, "previous declaration");
         if (!r->params.empty()) {
             for (usize i = 0; i < r->params.size(); ++i) {
+                if (r->params[i].name != prior->params[i].name)
+                    error(*r->params[i].at, "parameter name differs from previous declaration",
+                          prior->params[i].at, "previous parameter declaration");
                 const DefaultArgument* declared = prior->params[i].def;
                 const DefaultArgument* repeated = r->params[i].def;
                 if (repeated && (!declared || !same_default(repeated->source, declared->source)))
@@ -384,9 +511,18 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header) {
         r = prior;
     } else {
         if (r->owner && !header) error(*r->at, "no matching declaration for method '" + r->name + "'");
-        if (old && old->role == Role::Routine)
-            for (auto* x = old; x; x = x->overload)
-                if (matching(r->params, x->routine->params)) error(*r->at, "duplicate routine '" + r->name + "'");
+        for (auto* group : {old, exported})
+            for (auto* x = group; x && x->role == Role::Routine; x = x->overload)
+                if (same_parameter_types(r->params, x->routine->params)) {
+                    if (!matching(r->params, x->routine->params))
+                        error(*r->at, "parameter passing modes differ for '" + r->name + "'",
+                              x->at, "previous declaration with the same parameter types");
+                    error(*r->at, "duplicate routine '" + r->name + "'", x->at, "previous declaration");
+                }
+        if (old && old->routine && !r->owner && r->at->mode.delphi &&
+            (!old->routine->is_overload || !r->is_overload))
+            error(*r->at, "all declarations of '" + r->name + "' must specify overload",
+                  old->at, "previous declaration");
         r->sym = define(dest, r->at, Role::Routine, r->result, r->name);
         r->sym->routine = r;
         // Allocate once, at the first declaration. A forward's implementation
@@ -398,7 +534,10 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header) {
             else if (r->implementation_only) r->cpp = private_routine_name(m, r->sym);
             else r->cpp = m->prefix + "f" + std::to_string(++m->routine_count);
         }
-        if (r->owner) r->owner->methods.push_back(r);
+        if (r->owner) {
+            link_methods(r);
+            r->owner->methods.push_back(r);
+        }
         if (r->nested) s->routine->children.push_back(r);
         else functions.push_back(r);
     }
@@ -411,7 +550,6 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header) {
 
     Scope* body = r->scope = scope(s);
     body->routine = r;
-    body->owner = r->owner;
     for (auto& p : r->params) {
         auto* param = define(body, p.at, Role::Var, p.type, p.name);
         param->readonly = p.pass == Pass::Const || p.pass == Pass::ConstRef;
@@ -419,6 +557,9 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header) {
         if (p.type == b.untyped) param->value = Expr(b.untyped, "(*(unsigned char*)" + param->cpp + ")", true);
     }
     if (r->result != b.nothing) {
+        if (auto* param = body->local("result"))
+            error(*param->at, "duplicate identifier '" + param->at->spelling() + "'",
+                  r->at, "function implicitly declares Result");
         auto* result = define(body, r->at, Role::Result, r->result, "result");
         result->cpp = r->cpp + "_result";
     }
@@ -429,6 +570,9 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header) {
         body->vars.pop_back();
         self->cpp = record ? "(*ps_self)" : "ps_self";
     }
+    // Parameters were checked against the members visible at the method
+    // declaration. Locals must see the completed class, including later fields.
+    body->owner = r->owner;
     return r;
 }
 
@@ -469,9 +613,10 @@ void Compiler::setup() {
     b.wide = type(Kind::String, nullptr, "PsWide");
     b.wide->base = b.wch;
     b.wide->wide = true;
-    b.ptr = pointer(b.untyped);
-    b.pchar = pointer(b.ch);
-    b.pwide = pointer(b.wch);
+    // System declares its pointer types with pointer arithmetic enabled.
+    b.ptr = pointer(b.untyped, true);
+    b.pchar = pointer(b.ch, true);
+    b.pwide = pointer(b.wch, true);
     b.vararg = scalar(Kind::Opaque, "PsVarArg", 32);
     b.set = set_type(b.u8, 0, 255, synthetic("set"));
     auto bind = [&](Type* t, InitList<const char*> aliases) {
@@ -508,14 +653,18 @@ void Compiler::setup() {
     bind(b.pwide, {"pwidechar","punicodechar"});
     bind(b.vararg, {"tvarrec"});
     bind(scalar(Kind::Opaque,"PsCritical",8), {"trtlcriticalsection"});
-    Type* file = scalar(Kind::Opaque,"PsFile",24);
-    bind(file, {"text","textfile"});
-    bind(scalar(Kind::Opaque,"PsBinaryFile",16), {"file"});
+    b.text_file = scalar(Kind::Opaque,"PsFile",24);
+    b.binary_file = scalar(Kind::Opaque,"PsBinaryFile",16);
+    // FPC reserves variable names before their type is known. A size
+    // inquiry during that brief interval sees one byte.
+    b.pending_type = scalar(Kind::Forward, "void", 1);
+    bind(b.text_file, {"text","textfile"});
+    bind(b.binary_file, {"file"});
     for (auto* name : {"byte","shortint","smallint","word","longint","cardinal","integer","longword","dword",
                        "int64","qword","single","double","extended","boolean","longbool","pointer","string",
                        "ansistring","widestring","unicodestring","shortstring","ptrint","ptruint","sizeint","sizeuint",
                        "int8","int16","int32","uint8","uint16","uint32","uint64","trtlcriticalsection"})
-        bind(pointer(system.local(name)->type), {("p" + String(name)).c_str()});
+        bind(pointer(system.local(name)->type, true), {("p" + String(name)).c_str()});
     auto var = [&](const char* name, Type* t, const char* cpp) {
         auto* sym = define(&system, nullptr, Role::Var, t, name);
         sym->cpp = cpp;
@@ -524,9 +673,9 @@ void Compiler::setup() {
     var("exitcode", b.i32, "ps_exitcode");
     var("filemode", b.u8, "ps_filemode");
     var("defaultsystemcodepage", b.u16, "ps_default_codepage");
-    for (auto* name : {"input","stdin"}) var(name, file, "ps_input");
-    for (auto* name : {"output","stdout"}) var(name, file, "ps_output");
-    for (auto* name : {"erroutput","stderr"}) var(name, file, "ps_erroutput");
+    for (auto* name : {"input","stdin"}) var(name, b.text_file, "ps_input");
+    for (auto* name : {"output","stdout"}) var(name, b.text_file, "ps_output");
+    for (auto* name : {"erroutput","stderr"}) var(name, b.text_file, "ps_erroutput");
     auto number = [&](const char* name, Type* t, i64 n) {
         auto& e = define(&system, nullptr, Role::Const, t, name)->value;
         e = Expr(t, std::to_string(n));

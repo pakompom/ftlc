@@ -231,6 +231,75 @@ begin end.
 """, "no matching virtual method")
 
 
+def test_inherited_overloads(compiler, work):
+    files = {"baseunit.pas": """
+unit BaseUnit;
+interface
+type TBase = class
+private
+  function Pick(X: Byte): Integer; overload;
+public
+  function Pick(X: Integer): Integer; virtual; overload;
+  function Pick(X, Y: Integer): Integer; overload;
+end;
+implementation
+function TBase.Pick(X: Byte): Integer; begin Result := 0 end;
+function TBase.Pick(X: Integer): Integer; begin Result := X end;
+function TBase.Pick(X, Y: Integer): Integer; begin Result := X + Y end;
+end.
+"""}
+    source = """
+program Methods;
+uses BaseUnit;
+type
+  TChild = class(TBase)
+    function Pick(X: Integer): Integer; overload; override;
+    function Pair: Integer;
+  end;
+  TPair = function(X, Y: Integer): Integer of object;
+function TChild.Pick(X: Integer): Integer;
+begin Result := inherited Pick(X) + 10 end;
+function TChild.Pair: Integer;
+begin Result := Pick(4, 5) end;
+var C: TChild; B: TBase; F: TPair;
+begin
+  C := TChild.Create;
+  B := C;
+  F := %sC.Pick;
+  WriteLn(C.Pick(Byte(2)), ' ', B.Pick(3), ' ', C.Pick(6, 7), ' ', C.Pair, ' ', F(8, 9));
+  C.Free
+end.
+"""
+    for mode in ("-Mdelphi", "-Mobjfpc"):
+        program = source % ("@" if mode == "-Mobjfpc" else "")
+        check(compiler, work, program, "12 13 13 9 17\n", files=files, flags=[mode, "--separate"])
+        check(compiler, work, program.replace("overload; override;", "override;"),
+              "12 13 13 9 17\n", files=files, flags=[mode])
+
+
+def test_ancestor_overload_hiding(compiler, work):
+    source = """
+program Methods;
+type
+  TBase = class function Add(X: Integer = 4): Integer; end;
+  TMiddle = class(TBase) function Add(X: Integer): Integer; overload; end;
+  TChild = class(TMiddle) function Add(X, Y: Integer): Integer; overload; end;
+function TBase.Add(X: Integer): Integer; begin Result := X end;
+function TMiddle.Add(X: Integer): Integer; begin Result := X + 1 end;
+function TChild.Add(X, Y: Integer): Integer; begin Result := X + Y end;
+var C: TChild;
+begin
+  C := TChild.Create;
+  WriteLn(C.Add(), ' ', C.Add(5), ' ', C.Add(3, 4));
+  C.Free
+end.
+"""
+    for mode in ("-Mdelphi", "-Mobjfpc"):
+        check(compiler, work, source, "4 6 7\n", flags=[mode])
+        hidden = source.replace("Add(X, Y: Integer): Integer; overload;", "Add(X, Y: Integer): Integer;")
+        reject(compiler, work, hidden, "no matching overload", flags=[mode])
+
+
 def test_interface_ownership(compiler, work):
     check(compiler, work, """
 program Views;

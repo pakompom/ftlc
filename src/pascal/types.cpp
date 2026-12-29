@@ -72,7 +72,7 @@ void Compiler::setup_objects() {
     auto* refs = define(impl->members, synthetic("FRefCount"), Role::Field, b.i32);
     refs->cpp = "ps_refs";
     impl->fields.push_back(refs);
-    define(impl->members, synthetic("RefCount"), Role::Property, b.i32)->reader = "frefcount";
+    define(impl->members, synthetic("RefCount"), Role::Property, b.i32)->reader = {refs};
     for (auto* t : {iface, impl}) {
         owner = t;
         auto* query = add("QueryInterface", "ps_query", b.i32, false, false);
@@ -174,14 +174,9 @@ static Layout layout(Type* t, int depth, bool delphi) {
 }
 
 static bool overrides(Routine* r, Routine* parent) {
-    if (r->name != parent->name || r->params.size() != parent->params.size()
-        || r->class_method != parent->class_method || r->result->cpp != parent->result->cpp) return false;
-    for (usize i = 0; i < r->params.size(); ++i) {
-        const auto& x = r->params[i];
-        const auto& y = parent->params[i];
-        if (x.pass != y.pass || x.type->cpp != y.type->cpp) return false;
-    }
-    return true;
+    return r->name == parent->name && r->class_method == parent->class_method &&
+           r->constructor == parent->constructor && r->destructor == parent->destructor &&
+           same_storage(r->result, parent->result) && matching(r->params, parent->params);
 }
 
 static void prepare_class(Type* t) {
@@ -194,7 +189,12 @@ static void prepare_class(Type* t) {
     for (Routine* method : t->methods) {
         if (method->is_override) {
             for (auto i = t->slots.size(); i;) {
-                if (!overrides(method, t->slots[--i])) continue;
+                Routine* parent = t->slots[--i];
+                if (!overrides(method, parent) || !t->members->accessible(parent->sym, t)) continue;
+                if (method->convention == Convention::Default && method->sym->at->mode.delphi)
+                    method->convention = parent->convention;
+                if (procedure_abi(method->convention) != procedure_abi(parent->convention))
+                    error(*method->at, "calling convention differs from overridden method", parent->at, "parent method");
                 method->slot = int(i);
                 t->slots[i] = method;
                 break;

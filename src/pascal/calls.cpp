@@ -60,7 +60,8 @@ static Match cost(Compiler& c, const Expr& arg, Type* t, bool ref, Rank& rank) {
     if (arg.sym && arg.sym->routine && t->kind == Kind::Proc)
         return callback_target(arg, t) ? (arg.untyped_address ? Convert1 : Equivalent) : Invalid;
     if (arg.bare_routine()) {
-        for (auto* s = arg.sym; s; s = s->overload) {
+        Overloads choices(arg);
+        while (auto* s = choices.next()) {
             auto* r = s->routine;
             if (r->params.empty() || r->params[0].def)
                 return cost(c, Expr(r->result, {}), t, ref, rank);
@@ -126,6 +127,8 @@ static Match cost(Compiler& c, const Expr& arg, Type* t, bool ref, Rank& rank) {
         if (a->kind == Kind::Char && arg.constant) return t->base->wide ? Convert2 : Convert1;
         if (a->str() && arg.literal) return t->base->wide == a->wide ? Convert2 : Convert3;
     }
+    if (t->kind == Kind::Pointer && a->kind == Kind::Array && a->low == 0 && same_storage(a->base, t->base))
+        return Convert1;
     if (a->pointer() && t->pointer()) return a == c.b.ptr || t == c.b.ptr ? Convert1 : Invalid;
     if (a->kind == Kind::Set && t->kind == Kind::Set) {
         Type* element = a == c.b.set ? arg.set_element : a->base;
@@ -155,25 +158,68 @@ static String parameters(const Routine* r) {
     return "(" + text + ")";
 }
 
-static Routine* resolve(Compiler& c, Symbol* sym, const Vec<Expr>& args, At at) {
+static bool same_call_signature(const Vec<Param>& a, const Vec<Param>& b) {
+    if (!same_parameter_types(a, b)) return false;
+    auto pass = [](Pass v) { return v == Pass::Const ? Pass::Value : v; };
+    for (usize i = 0; i < a.size(); ++i)
+        if (pass(a[i].pass) != pass(b[i].pass)) return false;
+    return true;
+}
+
+static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At at) {
+    Compiler& c = p.c;
+    Symbol* sym = callee.sym;
+    if (callee.bound_accessor) return sym->routine;
     Routine* found = nullptr;
     Routine* tie = nullptr;
     Rank best;
-    for (auto* item = sym; item; item = item->overload) {
+    Overloads choices(callee);
+    const bool multiple = choices.multiple();
+    // A unit's overload group belongs to the interface if it first
+    // declared the name, even when the implementation adds more choices.
+    bool method = sym->routine->owner;
+    Scope* nearest = method ? nullptr : sym->scope;
+    if (!method && callee.candidates) {
+        Module* unit = nearest->module;
+        if (unit && nearest == unit->impl && unit->exports->local(sym->name, p.binding_limit))
+            nearest = unit->exports;
+    }
+    auto accepts = [&](Symbol* item) {
+        if (item != sym && !p.scope->accessible(item, callee.owner)) return false;
+        auto& params = item->routine->params;
+        if (args.size() > params.size()) return item->routine->varargs;
+        return args.size() == params.size() || params[args.size()].def != nullptr;
+    };
+    while (auto* item = choices.next()) {
+        if (!accepts(item)) continue;
         Routine* r = item->routine;
         auto& params = r->params;
-        if (args.size() > params.size() && !r->varargs) continue;
-        if (args.size() < params.size() && !params[args.size()].def) continue;
-        if (!sym->overload) return r;
+        if (!multiple) return r;
+        // The nearest class is the first with a visible candidate of the
+        // right arity. Suppress redeclarations only after both checks.
+        if (!nearest) nearest = item->scope;
+        if (method && item->scope != nearest) {
+            Overloads earlier(callee);
+            bool hidden = false;
+            while (auto* x = earlier.next()) {
+                if (x == item) break;
+                if (accepts(x) && same_call_signature(params, x->routine->params)) { hidden = true; break; }
+            }
+            if (hidden) continue;
+        }
         Rank rank;
         bool valid = true;
         for (usize i = 0; i < min(args.size(), params.size()); ++i) {
-            auto& p = params[i];
-            Match level = cost(c, args[i], p.type, p.pass == Pass::Var || p.pass == Pass::Out, rank);
+            auto& param = params[i];
+            Match level = cost(c, args[i], param.type, param.pass == Pass::Var || param.pass == Pass::Out, rank);
             if (level == Invalid) { valid = false; break; }
             ++rank.count[level];
         }
         if (!valid) continue;
+        // FPC adds one unit of ordinal distance outside the scope that
+        // supplied the name. An outer value parameter can still win when
+        // a nearer var parameter cannot accept the actual.
+        if ((method || callee.candidates) && item->scope != nearest) rank.add(1);
         int how = found ? rank.compare(best) : -1;
         if (how < 0) {
             best = rank;
@@ -193,7 +239,7 @@ static String actual(Parser& p, Expr& e, const Param& param) {
     if (ref && !e.writable_argument(t))
         error(*at, "expected a writable variable for '" + param.name + "'", param.at, "parameter declared here");
     if (t->kind == Kind::Untyped) {
-        if (!e.lvalue && e.type->str()) return "(" + e.code + ").data()";
+        if (!e.lvalue && !e.is_type && e.type->str()) return "(" + e.code + ").data()";
         if (!e.lvalue) error(*at, "expected a variable for untyped parameter '" + param.name + "'",
                              param.at, "parameter declared here");
         return String(ref ? "(void*)&(" : "(const void*)&(") + (ref ? e.target() : e.code) + ")";
@@ -211,20 +257,57 @@ static String actual(Parser& p, Expr& e, const Param& param) {
               "' but got '" + display_type(e.type) + "'", param.at, "parameter declared here");
     }
     Expr converted = p.convert(e, t);
-    e.pointer_owner = std::move(converted.pointer_owner);
-    e.pointer_raw = converted.pointer_raw;
+    e.borrow = std::move(converted.borrow);
     return std::move(converted.code);
 }
 
 } // namespace calls
 
+Shared<const PointerBorrow> PointerBorrow::offset(Type* ptr, String index, bool subtract, bool index_first) const {
+    auto plan = std::make_shared<PointerBorrow>(*this);
+    plan->offsets.push_back({ptr, std::move(index), subtract, index_first});
+    return plan;
+}
+
+String PointerBorrow::capture(Parser& p, String& prefix, const String& held) const {
+    auto save = [&](const String& value) {
+        String name = p.fresh();
+        prefix += "auto " + name + "=(" + value + ");";
+        return name;
+    };
+    // Descend from the outermost operator, then project from the base out.
+    // Evaluate each index on the side of its base selected by Pascal order.
+    Vec<String> early(offsets.size());
+    for (usize i = offsets.size(); i; --i)
+        if (offsets[i - 1].index_first) early[i - 1] = save(offsets[i - 1].index);
+    prefix += "auto " + held + "=(" + initializer + ");";
+    String value = held + (access == Access::Raw ? ".raw()" : ".data()");
+    for (usize i = 0; i < offsets.size(); ++i) {
+        const auto& step = offsets[i];
+        const String& index = step.index_first ? early[i] : step.index;
+        String type = step.pointer == p.b.ptr ? "unsigned char*" : step.pointer->cpp;
+        value = save("((" + type + ")" + value + ")" + (step.subtract ? "-" : "+") + "(" + index + ")");
+    }
+    return value;
+}
+
+String PointerBorrow::project(Parser& p, Type* pointer) const {
+    // A statement expression ends before its consumer. Carry the allocation
+    // out alongside the address when the offset needs ordered evaluation.
+    String prefix, held = p.fresh();
+    String ptr = capture(p, prefix, held);
+    String pair = "PsProjected<" + owner->cpp + ">{std::move(" + held + ")," + ptr + "}";
+    return "((" + pointer->cpp + ")" + p.sequenced(prefix, pair) + ".address)";
+}
+
 String Parser::capture(String& prefix, const Expr& e, Type* t, const String& value, bool ref) {
     String temp = fresh();
     // A pointer into a computed string or array cannot outlive the full
     // expression that made it. Save its owner through the consuming operation.
-    if (!e.pointer_owner.empty()) {
-        prefix += "auto " + temp + "=(" + e.pointer_owner + ");";
-        return "((" + t->cpp + ")" + temp + (e.pointer_raw ? ".raw())" : ".data())");
+    if (e.borrow) {
+        if (e.lvalue && ref) return "(*(" + t->cpp + "*)" + e.borrow->capture(*this, prefix, temp) + ")";
+        if (!e.lvalue && t->kind == Kind::Pointer)
+            return "((" + t->cpp + ")" + e.borrow->capture(*this, prefix, temp) + ")";
     }
     prefix += String(ref ? "auto&& " : "auto ") + temp + "=(" + value + ");";
     return temp;
@@ -240,6 +323,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     Symbol* s = callee.sym;
     At call_at = callee.origin ? callee.origin : pos;
     if (s && s->role == Role::Intrinsic) {
+        if (uses_in_statement) intrinsic_access(s->name, args);
         if (args.size() == 1 && args[0].prepared_call) {
             const String& name = s->name;
             if (name == "abs" || name == "sqr" || name == "sqrt" || name == "round" || name == "trunc" ||
@@ -248,11 +332,13 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
                 name == "ln" || name == "arctan")
                 return prepared_unary(std::move(args[0]), [&](Expr v) { return intrinsic(name, {v}, call_at); });
         }
-        return intrinsic(s->name, std::move(args), call_at);
+        Expr value = intrinsic(s->name, std::move(args), call_at);
+        value.terminates = s->name == "halt";
+        return value;
     }
     Routine* r = nullptr;
     if (s && s->role == Role::Routine) {
-        r = calls::resolve(c, s, args, call_at);
+        r = calls::resolve(*this, callee, args, call_at);
         if (!r) {
             String types;
             for (const Expr& arg : args) {
@@ -261,8 +347,11 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
             }
             error(*call_at, "no matching overload of '" + calls::spelling(s) + "' for " + std::to_string(args.size()) +
                   (args.size() == 1 ? " argument" : " arguments") + (types.empty() ? "" : " (" + types + ")"), s->at,
-                  s->overload ? "one of the overloads is declared here" : "routine declared here");
+                  Overloads(callee).multiple() ? "one of the overloads is declared here" : "routine declared here");
         }
+        if (callee.owner && (callee.type_receiver || callee.owner->kind == Kind::ClassRef) &&
+            !r->class_method && !r->is_static && !r->constructor)
+            error(*call_at, "instance method requires an object", r->at, "method declared here");
     } else if (callee.type->kind != Kind::Proc) error(*call_at, "expected a procedure or function");
     const auto& params = r ? r->params : callee.type->params;
     if (!r && (args.size() > params.size() || (args.size() < params.size() && !params[args.size()].def)))
@@ -296,6 +385,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
             e.demand = plan.demand;
         }
         auto pass = i < params.size() ? params[i].pass : Pass::Value;
+        if (pass == Pass::Var) access(e, Access::Address);
+        if (pass == Pass::Out) access(e, Access::Write);
         bool byref = pass == Pass::Var || pass == Pass::Out || pass == Pass::ConstRef;
         bool real = !byref && t->real();
         bool reg = byref || !(real || (t->kind == Kind::Int && t->bytes == 8));
@@ -505,6 +596,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     }
     Expr e(ret, std::move(code));
     e.prepared_call = plan;
+    e.terminates = r && r->no_return;
     e.effect = true;
     e.invoked = true;
     e.demand = call_demand(info, reserved, cdecl || pascal, r ? 0 : callee.demand.score, bound);
