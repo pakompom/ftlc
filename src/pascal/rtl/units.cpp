@@ -69,6 +69,8 @@ type
   TIntegerDynArray = array of Integer;
   TByteDynArray = array of Byte;
   TStringDynArray = array of string;
+  TRTLStringDynArray = TStringDynArray;
+  TObjectDynArray = array of TObject;
 function Point(X,Y: Integer): TPoint;
 function PointF(X,Y: Single): TPointF;
 function Rect(L,T,R,B: Integer): TRect;
@@ -1917,49 +1919,169 @@ type
     procedure Clear;
     property Memory: Pointer read GetMemory;
   end;
+  EStringListError = class(Exception) end;
+  TMissingNameValueSeparatorAction = (mnvaValue, mnvaName, mnvaEmpty, mnvaError);
+  TStringsSortStyle = (sslNone, sslUser, sslAuto);
   TStringsEnumerator = class;
   TStrings = class(TObject)
   private
-    FNameValueSeparator: Char;
+    FNameValueSeparator, FDelimiter, FQuoteChar: Char;
+    FStrictDelimiter, FAlwaysQuote, FTrailingLineBreak: Boolean;
+    FLineBreak: string;
+    FMissingSeparator: TMissingNameValueSeparatorAction;
     function GetName(Index: Integer): string;
     function GetValue(const Name: string): string;
     procedure SetValue(const Name, Value: string);
-    function GetText: string;
-    procedure SetText(const Value: string);
+    function GetValueFromIndex(Index: Integer): string;
+    procedure SetValueFromIndex(Index: Integer; const Value: string);
+    function GetSkipLastLineBreak: Boolean;
+    procedure SetSkipLastLineBreak(Value: Boolean);
+    function GetTextStr: string;
+    procedure SetTextStr(const Value: string);
+    procedure ReadLines(const Value: string; Replace: Boolean);
+    function Join(const Sep: string; Quote: Char; Strict,Trailing: Boolean): string;
+    procedure ReadDelimited(const Value: string; Sep, Quote: Char; Strict, Replace: Boolean);
+    function GetDelimitedText: string;
+    procedure SetDelimitedText(const Value: string);
+    function GetCommaText: string;
+    procedure SetCommaText(const Value: string);
   protected
+    FUpdateCount: Integer;
     function Get(Index: Integer): string; virtual; abstract;
     procedure Put(Index: Integer; const Value: string); virtual; abstract;
+    function GetObject(Index: Integer): TObject; virtual; abstract;
+    procedure PutObject(Index: Integer; Obj: TObject); virtual; abstract;
     function GetCount: Integer; virtual; abstract;
+    function GetCapacity: Integer; virtual; abstract;
+    procedure SetCapacity(Value: Integer); virtual; abstract;
+    procedure SetUpdateState(Updating: Boolean); virtual; abstract;
+    function DoCompareText(const A,B: string): PtrInt; virtual;
+    function DoAddObject(const Value: string; Obj: TObject): Integer; virtual; abstract;
   public
     constructor Create;
-    function Add(const Value: string): Integer; virtual; abstract;
+    procedure BeginUpdate;
+    procedure EndUpdate;
+    function Add(const Value: string): Integer; overload; virtual;
+    function Add(const Fmt: string; const Args: array of const): Integer; overload;
+    function AddObject(const Value: string; Obj: TObject): Integer; overload; virtual;
+    function AddObject(const Fmt: string; const Args: array of const; Obj: TObject): Integer; overload;
+    function AddPair(const Name, Value: string; Obj: TObject = nil): TStrings;
+    procedure AddStrings(Source: TStrings; ClearFirst: Boolean = False); overload;
+    procedure AddStrings(const Source: array of string; ClearFirst: Boolean = False); overload;
+    procedure SetStrings(Source: TStrings); overload;
+    procedure SetStrings(const Source: array of string); overload;
+    procedure Append(const Value: string);
+    procedure Assign(Source: TStrings); virtual;
+    function Equals(Other: TStrings): Boolean;
+    procedure Insert(Index: Integer; const Value: string); virtual; abstract;
+    procedure InsertObject(Index: Integer; const Value: string; Obj: TObject); virtual;
     procedure Delete(Index: Integer); virtual; abstract;
-    function IndexOf(const Value: string): Integer;
-    function IndexOfName(const Name: string): Integer;
+    procedure Exchange(A,B: Integer); virtual; abstract;
+    procedure Move(CurIndex,NewIndex: Integer); virtual;
+    function Pop: string;
+    function Shift: string;
+    function IndexOf(const Value: string): Integer; overload; virtual;
+    function IndexOf(const Value: string; Start: Integer): Integer; overload; virtual;
+    function LastIndexOf(const Value: string; Start: Integer = -1): Integer;
+    function IndexOfName(const Name: string): Integer; virtual;
+    function IndexOfObject(Obj: TObject): Integer; virtual;
+    function Contains(const Value: string): Boolean;
+    function ContainsName(const Name: string): Boolean;
+    function ContainsObject(Obj: TObject): Boolean;
+    function ExtractName(const Value: string): string;
+    procedure GetNameValue(Index: Integer; out Name,Value: string);
+    function ToStringArray: TStringDynArray; overload;
+    function ToStringArray(First,Last: Integer): TStringDynArray; overload;
+    function ToObjectArray: TObjectDynArray; overload;
+    function ToObjectArray(First,Last: Integer): TObjectDynArray; overload;
     function GetEnumerator: TStringsEnumerator;
     procedure Clear; virtual; abstract;
+    procedure AddText(const Value: string);
+    procedure AddCommaText(const Value: string);
+    procedure AddDelimitedText(const Value: string); overload;
+    procedure AddDelimitedText(const Value: string; Sep: Char; Strict: Boolean); overload;
     procedure LoadFromStream(Stream: TStream);
     procedure SaveToStream(Stream: TStream);
     procedure LoadFromFile(const FileName: string);
     procedure SaveToFile(const FileName: string);
+    property Capacity: Integer read GetCapacity write SetCapacity;
     property Count: Integer read GetCount;
+    property Objects[Index: Integer]: TObject read GetObject write PutObject;
     property NameValueSeparator: Char read FNameValueSeparator write FNameValueSeparator;
+    property MissingNameValueSeparatorAction: TMissingNameValueSeparatorAction read FMissingSeparator write FMissingSeparator;
     property Names[Index: Integer]: string read GetName;
     property Values[const Name: string]: string read GetValue write SetValue;
-    property Text: string read GetText write SetText;
+    property ValueFromIndex[Index: Integer]: string read GetValueFromIndex write SetValueFromIndex;
+    property LineBreak: string read FLineBreak write FLineBreak;
+    property TrailingLineBreak: Boolean read FTrailingLineBreak write FTrailingLineBreak;
+    property SkipLastLineBreak: Boolean read GetSkipLastLineBreak write SetSkipLastLineBreak;
+    property Delimiter: Char read FDelimiter write FDelimiter;
+    property QuoteChar: Char read FQuoteChar write FQuoteChar;
+    property StrictDelimiter: Boolean read FStrictDelimiter write FStrictDelimiter;
+    property AlwaysQuote: Boolean read FAlwaysQuote write FAlwaysQuote;
+    property CommaText: string read GetCommaText write SetCommaText;
+    property DelimitedText: string read GetDelimitedText write SetDelimitedText;
+    property Text: string read GetTextStr write SetTextStr;
     property Strings[Index: Integer]: string read Get write Put; default;
+  end;
+  TStringList = class;
+  TStringListSortCompare = function(List: TStringList; Index1,Index2: Integer): Integer;
+  TStringItem = record
+    FString: string;
+    FObject: TObject;
   end;
   TStringList = class(TStrings)
   private
-    FItems: array of string;
+    FItems: array of TStringItem;
+    FCount: Integer;
+    FOwnsObjects, FCaseSensitive: Boolean;
+    FDuplicates: TDuplicates;
+    FSortStyle: TStringsSortStyle;
+    FOnChange, FOnChanging: TNotifyEvent;
+    procedure CheckIndex(Index: Integer);
+    procedure ReleaseItem(Index: Integer);
+    procedure Truncate(NewCount: Integer);
+    procedure InsertItem(Index: Integer; const Value: string; Obj: TObject);
+    procedure SetCaseSensitive(Value: Boolean);
+    function GetSorted: Boolean;
+    procedure SetSorted(Value: Boolean);
+    procedure SetSortStyle(Value: TStringsSortStyle);
+    procedure QuickSort(Left,Right: Integer; CompareFn: TStringListSortCompare);
+    procedure SortItems(CompareFn: TStringListSortCompare);
   protected
     function Get(Index: Integer): string; override;
     procedure Put(Index: Integer; const Value: string); override;
+    function GetObject(Index: Integer): TObject; override;
+    procedure PutObject(Index: Integer; Obj: TObject); override;
     function GetCount: Integer; override;
+    function GetCapacity: Integer; override;
+    procedure SetCapacity(Value: Integer); override;
+    procedure SetUpdateState(Updating: Boolean); override;
+    procedure Changing; virtual;
+    procedure Changed; virtual;
+    procedure ExchangeItems(A,B: Integer); virtual;
+    function DoCompareText(const A,B: string): PtrInt; override;
+    function DoAddObject(const Value: string; Obj: TObject): Integer; override;
   public
-    function Add(const Value: string): Integer; override;
+    constructor Create; overload;
+    constructor Create(AOwnsObjects: Boolean); overload;
+    destructor Destroy; override;
+    procedure Insert(Index: Integer; const Value: string); override;
     procedure Delete(Index: Integer); override;
+    procedure Exchange(A,B: Integer); override;
     procedure Clear; override;
+    function Find(const Value: string; out Index: Integer): Boolean; virtual;
+    function IndexOf(const Value: string): Integer; overload; override;
+    function IndexOf(const Value: string; Start: Integer): Integer; overload; override;
+    procedure Sort; virtual;
+    procedure CustomSort(CompareFn: TStringListSortCompare); virtual;
+    property Sorted: Boolean read GetSorted write SetSorted;
+    property SortStyle: TStringsSortStyle read FSortStyle write SetSortStyle;
+    property Duplicates: TDuplicates read FDuplicates write FDuplicates;
+    property CaseSensitive: Boolean read FCaseSensitive write SetCaseSensitive;
+    property OwnsObjects: Boolean read FOwnsObjects write FOwnsObjects;
+    property OnChange: TNotifyEvent read FOnChange write FOnChange;
+    property OnChanging: TNotifyEvent read FOnChanging write FOnChanging;
   end;
   TStringsEnumerator = class
     Items: TStrings;
@@ -2345,20 +2467,15 @@ begin
 end;
 procedure TMemoryStream.Clear;
 begin SetLength(FData,0); FPosition := 0 end;
-function TStringList.Get(Index: Integer): string;
-begin
-  if (Index < 0) or (Index >= Length(FItems)) then raise EListError.Create('String index out of bounds');
-  Result := FItems[Index]
-end;
-procedure TStringList.Put(Index: Integer; const Value: string);
-begin
-  if (Index < 0) or (Index >= Length(FItems)) then raise EListError.Create('String index out of bounds');
-  FItems[Index] := Value
-end;
-function TStringList.GetCount: Integer;
-begin Result := Length(FItems) end;
 constructor TStrings.Create;
-begin FNameValueSeparator := '=' end;
+begin
+  inherited Create;
+  FNameValueSeparator := '=';
+  FDelimiter := ',';
+  FQuoteChar := '"';
+  FLineBreak := #10;
+  FTrailingLineBreak := True
+end;
 function TStrings.GetEnumerator: TStringsEnumerator;
 begin
   Result := TStringsEnumerator.Create;
@@ -2369,23 +2486,129 @@ function TStringsEnumerator.MoveNext: Boolean;
 begin Inc(Index); Result := Index < Items.Count end;
 function TStringsEnumerator.Current: string;
 begin Result := Items[Index] end;
-function TStringList.Add(const Value: string): Integer;
+procedure TStrings.BeginUpdate;
 begin
-  Result := Length(FItems);
-  SetLength(FItems,Result+1);
-  FItems[Result] := Value
+  if FUpdateCount = 0 then SetUpdateState(True);
+  Inc(FUpdateCount)
 end;
-procedure TStringList.Delete(Index: Integer);
+procedure TStrings.EndUpdate;
+begin
+  if FUpdateCount > 0 then Dec(FUpdateCount);
+  if FUpdateCount = 0 then SetUpdateState(False)
+end;
+function TStrings.Add(const Value: string): Integer;
+begin Result := DoAddObject(Value,nil) end;
+function TStrings.Add(const Fmt: string; const Args: array of const): Integer;
+begin Result := Add(Format(Fmt,Args)) end;
+function TStrings.AddObject(const Value: string; Obj: TObject): Integer;
+begin Result := DoAddObject(Value,Obj) end;
+function TStrings.AddObject(const Fmt: string; const Args: array of const; Obj: TObject): Integer;
+begin Result := AddObject(Format(Fmt,Args),Obj) end;
+function TStrings.AddPair(const Name, Value: string; Obj: TObject): TStrings;
+begin
+  AddObject(Name+FNameValueSeparator+Value,Obj);
+  Result := Self
+end;
+procedure TStrings.AddStrings(Source: TStrings; ClearFirst: Boolean);
+var I,N: Integer;
+begin
+  BeginUpdate;
+  try
+    if ClearFirst then Clear;
+    N := Source.Count;
+    if Count+N > Capacity then Capacity := Count+N;
+    for I := 0 to N-1 do AddObject(Source[I],Source.Objects[I])
+  finally EndUpdate end
+end;
+procedure TStrings.AddStrings(const Source: array of string; ClearFirst: Boolean);
 var I: Integer;
 begin
-  if (Index < 0) or (Index >= Length(FItems)) then raise EListError.Create('String index out of bounds');
-  for I := Index to High(FItems)-1 do FItems[I] := FItems[I+1];
-  SetLength(FItems,Length(FItems)-1)
+  BeginUpdate;
+  try
+    if ClearFirst then Clear;
+    if Count+Length(Source) > Capacity then Capacity := Count+Length(Source);
+    for I := 0 to High(Source) do Add(Source[I])
+  finally EndUpdate end
 end;
+procedure TStrings.SetStrings(Source: TStrings);
+begin AddStrings(Source,True) end;
+procedure TStrings.SetStrings(const Source: array of string);
+begin AddStrings(Source,True) end;
+procedure TStrings.Append(const Value: string);
+begin Add(Value) end;
+procedure TStrings.Assign(Source: TStrings);
+begin
+  BeginUpdate;
+  try
+    Clear;
+    FNameValueSeparator := Source.FNameValueSeparator;
+    FDelimiter := Source.FDelimiter;
+    FQuoteChar := Source.FQuoteChar;
+    FStrictDelimiter := Source.FStrictDelimiter;
+    FLineBreak := Source.FLineBreak;
+    FTrailingLineBreak := Source.FTrailingLineBreak;
+    AddStrings(Source)
+  finally EndUpdate end
+end;
+function TStrings.Equals(Other: TStrings): Boolean;
+var I: Integer;
+begin
+  if (Other = nil) or (Count <> Other.Count) then Exit(False);
+  for I := 0 to Count-1 do if Get(I) <> Other[I] then Exit(False);
+  Result := True
+end;
+procedure TStrings.InsertObject(Index: Integer; const Value: string; Obj: TObject);
+begin
+  BeginUpdate;
+  try
+    Insert(Index,Value);
+    PutObject(Index,Obj)
+  finally EndUpdate end
+end;
+procedure TStrings.Move(CurIndex,NewIndex: Integer);
+var S: string; Obj: TObject;
+begin
+  if CurIndex = NewIndex then Exit;
+  BeginUpdate;
+  try
+    Obj := GetObject(CurIndex);
+    S := Get(CurIndex);
+    PutObject(CurIndex,nil);
+    Delete(CurIndex);
+    InsertObject(NewIndex,S,Obj)
+  finally EndUpdate end
+end;
+function TStrings.Pop: string;
+begin
+  if Count = 0 then Exit('');
+  Result := Get(Count-1);
+  Delete(Count-1)
+end;
+function TStrings.Shift: string;
+begin
+  if Count = 0 then Exit('');
+  Result := Get(0);
+  Delete(0)
+end;
+function TStrings.DoCompareText(const A,B: string): PtrInt;
+begin Result := CompareText(A,B) end;
 function TStrings.IndexOf(const Value: string): Integer;
+begin Result := IndexOf(Value,0) end;
+function TStrings.IndexOf(const Value: string; Start: Integer): Integer;
 var I: Integer;
 begin
-  for I := 0 to Count-1 do if SameText(Get(I),Value) then Exit(I);
+  if Start < 0 then Inc(Start,Count);
+  if Start < 0 then Start := 0;
+  for I := Start to Count-1 do if DoCompareText(Get(I),Value) = 0 then Exit(I);
+  Result := -1
+end;
+function TStrings.LastIndexOf(const Value: string; Start: Integer): Integer;
+var I: Integer;
+begin
+  if Start < 0 then Inc(Start,Count);
+  if Start < 0 then Start := 0;
+  if Start >= Count then Start := Count-1;
+  for I := Start downto 0 do if DoCompareText(Get(I),Value) = 0 then Exit(I);
   Result := -1
 end;
 function TStrings.IndexOfName(const Name: string): Integer;
@@ -2394,23 +2617,61 @@ begin
   for I := 0 to Count-1 do begin
     S := Get(I);
     P := Pos(FNameValueSeparator,S);
-    if (P > 0) and SameText(Name,Copy(S,1,P-1)) then Exit(I)
+    if (P > 0) and (DoCompareText(Name,Copy(S,1,P-1)) = 0) then Exit(I)
   end;
   Result := -1
 end;
-function TStrings.GetName(Index: Integer): string;
-var S: string;
+function TStrings.IndexOfObject(Obj: TObject): Integer;
+var I: Integer;
 begin
-  S := Get(Index);
-  Result := Copy(S,1,Pos(FNameValueSeparator,S)-1)
+  for I := 0 to Count-1 do if GetObject(I) = Obj then Exit(I);
+  Result := -1
+end;
+function TStrings.Contains(const Value: string): Boolean;
+begin Result := IndexOf(Value) >= 0 end;
+function TStrings.ContainsName(const Name: string): Boolean;
+begin Result := IndexOfName(Name) >= 0 end;
+function TStrings.ContainsObject(Obj: TObject): Boolean;
+begin Result := IndexOfObject(Obj) >= 0 end;
+function TStrings.ExtractName(const Value: string): string;
+begin Result := Copy(Value,1,Pos(FNameValueSeparator,Value)-1) end;
+procedure TStrings.GetNameValue(Index: Integer; out Name,Value: string);
+var P: SizeInt;
+begin
+  Value := Get(Index);
+  P := Pos(FNameValueSeparator,Value);
+  if P > 0 then begin
+    Name := Copy(Value,1,P-1);
+    Value := Copy(Value,P+1,Length(Value))
+  end else begin
+    Name := '';
+    case FMissingSeparator of
+      mnvaName: begin Name := Value; Value := '' end;
+      mnvaEmpty: Value := '';
+      mnvaError: raise EStringListError.Create('No name=value pair at position '+IntToStr(Index))
+    end
+  end
+end;
+function TStrings.GetName(Index: Integer): string;
+var Value: string;
+begin GetNameValue(Index,Result,Value) end;
+function TStrings.GetValueFromIndex(Index: Integer): string;
+var Name: string;
+begin GetNameValue(Index,Name,Result) end;
+procedure TStrings.SetValueFromIndex(Index: Integer; const Value: string);
+begin
+  if Value = '' then Delete(Index)
+  else begin
+    if Index < 0 then Index := Add('');
+    Put(Index,GetName(Index)+FNameValueSeparator+Value)
+  end
 end;
 function TStrings.GetValue(const Name: string): string;
-var I: Integer; S: string;
+var I: Integer;
 begin
   I := IndexOfName(Name);
   if I < 0 then Exit('');
-  S := Get(I);
-  Result := Copy(S,Pos(FNameValueSeparator,S)+1,Length(S))
+  Result := GetValueFromIndex(I)
 end;
 procedure TStrings.SetValue(const Name, Value: string);
 var I: Integer;
@@ -2421,27 +2682,394 @@ begin
   end else if I >= 0 then Put(I,Name+FNameValueSeparator+Value)
   else Add(Name+FNameValueSeparator+Value)
 end;
-procedure TStringList.Clear;
-begin SetLength(FItems,0) end;
-function TStrings.GetText: string;
+function TStrings.ToStringArray: TStringDynArray;
+begin Result := ToStringArray(0,Count-1) end;
+function TStrings.ToStringArray(First,Last: Integer): TStringDynArray;
 var I: Integer;
 begin
-  Result := '';
-  for I := 0 to Count-1 do Result := Result + Get(I) + #10
+  if First > Last then Exit(nil);
+  SetLength(Result,Last-First+1);
+  for I := First to Last do Result[I-First] := Get(I)
 end;
-procedure TStrings.SetText(const Value: string);
-var I,Start: Integer;
+function TStrings.ToObjectArray: TObjectDynArray;
+begin Result := ToObjectArray(0,Count-1) end;
+function TStrings.ToObjectArray(First,Last: Integer): TObjectDynArray;
+var I: Integer;
 begin
-  Clear;
-  I := 1;
-  while I <= Length(Value) do begin
-    Start := I;
-    while (I <= Length(Value)) and (Value[I] <> #10) and (Value[I] <> #13) do Inc(I);
-    Add(Copy(Value,Start,I-Start));
-    if (I <= Length(Value)) and (Value[I] = #13) then Inc(I);
-    if (I <= Length(Value)) and (Value[I] = #10) then Inc(I)
+  if First > Last then Exit(nil);
+  SetLength(Result,Last-First+1);
+  for I := First to Last do Result[I-First] := GetObject(I)
+end;
+function TStrings.GetSkipLastLineBreak: Boolean;
+begin Result := not FTrailingLineBreak end;
+procedure TStrings.SetSkipLastLineBreak(Value: Boolean);
+begin FTrailingLineBreak := not Value end;
+function TStrings.Join(const Sep: string; Quote: Char; Strict,Trailing: Boolean): string;
+var I,N: Integer; S: string; J,P,Total: SizeInt; Quoted: array of Boolean; Items: TStringDynArray;
+begin
+  N := Count;
+  if N = 0 then Exit('');
+  { Snapshot each virtual getter once. Both passes must use the same bytes. }
+  Items := ToStringArray(0,N-1);
+  Total := (N-1)*Length(Sep);
+  if Trailing then Inc(Total,Length(Sep));
+  if Quote <> #0 then SetLength(Quoted,N);
+  for I := 0 to N-1 do begin
+    S := Items[I];
+    Inc(Total,Length(S));
+    if Quote <> #0 then begin
+      Quoted[I] := FAlwaysQuote or ((N = 1) and (S = ''));
+      for J := 1 to Length(S) do
+        if S[J] = Quote then begin Quoted[I] := True; Inc(Total) end
+        else if (S[J] = Sep[1]) or (not Strict and (Ord(S[J]) <= 32)) then Quoted[I] := True;
+      if Quoted[I] then Inc(Total,2)
+    end
+  end;
+  SetLength(Result,Total);
+  P := 1;
+  for I := 0 to N-1 do begin
+    S := Items[I];
+    if (Quote <> #0) and Quoted[I] then begin
+      Result[P] := Quote; Inc(P);
+      for J := 1 to Length(S) do begin
+        Result[P] := S[J]; Inc(P);
+        if S[J] = Quote then begin Result[P] := Quote; Inc(P) end
+      end;
+      Result[P] := Quote; Inc(P)
+    end else if S <> '' then begin
+      System.Move(S[1],Result[P],Length(S));
+      Inc(P,Length(S))
+    end;
+    if ((I < N-1) or Trailing) and (Sep <> '') then begin
+      System.Move(Sep[1],Result[P],Length(Sep));
+      Inc(P,Length(Sep))
+    end
   end
 end;
+function TStrings.GetTextStr: string;
+begin Result := Join(FLineBreak,#0,True,FTrailingLineBreak) end;
+procedure TStrings.SetTextStr(const Value: string);
+begin ReadLines(Value,True) end;
+procedure TStrings.AddText(const Value: string);
+begin ReadLines(Value,False) end;
+procedure TStrings.ReadLines(const Value: string; Replace: Boolean);
+var I,Start,N: SizeInt;
+begin
+  BeginUpdate;
+  try
+    if Replace then Clear;
+    I := 1;
+    N := Length(Value);
+    while I <= N do begin
+      Start := I;
+      if FLineBreak = #10 then begin
+        while (I <= N) and (Value[I] <> #10) and (Value[I] <> #13) do Inc(I);
+        Add(Copy(Value,Start,I-Start));
+        if (I <= N) and (Value[I] = #13) then Inc(I);
+        if (I <= N) and (Value[I] = #10) then Inc(I)
+      end else begin
+        I := Pos(FLineBreak,Value,Start);
+        if I = 0 then begin Add(Copy(Value,Start,N)); Break end;
+        Add(Copy(Value,Start,I-Start));
+        Inc(I,Length(FLineBreak))
+      end
+    end
+  finally EndUpdate end
+end;
+function TStrings.GetDelimitedText: string;
+begin Result := Join(FDelimiter,FQuoteChar,FStrictDelimiter,False) end;
+procedure TStrings.SetDelimitedText(const Value: string);
+begin ReadDelimited(Value,FDelimiter,FQuoteChar,FStrictDelimiter,True) end;
+procedure TStrings.AddDelimitedText(const Value: string);
+begin ReadDelimited(Value,FDelimiter,FQuoteChar,FStrictDelimiter,False) end;
+procedure TStrings.AddDelimitedText(const Value: string; Sep: Char; Strict: Boolean);
+begin ReadDelimited(Value,Sep,FQuoteChar,Strict,False) end;
+function TStrings.GetCommaText: string;
+begin Result := Join(',','"',False,False) end;
+procedure TStrings.SetCommaText(const Value: string);
+begin ReadDelimited(Value,',','"',FStrictDelimiter,True) end;
+procedure TStrings.AddCommaText(const Value: string);
+begin ReadDelimited(Value,',','"',FStrictDelimiter,False) end;
+procedure TStrings.ReadDelimited(const Value: string; Sep, Quote: Char; Strict, Replace: Boolean);
+var I,N,Start,J,K,Escapes: SizeInt; First: Boolean; S: string;
+begin
+  BeginUpdate;
+  try
+    if Replace then Clear;
+    I := 1;
+    N := Length(Value);
+    First := True;
+    while I <= N do begin
+      if not First and (Value[I] = Sep) then Inc(I);
+      if not Strict then while (I <= N) and (Ord(Value[I]) <= 32) do Inc(I);
+      if I > N then begin
+        if not First then Add('');
+        Break
+      end;
+      if (Quote <> #0) and (Value[I] = Quote) then begin
+        Inc(I);
+        Start := I;
+        Escapes := 0;
+        while I <= N do begin
+          if Value[I] = Quote then begin
+            if (I = N) or (Value[I+1] <> Quote) then Break;
+            Inc(Escapes);
+            Inc(I)
+          end;
+          Inc(I)
+        end;
+        if Escapes = 0 then Add(Copy(Value,Start,I-Start))
+        else begin
+          SetLength(S,I-Start-Escapes);
+          J := Start;
+          for K := 1 to Length(S) do begin
+            S[K] := Value[J];
+            if Value[J] = Quote then Inc(J);
+            Inc(J)
+          end;
+          Add(S)
+        end;
+        Inc(I)
+      end else begin
+        Start := I;
+        while (I <= N) and (Value[I] <> Sep) and (Strict or (Ord(Value[I]) > 32)) do Inc(I);
+        Add(Copy(Value,Start,I-Start))
+      end;
+      if not Strict then while (I <= N) and (Ord(Value[I]) <= 32) do Inc(I);
+      First := False
+    end
+  finally EndUpdate end
+end;
+constructor TStringList.Create;
+begin inherited Create end;
+constructor TStringList.Create(AOwnsObjects: Boolean);
+begin inherited Create; FOwnsObjects := AOwnsObjects end;
+destructor TStringList.Destroy;
+begin Truncate(0); inherited Destroy end;
+procedure TStringList.Changing;
+begin
+  if (FUpdateCount = 0) and Assigned(FOnChanging) then FOnChanging(Self)
+end;
+procedure TStringList.Changed;
+begin
+  if (FUpdateCount = 0) and Assigned(FOnChange) then FOnChange(Self)
+end;
+procedure TStringList.SetUpdateState(Updating: Boolean);
+begin if Updating then Changing else Changed end;
+procedure TStringList.CheckIndex(Index: Integer);
+begin
+  if (Index < 0) or (Index >= FCount) then
+    raise EStringListError.Create('List index ('+IntToStr(Index)+') out of bounds')
+end;
+function TStringList.Get(Index: Integer): string;
+begin CheckIndex(Index); Result := FItems[Index].FString end;
+procedure TStringList.Put(Index: Integer; const Value: string);
+begin
+  if Sorted then raise EStringListError.Create('Operation not allowed on sorted list');
+  CheckIndex(Index);
+  Changing;
+  FItems[Index].FString := Value;
+  Changed
+end;
+function TStringList.GetObject(Index: Integer): TObject;
+begin CheckIndex(Index); Result := FItems[Index].FObject end;
+procedure TStringList.PutObject(Index: Integer; Obj: TObject);
+begin
+  CheckIndex(Index);
+  Changing;
+  FItems[Index].FObject := Obj;
+  Changed
+end;
+function TStringList.GetCount: Integer;
+begin Result := FCount end;
+function TStringList.GetCapacity: Integer;
+begin Result := Length(FItems) end;
+procedure TStringList.ReleaseItem(Index: Integer);
+var Obj: TObject;
+begin
+  Obj := FItems[Index].FObject;
+  FItems[Index].FObject := nil;
+  FItems[Index].FString := '';
+  if FOwnsObjects then Obj.Free
+end;
+procedure TStringList.Truncate(NewCount: Integer);
+var I: Integer;
+begin
+  for I := NewCount to FCount-1 do ReleaseItem(I);
+  FCount := NewCount
+end;
+procedure TStringList.SetCapacity(Value: Integer);
+begin
+  if Value < 0 then raise EStringListError.Create('List capacity ('+IntToStr(Value)+') exceeded');
+  if Value < FCount then Truncate(Value);
+  SetLength(FItems,Value)
+end;
+procedure TStringList.Clear;
+begin
+  if FCount = 0 then Exit;
+  Changing;
+  SetCapacity(0);
+  Changed
+end;
+procedure TStringList.InsertItem(Index: Integer; const Value: string; Obj: TObject);
+var I: Integer;
+begin
+  Changing;
+  if FCount = Length(FItems) then begin
+    if FCount = 0 then SetCapacity(4)
+    else if FCount < 256 then SetCapacity(FCount*4)
+    else SetCapacity(FCount+FCount div 4)
+  end;
+  for I := FCount downto Index+1 do FItems[I] := FItems[I-1];
+  FItems[Index].FString := Value;
+  FItems[Index].FObject := Obj;
+  Inc(FCount);
+  Changed
+end;
+procedure TStringList.Insert(Index: Integer; const Value: string);
+begin
+  if FSortStyle = sslAuto then raise EStringListError.Create('Operation not allowed on sorted list');
+  if Index <> FCount then CheckIndex(Index);
+  InsertItem(Index,Value,nil)
+end;
+function TStringList.DoAddObject(const Value: string; Obj: TObject): Integer;
+begin
+  Result := FCount;
+  if (FSortStyle = sslAuto) and Find(Value,Result) then
+    case FDuplicates of
+      dupIgnore: Exit;
+      dupError: raise EStringListError.Create('String list does not allow duplicates')
+    end;
+  InsertItem(Result,Value,Obj)
+end;
+procedure TStringList.Delete(Index: Integer);
+var I: Integer;
+begin
+  CheckIndex(Index);
+  Changing;
+  ReleaseItem(Index);
+  Dec(FCount);
+  for I := Index to FCount-1 do FItems[I] := FItems[I+1];
+  FItems[FCount].FString := '';
+  FItems[FCount].FObject := nil;
+  Changed
+end;
+procedure TStringList.ExchangeItems(A,B: Integer);
+var Tmp: TStringItem;
+begin Tmp := FItems[A]; FItems[A] := FItems[B]; FItems[B] := Tmp end;
+procedure TStringList.Exchange(A,B: Integer);
+begin
+  CheckIndex(A);
+  CheckIndex(B);
+  Changing;
+  ExchangeItems(A,B);
+  Changed
+end;
+function TStringList.DoCompareText(const A,B: string): PtrInt;
+begin
+  if FCaseSensitive then Result := CompareStr(A,B)
+  else Result := CompareText(A,B)
+end;
+function TStringList.GetSorted: Boolean;
+begin Result := FSortStyle <> sslNone end;
+procedure TStringList.SetSorted(Value: Boolean);
+begin if Value then SetSortStyle(sslAuto) else SetSortStyle(sslNone) end;
+procedure TStringList.SetSortStyle(Value: TStringsSortStyle);
+begin
+  if Value = FSortStyle then Exit;
+  if Value = sslAuto then Sort;
+  FSortStyle := Value
+end;
+procedure TStringList.SetCaseSensitive(Value: Boolean);
+begin
+  if Value = FCaseSensitive then Exit;
+  FCaseSensitive := Value;
+  if FSortStyle = sslAuto then SortItems(nil)
+end;
+function TStringList.Find(const Value: string; out Index: Integer): Boolean;
+var L,R,M: Integer; C: PtrInt;
+begin
+  Index := -1;
+  if not Sorted then raise EListError.Create('Cannot use method "Find" on unsorted list');
+  Result := False;
+  L := 0;
+  R := FCount-1;
+  while L <= R do begin
+    M := L+(R-L) div 2;
+    C := DoCompareText(Value,FItems[M].FString);
+    if C > 0 then L := M+1
+    else begin
+      if C = 0 then begin
+        Result := True;
+        if FDuplicates <> dupAccept then begin Index := M; Exit end
+      end;
+      R := M-1
+    end
+  end;
+  Index := L
+end;
+function TStringList.IndexOf(const Value: string): Integer;
+begin
+  if not Sorted then Result := inherited IndexOf(Value,0)
+  else if not Find(Value,Result) then Result := -1
+end;
+function TStringList.IndexOf(const Value: string; Start: Integer): Integer;
+begin
+  if not Sorted then Exit(inherited IndexOf(Value,Start));
+  if Start < 0 then Inc(Start,FCount);
+  if Start < 0 then Start := 0;
+  if not Find(Value,Result) then Exit(-1);
+  if Result < Start then begin
+    if (Start >= FCount) or (DoCompareText(Value,FItems[Start].FString) <> 0) then Exit(-1);
+    Result := Start
+  end else
+    while (Result > Start) and (DoCompareText(Value,FItems[Result-1].FString) = 0) do Dec(Result)
+end;
+procedure TStringList.QuickSort(Left,Right: Integer; CompareFn: TStringListSortCompare);
+var I,J,Pivot: Integer;
+begin
+  while Left < Right do begin
+    I := Left;
+    J := Right;
+    Pivot := Left+(Right-Left) div 2;
+    repeat
+      if Assigned(CompareFn) then begin
+        while CompareFn(Self,I,Pivot) < 0 do Inc(I);
+        while CompareFn(Self,J,Pivot) > 0 do Dec(J)
+      end else begin
+        while DoCompareText(FItems[I].FString,FItems[Pivot].FString) < 0 do Inc(I);
+        while DoCompareText(FItems[J].FString,FItems[Pivot].FString) > 0 do Dec(J)
+      end;
+      if I <= J then begin
+        if I <> J then begin
+          ExchangeItems(I,J);
+          if Pivot = I then Pivot := J else if Pivot = J then Pivot := I
+        end;
+        Inc(I);
+        Dec(J)
+      end
+    until I > J;
+    { Recurse only into the smaller partition to bound stack depth. }
+    if J-Left < Right-I then begin
+      if Left < J then QuickSort(Left,J,CompareFn);
+      Left := I
+    end else begin
+      if I < Right then QuickSort(I,Right,CompareFn);
+      Right := J
+    end
+  end
+end;
+procedure TStringList.SortItems(CompareFn: TStringListSortCompare);
+begin
+  if FCount < 2 then Exit;
+  Changing;
+  QuickSort(0,FCount-1,CompareFn);
+  Changed
+end;
+procedure TStringList.CustomSort(CompareFn: TStringListSortCompare);
+begin if FSortStyle <> sslAuto then SortItems(CompareFn) end;
+procedure TStringList.Sort;
+begin CustomSort(nil) end;
 procedure TStrings.LoadFromStream(Stream: TStream);
 var S: string; Remaining: Int64;
 begin
@@ -2451,12 +3079,12 @@ begin
     SetLength(S,Remaining);
     Stream.ReadBuffer(S[1],Length(S))
   end;
-  SetText(S)
+  SetTextStr(S)
 end;
 procedure TStrings.SaveToStream(Stream: TStream);
 var S: string;
 begin
-  S := GetText;
+  S := GetTextStr;
   if Length(S) > 0 then Stream.WriteBuffer(S[1],Length(S))
 end;
 procedure TStrings.LoadFromFile(const FileName: string);
