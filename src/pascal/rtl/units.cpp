@@ -1868,6 +1868,38 @@ type
   TPoint = Types.TPoint;
   TRect = Types.TRect;
   TSize = Types.TSize;
+  {$push}{$packenum 4}
+  TAlignment = (taLeftJustify, taRightJustify, taCenter);
+  TLeftRight = taLeftJustify..taRightJustify;
+  TVerticalAlignment = (taAlignTop, taAlignBottom, taVerticalCenter);
+  TTopBottom = taAlignTop..taAlignBottom;
+  TBiDiMode = (bdLeftToRight, bdRightToLeft, bdRightToLeftNoAlign, bdRightToLeftReadingOnly);
+  TShiftStateEnum = (ssShift, ssAlt, ssCtrl, ssLeft, ssRight, ssMiddle, ssDouble,
+    ssMeta, ssSuper, ssHyper, ssAltGr, ssCaps, ssNum, ssScroll, ssTriple, ssQuad,
+    ssExtra1, ssExtra2, ssTouch, ssPen, ssHorizontal);
+  {$packset 1}
+  TShiftState = set of TShiftStateEnum;
+  {$packset default}
+  THelpContext = -2147483647..2147483647;
+  THelpType = (htKeyword,htContext);
+  TShortCut = 0..65535;
+  TDuplicates = (dupIgnore,dupAccept,dupError);
+  TOperation = (opInsert, opRemove);
+  TComponentState = set of (csLoading, csReading, csWriting, csDestroying,
+    csDesigning, csAncestor, csUpdating, csFixups, csFreeNotification, csInline, csDesignInstance);
+  TComponentStyle = set of (csInheritable, csCheckPropAvail, csSubComponent, csTransient);
+  {$pop}
+const
+  ssCommand = ssMeta;
+type
+  THintEvent = procedure(var HintStr: string; var CanShow: Boolean) of object;
+  THelpEvent = function(Command: Word; Data: Longint; var CallHelp: Boolean): Boolean of object;
+  TGetStrProc = procedure(const S: string) of object;
+  TExceptionClass = class of Exception;
+  EInvalidOperation = class(Exception) end;
+  EOutOfResources = class(EOutOfMemory) end;
+  EBitsError = class(Exception) end;
+  EParserError = class(Exception) end;
   TNotifyEvent = procedure(Sender: TObject) of object;
   TThreadMethod = procedure of object;
   EListError = class(Exception) end;
@@ -1901,7 +1933,6 @@ type
     property Items[Index: Integer]: Pointer read Get write Put; default;
   end;
   TFPList = TList;
-  TDuplicates = (dupIgnore,dupAccept,dupError);
   TThreadList = class
   private
     FList: TList;
@@ -1922,21 +1953,88 @@ type
     function MoveNext: Boolean;
     function Current: Pointer;
   end;
+  TPersistent = class(TObject)
+  private
+    procedure AssignError(Source: TPersistent);
+  protected
+    procedure AssignTo(Dest: TPersistent); virtual;
+    function GetOwner: TPersistent; virtual;
+  public
+    procedure Assign(Source: TPersistent); virtual;
+    function GetNamePath: string; virtual;
+  end;
+  TPersistentClass = class of TPersistent;
+  TRecall = class(TObject)
+  private
+    FStorage, FReference: TPersistent;
+  public
+    constructor Create(AStorage,AReference: TPersistent);
+    destructor Destroy; override;
+    procedure Store;
+    procedure Forget;
+    property Reference: TPersistent read FReference;
+  end;
   EComponentError = class(Exception) end;
-  TComponent = class(TObject)
+  TComponentName = type string;
+  TComponentEnumerator = class;
+  TComponent = class(TPersistent)
   private
     FOwner: TComponent;
-    FChildren: TList;
+    FChildren, FFreeNotifies: TList;
+    FName: TComponentName;
+    FTag: PtrInt;
+    FComponentState: TComponentState;
     function GetComponent(Index: Integer): TComponent;
     function GetComponentCount: Integer;
+    function GetComponentIndex: Integer;
+    procedure SetComponentIndex(Value: Integer);
+    procedure Detach(Child: TComponent);
+  protected
+    FComponentStyle: TComponentStyle;
+    function GetOwner: TPersistent; override;
+    procedure ChangeName(const NewName: TComponentName);
+    procedure SetName(const NewName: TComponentName); virtual;
+    procedure ValidateRename(Child: TComponent; const CurName,NewName: string); virtual;
+    procedure Notification(Child: TComponent; Operation: TOperation); virtual;
+    procedure RemoveFreeNotifications;
+    procedure Loading; virtual;
+    procedure Loaded; virtual;
+    procedure Updating; virtual;
+    procedure Updated; virtual;
   public
     constructor Create(AOwner: TComponent); virtual;
     destructor Destroy; override;
+    procedure BeforeDestruction; override;
+    procedure Destroying;
+    procedure DestroyComponents;
+    procedure FreeNotification(Observer: TComponent);
+    procedure RemoveFreeNotification(Observer: TComponent);
+    procedure SetSubComponent(Value: Boolean);
+    function GetNamePath: string; override;
+    function FindComponent(const AName: string): TComponent;
+    function GetEnumerator: TComponentEnumerator;
     procedure InsertComponent(Child: TComponent);
     procedure RemoveComponent(Child: TComponent);
     property Owner: TComponent read FOwner;
     property ComponentCount: Integer read GetComponentCount;
+    property ComponentIndex: Integer read GetComponentIndex write SetComponentIndex;
+    property ComponentState: TComponentState read FComponentState;
+    property ComponentStyle: TComponentStyle read FComponentStyle;
     property Components[Index: Integer]: TComponent read GetComponent;
+  published
+    property Name: TComponentName read FName write SetName;
+    property Tag: PtrInt read FTag write FTag;
+  end;
+  TComponentClass = class of TComponent;
+  TComponentEnumerator = class
+  private
+    FComponent: TComponent;
+    FIndex: Integer;
+  public
+    constructor Create(AComponent: TComponent);
+    function MoveNext: Boolean;
+    function GetCurrent: TComponent;
+    property Current: TComponent read GetCurrent;
   end;
   EStreamError = class(Exception) end;
   EReadError = class(EStreamError) end;
@@ -2001,7 +2099,7 @@ type
   TMissingNameValueSeparatorAction = (mnvaValue, mnvaName, mnvaEmpty, mnvaError);
   TStringsSortStyle = (sslNone, sslUser, sslAuto);
   TStringsEnumerator = class;
-  TStrings = class(TObject)
+  TStrings = class(TPersistent)
   private
     FNameValueSeparator, FDelimiter, FQuoteChar: Char;
     FStrictDelimiter, FAlwaysQuote, FTrailingLineBreak: Boolean;
@@ -2049,7 +2147,7 @@ type
     procedure SetStrings(Source: TStrings); overload;
     procedure SetStrings(const Source: array of string); overload;
     procedure Append(const Value: string);
-    procedure Assign(Source: TStrings); virtual;
+    procedure Assign(Source: TPersistent); override;
     function Equals(Other: TStrings): Boolean;
     procedure Insert(Index: Integer; const Value: string); virtual; abstract;
     procedure InsertObject(Index: Integer; const Value: string; Obj: TObject); virtual;
@@ -2102,6 +2200,7 @@ type
     property Text: string read GetTextStr write SetTextStr;
     property Strings[Index: Integer]: string read Get write Put; default;
   end;
+  TStringsClass = class of TStrings;
   TStringList = class;
   TStringListSortCompare = function(List: TStringList; Index1,Index2: Integer): Integer;
   TStringItem = record
@@ -2366,22 +2465,184 @@ function TListEnumerator.MoveNext: Boolean;
 begin Inc(Index); Result := Index < Items.Count end;
 function TListEnumerator.Current: Pointer;
 begin Result := Items[Index] end;
+procedure TPersistent.AssignError(Source: TPersistent);
+var SourceName: string;
+begin
+  if Source = nil then SourceName := 'Nil' else SourceName := Source.ClassName;
+  raise EConvertError.Create('Cannot assign a ' + SourceName + ' to a ' + ClassName)
+end;
+procedure TPersistent.AssignTo(Dest: TPersistent);
+begin Dest.AssignError(Self) end;
+procedure TPersistent.Assign(Source: TPersistent);
+begin
+  { Let the source handle a conversion the destination does not know. }
+  if Source = nil then AssignError(nil)
+  else Source.AssignTo(Self)
+end;
+function TPersistent.GetOwner: TPersistent;
+begin Result := nil end;
+function TPersistent.GetNamePath: string;
+var Parent: TPersistent; Prefix: string;
+begin
+  Result := ClassName;
+  Parent := GetOwner;
+  if Parent <> nil then begin
+    Prefix := Parent.GetNamePath;
+    if Prefix <> '' then Result := Prefix + '.' + Result
+  end
+end;
+constructor TRecall.Create(AStorage,AReference: TPersistent);
+begin
+  inherited Create;
+  FStorage := AStorage;
+  FReference := AReference;
+  Store
+end;
+destructor TRecall.Destroy;
+begin
+  if FReference <> nil then FReference.Assign(FStorage);
+  Forget;
+  inherited Destroy
+end;
+procedure TRecall.Store;
+begin
+  if (FStorage <> nil) and (FReference <> nil) then FStorage.Assign(FReference)
+end;
+procedure TRecall.Forget;
+begin
+  FReference := nil;
+  FreeAndNil(FStorage)
+end;
 constructor TComponent.Create(AOwner: TComponent);
 begin
   inherited Create;
+  FComponentStyle := [csInheritable];
   if AOwner <> nil then AOwner.InsertComponent(Self)
 end;
+procedure TComponent.BeforeDestruction;
+begin Destroying end;
+procedure TComponent.Destroying;
+var I: Integer;
+begin
+  if csDestroying in FComponentState then Exit;
+  Include(FComponentState,csDestroying);
+  for I := 0 to ComponentCount-1 do Components[I].Destroying
+end;
 destructor TComponent.Destroy;
+begin
+  Destroying;
+  RemoveFreeNotifications;
+  DestroyComponents;
+  if FOwner <> nil then FOwner.RemoveComponent(Self);
+  FChildren.Free;
+  FFreeNotifies.Free;
+  inherited Destroy
+end;
+procedure TComponent.DestroyComponents;
 var Child: TComponent;
 begin
-  if FOwner <> nil then FOwner.RemoveComponent(Self);
   while ComponentCount > 0 do begin
     Child := TComponent(FChildren.Last);
-    RemoveComponent(Child);
+    Detach(Child);
     Child.Free
-  end;
-  FChildren.Free;
-  inherited Destroy
+  end
+end;
+function TComponent.GetOwner: TPersistent;
+begin Result := FOwner end;
+function TComponent.GetNamePath: string;
+begin Result := FName end;
+function TComponent.FindComponent(const AName: string): TComponent;
+var I: Integer; Child: TComponent;
+begin
+  Result := nil;
+  if AName = '' then Exit;
+  for I := 0 to ComponentCount-1 do begin
+    Child := GetComponent(I);
+    if SameText(Child.Name,AName) then Exit(Child)
+  end
+end;
+procedure TComponent.ChangeName(const NewName: TComponentName);
+begin FName := NewName end;
+procedure TComponent.ValidateRename(Child: TComponent; const CurName,NewName: string);
+begin
+  if (Child <> nil) and (Child.Owner = Self) and not SameText(CurName,NewName)
+    and (FindComponent(NewName) <> nil) then
+    raise EComponentError.Create('Duplicate name: A component named "'+NewName+'" already exists')
+end;
+procedure TComponent.SetName(const NewName: TComponentName);
+var I: SizeInt;
+begin
+  if FName = NewName then Exit;
+  for I := 1 to Length(NewName) do
+    if not (NewName[I] in ['A'..'Z','a'..'z','_']) and
+       ((I = 1) or not (NewName[I] in ['0'..'9'])) then
+      raise EComponentError.Create('"'+NewName+'" is not a valid component name');
+  if FOwner <> nil then FOwner.ValidateRename(Self,FName,NewName)
+  else ValidateRename(nil,FName,NewName);
+  ChangeName(NewName)
+end;
+function TComponent.GetComponentIndex: Integer;
+begin
+  if FOwner = nil then Result := -1 else Result := FOwner.FChildren.IndexOf(Self)
+end;
+procedure TComponent.SetComponentIndex(Value: Integer);
+var I: Integer;
+begin
+  I := GetComponentIndex;
+  if I < 0 then Exit;
+  if Value < 0 then Value := 0;
+  if Value >= FOwner.ComponentCount then Value := FOwner.ComponentCount-1;
+  if Value = I then Exit;
+  FOwner.FChildren.Delete(I);
+  FOwner.FChildren.Insert(Value,Self)
+end;
+procedure TComponent.Loading;
+begin Include(FComponentState,csLoading) end;
+procedure TComponent.Loaded;
+begin Exclude(FComponentState,csLoading) end;
+procedure TComponent.Updating;
+begin Include(FComponentState,csUpdating) end;
+procedure TComponent.Updated;
+begin Exclude(FComponentState,csUpdating) end;
+procedure TComponent.SetSubComponent(Value: Boolean);
+begin
+  if Value then Include(FComponentStyle,csSubComponent)
+  else Exclude(FComponentStyle,csSubComponent)
+end;
+procedure TComponent.FreeNotification(Observer: TComponent);
+begin
+  if (Observer = nil) or (Observer = FOwner) then Exit;
+  if FFreeNotifies = nil then FFreeNotifies := TList.Create;
+  if FFreeNotifies.IndexOf(Observer) >= 0 then Exit;
+  FFreeNotifies.Add(Observer);
+  Observer.FreeNotification(Self)
+end;
+procedure TComponent.RemoveFreeNotification(Observer: TComponent);
+begin
+  if FFreeNotifies <> nil then FFreeNotifies.Remove(Observer);
+  if (Observer <> nil) and (Observer.FFreeNotifies <> nil) then Observer.FFreeNotifies.Remove(Self)
+end;
+procedure TComponent.RemoveFreeNotifications;
+var Observer: TComponent;
+begin
+  if FFreeNotifies = nil then Exit;
+  while FFreeNotifies.Count > 0 do begin
+    Observer := TComponent(FFreeNotifies.Last);
+    { Break the weak link before user code can free another observer. }
+    RemoveFreeNotification(Observer);
+    Observer.Notification(Self,opRemove)
+  end
+end;
+procedure TComponent.Notification(Child: TComponent; Operation: TOperation);
+var I: Integer;
+begin
+  if Operation = opRemove then RemoveFreeNotification(Child);
+  I := ComponentCount;
+  while I > 0 do begin
+    Dec(I);
+    Components[I].Notification(Child,Operation);
+    if I > ComponentCount then I := ComponentCount
+  end
 end;
 procedure TComponent.InsertComponent(Child: TComponent);
 var P: TComponent;
@@ -2392,19 +2653,37 @@ begin
     if P = Child then raise EComponentError.Create('Circular component ownership');
     P := P.Owner
   end;
-  if Child.FOwner = Self then Exit;
-  if Child.FOwner <> nil then Child.FOwner.RemoveComponent(Child);
+  ValidateRename(Child,'',Child.Name);
+  if Child.FOwner <> nil then Child.FOwner.Detach(Child);
   if FChildren = nil then FChildren := TList.Create;
   FChildren.Add(Child);
-  Child.FOwner := Self
+  Child.FOwner := Self;
+  Notification(Child,opInsert)
+end;
+procedure TComponent.Detach(Child: TComponent);
+begin
+  FChildren.Remove(Child);
+  Child.FOwner := nil
 end;
 procedure TComponent.RemoveComponent(Child: TComponent);
 begin
-  if (Child <> nil) and (Child.FOwner = Self) then begin
-    FChildren.Remove(Child);
-    Child.FOwner := nil
-  end
+  if (Child = nil) or (Child.FOwner <> Self) then Exit;
+  Notification(Child,opRemove);
+  Detach(Child);
+  ValidateRename(Child,Child.Name,'')
 end;
+constructor TComponentEnumerator.Create(AComponent: TComponent);
+begin
+  inherited Create;
+  FComponent := AComponent;
+  FIndex := -1
+end;
+function TComponent.GetEnumerator: TComponentEnumerator;
+begin Result := TComponentEnumerator.Create(Self) end;
+function TComponentEnumerator.MoveNext: Boolean;
+begin Inc(FIndex); Result := FIndex < FComponent.ComponentCount end;
+function TComponentEnumerator.GetCurrent: TComponent;
+begin Result := FComponent.Components[FIndex] end;
 function TComponent.GetComponent(Index: Integer): TComponent;
 begin
   if FChildren = nil then raise EListError.Create('Component index out of bounds');
@@ -2614,18 +2893,24 @@ procedure TStrings.SetStrings(const Source: array of string);
 begin AddStrings(Source,True) end;
 procedure TStrings.Append(const Value: string);
 begin Add(Value) end;
-procedure TStrings.Assign(Source: TStrings);
+procedure TStrings.Assign(Source: TPersistent);
+var Items: TStrings;
 begin
+  if not (Source is TStrings) then begin
+    inherited Assign(Source);
+    Exit
+  end;
+  Items := TStrings(Source);
   BeginUpdate;
   try
     Clear;
-    FNameValueSeparator := Source.FNameValueSeparator;
-    FDelimiter := Source.FDelimiter;
-    FQuoteChar := Source.FQuoteChar;
-    FStrictDelimiter := Source.FStrictDelimiter;
-    FLineBreak := Source.FLineBreak;
-    FTrailingLineBreak := Source.FTrailingLineBreak;
-    AddStrings(Source)
+    FNameValueSeparator := Items.FNameValueSeparator;
+    FDelimiter := Items.FDelimiter;
+    FQuoteChar := Items.FQuoteChar;
+    FStrictDelimiter := Items.FStrictDelimiter;
+    FLineBreak := Items.FLineBreak;
+    FTrailingLineBreak := Items.FTrailingLineBreak;
+    AddStrings(Items)
   finally EndUpdate end
 end;
 function TStrings.Equals(Other: TStrings): Boolean;
