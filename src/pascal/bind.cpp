@@ -271,6 +271,9 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     if (!split_units || role != Role::Routine) {
         if (s->routine && role != Role::Field)
             sym->cpp = s->routine->cpp + "_v" + std::to_string(++s->routine->locals);
+        else if (split_units && s->module)
+            sym->cpp = s->module->prefix + (role == Role::Field ? "m" : "v")
+                + std::to_string(++s->module->symbol_count);
         else sym->cpp = fresh(role == Role::Field ? "f" : "v");
     }
     sym->role = role;
@@ -287,9 +290,12 @@ Type* Compiler::type(Kind k, At at, String cpp) {
     Type* t = new Type;
     types.emplace_back(t);
     t->kind = k;
+    t->module = active_module;
     t->at = at;
     if (at) t->name = at->text();
-    t->tag = "PsT" + std::to_string(types.size());
+    t->tag = split_units && active_module
+        ? active_module->prefix + "T" + std::to_string(++active_module->type_count)
+        : "PsT" + std::to_string(types.size());
     t->cpp = std::move(cpp);
     if (t->cpp.empty()) {
         if (k == Kind::Class) t->cpp = t->tag + "*";

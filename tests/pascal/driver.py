@@ -438,3 +438,135 @@ begin
   WriteLn(Pair.Second)
 end.
 """, "42\n21\n", flags=("-L.", "-lprobe", "-Wl,-rpath," + ("@loader_path" if macos else "$ORIGIN")))
+
+
+def _track_objects(compiler, work, total):
+    stamps = {}
+
+    def build(compiled, output):
+        run = subprocess.run([compiler, "--separate", "-O3", "--time=json", "-j2", "main.pas", "-o", "app"],
+                             cwd=work, text=True, capture_output=True)
+        assert run.returncode == 0, run
+        stats = json.loads(run.stderr)
+        assert (stats["compiled"], stats["inputs"]) == (compiled, total), stats
+        assert subprocess.check_output([work / "app"], cwd=work, text=True) == output
+        changed = set()
+        for path in (work / "app.ftlc").glob("*.o"):
+            st = path.stat()
+            stamp = (st.st_ino, st.st_mtime_ns)
+            if stamps.get(path) != stamp:
+                changed.add(path)
+            stamps[path] = stamp
+        assert len(changed) == compiled, (stats, changed)
+        return changed
+
+    return build
+
+
+def test_private_type_dependencies(compiler, work):
+    (work / "main.pas").write_text("program Main; uses Storage, Other; begin WriteLn(ReadValue, ' ', OtherValue) end.")
+    storage = work / "Storage.pas"
+    storage.write_text("""unit Storage;
+interface
+type TPublic = record Value: Integer end;
+function ReadValue: Integer;
+implementation
+type TPrivate = record Value: Integer end;
+var State: TPrivate;
+procedure Inspect(constref Item: TPrivate); cdecl; external name 'inspect_item';
+function ReadValue: Integer;
+begin State.Value := 17; Result := State.Value end;
+end.
+""")
+    other = work / "Other.pas"
+    other.write_text("""unit Other;
+interface
+function OtherValue: Integer;
+implementation
+type TOther = record Value: Integer end;
+var State: TOther;
+function OtherValue: Integer;
+begin State.Value := 9; Result := State.Value end;
+end.
+""")
+    build = _track_objects(compiler, work, 3)
+    all_objects = build(3, "17 9\n")
+    other.write_text(other.read_text().replace("State.Value := 9", "State.Value := 10"))
+    unrelated = build(1, "17 10\n")
+    # A private layout is visible to the storage owner and its own unit,
+    # but must not renumber or expose declarations in the unrelated unit.
+    storage.write_text(storage.read_text().replace("TPrivate = record Value", "TPrivate = record Extra, Value"))
+    assert build(2, "17 10\n") == all_objects - unrelated
+    storage.write_text(storage.read_text().replace("type TPrivate", "type TAdded = record X: Int64 end; TPrivate"))
+    assert build(2, "17 10\n") == all_objects - unrelated
+    build(0, "17 10\n")
+    storage.write_text(storage.read_text().replace("TPublic = record Value", "TPublic = record Extra, Value"))
+    build(3, "17 10\n")
+
+
+def test_inline_private_type_dependencies(compiler, work):
+    (work / "main.pas").write_text("program Main; uses Consumer, Other; begin WriteLn(ReadValue, ' ', OtherValue) end.")
+    (work / "Consumer.pas").write_text("""unit Consumer; interface function ReadValue: Integer;
+implementation uses Storage; function ReadValue: Integer; begin Result := Value end; end.
+""")
+    other = work / "Other.pas"
+    other.write_text("""unit Other; interface function OtherValue: Integer;
+implementation function OtherValue: Integer; begin Result := 9 end; end.
+""")
+    storage = work / "Storage.pas"
+    storage.write_text("""unit Storage;
+interface
+function Value: Integer; inline;
+implementation
+type PPrivate = ^TPrivate;
+     TPrivate = record Next: PPrivate; Value: Integer end;
+var State: TPrivate;
+function Value: Integer;
+begin State.Value := 12; State.Next := @State; Result := State.Next^.Value + SizeOf(State) end;
+end.
+""")
+    build = _track_objects(compiler, work, 4)
+    all_objects = build(4, "28 9\n")
+    other.write_text(other.read_text().replace("Result := 9", "Result := 10"))
+    unrelated = build(1, "28 10\n")
+    storage.write_text(storage.read_text().replace("Next: PPrivate; Value", "Next: PPrivate; Extra: Int64; Value"))
+    # Metadata/storage, the defining unit, and the importing inline caller.
+    assert build(3, "36 10\n") == all_objects - unrelated
+    build(0, "36 10\n")
+
+
+def test_private_class_hierarchy_dependencies(compiler, work):
+    # The implementations import each other. A private descendant still
+    # changes the interval used by an unrelated unit's public ancestor test.
+    (work / "main.pas").write_text("program Main; uses Reader; begin WriteLn(ReadValue) end.")
+    (work / "Reader.pas").write_text("""unit Reader;
+interface
+type TBase = class Value: Integer end;
+function ReadValue: Integer;
+implementation
+uses Factory;
+function ReadValue: Integer;
+var Item: TObject;
+begin Item := NewItem; Result := Ord(Item is TBase) * TBase(Item).Value; Item.Free end;
+end.
+""")
+    factory = work / "Factory.pas"
+    factory.write_text("""unit Factory;
+interface
+function NewItem: TObject;
+implementation
+uses Reader;
+type TChild = class(TBase) end;
+function NewItem: TObject;
+var Item: TChild;
+begin Item := TChild.Create; Item.Value := 42; Result := Item end;
+end.
+""")
+
+    build = _track_objects(compiler, work, 3)
+    build(3, "42\n")
+    factory.write_text(factory.read_text().replace("TChild = class(TBase) end;",
+        "TChild = class(TBase) end; TAdded = class(TBase) end;")
+        .replace("Item: TChild", "Item: TAdded").replace("Item := TChild.Create", "Item := TAdded.Create"))
+    build(3, "42\n")
+    build(0, "42\n")

@@ -65,6 +65,8 @@ void Parser::uses() {
 Module* Compiler::load(const String& path, const String& builtin) {
     if (options.verbose) std::fprintf(stderr, "Compiling %s\n", path.c_str());
     Module* m = new Module;
+    Module* previous_module = active_module;
+    active_module = m;
     modules.emplace_back(m);
     m->builtin = !builtin.empty();
     m->path = path;
@@ -107,10 +109,13 @@ Module* Compiler::load(const String& path, const String& builtin) {
         m->loading = false;
     }
     m->implementation = p.pos;
+    active_module = previous_module;
     return m;
 }
 
 void Compiler::implementation(Module* m) {
+    Module* previous_module = active_module;
+    active_module = m;
     Parser p(*this, m->impl, m->implementation, &m->tokens.back());
     p.uses();
     p.declarations();
@@ -135,6 +140,7 @@ void Compiler::implementation(Module* m) {
     } else p.fail("expected 'begin' for program body");
     p.expect(".");
     if (!p.done()) p.fail("unexpected input after end of program or unit");
+    active_module = previous_module;
 }
 
 void Compiler::visit(Module* m) {
@@ -157,6 +163,7 @@ Translation translate(const String& path, const Options& options, bool separate)
     compiler.visit(root);
     compiler.prepare_types();
     for (auto& [s, token, limit, condition] : compiler.assertions) {
+        compiler.active_module = s->module;
         // Keep token addresses valid as long as any symbols originating
         // here, even after the assertion has been checked.
         condition = compiler.scanner.scan_assertion(token);
@@ -166,6 +173,7 @@ Translation translate(const String& path, const Options& options, bool separate)
         if (!parser.done() || !value.constant) error(token, "expected a constant layout assertion");
         if (value.value) error(token, token.spelling());
     }
+    compiler.active_module = nullptr;
     Translation result = compiler.build(separate);
     // Finish before the driver forks native compilation workers.
     diag_summary();

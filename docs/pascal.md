@@ -34,7 +34,11 @@ for inspection and independent comparisons.
 
 Whole-program builds let the optimizer see across unit boundaries.
 `--separate` groups units into native objects, with shared storage and
-startup in one object. It tracks inputs and reuses an unchanged build
+startup in one object. Each group receives the public type declarations,
+its own units' private declarations, and declarations needed by imported
+inline bodies. Private layout changes therefore rebuild the owning group
+and the storage/metadata object without invalidating unrelated groups.
+It tracks inputs and reuses an unchanged build
 without running the frontend. A changed input still causes a pass over
 the Pascal program. Object reuse and reuse of a bound Pascal unit are
 different milestones.

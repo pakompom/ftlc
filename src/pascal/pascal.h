@@ -13,10 +13,11 @@ struct Options {
 
 String fold(StringView s);
 
-// All groups share declarations. Group zero owns global storage, type
-// metadata, unit initialization order and the program entry point.
+// Group zero owns global storage, type metadata, unit initialization
+// order and the program entry point.
 struct Translation {
     String header, imports, definitions;
+    Vec<String> declarations;
     Vec<String> bodies;
     String source(usize group) const;
 };

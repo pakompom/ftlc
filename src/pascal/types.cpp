@@ -365,11 +365,13 @@ void Compiler::prepare_types() {
     for (auto* root : subclasses[nullptr]) visit(visit, root);
 }
 
-String Compiler::emit_types() {
+String Compiler::emit_types(const UnorderedSet<Type*>* selected, const UnorderedSet<Type*>* prior) {
     String out;
     bool objc = false;
     for (auto& item : types) {
         auto* t = item.get();
+        if (selected && !selected->contains(t)) continue;
+        if (prior && prior->contains(t)) continue;
         if (t->kind == Kind::Record || t->kind == Kind::Class) out += "struct " + t->tag + ";\n";
         if (t->kind == Kind::Class) out += "extern PsVmt " + t->tag + "_vmt;\n";
         if (!t->objc_name.empty()) objc = true;
@@ -380,6 +382,7 @@ String Compiler::emit_types() {
     // All records and class tags are known here. A field by value requires a
     // complete type. References and pointer parameters may name a later class.
     UnorderedSet<Type*> emitted;
+    if (prior) emitted = *prior;
     auto emit = [&](auto&& self, Type* t) -> void {
         if (!t || !emitted.insert(t).second || t == b.object || t->tag == "PsInterfacedObject") return;
         if (t->kind == Kind::Proc) {
@@ -396,7 +399,8 @@ String Compiler::emit_types() {
             out += objects::emit_struct(t);
         }
     };
-    for (auto& t : types) emit(emit, t.get());
+    for (auto& t : types)
+        if (!selected || selected->contains(t.get())) emit(emit, t.get());
     return out;
 }
 

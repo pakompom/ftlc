@@ -187,6 +187,7 @@ struct Overloads {
 };
 
 struct Type {
+    Module* module = nullptr;
     Kind kind = Kind::Void;
     At at = nullptr;
     String name, cpp; // folded Pascal name and complete C++ type spelling
@@ -339,11 +340,12 @@ struct Module {
     Scope* exports = nullptr;
     Scope* impl = nullptr;
     Vec<Module*> dependencies;
+    Vec<Type*> type_uses; // canonical types used without a declaration, e.g. a specialization
     Range initialization, finalization;
     At implementation = nullptr;
     bool program = false, builtin = false, loading = false, visited = false;
     usize group = 0;
-    unsigned routine_count = 0;
+    unsigned routine_count = 0, symbol_count = 0, type_count = 0;
     String prefix;
 };
 
@@ -371,6 +373,11 @@ struct Compiler {
     Vec<Module*> order;
     Vec<Routine*> functions;
     bool split_units = false;
+    Module* active_module = nullptr;
+    Type* use_type(Type* t) {
+        if (active_module) active_module->type_uses.push_back(t);
+        return t;
+    }
     Vec<Routine*>* inline_uses = nullptr;
     void reference(Routine* r) {
         if (!r) return;
@@ -404,7 +411,7 @@ struct Compiler {
     void setup_objects();
     void setup_platform();
     void prepare_types();
-    String emit_types();
+    String emit_types(const UnorderedSet<Type*>* selected = nullptr, const UnorderedSet<Type*>* prior = nullptr);
     String emit_vtables();
     String signature(Routine* r, bool names = true);
     String emit_routine(Routine* r);

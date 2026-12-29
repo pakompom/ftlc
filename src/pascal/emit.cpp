@@ -251,10 +251,11 @@ static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& funct
 String Translation::source(usize group) const {
     const String& storage = group ? imports : definitions;
     String out;
-    out.reserve(64 + header.size() + storage.size() + bodies[group].size());
+    out.reserve(64 + header.size() + declarations[group].size() + storage.size() + bodies[group].size());
     if (bodies.size() > 1)
         out += group ? "#define PS_IMPORT_RUNTIME 1\n" : "#define PS_IMPORT_RUNTIME 0\n";
     out += header;
+    out += declarations[group];
     out += storage;
     out += bodies[group];
     return out;
@@ -305,22 +306,13 @@ static void* ps_resource_data(const PsStr& type, const PsStr& name, int64_t& siz
 Translation Compiler::build(bool separate) {
     Translation result;
     result.bodies.resize(separate ? assign_groups(order, functions) : 1);
+    result.declarations.resize(result.bodies.size());
     String declarations, globals;
-    for (auto* r : functions) {
-        if (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface)) continue;
-        if (result.bodies.size() > 1 && r->local_prototype()) continue;
-        if (r->external) {
-            if (r->cpp.starts_with("ps_") && (r->owner == b.object || !r->sym->scope->module ||
-                                              r->sym->scope->module->builtin)) continue;
-            validate_external(r->at, r->cpp);
-            declarations += "extern \"C\" ";
-        }
-        declarations += signature(r, false) + ";\n";
-    }
+    UnorderedMap<Module*, String> private_imports;
     for (auto* m : order) {
         String* imports = result.bodies.size() > 1 ? &result.imports : nullptr;
         globals += emit_scope(m->exports, true, imports);
-        globals += emit_scope(m->impl, true, imports);
+        globals += emit_scope(m->impl, true, imports ? &private_imports[m] : nullptr);
     }
     // Keep an inline routine available at its call sites without adding
     // every inline implementation to every object's dependency key.
@@ -336,6 +328,7 @@ Translation Compiler::build(bool separate) {
         temporary = 0;
         Module* m = r->scope ? r->scope->module : nullptr;
         usize group = m ? m->group : 0;
+        active_module = m;
         inline_uses = &uses[group];
         try {
             if (uses.size() > 1 && r->local_prototype() && !r->share_body()) uses[group].push_back(r);
@@ -351,6 +344,7 @@ Translation Compiler::build(bool separate) {
     String startup;
     for (auto* m : order) {
         auto block = [&](Range range, const String& name) {
+            active_module = m;
             temporary = 0;
             inline_uses = &uses[m->group];
             if (m->group) declarations += "void " + name + "();\n";
@@ -384,6 +378,7 @@ Translation Compiler::build(bool separate) {
         if (!m->program) startup += finish;
     }
     if (diag_errors()) diag_finish();
+    active_module = nullptr;
     inline_uses = &uses[0];
     result.definitions = emit_vtables();
     inline_uses = nullptr;
@@ -410,9 +405,72 @@ Translation Compiler::build(bool separate) {
     if (units.contains("fpwritejpeg")) result.header +=
 #include "pascal/rtl/images.inc"
     ;
-    result.header += "\n#line 1 \"<Pascal declarations>\"\n";
-    result.header += emit_types();
-    result.header += declarations;
+    // A native group needs the public interface and the private declarations
+    // of its own units. Imported inline bodies add their defining units to
+    // that set, including dependencies discovered through recursive inlines.
+    // The metadata/storage owner deliberately retains every type.
+    UnorderedSet<Type*> public_types;
+    auto add_type = [&](auto& self, UnorderedSet<Type*>& set, Type* t) -> void {
+        if (!t || !set.insert(t).second) return;
+        self(self, set, t->base);
+        self(self, set, t->index);
+        self(self, set, t->meta);
+        self(self, set, t->result);
+        for (auto* f : t->fields) self(self, set, f->type);
+        for (auto* i : t->interfaces) self(self, set, i);
+        for (auto& p : t->params) self(self, set, p.type);
+        for (auto* r : t->methods) {
+            self(self, set, r->result);
+            for (auto& p : r->params) self(self, set, p.type);
+        }
+    };
+    auto add_scope = [&](Scope* scope) {
+        for (auto& [name, s] : scope->names) {
+            add_type(add_type, public_types, s->type);
+            for (auto* sym = s; sym; sym = sym->overload) if (auto* r = sym->routine) {
+                add_type(add_type, public_types, r->result);
+                for (auto& p : r->params) add_type(add_type, public_types, p.type);
+            }
+        }
+    };
+    add_scope(&system);
+    for (auto* m : order) add_scope(m->exports);
+    // Format the common closure once. Native groups extend it with private
+    // declarations instead of repeating work proportional to the public API.
+    result.header += "\n#line 1 \"<Pascal declarations>\"\n" + emit_types(&public_types);
+    for (usize i = 0; i < result.bodies.size(); ++i) {
+        UnorderedSet<Module*> private_units;
+        for (auto* m : order) if (!i || m->group == i) private_units.insert(m);
+        for (auto* r : uses[i])
+            if (r->scope && r->scope->module) private_units.insert(r->scope->module);
+        UnorderedSet<Type*> selected = public_types;
+        for (auto* m : private_units)
+            for (auto* t : m->type_uses) add_type(add_type, selected, t);
+        for (auto& t : types)
+            if (!t->module || private_units.contains(t->module)) add_type(add_type, selected, t.get());
+        String& header = result.declarations[i];
+        header = "\n#line 1 \"<Pascal declarations>\"\n" + emit_types(&selected, &public_types);
+        for (auto* r : functions) {
+            if (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface)) continue;
+            if (result.bodies.size() > 1 && r->local_prototype()) continue;
+            // External declarations have no body scope. Use the symbol's
+            // declaring unit for both private imports and exported routines.
+            Module* m = r->sym ? r->sym->scope->module : nullptr;
+            bool visible_routine = r->owner ? selected.contains(r->owner)
+                : r->sym && m && r->sym->scope == m->exports;
+            if (m && !private_units.contains(m) && !visible_routine) continue;
+            if (r->external) {
+                if (r->cpp.starts_with("ps_") && (r->owner == b.object || !r->sym->scope->module ||
+                                                  r->sym->scope->module->builtin)) continue;
+                validate_external(r->at, r->cpp);
+                header += "extern \"C\" ";
+            }
+            header += signature(r, false) + ";\n";
+        }
+        header += declarations;
+        if (i) for (auto* m : order)
+            if (private_units.contains(m)) header += private_imports[m];
+    }
     result.definitions += globals;
     if (!scanner.resources.empty() || units.contains("classes"))
         result.definitions += emit_resources(scanner.resources);

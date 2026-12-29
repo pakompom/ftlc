@@ -804,6 +804,7 @@ Type* Parser::parse_type(At named) {
         Type* t = c.type(base->kind, named, base->cpp);
         String tag = t->tag;
         *t = *base;
+        t->module = c.active_module;
         t->tag = std::move(tag);
         t->at = named;
         t->name = named->text();

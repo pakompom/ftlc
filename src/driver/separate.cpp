@@ -236,7 +236,7 @@ struct PascalBuild {
         base.field(program.definitions);
         for (usize i = 0; i < program.bodies.size(); ++i) {
             Hasher h = i ? other : base;
-            next.push_back("part:" + h.add_u64(i).field(program.bodies[i]).finish().hex());
+            next.push_back("part:" + h.add_u64(i).field(program.declarations[i]).field(program.bodies[i]).finish().hex());
         }
         next.push_back(opt.input);
         if (names != next) deps.linked.clear();
