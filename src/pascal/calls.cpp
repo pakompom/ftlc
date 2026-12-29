@@ -72,11 +72,12 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
     }
     if (t->kind == Kind::Untyped)
         return arg.lvalue || a->str() || (arg.invoked && a != c.b.nothing) ? Convert1 : Invalid;
-    if (t->kind == Kind::Open) {
+    if (t->kind == Kind::Open || (t->kind == Kind::Dynamic && arg.array_constructor)) {
         if (a == c.b.set) {
             if (!arg.array_constructor) return Invalid;
             if (t->base == c.b.vararg) return Convert4;
-            Match worst = Equivalent;
+            // An open array takes the elements as they are.
+            Match worst = t->kind == Kind::Open ? Equivalent : Convert1;
             for (const Expr& item : arg.items) {
                 Match level = cost(p, item, t->base, false, rank);
                 if (level < 0) return Invalid;

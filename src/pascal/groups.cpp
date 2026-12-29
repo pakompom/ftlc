@@ -196,11 +196,12 @@ static String unit_block(Compiler& compiler, Module* m, Range range, const Strin
     main.main = true;
     main.result = compiler.b.nothing;
     main.scope = m->impl;
+    main.cpp = name;
     p.proc = &main;
     LocalNames names(compiler, name + "_");
     String body = p.statement_list();
     if (!p.done()) p.fail("unexpected input in unit or program body");
-    return "void " + name + "(){\n{\n" + body + "}\nps_return:return;\n}\n";
+    return "void " + name + "(){\n" + compiler.boxes(&main) + "{\n" + body + "}\nps_return:return;\n}\n";
 }
 
 } // namespace groups

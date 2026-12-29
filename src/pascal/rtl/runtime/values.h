@@ -606,6 +606,14 @@ template<class T> struct PsDyn {
     }
 };
 
+template<class T> PsDyn<T> ps_concat(const PsDyn<T>& a, const PsDyn<T>& b) {
+    PsDyn<T> result;
+    result.resize(a.size() + b.size());
+    for (intptr_t i = 0; i < a.size(); ++i) result[i] = a[i];
+    for (intptr_t i = 0; i < b.size(); ++i) result[a.size() + i] = b[i];
+    return result;
+}
+
 // Open arrays borrow storage only for the duration of a call.
 template<class T> struct PsOpen {
     T* ptr = nullptr;

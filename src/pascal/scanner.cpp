@@ -779,7 +779,7 @@ struct State {
         mode.statement_expressions = mode.delphi;
         mode.type_inquiry = name == "objfpc";
         mode.type_helpers = false;
-        mode.implicit_generics = mode.anonymous = mode.references = mode.delphi;
+        mode.implicit_generics = mode.anonymous = mode.references = mode.array_operators = mode.delphi;
         mode.record_composition = false;
         mode.long_strings = mode.delphi;
         mode.pointer_math = !mode.delphi;
@@ -1010,6 +1010,7 @@ struct State {
             else if (arg == "typehelpers") mode.type_helpers = enabled;
             else if (arg == "anonymousfunctions") mode.anonymous = enabled;
             else if (arg == "functionreferences") mode.references = enabled;
+            else if (arg == "arrayoperators") mode.array_operators = enabled;
             else if (arg == "nestedprocvars") mode.nested_procvars = enabled;
             else if (arg == "implicitfunctionspecialization") mode.implicit_generics = enabled;
             else if (arg == "autoderef") mode.auto_deref = enabled;
@@ -1020,7 +1021,7 @@ struct State {
             // These extensions are already enabled by the parser in every
             // supported dialect. Do not silently accept disabling them.
             else if (enabled && (arg == "out" || arg == "result" || arg == "exceptions")) return;
-            else if (arg != "objectivec1" && arg != "advancedrecords" && arg != "nestedprocvars")
+            else if (arg != "objectivec1" && arg != "advancedrecords")
                 error(at, "unsupported mode switch '" + arg + "'");
         } else if (cmd != "codepage" && cmd != "apptype" && cmd != "imagebase" && cmd != "asmmode"
                  && cmd != "setpeflags" && cmd != "optimization" && cmd != "excessprecision"

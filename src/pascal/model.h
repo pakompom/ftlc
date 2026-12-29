@@ -598,6 +598,7 @@ struct Compiler {
     Type* type(Kind k, At at = nullptr, String cpp = {});
     generic::Instance* instantiate(Generic* generic, Vec<generic::Argument> arguments, At at);
     String type_key(const Type* t) const;
+    Type* value_type(const Expr& e) const;
     Type* pointer(Type* base, bool pointer_math = false);
     Type* meta(Type* base);
     Type* integer(int bytes, bool uns);
@@ -629,7 +630,7 @@ struct Compiler {
     String signature(Routine* r, bool names = true);
     String prototype(Routine* r);
     String emit_routine(Routine* r);
-    String box_type(Routine* r);
+    String boxes(Routine* r);
     String closure(Routine* r, Type* t, bool plain);
     String emit_late_storage();
     String emit_scope(Scope* s, bool global);

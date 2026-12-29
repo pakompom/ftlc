@@ -162,14 +162,15 @@ static String local_cleanup(Routine* r) {
 static bool is_self(Symbol* s) { return s->scope->owner && s->name == "self"; }
 
 // Storage shared by a call and the closures it creates.
-String Compiler::box_type(Routine* r) {
+String Compiler::boxes(Routine* r) {
+    if (r->boxed.empty()) return {};
     String out = "struct " + r->cpp + "_boxed{int ps_refs=1;\n";
     for (auto* s : r->boxed) {
         if (is_self(s)) out += self_type(s->frame()) + " ps_self;\n";
         else if (s->typed_const) out += s->type->cpp + "* " + s->cpp + "_static;\n";
         else out += s->type->cpp + " " + s->cpp + "{};\n";
     }
-    return out + "};\n";
+    return out + "};\nPsBox<" + r->cpp + "_boxed> " + r->cpp + "_box(new " + r->cpp + "_boxed);\n";
 }
 
 // Rebind the names of boxed storage at the start of a closure's body.
@@ -250,7 +251,7 @@ String Compiler::emit_routine(Routine* r) {
     String out = unbox(r);
     String cell = r->cpp + "_result";
     if (!r->boxed.empty()) {
-        out += box_type(r) + "PsBox<" + r->cpp + "_boxed> " + r->cpp + "_box(new " + r->cpp + "_boxed);\n";
+        out += boxes(r);
         String shadow;
         for (auto* s : r->boxed) {
             String place = r->cpp + "_box->";

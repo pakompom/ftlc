@@ -17,7 +17,7 @@ struct Mode {
     bool io_check : 1 = true, extended_syntax : 1 = true, assertions : 1 = false, scoped_enums : 1 = false;
     bool statement_expressions : 1 = true, type_inquiry : 1 = false, record_composition : 1 = false;
     bool type_helpers : 1 = false, implicit_generics : 1 = true;
-    bool anonymous : 1 = true, references : 1 = true, nested_procvars : 1 = false;
+    bool anonymous : 1 = true, references : 1 = true, nested_procvars : 1 = false, array_operators : 1 = true;
     bool inlining : 1 = true, stack_frames : 1 = false;
     u8 alignment = 8, enum_size = 1, pack_set = 1;
 
@@ -26,7 +26,7 @@ struct Mode {
         for (bool b : {pc24, compact, delphi_order, integer32, bool_complete, range_check, overflow_check, pointer_math,
                        auto_deref, long_strings, typed_address, delphi, writable_const, io_check, extended_syntax,
                        assertions, scoped_enums, statement_expressions, type_inquiry, record_composition, type_helpers,
-                       implicit_generics, anonymous, references, nested_procvars,
+                       implicit_generics, anonymous, references, nested_procvars, array_operators,
                        inlining, stack_frames}) bits = bits * 2 + b;
         return ((bits << 16) + (alignment << 8) + (enum_size << 4) + pack_set) * 0x9e3779b97f4a7c15;
     }

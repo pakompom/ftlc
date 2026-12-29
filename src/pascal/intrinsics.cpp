@@ -870,6 +870,11 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     }
     if (name == "pos" || name == "concat") {
         if (name == "pos") count(2, 3);
+        else if (t->kind == Kind::Dynamic) {
+            String code = x;
+            for (usize i = 1; i < n; ++i) code = "ps_concat(" + code + "," + as(i, t) + ")";
+            return pure(t, code);
+        }
         Type* s = b.str;
         for (const Expr& part : args)
             if (part.type->wide || part.type == b.pwide) s = b.wide;

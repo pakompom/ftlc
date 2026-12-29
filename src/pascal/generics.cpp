@@ -355,6 +355,17 @@ Expr Parser::overload_set(Vec<Symbol*> found, At at) {
     return e;
 }
 
+// The type of a variable or parameter that takes its type from a value. An
+// untyped constant gets the default type for its value.
+Type* Compiler::value_type(const Expr& e) const {
+    Type* t = e.type;
+    if (e.is_type || !t || t == b.nothing || t == b.nil || t == b.set) return nullptr;
+    if (t->kind == Kind::Int && e.constant && !e.explicit_ordinal && !t->at && t->bytes <= 4)
+        return e.value > INT32_MAX ? b.i64 : b.i32;
+    if (e.real && e.literal) return b.dbl;
+    return t;
+}
+
 namespace generic {
 
 // Deduce parameters by matching the declared type of each formal, still in
@@ -379,16 +390,6 @@ struct Deduction {
         return at;
     }
 
-    // A literal has no declared type. Use the default type for its value.
-    Type* argument_type(const Expr& e) {
-        Type* t = e.type;
-        if (e.is_type || t == c.b.nothing || t == c.b.nil || t == c.b.set) return nullptr;
-        if (t->kind == Kind::Int && e.literal && t->bytes <= 4)
-            return e.value > INT32_MAX ? c.b.i64 : c.b.i32;
-        if (e.real && e.literal) return c.b.dbl;
-        return t;
-    }
-
     bool match(At at, At end, Type* t, const Expr* e = nullptr) {
         if (at < end && at->text() == "specialize") ++at;
         if (at >= end || !t) return true;
@@ -410,7 +411,7 @@ struct Deduction {
         if (at->text() == "array" && at[1].text() == "of") {
             if (e && t == c.b.set) {
                 for (const auto& item : e->items)
-                    if (!match(at + 2, end, argument_type(item), &item)) return false;
+                    if (!match(at + 2, end, c.value_type(item), &item)) return false;
                 return true;
             }
             return t->array() && match(at + 2, end, t->base);
@@ -455,7 +456,7 @@ struct Deduction {
             At stop = at;
             while (at < end && at->text() != ";" && at->text() != ")") ++at;
             for (usize k = 0; k <= names && i < args.size(); ++k, ++i)
-                if (typed && !match(type, stop, args[i].type == c.b.set ? args[i].type : argument_type(args[i]), &args[i])) return false;
+                if (typed && !match(type, stop, args[i].type == c.b.set ? args[i].type : c.value_type(args[i]), &args[i])) return false;
         }
         for (const auto& argument : found) if (!argument.type) return false;
         return i == args.size();

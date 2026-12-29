@@ -336,6 +336,11 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         if (t->pointer() || t->kind == Kind::Proc || (cast && t->ordinal())) return result("((" + t->cpp + ")nullptr)");
         invalid();
     }
+    if (t->kind == Kind::Dynamic && e.array_constructor) {
+        String items;
+        for (Expr& item : e.items) items += (items.empty() ? "" : ",") + convert(std::move(item), t->base).code;
+        return result(t->cpp + "{" + items + "}");
+    }
     // Fixed arrays have nominal type identity, including when their C++
     // representations have identical lengths. Open array views are bound
     // by the call, never by a general value conversion.
