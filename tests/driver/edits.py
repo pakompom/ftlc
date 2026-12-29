@@ -25,6 +25,29 @@ int main(void) { printf("%d", value()); }
     check(compiler, work, files, 0, "34")
 
 
+def test_musttail(compiler, work):
+    # A cached body cannot replay a codegen warning. Recompile the marked
+    # calls after an unrelated edit, even in a unit with a function pack.
+    (work / "callee.c").write_text("""
+long inc(long x) { return x + 1; }
+long last(long a,long b,long c,long d,long e,long f,long g,long h,long i) { return i; }
+""")
+    caller = "/*" + " " * (4 << 20) + """*/
+long inc(long), last(long,long,long,long,long,long,long,long,long);
+__attribute__((noinline)) long fast(long x) { [[clang::musttail]] return inc(x); }
+__attribute__((noinline)) long slow(long x) {
+    __attribute__((musttail)) return last(1,2,3,4,5,6,7,8,x);
+}
+"""
+    for compiled, value in [(2, 41), (1, 42)]:
+        (work / "caller.c").write_text(caller + f"int main(void) {{ return fast(slow({value})) != {value+1}; }}")
+        cmd = [compiler, "--separate", "-O3", "--time=json", "caller.c", "callee.c", "-o", "test"]
+        err = subprocess.run(cmd, check=True, cwd=work, text=True, capture_output=True).stderr
+        assert err.count("[-Wmusttail]") == 1 and "passed on the stack" in err, err
+        assert json.loads(err.splitlines()[-1])["compiled"] == compiled, err
+        subprocess.run([work / "test"], check=True, cwd=work)
+
+
 def test_large_source(compiler, work):
     # Reach the large-file policy without generating thousands of test
     # functions. Reorder definitions so surviving code has to bind its

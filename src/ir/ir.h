@@ -197,7 +197,8 @@ struct alignas(64) Inst {
     bool int_addr : 1 = false;
     bool call_copy : 1 = false;
     MemBuiltin builtin_mem : 2 = MemBuiltin::None; // The length can become known only after inlining.
-    bool fresh = false;
+    bool musttail : 1 = false;
+    bool fresh : 1 = false;
     bool lifetime = false;
     u8 tbaa = 0;
     bool boolean = false;
@@ -485,6 +486,24 @@ struct A64ArgCursor {
     }
     u32 varargs_at() const { return (stack + 7) & ~7u; }
 };
+
+enum class TailMiss : u8 {
+    None, Unoptimized, PointerAtO0, StackArgs, LocalAddress, LocalInMemory, Setjmp, WorkAfter, Other
+};
+struct MustTail {
+    u64 at;
+    const Inst* call;
+    TailMiss why;
+};
+extern bool musttail_marked;
+[[nodiscard]] ThinVec<MustTail>* musttail_of(const Function& f, bool make = false);
+[[nodiscard]] inline bool has_musttail(const Function& f) {
+    return std::atomic_ref<bool>(musttail_marked).load(std::memory_order_relaxed) && musttail_of(f);
+}
+inline void missed_tail(ThinVec<MustTail>& list, const Inst* c, TailMiss why) {
+    for (MustTail& x : list)
+        if (x.call == c && x.why == TailMiss::None) x.why = why;
+}
 
 struct Function {
     String name;

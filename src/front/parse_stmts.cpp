@@ -3328,6 +3328,17 @@ Parser::MoveSource Parser::move_source(Expr* e) {
     return {};
 }
 
+void Parser::mark_musttail_return(Expr* e, SrcLoc loc) {
+    Expr* c = e;
+    while (c && c->kind == ExprKind::Cast) c = c->a;
+    if (c && c->kind == ExprKind::Comma && c->a->kind == ExprKind::Call && c->b->kind == ExprKind::Var)
+        c = c->a;
+    if (c && c->kind == ExprKind::Call) c->bit_offset = Expr::musttail_call;
+    else if (!in_runtime())
+        warning(Warn::Musttail, loc, "FTLC does not make this 'musttail' return a tail call: its value is not the "
+                "result of a call");
+}
+
 Stmt* Parser::return_stmt(SrcLoc loc) {
     bool saved_ref = ref_return_ctx_;
     ref_return_ctx_ = cxx() && fn_ && fn_->ty->base && (fn_->ty->base->kind == TypeKind::Ref
@@ -3345,6 +3356,7 @@ Stmt* Parser::return_stmt(SrcLoc loc) {
     usize e_from = pos_;
     Expr* e = is(Tok::Semi) ? nullptr : is(Tok::LBrace) && cxx() ? initializer() : expression();
     ref_return_ctx_ = saved_ref;
+    if (toks_[e_from - 1].suffix & SufMustTail) [[unlikely]] mark_musttail_return(e, loc);
     if (no_odr_use_fn_ == fn_) {
         expect(Tok::Semi);
         return mk_stmt(StmtKind::Empty, loc);

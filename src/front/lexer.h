@@ -133,6 +133,7 @@ enum : u8 { SufStr8 = 0x04 };
 enum : u8 { SufRestrictName = 0x80 };
 enum : u8 { SufGlobalStd = 0x20, SufGlobalGap = 0x10 };
 enum : u8 { SufFallthrough = 1 };
+enum : u8 { SufMustTail = 1 };
 
 struct Token {
     Tok kind;

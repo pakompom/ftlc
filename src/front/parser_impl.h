@@ -6142,6 +6142,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     };
     MoveSource move_source(Expr* e);
     Stmt* return_stmt(SrcLoc loc);
+    __attribute__((noinline)) void mark_musttail_return(Expr* e, SrcLoc loc);
     struct ReturnSyntax {
         SrcLoc loc;
         usize e_from;

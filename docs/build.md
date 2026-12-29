@@ -80,5 +80,5 @@ build/ftlc "${flags[@]}" src/unity.cpp -o build/cross-$target
 build/cross-$target "${flags[@]}" -fsigned-char src/unity.cpp -o build/$target/ftlc
 ```
 
-See the [upstream build notes](https://github.com/rysana-os/ftlc/blob/0.5.3/docs/build.md)
+See the [upstream build notes](https://github.com/rysana-os/ftlc/blob/0.5.4/docs/build.md)
 for other target defines and the optional release runtime cache.

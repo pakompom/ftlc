@@ -47,7 +47,8 @@ jobs:
   release:
     needs: check
     if: needs.check.outputs.released != 'true'
-    runs-on: ubuntu-24.04
+    # A larger runner shows the compiler's own parallelism: set the repository variable RELEASE_RUNNER to its label.
+    runs-on: ${{ vars.RELEASE_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
       contents: write
@@ -103,7 +104,9 @@ jobs:
           echo "MEMO=-DFTLC_RTMEMO_IMAGE=$(sha256sum build/gen/rtmemo.inc | cut -c1-64)" >> "$GITHUB_ENV"
       - name: Stages 2 and 3 (same bytes)
         run: |
+          start=$(date +%s.%N)
           build/stage1 $FLAGS $MEMO -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage2
+          echo "SELF_SECONDS=$(date +%s.%N | awk -v s="$start" '{ printf "%.1f", $1 - s }')" >> "$GITHUB_ENV"
           build/stage2 $FLAGS $MEMO -Isrc -Ibuild/gen src/unity.cpp -static -o build/stage3
           cmp build/stage2 build/stage3
       - name: Binaries
@@ -133,6 +136,9 @@ jobs:
           while read -r sum name; do test -s "dist/${name#\*}"; done < checksums.txt
           test "$(ls dist | LC_ALL=C sort)" = "$(sed 's/^[0-9a-f]* \*\{0,1\} *//' checksums.txt | LC_ALL=C sort)"
           cd dist && diff <(sha256sum * | sort -k 2) <(sed 's/ \*/  /' ../checksums.txt | sort -k 2)
+      - name: Summary
+        run: |
+          echo "FTLC $VERSION compiled itself at -O3 in $SELF_SECONDS s on $(nproc) cores; stages 2 and 3 are the same bytes." >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
       # For the site: one line, the version as the binary prints it (and as src/version.h has it).
       - name: latest.txt
         run: |
