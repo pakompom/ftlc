@@ -23,7 +23,7 @@ bool is_intrinsic(StringView name) {
         "length", "setlength", "copy", "delete", "insert", "pos", "setstring", "uniquestring", "concat",
         "include", "exclude", "stringofchar", "upcase", "strlen", "strpas", "strcomp", "ansistrcomp",
         "utf8encode", "utf8decode", "widechartostring", "ntole", "leton", "getfpcheapstatus",
-        "getcurrentthreadid", "getprocessid", "setcodepage", "stringcodepage", "setmultibyteconversioncodepage"
+        "getcurrentthreadid", "getprocessid", "hinstance", "setcodepage", "stringcodepage", "setmultibyteconversioncodepage"
     };
     return names.contains(name);
 }
@@ -316,6 +316,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     }
     if (name == "paramcount") { exact(0); return Expr(b.i32, "(ps_argc-1)"); }
     if (name == "getcurrentthreadid") { exact(0); return Expr(b.u64, "((uintptr_t)pthread_self())"); }
+    if (name == "hinstance") { exact(0); return Expr(b.u64, "uint64_t(0)"); }
     if (name == "getprocessid") { exact(0); return Expr(b.i32, "getpid()"); }
     if (name == "getfpcheapstatus") {
         exact(0);

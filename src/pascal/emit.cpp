@@ -260,6 +260,48 @@ String Translation::source(usize group) const {
     return out;
 }
 
+// The root object owns all compiled resources, even those declared by
+// units. Keep the payload out of other objects' shared header and cache key.
+static String emit_resources(Vec<Scanner::Resource>& entries) {
+    if (entries.empty())
+        return "static void* ps_resource_data(const PsStr&,const PsStr&,int64_t&){return nullptr;}\n";
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+        if (a.type != b.type) return a.type < b.type;
+        if (a.name != b.name) return a.name < b.name;
+        return a.language < b.language;
+    });
+    String out = "static const struct PsResource { const char *type,*name,*data; int64_t size; } ps_resources[]={\n";
+    const Scanner::Resource* prev = nullptr;
+    for (const auto& e : entries) {
+        if (prev && prev->type == e.type && prev->name == e.name && prev->language == e.language)
+            error(e.at, "duplicate resource '" + e.name + "' of type '" + e.type + "' for language " +
+                  std::to_string(e.language), &prev->at, "first resource here");
+        out += "{" + quoted(e.type) + "," + quoted(e.name) + "," + quoted(e.data) + ","
+            + std::to_string(e.data.size()) + "},\n";
+        prev = &e;
+    }
+    // A lookup without an explicit language selects the lowest language ID.
+    out += R"pas(};
+static void* ps_resource_data(const PsStr& type, const PsStr& name, int64_t& size) {
+    size_t lo = 0, hi = sizeof(ps_resources) / sizeof(ps_resources[0]);
+    const PsResource* match = nullptr;
+    while (lo < hi) {
+        size_t mid = lo + (hi-lo)/2;
+        const auto& item = ps_resources[mid];
+        int cmp = strcmp(item.type,type.data());
+        if (!cmp) cmp = strcmp(item.name,name.data());
+        if (!cmp) match = &item;
+        if (cmp < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    if (!match) return nullptr;
+    size = match->size;
+    return (void*)match->data;
+}
+)pas";
+    return out;
+}
+
 Translation Compiler::build(bool separate) {
     Translation result;
     result.bodies.resize(separate ? assign_groups(order, functions) : 1);
@@ -372,6 +414,8 @@ Translation Compiler::build(bool separate) {
     result.header += emit_types();
     result.header += declarations;
     result.definitions += globals;
+    if (!scanner.resources.empty() || units.contains("classes"))
+        result.definitions += emit_resources(scanner.resources);
     String& out = result.bodies[0];
     out += "\n#line 1 \"<Pascal startup>\"\nint main(int argc,char** argv){\nps_argc=argc;ps_argv=argv;\n";
     out += "void (*ps_finish[" + std::to_string(order.size()) + "])();int ps_count=0;\n";

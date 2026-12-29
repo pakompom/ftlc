@@ -148,6 +148,60 @@ static String lookup(Scanner& scan, const String& dir, String name) {
     return {};
 }
 
+// Win32 .res records are portable little-endian data, not native structs.
+// Keep descriptor reads inside the variable-size part of the header.
+static void read_resources(Scanner& scan, const Token& at, const String& path, StringView data) {
+    constexpr u8 signature[32] = {0,0,0,0,32,0,0,0,255,255,0,0,255,255};
+    usize pos = 0;
+    auto fail = [&](const char* reason) {
+        error(at, "invalid compiled resource '" + path + "' at byte " + std::to_string(pos) + ": " + reason);
+    };
+    if (data.size() < sizeof signature || memcmp(data.data(), signature, sizeof signature))
+        fail("expected Win32 .res header");
+    pos = sizeof signature;
+    auto word = [&](usize offset) -> u16 { return u8(data[offset]) | (u16(u8(data[offset+1])) << 8); };
+    auto dword = [&](usize offset) -> u32 { return word(offset) | (u32(word(offset+2)) << 16); };
+    while (pos < data.size()) {
+        if (data.size() - pos < 8) fail("truncated record");
+        usize size = dword(pos), header = dword(pos + 4);
+        if (header < 28 || (header & 3) || header > data.size() - pos) fail("invalid header size");
+        usize payload = pos + header, end = payload - 16;
+        if (size > data.size() - payload) fail("truncated payload");
+        pos += 8;
+        auto next = [&]() {
+            if (pos >= end) fail("truncated type or name");
+            pos += 2;
+            return word(pos - 2);
+        };
+        auto descriptor = [&]() -> String {
+            u32 ch = next();
+            if (ch == 0xffff) return "#" + std::to_string(next());
+            String value;
+            for (; ch; ch = next()) {
+                if (ch >= 0xd800 && ch <= 0xdfff) {
+                    u32 low = next();
+                    if (ch >= 0xdc00 || low < 0xdc00 || low >= 0xe000) fail("invalid UTF-16");
+                    ch = 0x10000 + ((ch - 0xd800) << 10) + (low - 0xdc00);
+                }
+                put_utf8(value, ch);
+            }
+            // A literal name beginning with '#' is distinct from an ordinal.
+            if (value.starts_with('#')) value.insert(0, "#");
+            return fold(value);
+        };
+        auto type = descriptor(), name = descriptor();
+        if (end - pos >= 4) fail("unexpected bytes after name");
+        scan.resources.push_back({at, std::move(type), std::move(name), word(end+6),
+                                  String(data.substr(payload, size))});
+        pos = payload + size;
+        if (pos != data.size()) {
+            usize padding = (4 - (size & 3)) & 3;
+            if (padding > data.size() - pos) fail("truncated padding");
+            pos += padding;
+        }
+    }
+}
+
 static String cpu() {
     if (arch_info.arch == Arch::X64) return "x86_64";
     if (arch_info.arch == Arch::A64) return "aarch64";
@@ -719,6 +773,32 @@ struct State {
         }
         return result;
     }
+    String include_path(const Token& at, const String& name) {
+        String path = lookup(scanner, directory(*at.file), name);
+        for (const String& dir : scanner.options.include_dirs) {
+            if (!path.empty()) break;
+            path = lookup(scanner, dir, name);
+        }
+        return path;
+    }
+
+    void resource(const Token& at, String name) {
+        if (!fold(name).ends_with(".res"))
+            error(at, "expected a compiled .res file in resource directive");
+        bool wildcard = name.size() == 5 && name.front() == '*';
+        if (wildcard) {
+            String stem = unit.substr(unit.rfind('/') + 1);
+            name = stem.substr(0, stem.rfind('.')) + name.substr(1);
+        }
+        String path = include_path(at, name);
+        // Projects often omit the platform-specific default resource.
+        if (path.empty() && wildcard) return;
+        String body;
+        auto* bytes = path.empty() ? nullptr : source_file(path, body);
+        if (!bytes) error(at, "cannot read resource '" + name + "'");
+        read_resources(scanner, at, path, *bytes);
+    }
+
     void include(Token at, const String& name, unsigned depth) {
         if (name.empty()) error(at, "expected include filename");
         if (name.front() == '%' && name.back() == '%') {
@@ -734,13 +814,7 @@ struct State {
             return;
         }
         if (depth >= 64) error(at, "include nesting exceeds 64 files");
-        String path = lookup(scanner, directory(*at.file), name);
-        if (path.empty()) {
-            for (const String& dir : scanner.options.include_dirs) {
-                path = lookup(scanner, dir, name);
-                if (!path.empty()) break;
-            }
-        }
+        String path = include_path(at, name);
         String body;
         auto* bytes = path.empty() ? nullptr : source_file(path, body);
         if (!bytes) error(at, "cannot read include '" + name + "'");
@@ -845,8 +919,8 @@ struct State {
             else if (arg == "8" || arg == "c" || arg == "+" || arg == "on" || arg == "default") mode.alignment = 8;
             else if (arg == "16") mode.alignment = 16;
             else error(at, "invalid record alignment");
-        } else if (cmd == "r" && arg != "+" && arg != "-") {
-            // Resource files are a linker concern.
+        } else if (cmd == "resource" || (cmd == "r" && arg != "+" && arg != "-")) {
+            resource(at, path_argument(at, value));
         } else if (cmd == "inline" && arg == "auto") mode.inlining = true;
         else if ((cmd == "x" || cmd == "extendedsyntax") && !module_header())
             warn_at(Warn::Cpp, at, "extended syntax is a module switch and must precede declarations");

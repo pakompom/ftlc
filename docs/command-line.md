@@ -35,6 +35,11 @@ ftlc --emit-cpp main.pas -o main.cpp
   evaluate to 3, 3, 1 and 30301. This compatibility level selects source
   branches. Support for individual language and library features varies.
   Use `{$ifdef FTLPAS}` to identify this compiler.
+- `{$R file.res}` embeds compiled Win32 resources in the executable.
+  `Classes.TResourceStream` reads them by name or ID. The compiler looks
+  beside the source and in `-Fi` directories. `{$R *.res}` uses the
+  module's basename and allows the default file to be absent. Compile
+  resource scripts to `.res` before using them here.
 - `--separate` caches groups of Pascal units under `<output>.ftlc`.
   `--time=json` reports native object counts and time in the Pascal
   frontend. A one-program `--separate -c` produces one native object.

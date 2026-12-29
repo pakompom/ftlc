@@ -2181,6 +2181,7 @@ type
     function GetCurrent: TComponent;
     property Current: TComponent read GetCurrent;
   end;
+  EResNotFound = class(Exception) end;
   EStreamError = class(Exception) end;
   EReadError = class(EStreamError) end;
   EWriteError = class(EStreamError) end;
@@ -2260,6 +2261,17 @@ type
     procedure SaveToFile(const FileName: string);
     property Memory: Pointer read FMemory;
     property SizeBoundsSeek: Boolean read FSizeBoundsSeek write FSizeBoundsSeek;
+  end;
+  TResourceStream = class(TCustomMemoryStream)
+  private
+    procedure Initialize(Instance: TFPResourceHMODULE; const AName, AType: string; Numeric: Boolean);
+  public
+    constructor Create(Instance: TFPResourceHMODULE; const ResName: string; ResType: PAnsiChar); overload;
+    constructor Create(Instance: TFPResourceHMODULE; const ResName: string; ResType: PWideChar); overload;
+    constructor CreateFromID(Instance: TFPResourceHMODULE; ResID: Integer; ResType: PAnsiChar); overload;
+    constructor CreateFromID(Instance: TFPResourceHMODULE; ResID: Integer; ResType: PWideChar); overload;
+    function Write(const Buffer; Count: Integer): Integer; override; overload;
+    procedure SetSize(const NewSize: Int64); override;
   end;
   TMemoryStream = class(TCustomMemoryStream)
   private
@@ -3131,6 +3143,51 @@ var F: TFileStream;
 begin
   F := TFileStream.Create(FileName,fmCreate);
   try SaveToStream(F) finally F.Free end
+end;
+function ResourceData(const AType, AName: string; out N: Int64): Pointer; external name 'ps_resource_data';
+function ResourceType(Kind: PAnsiChar): string; overload;
+begin
+  if PtrUInt(Kind) < 65536 then Result := '#' + IntToStr(PtrUInt(Kind))
+  else Result := Kind
+end;
+function ResourceType(Kind: PWideChar): string; overload;
+begin
+  if PtrUInt(Kind) < 65536 then Result := '#' + IntToStr(PtrUInt(Kind))
+  else Result := Kind
+end;
+function ResourceKey(const Name: string): string;
+var ID, Code: Integer;
+begin
+  if (Length(Name) > 0) and (Name[1] = '#') then begin
+    Val(Copy(Name,2,Length(Name)), ID, Code);
+    if (Code = 0) and (ID >= 0) and (ID < 65536) then Exit('#' + IntToStr(ID));
+    Exit('#' + LowerCase(Name))
+  end;
+  Result := LowerCase(Name)
+end;
+procedure TResourceStream.Initialize(Instance: TFPResourceHMODULE; const AName, AType: string; Numeric: Boolean);
+var Key: string; P: Pointer; N: Int64;
+begin
+  if Numeric then Key := '#' + AName else Key := ResourceKey(AName);
+  P := nil;
+  if Instance = HInstance then P := ResourceData(ResourceKey(AType),Key,N);
+  if P = nil then raise EResNotFound.CreateFmt('Resource "%s" not found',[AName]);
+  SetPointer(P,N)
+end;
+constructor TResourceStream.Create(Instance: TFPResourceHMODULE; const ResName: string; ResType: PAnsiChar);
+begin inherited Create; Initialize(Instance,ResName,ResourceType(ResType),False) end;
+constructor TResourceStream.Create(Instance: TFPResourceHMODULE; const ResName: string; ResType: PWideChar);
+begin inherited Create; Initialize(Instance,ResName,ResourceType(ResType),False) end;
+constructor TResourceStream.CreateFromID(Instance: TFPResourceHMODULE; ResID: Integer; ResType: PAnsiChar);
+begin inherited Create; Initialize(Instance,IntToStr(ResID),ResourceType(ResType),True) end;
+constructor TResourceStream.CreateFromID(Instance: TFPResourceHMODULE; ResID: Integer; ResType: PWideChar);
+begin inherited Create; Initialize(Instance,IntToStr(ResID),ResourceType(ResType),True) end;
+function TResourceStream.Write(const Buffer; Count: Integer): Integer;
+begin raise EStreamError.Create('Writing to TResourceStream is not supported') end;
+procedure TResourceStream.SetSize(const NewSize: Int64);
+begin
+  { Read-only streams keep their original size. }
+  if (NewSize < Low(LongInt)) or (NewSize > High(LongInt)) then raise ERangeError.Create('Range check error')
 end;
 procedure TMemoryStream.Resize(NewSize: Int64);
 var Capacity, Growth: PtrInt;

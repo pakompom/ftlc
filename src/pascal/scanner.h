@@ -59,6 +59,13 @@ struct Scanner {
         Vec<Token> condition;
     };
     Vec<Unique<LayoutAssertion>> assertions;
+    struct Resource {
+        Token at;
+        String type, name;
+        u16 language;
+        String data;
+    };
+    Vec<Resource> resources;
     // The same directories are searched for every import in a unit graph.
     StringMap<StringMap<String>> directories;
     StringMap<Vec<String>> unit_paths;
