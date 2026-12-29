@@ -195,6 +195,12 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             error(*(e.origin ? e.origin : pos), "expected a value, got a type name '" + display_type(from) + "'");
         invalid();
     }
+    if (from != t && (from->kind == Kind::Record || t->kind == Kind::Record)) {
+        At at = e.origin ? e.origin : pos;
+        if (cast)
+            if (auto overloaded = operator_call(at, "explicit", {e}, t)) return std::move(*overloaded);
+        if (auto overloaded = operator_call(at, ":=", {e}, t)) return std::move(*overloaded);
+    }
     if (cast && t->ordinal()) {
         if (e.numeric_address && t->kind == Kind::Int && (from == b.nil || from->kind == Kind::Pointer))
             return convert(ordinal_value(b.u64, e.value, false), t, true);

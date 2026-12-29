@@ -7,10 +7,10 @@ namespace calls {
 
 // Rank conversions by severity before comparing distances. A single
 // narrowing conversion cannot win against several widening conversions.
-enum Match { Invalid = -1, Exact, Equivalent, Convert1, Convert2, Convert3, Convert4 };
+enum Match { Invalid = -1, Exact, Equivalent, Convert1, Convert2, Convert3, Convert4, UserConversion };
 
 struct Rank {
-    unsigned count[Convert4 + 1]{};
+    unsigned count[UserConversion + 1]{};
     // Distances between full Int64 and QWord ranges need a carry bit
     // when several parameters widen in the same call.
     u64 distance = 0;
@@ -21,7 +21,7 @@ struct Rank {
         carry += distance < delta;
     }
     int compare(const Rank& other) const {
-        for (int i = Convert4; i >= Convert1; --i)
+        for (int i = UserConversion; i >= Convert1; --i)
             if (count[i] != other.count[i]) return count[i] < other.count[i] ? -1 : 1;
         if (count[Exact] != other.count[Exact]) return count[Exact] > other.count[Exact] ? -1 : 1;
         if (count[Equivalent] != other.count[Equivalent]) return count[Equivalent] < other.count[Equivalent] ? -1 : 1;
@@ -132,6 +132,7 @@ static Match cost(Compiler& c, const Expr& arg, Type* t, bool ref, Rank& rank) {
 }
 
 static String spelling(Symbol* sym) {
+    if (sym->routine && !sym->routine->operation.empty()) return "operator " + sym->routine->operation;
     return sym->at && sym->at->text() == sym->name ? sym->at->spelling() : sym->name;
 }
 
@@ -157,10 +158,13 @@ static bool same_call_signature(const Vec<Param>& a, const Vec<Param>& b) {
     return true;
 }
 
-static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At at) {
+static Routine* find_operator(Parser& p, At at, StringView operation, const Vec<Expr>& args,
+                              Type* target, bool probe);
+
+static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At at, bool probe = false) {
     Compiler& c = p.c;
     Symbol* sym = callee.sym;
-    if (callee.bound_accessor) return sym->routine;
+    if (callee.bound_routine) return sym->routine;
     Routine* found = nullptr;
     Routine* tie = nullptr;
     Rank best;
@@ -168,7 +172,8 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
     const bool multiple = choices.multiple();
     // A unit's overload group belongs to the interface if it first
     // declared the name, even when the implementation adds more choices.
-    bool method = sym->routine->owner;
+    bool operation = !sym->routine->operation.empty();
+    bool method = sym->routine->owner && !operation;
     Scope* nearest = method ? nullptr : sym->scope;
     if (!method && callee.candidates) {
         Module* unit = nearest->module;
@@ -202,7 +207,16 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
         bool valid = true;
         for (usize i = 0; i < min(args.size(), params.size()); ++i) {
             auto& param = params[i];
-            Match level = cost(c, args[i], param.type, param.pass == Pass::Var || param.pass == Pass::Out, rank);
+            bool ref = param.pass == Pass::Var || param.pass == Pass::Out;
+            Match level = cost(c, args[i], param.type, ref, rank);
+            // Probe a single implicit conversion without binding a call or
+            // reporting failures in discarded candidates. A conversion's
+            // own argument must be accepted without another user conversion.
+            if (level == Invalid && !ref && !probe &&
+                (param.type->kind == Kind::Record || args[i].type->kind == Kind::Record) &&
+                r->operation != ":=" && r->operation != "explicit" &&
+                find_operator(p, at, ":=", {args[i]}, param.type, true))
+                level = UserConversion;
             if (level == Invalid) { valid = false; break; }
             ++rank.count[level];
         }
@@ -210,7 +224,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
         // FPC adds one unit of ordinal distance outside the scope that
         // supplied the name. An outer value parameter can still win when
         // a nearer var parameter cannot accept the actual.
-        if ((method || callee.candidates) && item->scope != nearest) rank.add(1);
+        if (!operation && (method || callee.candidates) && item->scope != nearest) rank.add(1);
         int how = found ? rank.compare(best) : -1;
         if (how < 0) {
             best = rank;
@@ -218,6 +232,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
             tie = nullptr;
         } else if (!how) tie = r;
     }
+    if (tie && probe) return nullptr;
     if (tie) error(*at, "ambiguous call to '" + spelling(sym) + "' matches " + parameters(found) + " and " +
                    parameters(tie), tie->at, "matching overload declared here");
     return found;
@@ -282,7 +297,61 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
     return {e, t, pass, Actual::Value};
 }
 
+static Routine* find_operator(Parser& p, At at, StringView operation, const Vec<Expr>& args,
+                              Type* target, bool probe) {
+    Vec<Symbol*> candidates;
+    Vec<Symbol*> lexical;
+    Vec<Type*> owners;
+    Symbol* hidden = nullptr;
+    String name = "$operator" + String(operation);
+    if (auto* first = p.scope->lookup(name, p.binding_limit, &lexical)) {
+        if (lexical.empty())
+            for (auto* s = first; s; s = s->overload) lexical.push_back(s);
+        for (auto* s : lexical) {
+            if (s->declared_at > p.binding_limit || (target && !same_storage(s->routine->result, target))) continue;
+            if (p.scope->accessible(s, nullptr)) candidates.push_back(s);
+        }
+    }
+    auto collect = [&](Type* owner) {
+        if (!owner || owner->kind != Kind::Record || !owner->members) return;
+        for (auto* prior : owners) if (prior == owner) return;
+        owners.push_back(owner);
+        for (auto* s = owner->members->local(name, p.binding_limit); s; s = s->overload) {
+            if (s->declared_at > p.binding_limit || (target && !same_storage(s->routine->result, target))) continue;
+            bool duplicate = false;
+            for (auto* prior : candidates) duplicate |= prior == s;
+            if (duplicate) continue;
+            if (p.scope->accessible(s, owner)) candidates.push_back(s);
+            else hidden = s;
+        }
+    };
+    for (const Expr& arg : args) {
+        if (arg.is_type) return {};
+        collect(arg.type);
+    }
+    collect(target);
+    if (candidates.empty()) {
+        if (hidden && !probe) p.scope->require_access(hidden, at);
+        return {};
+    }
+    Expr callee(candidates.front()->type, candidates.front()->cpp);
+    callee.origin = at;
+    callee.sym = candidates.front();
+    callee.candidates = &candidates;
+    return resolve(p, callee, args, at, probe);
+}
+
 } // namespace calls
+
+Optional<Expr> Parser::operator_call(At at, StringView operation, Vec<Expr> args, Type* target) {
+    auto* r = calls::find_operator(*this, at, operation, args, target, false);
+    if (!r) return {};
+    Expr callee(r->result, r->cpp);
+    callee.origin = at;
+    callee.sym = r->sym;
+    callee.bound_routine = true;
+    return call(std::move(callee), std::move(args));
+}
 
 Shared<const PointerBorrow> PointerBorrow::offset(Type* ptr, String index, bool subtract, bool index_first) const {
     auto plan = std::make_shared<PointerBorrow>(*this);

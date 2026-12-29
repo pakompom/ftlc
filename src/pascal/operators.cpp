@@ -142,6 +142,8 @@ Expr Parser::unary(At at, Expr e) {
     Type* t = e.type;
     if (e.prepared_call) return prepared_unary(std::move(e), [&](Expr v) { return unary(at, std::move(v)); });
     if (e.is_type || !t) error(*at, "expected operand of '" + at->text() + "'");
+    if (t->kind == Kind::Record)
+        if (auto overloaded = operator_call(at, at->text(), {e})) return std::move(*overloaded);
     e.sym = nullptr;
     e.lvalue = false;
     e.write.clear();
@@ -203,6 +205,8 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     String cpp = operator_text(op);
     Type *l = left.type, *r = right.type;
     if (!l || !r) error(*at, "missing operand for '" + op + "'");
+    if (l->kind == Kind::Record || r->kind == Kind::Record)
+        if (auto overloaded = operator_call(at, op, {left, right})) return std::move(*overloaded);
     bool cmp = relation(op);
     bool boolean = l->kind == Kind::Bool && r->kind == Kind::Bool;
     bool lazy = boolean && !mode.bool_complete && (op == "and" || op == "or");

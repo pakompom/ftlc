@@ -137,6 +137,7 @@ void Scope::require_access(Symbol* sym, At at, Type* accessor, Type* receiver) c
                         sym->visibility == Visibility::Protected ? "protected" :
                         sym->visibility == Visibility::StrictPrivate ? "strict private" : "strict protected";
     String name = sym->at && sym->at->text() == sym->name ? sym->at->spelling() : sym->name;
+    if (sym->routine && !sym->routine->operation.empty()) name = "operator " + sym->routine->operation;
     error(*at, String("cannot access ") + level + " member '" + name + "'",
           sym->at, "member declared here");
 }
@@ -463,6 +464,7 @@ static void link_methods(Routine* r) {
 }
 
 Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_result) {
+    bool conversion_operator = r->operation == ":=" || r->operation == "explicit";
     Scope* dest = r->owner ? r->owner->members : s;
     Symbol* old = dest->local(r->name);
     if (old && old->composed) error(*r->at, "duplicate composed member '" + r->name + "'");
@@ -477,7 +479,8 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
             bool abbreviated = r->at->mode.delphi && r->params.empty() && r->result == b.nothing &&
                                !r->external && !group->overload && !(old && exported);
             for (auto* x = group; x; x = x->overload)
-                if (!x->routine->body && (abbreviated || matching(r->params, x->routine->params))) {
+                if (!x->routine->body && (abbreviated || matching(r->params, x->routine->params)) &&
+                    (!conversion_operator || same_storage(r->result, x->routine->result))) {
                     prior = x->routine;
                     break;
                 }
@@ -514,6 +517,7 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
         if (r->no_return && !prior->no_return)
             error(*r->at, "noreturn missing from previous declaration", prior->at, "previous declaration");
         prior->inline_hint |= r->inline_hint;
+        prior->operator_result = r->operator_result;
         prior->no_inline |= r->no_inline;
         prior->at = r->at;
         if (r->convention != Convention::Default) {
@@ -532,7 +536,8 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
         if (r->owner && !header) error(*r->at, "no matching declaration for method '" + r->name + "'");
         for (auto* group : {old, exported})
             for (auto* x = group; x && x->role == Role::Routine; x = x->overload)
-                if (same_parameter_types(r->params, x->routine->params)) {
+                if (same_parameter_types(r->params, x->routine->params) &&
+                    (!conversion_operator || same_storage(r->result, x->routine->result))) {
                     if (!matching(r->params, x->routine->params))
                         error(*r->at, "parameter passing modes differ for '" + r->name + "'",
                               x->at, "previous declaration with the same parameter types");
@@ -581,6 +586,10 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
                   r->at, "function implicitly declares Result");
         auto* result = define(body, r->at, Role::Result, r->result, "result");
         result->cpp = r->cpp + "_result";
+        if (!r->operator_result.empty() && r->operator_result != "result") {
+            if (body->local(r->operator_result)) error(*r->at, "duplicate operator result identifier");
+            body->names.emplace(r->operator_result, result);
+        }
     }
     if (r->owner && !r->is_static) {
         bool record = r->owner->record_receiver();

@@ -92,7 +92,7 @@ struct Expr {
     bool is_type = false;
     bool effect = false;
     bool inherited = false;
-    bool bound_accessor = false;
+    bool bound_routine = false;
     bool type_receiver = false;
     bool array_constructor = false; // plain [a,b] can still bind as an open array
     bool address = false, untyped_address = false;
@@ -281,6 +281,8 @@ inline Expr ordinal_value(Type* t, i64 value, bool literal = true) {
 struct Routine {
     At at = nullptr;
     String name, cpp;
+    String operation; // canonical Pascal operator, stored in the owner's member scope
+    String operator_result; // optional named result in an ObjFPC operator header
     Type* owner = nullptr;
     Type* result = nullptr;
     Vec<Param> params;
@@ -493,6 +495,7 @@ struct Parser {
     Expr lookup(At name);
     Expr field(Expr base, At name, bool type_query = false);
     Expr call(Expr callee, Vec<Expr> args);
+    Optional<Expr> operator_call(At at, StringView operation, Vec<Expr> args, Type* target = nullptr);
     String capture(String& prefix, const Expr& e, Type* t, const String& value, bool ref = false);
     String sequenced(const String& prefix, const String& code) const;
     Expr unary(At op, Expr value);

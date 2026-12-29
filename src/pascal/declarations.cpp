@@ -6,7 +6,47 @@ namespace Ftl::Pascal {
 namespace decl {
 
 static bool routine_keyword(StringView word) {
-    return word == "procedure" || word == "function" || word == "constructor" || word == "destructor";
+    return word == "procedure" || word == "function" || word == "constructor" || word == "destructor" || word == "operator";
+}
+
+static String operator_name(At at) {
+    StringView name = at->text();
+    for (auto op : {"+", "-", "*", "/", "=", "<>", "<", "<=", ">", ">=", "div", "mod", "and", "or", "xor", "not", "shl", "shr", ":="})
+        if (name == op) return op;
+    static const Pair<StringView, StringView> names[] = {
+        {"add", "+"}, {"subtract", "-"}, {"multiply", "*"}, {"divide", "/"},
+        {"intdivide", "div"}, {"modulus", "mod"}, {"equal", "="}, {"notequal", "<>"},
+        {"lessthan", "<"}, {"lessthanorequal", "<="}, {"greaterthan", ">"}, {"greaterthanorequal", ">="},
+        {"positive", "+"}, {"negative", "-"}, {"logicalnot", "not"}, {"bitwisenot", "not"},
+        {"logicaland", "and"}, {"logicalor", "or"}, {"logicalxor", "xor"},
+        {"bitwiseand", "and"}, {"bitwiseor", "or"}, {"bitwisexor", "xor"},
+        {"leftshift", "shl"}, {"rightshift", "shr"}, {"implicit", ":="}, {"explicit", "explicit"}
+    };
+    for (auto entry : names) if (name == entry.first) return String(entry.second);
+    error(*at, "unsupported operator '" + at->spelling() + "'");
+}
+
+static void check_operator(Routine* r) {
+    const String& op = r->operation;
+    if (op.empty()) return;
+    usize count = r->params.size();
+    bool conversion = op == ":=" || op == "explicit";
+    bool unary = op == "not" || conversion || r->at->text() == "positive" || r->at->text() == "negative";
+    bool sign = (op == "+" || op == "-") && r->at->kind != TK::Id;
+    if (count != (unary ? 1u : 2u) && !(sign && count == 1))
+        error(*r->at, "invalid number of operator parameters");
+    bool owns_operand = false;
+    for (const Param& param : r->params) {
+        if (param.pass == Pass::Var || param.pass == Pass::Out || param.def)
+            error(*param.at, "operator parameters cannot be var, out or have defaults");
+        owns_operand |= r->owner ? param.type == r->owner : param.type->kind == Kind::Record;
+    }
+    if (!owns_operand && !(conversion && (r->owner ? r->result == r->owner : r->result->kind == Kind::Record)))
+        error(*r->at, "operator must have an operand of its record type");
+    if ((op == "=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=") && r->result->kind != Kind::Bool)
+        error(*r->at, "comparison operator must return Boolean");
+    if (r->is_virtual || r->abstract || r->constructor || r->destructor || r->varargs)
+        error(*r->at, "invalid operator directive");
 }
 
 static Convention convention(StringView word) {
@@ -247,6 +287,7 @@ Vec<Param> Parser::parameters(StringView close) {
 
 void Parser::parse_routine(bool header, Type* owner, bool class_method) {
     At keyword = next();
+    bool operation = keyword->text() == "operator";
     if (!owner && pos->kind == TK::Id && peek(1) == ".") {
         At id = ident();
         Symbol* sym = scope->lookup(id->text(), binding_limit);
@@ -255,10 +296,14 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
         owner = sym->type;
         expect(".");
     }
-    Routine* r = c.routine(ident());
-    r->name = r->at->text();
+    if (operation && ((class_method && !owner) || (owner && (!class_method || owner->kind != Kind::Record))))
+        error(*keyword, "class operator requires a record owner");
+    Routine* r = c.routine(operation ? next() : ident());
+    if (operation) r->operation = decl::operator_name(r->at);
+    r->name = operation ? "$operator" + r->operation : r->at->text();
     r->owner = owner;
     r->class_method = class_method;
+    r->is_static = r->is_overload = operation;
     r->constructor = keyword->text() == "constructor";
     r->destructor = keyword->text() == "destructor";
     r->nested = proc != nullptr;
@@ -276,7 +321,9 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
                 error(*param.at, "duplicate identifier '" + param.at->spelling() + "'", member->at, "member declared here");
     }
     r->result = b.nothing;
-    if (keyword->text() == "function" && take(":")) r->result = decl::signature_type(*this, true);
+    if (operation && pos->kind == TK::Id && peek(1) == ":") r->operator_result = ident()->text();
+    if ((keyword->text() == "function" || operation) && take(":")) r->result = decl::signature_type(*this, true);
+    if (operation && r->result == b.nothing) error(*r->at, "missing operator result type");
     scope = enclosing;
     expect(";");
     At inline_at = nullptr, varargs_at = nullptr, abstract_at = nullptr;
@@ -322,6 +369,7 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
                          (owner && owner->kind == Kind::Interface)))
         error(*r->at, "noreturn is not allowed on constructors, destructors or virtual methods");
     bool prototype = header || r->forward || r->external || r->abstract;
+    decl::check_operator(r);
     r = c.declare(scope, r, prototype, keyword->text() == "function" && r->result == b.nothing);
     if (prototype) return;
     Parser body(c, r->scope, pos, end);
