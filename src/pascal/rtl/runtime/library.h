@@ -140,16 +140,6 @@ PS_RTL void ps_sleep(uint32_t ms) {
     while (nanosleep(&t,&t) && errno == EINTR) {}
 }
 
-PS_RTL PsStr ps_int_to_str(int64_t n) {
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%lld", (long long)n);
-    return PsStr(buf);
-}
-PS_RTL PsStr ps_uint_to_str(uint64_t n) {
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%llu", (unsigned long long)n);
-    return PsStr(buf);
-}
 PS_RTL PsStr ps_int_to_hex(int64_t n, int digits) {
     char buf[32];
     snprintf(buf, sizeof(buf), "%0*llX", ps_ensure_range(digits,1,16), (unsigned long long)n);

@@ -145,17 +145,34 @@ void Compiler::visit(Module* m) {
     order.push_back(m);
 }
 
+// Wall time of each frontend phase, printed with -v.
+struct Phases {
+    bool on;
+    std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+    explicit Phases(bool on) : on(on) {}
+    void next(const char* name) {
+        if (!on) return;
+        auto now = std::chrono::steady_clock::now();
+        std::fprintf(stderr, "Pascal: %-12s %7.1f ms\n", name,
+                     std::chrono::duration<double, std::milli>(now - last).count());
+        last = now;
+    }
+};
+
 Translation translate(const String& path, const Options& options, bool separate) try {
     // Each Pascal unit supplies its own source lines on demand.
     diag_set_source("", 0);
     diag_resolve_warning_groups(false);
     Compiler compiler(options);
+    Phases phases(options.verbose);
     compiler.split_units = separate;
     compiler.setup();
     Module* root = compiler.load(path);
+    phases.next("interfaces");
     for (usize i = 0; i < compiler.modules.size(); ++i)
         compiler.implementation(compiler.modules[i].get());
     compiler.visit(root);
+    phases.next("declarations");
     compiler.prepare_types();
     for (auto& [s, token, limit, condition] : compiler.assertions) {
         compiler.active_module = s->module;
@@ -169,7 +186,9 @@ Translation translate(const String& path, const Options& options, bool separate)
         if (value.value) error(token, token.spelling());
     }
     compiler.active_module = nullptr;
+    phases.next("layouts");
     Translation result = compiler.build(separate);
+    phases.next("bodies");
     // Finish before the driver forks native compilation workers.
     diag_summary();
     return result;

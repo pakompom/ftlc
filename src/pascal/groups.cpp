@@ -33,6 +33,16 @@ static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& funct
     return count + 1;
 }
 
+// Literal names are a fixed length and can only occur where one is used.
+static void find_literals(StringView text, const StringMap<String>& known, OrderedMap<StringView, const String*>& used) {
+    constexpr usize length = 4 + 24;
+    for (usize i = 0; (i = text.find("LITERAL(ps_", i)) != StringView::npos;) {
+        i += 8;
+        auto it = known.find(String(text.substr(i, length)));
+        if (it != known.end()) used.emplace(it->first, &it->second);
+    }
+}
+
 String Translation::source(usize group) const {
     const String& storage = group ? imports : definitions;
     String out;
@@ -40,6 +50,10 @@ String Translation::source(usize group) const {
     if (bodies.size() > 1)
         out += group ? "#define PS_IMPORT_RUNTIME 1\n" : "#define PS_IMPORT_RUNTIME 0\n";
     out += header;
+    OrderedMap<StringView, const String*> used;
+    find_literals(storage, literals, used);
+    find_literals(bodies[group], literals, used);
+    for (auto& [name, definition] : used) out += *definition;
     out += declarations[group];
     out += storage;
     out += bodies[group];
@@ -231,6 +245,7 @@ void Groups::finish() {
         for (usize i = 0; i < uses.size(); ++i) import_bodies(i);
     declarations();
     output.definitions += globals;
+    output.literals = std::move(c.literals);
 }
 
 } // namespace Ftl::Pascal

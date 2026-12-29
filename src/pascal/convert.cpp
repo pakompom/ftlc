@@ -77,6 +77,18 @@ bool inherits(Type* source, Type* target, u32 limit) {
     return false;
 }
 
+// Native string literals have static storage. In particular a PWideChar
+// assigned a literal must outlive the expression that initialized it.
+String wide_literal(const Vec<u16>& units) {
+    static constexpr char hex[] = "0123456789abcdef";
+    String code = "u\"";
+    for (u16 ch : units) {
+        code += "\\x";
+        for (int sh = 12; sh >= 0; sh -= 4) code += hex[(ch >> sh) & 15];
+    }
+    return code + "\"";
+}
+
 namespace convert_impl {
 
 // A legacy constant enters Single storage directly from binary80. Going
@@ -97,28 +109,16 @@ static bool pointer_assignment(Type* source, Type* target, u32 limit) {
     return same_storage(source, target);
 }
 
-// Native string literals have static storage. In particular a PWideChar
-// assigned a literal must outlive the expression that initialized it.
-static String wide_literal(const Vec<u16>& units) {
-    static constexpr char hex[] = "0123456789abcdef";
-    String code = "u\"";
-    for (u16 ch : units) {
-        code += "\\x";
-        for (int sh = 12; sh >= 0; sh -= 4) code += hex[(ch >> sh) & 15];
-    }
-    return code + "\"";
-}
-
 static bool character_pointer(Type* t) {
     return t->kind == Kind::Pointer && t->base->kind == Kind::Char;
 }
 
-static String typed_string(Expr& e, bool wide) {
+static String typed_string(Compiler& c, Expr& e, bool wide) {
     Type* from = e.type;
     if (e.literal && wide) {
-        auto units = utf16_literal(e.text);
-        return "PsWide(" + wide_literal(units) + "," + std::to_string(units.size()) + ")";
+        return c.literal(utf16_literal(e.text));
     }
+    if (e.constant && from == c.b.ch && !e.text.empty() && !wide) return c.literal(e.text);
     String code = e.code;
     bool input_wide = from->wide;
     if (from->kind == Kind::Pointer || from->kind == Kind::Array) input_wide = from->base->wide;
@@ -269,7 +269,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     if (t->str()) {
         if (from->str() || from->kind == Kind::Char || convert_impl::character_pointer(from) ||
             (from->kind == Kind::Array && from->base->kind == Kind::Char)) {
-            String code = convert_impl::typed_string(e, t->wide);
+            String code = convert_impl::typed_string(c, e, t->wide);
             if (t->kind == Kind::ShortString) code = t->cpp + "(" + code + ")";
             Expr r = result(code);
             r.literal = e.literal;
@@ -289,7 +289,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     }
     if (convert_impl::character_pointer(t) && from->kind == Kind::Char && e.constant) {
         if (t->base->wide)
-            return result("((char16_t*)" + convert_impl::wide_literal({u16(e.value)}) + ")");
+            return result("((char16_t*)" + wide_literal({u16(e.value)}) + ")");
         String bytes;
         if (from->wide) put_utf8(bytes, u16(e.value));
         else bytes += char(e.value);
@@ -298,11 +298,11 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     if (convert_impl::character_pointer(t) && from->str()) {
         if (e.literal) {
             if (cast && constant_context) invalid();
-            if (t->base->wide) return result("((char16_t*)" + convert_impl::wide_literal(utf16_literal(e.text)) + ")");
+            if (t->base->wide) return result("((char16_t*)" + wide_literal(utf16_literal(e.text)) + ")");
             return result("((char*)" + quoted(e.text) + ")");
         }
         if (!cast) invalid();
-        String owner = convert_impl::typed_string(e, t->base->wide);
+        String owner = convert_impl::typed_string(c, e, t->base->wide);
         Expr r = result("(" + owner + ").data()");
         r.borrow = std::make_shared<Projection>(t->base->wide ? b.wide : b.str,
                                                Projection::Access::Data, std::move(owner));

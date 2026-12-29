@@ -20,6 +20,7 @@ struct Translation {
     String header, imports, definitions;
     Vec<String> declarations;
     Vec<String> bodies;
+    StringMap<String> literals; // definitions by name, copied into the groups that use them
     String source(usize group) const;
 };
 

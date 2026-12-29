@@ -51,6 +51,7 @@ struct Param {
 
 struct PrintFormat;
 struct Projection;
+struct Concat;
 struct Expr {
     Type* type = nullptr;
     At origin = nullptr;
@@ -97,6 +98,8 @@ struct Expr {
     Type* set_element = nullptr; // inferred ordinal type, untyped for mixed open-array constructors
     At duplicate_element = nullptr;
     Shared<const PrintFormat> format;
+    Shared<const Concat> concat; // operands of a string sum, before joining them
+    bool runtime_call = false; // calls the runtime, which cannot write Pascal variables
     Expr() = default;
     Expr(Type* t, String c, bool lv = false) : type(t), code(std::move(c)), lvalue(lv) {}
     String target() const { return write.empty() ? code : write; }
@@ -133,6 +136,19 @@ struct Projection {
     Shared<const Projection> offset(Type* ptr, String index, bool subtract, bool index_first) const;
     String capture(Parser& p, String& prefix, const String& held) const;
     String project(Parser& p, Type* pointer) const;
+};
+
+// A chain of string additions allocates its result once. Operands are
+// evaluated from left to right. Those a later operand could change are
+// copied to named values in the prefix first.
+struct Concat {
+    struct Part {
+        String code;
+        bool stable; // a literal or a named copy
+    };
+    String prefix;
+    Vec<Part> parts;
+    String list() const;
 };
 
 // Both qualifiers can be calls. Keep their source and effects until the
@@ -468,6 +484,12 @@ struct Compiler {
     Type* pointer(Type* base, bool pointer_math = false);
     Type* meta(Type* base);
     Type* integer(int bytes, bool uns);
+    // Static storage for a counted literal. The name depends on its contents,
+    // so equal literals share one definition and edits do not rename others.
+    StringMap<String> literals;
+    String literal(StringView text);
+    String literal(const Vec<u16>& units);
+    Expr text(const String& s);
     Expr integer_literal(At at, __int128 value, bool unsigned_bits = false);
     Type* array(Kind k, Type* base, i64 lo = 0, i64 hi = -1);
     Type* set_type(Type* base, i64 lo, i64 hi, At at);
@@ -570,6 +592,7 @@ struct Parser {
     String sequenced(const String& prefix, const String& code) const;
     Expr unary(At op, Expr value);
     Expr binary(At op, Expr left, Expr right);
+    Expr concatenate(Expr left, Expr right, Type* t);
     Expr intrinsic(const String& name, Vec<Expr> args, At at = nullptr);
     Expr convert(Expr e, Type* t, bool cast = false);
     Expr initialize(Type* t);
@@ -602,6 +625,7 @@ bool matching(const Vec<Param>& a, const Vec<Param>& b);
 bool is_intrinsic(StringView name);
 String param_type(const Param& p);
 String quoted(StringView s);
+String wide_literal(const Vec<u16>& units);
 Vec<u16> utf16_literal(StringView s);
 StringView library_unit(StringView name);
 StringView runtime();

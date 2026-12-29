@@ -434,7 +434,7 @@ String Compiler::emit_vtables() {
         out += objects::interface_tables(*this, t);
         out += "PsCode " + tag + "_slots[] = {";
         for (Routine* method : t->slots)
-            out += method->abstract ? "nullptr," : "(PsCode)&" + method->cpp + ",";
+            out += method->abstract ? "(PsCode)&ps_abstract_error," : "(PsCode)&" + method->cpp + ",";
         out += "};\nPsVmt " + tag + "_vmt = {";
         out += t->base ? "&" + t->base->tag + "_vmt," : "nullptr,";
         out += quoted(t->at->spelling()) + ",sizeof(" + tag + "),ps_initialize<" + tag + ">,ps_finalize<"

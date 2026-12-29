@@ -206,6 +206,45 @@ Expr Parser::unary(At at, Expr e) {
     return e;
 }
 
+String Concat::list() const {
+    String out = "{";
+    for (const auto& part : parts) out += part.code + ",";
+    return out + "}";
+}
+
+Expr Parser::concatenate(Expr left, Expr right, Type* t) {
+    if (left.literal && right.literal) {
+        Expr out = c.text(left.text + right.text);
+        return t->wide ? convert(std::move(out), t) : out;
+    }
+    auto plan = std::make_shared<Concat>();
+    auto append = [&](Expr e) {
+        bool effect = e.effect && !e.runtime_call;
+        e = convert(std::move(e), t);
+        // Protect the operands evaluated so far from the ones that follow.
+        if (effect)
+            for (auto& part : plan->parts) {
+                if (part.stable) continue;
+                String name = fresh();
+                plan->prefix += "auto " + name + "=(" + part.code + ");";
+                part = {std::move(name), true};
+            }
+        if (e.concat) {
+            plan->prefix += e.concat->prefix;
+            plan->parts.insert(plan->parts.end(), e.concat->parts.begin(), e.concat->parts.end());
+        } else plan->parts.push_back({e.code, e.literal});
+    };
+    bool effect = left.effect || right.effect, runtime = (!left.effect || left.runtime_call) && (!right.effect || right.runtime_call);
+    append(std::move(left));
+    append(std::move(right));
+    String sum = "ps_concat<" + String(t->wide ? "char16_t" : "char") + ">(" + plan->list() + ")";
+    Expr out(t, plan->prefix.empty() ? std::move(sum) : sequenced(plan->prefix, sum));
+    out.effect = effect;
+    out.runtime_call = effect && runtime;
+    out.concat = std::move(plan);
+    return out;
+}
+
 Expr Parser::binary(At at, Expr left, Expr right) {
     const String& op = at->text();
     const Mode& mode = at->mode;
@@ -260,6 +299,12 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         Expr out = binary(at, std::move(left), std::move(right));
         if (first) return project(std::move(out), {std::move(x), std::move(y)}, {xn, yn});
         return project(std::move(out), {std::move(y), std::move(x)}, {yn, xn});
+    }
+    if (op == "+" && first && (l->str() || r->str() || (text_operand(l) && text_operand(r))) &&
+        text_operand(l) && text_operand(r) && !left.is_type && !right.is_type) {
+        Expr out = concatenate(std::move(left), std::move(right), wide_text(l) || wide_text(r) ? b.wide : b.str);
+        out.demand = demand;
+        return out;
     }
     bool sequence = effect && !lazy && !a.constant && !d.constant && !left.is_type && !right.is_type;
     bool borrowed_offset = offset && (l->kind == Kind::Pointer ? left.borrow && !left.lvalue
@@ -399,14 +444,16 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         if ((!cmp && op != "+") || !text_operand(l) || !text_operand(r)) invalid();
         if (cmp && l->kind == Kind::ShortString && r->kind == Kind::ShortString)
             return result(b.boolean, "((" + left.code + ").compare(" + right.code + ")" + cpp + "0)");
+        if (cmp && (op == "=" || op == "<>")) {
+            // Every empty string is a nil handle.
+            bool empty_left = left.literal && left.text.empty(), empty_right = right.literal && right.text.empty();
+            const Expr& other = empty_left ? right : left;
+            if (empty_left != empty_right && other.type->kind == Kind::String)
+                return result(b.boolean, "((" + other.code + ").raw()" + cpp + "nullptr)");
+        }
         Type* t = wide_text(l) || wide_text(r) ? b.wide : b.str;
         Expr x = convert(left, t), y = convert(right, t);
-        Expr out = result(cmp ? b.boolean : t, infix(x.code, y.code));
-        if (!cmp && left.literal && right.literal) {
-            out.literal = out.demand.constant = true;
-            out.text = left.text + right.text;
-        }
-        return out;
+        return result(cmp ? b.boolean : t, infix(x.code, y.code));
     }
     auto address_kind = [](Type* t) {
         return t->pointer() || t->kind == Kind::Proc || t->kind == Kind::Dynamic || t->kind == Kind::Interface;

@@ -1,10 +1,42 @@
 // Each managed value occupies one pointer, pointing directly at element zero.
 // The reference count and length live before the pointer, including on 64-bit.
+// A negative count marks static data that is shared and never released.
 struct PsStringHeader {
     uint16_t codepage, width;
     int32_t refs;
     intptr_t length;
 };
+
+// Storage of a string literal. Reading one costs no allocation, and a copy
+// shares the characters until its first write.
+template<class C, intptr_t N> struct PsLiteral {
+    PsStringHeader header;
+    C text[N + 1];
+};
+#define PS_LITERAL(name) (*(const PsStr*)&name)
+#define PS_WIDE_LITERAL(name) (*(const PsWide*)&name)
+
+// Retaining is a few instructions and stays inline. Almost every string
+// operation ends in a release, so its slow part has a single shared body.
+inline void* ps_retain(void* text) {
+    if (text) {
+        auto* h = (PsStringHeader*)text - 1;
+        if (__atomic_load_n(&h->refs, __ATOMIC_RELAXED) >= 0) __atomic_fetch_add(&h->refs, 1, __ATOMIC_RELAXED);
+    }
+    return text;
+}
+PS_LOCAL __attribute__((noinline)) void ps_release_text(void* text) noexcept {
+    auto* h = (PsStringHeader*)text - 1;
+    // The only owner needs no atomic update before returning the block.
+    int32_t refs = __atomic_load_n(&h->refs, __ATOMIC_ACQUIRE);
+    if (refs < 0) return;
+    if (refs == 1 || __atomic_fetch_sub(&h->refs, 1, __ATOMIC_ACQ_REL) == 1) ps_dealloc(h);
+}
+PS_LOCAL __attribute__((noinline)) void ps_assign_text(void** place, void* text) noexcept {
+    void* old = *place;
+    *place = ps_retain(text);
+    if (old) ps_release_text(old);
+}
 
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
 extern uint16_t ps_default_codepage;
@@ -124,13 +156,25 @@ template<class T, class F> auto ps_project(T&& operands, F select) {
     return PsProjection<T, F>{std::forward<T>(operands), std::move(select)};
 }
 
+// Single character strings also have static storage.
+struct PsCharacters {
+    struct Entry { PsStringHeader header; char text[8]; } entries[256];
+    constexpr PsCharacters() : entries{} {
+        for (int i = 0; i < 256; ++i) {
+            entries[i].header = {65001, 1, -1, 1};
+            entries[i].text[0] = char(i);
+        }
+    }
+};
+inline constinit PsCharacters ps_characters;
+
 template<class C> struct PsText {
     C* ptr = nullptr;
     PsStringHeader* header() const { return (PsStringHeader*)ptr - 1; }
-    void release() {
-        if (ptr && __atomic_fetch_sub(&header()->refs, 1, __ATOMIC_ACQ_REL) == 1) ps_dealloc(header());
-    }
+    void release() { if (ptr) ps_release_text(ptr); }
     void ps_clear() { release(); ptr = nullptr; }
+    // Refer to static characters with a negative reference count.
+    constexpr PsText(decltype(nullptr), const C* text) : ptr(const_cast<C*>(text)) {}
     static C* allocate(intptr_t n) {
         if (n <= 0) return nullptr;
         auto h = (PsStringHeader*)ps_value_alloc(n, sizeof(C), sizeof(PsStringHeader) + sizeof(C));
@@ -144,20 +188,28 @@ template<class C> struct PsText {
     }
 
     PsText() = default;
-    PsText(const PsText& s) : ptr(s.ptr) {
-        if (ptr) __atomic_fetch_add(&header()->refs, 1, __ATOMIC_RELAXED);
+    PsText(const PsText& s) noexcept : ptr((C*)ps_retain(s.ptr)) {}
+    PsText(PsText&& s) noexcept : ptr(s.ptr) { s.ptr = nullptr; }
+    PsText& operator=(const PsText& s) noexcept {
+        ps_assign_text((void**)&ptr, s.ptr);
+        return *this;
     }
-    PsText(PsText&& s) : ptr(s.ptr) { s.ptr = nullptr; }
-    PsText& operator=(const PsText& s) {
-        C* next = s.ptr;
-        if (next) __atomic_fetch_add(&s.header()->refs, 1, __ATOMIC_RELAXED);
-        release();
-        ptr = next;
+    PsText& operator=(PsText&& s) noexcept {
+        C* old = ptr;
+        ptr = s.ptr;
+        s.ptr = nullptr;
+        if (old) ps_release_text(old);
         return *this;
     }
     ~PsText() { release(); }
 
-    explicit PsText(C c) : ptr(allocate(1)) { ptr[0] = c; }
+    explicit PsText(C c) {
+        if constexpr (sizeof(C) == 1) ptr = ps_characters.entries[(unsigned char)c].text;
+        else {
+            ptr = allocate(1);
+            ptr[0] = c;
+        }
+    }
     explicit PsText(const C* s, intptr_t n = -1) {
         if (n == -1) {
             n = 0;
@@ -209,41 +261,110 @@ template<class C> struct PsText {
         resize(size());
         return data()[i];
     }
-    int compare(const PsText& b) const {
+    __attribute__((noinline)) int compare(const PsText& b) const {
         if (ptr == b.ptr) return 0;
         intptr_t len = size(), other = b.size();
         intptr_t n = len < other ? len : other;
-        for (intptr_t i = 0; i < n; ++i) {
-            unsigned x = unsigned(ptr[i]) & 65535, y = unsigned(b.ptr[i]) & 65535;
-            if constexpr (sizeof(C) == 1) { x &= 255; y &= 255; }
-            if (x != y) return x < y ? -1 : 1;
-        }
+        if constexpr (sizeof(C) == 1) {
+            if (int order = n ? memcmp(ptr, b.ptr, n) : 0) return order < 0 ? -1 : 1;
+        } else for (intptr_t i = 0; i < n; ++i)
+            if (ptr[i] != b.ptr[i]) return ptr[i] < b.ptr[i] ? -1 : 1;
         return (len > other) - (len < other);
     }
-    bool operator==(const PsText& s) const { return compare(s) == 0; }
-    bool operator!=(const PsText& s) const { return compare(s) != 0; }
+    __attribute__((noinline)) bool equal(const PsText& b) const {
+        intptr_t n = size();
+        return ptr == b.ptr || (n == b.size() && memcmp(ptr, b.ptr, n * sizeof(C)) == 0);
+    }
+    bool operator==(const PsText& s) const { return equal(s); }
+    bool operator!=(const PsText& s) const { return !equal(s); }
     bool operator< (const PsText& s) const { return compare(s) < 0; }
     bool operator<=(const PsText& s) const { return compare(s) <= 0; }
     bool operator> (const PsText& s) const { return compare(s) > 0; }
     bool operator>=(const PsText& s) const { return compare(s) >= 0; }
-    PsText operator+(const PsText& b) const {
-        if (!ptr) return b;
-        if (!b.ptr) return *this;
-        PsText result;
-        intptr_t n = size(), m = b.size();
-        if (m > INTPTR_MAX - n) throw std::bad_alloc();
-        result.ptr = allocate(n + m);
-        result.header()->codepage = header()->codepage;
-        memcpy(result.ptr, ptr, n * sizeof(C));
-        memcpy(result.ptr + n, b.ptr, m * sizeof(C));
-        return result;
-    }
 };
 using PsStr = PsText<char>;
 using PsWide = PsText<char16_t>;
 
+// One operand of a concatenation, borrowed for the duration of the call.
+template<class C> struct PsPart {
+    C* ptr;
+    PsPart(const PsText<C>& s) : ptr(s.ptr) {}
+    intptr_t size() const { return ptr ? ((PsStringHeader*)ptr - 1)->length : 0; }
+};
+
+// Copy every operand once into a block of the final size. A sole nonempty
+// operand is shared. The result takes the code page of the first operand.
+template<class C> __attribute__((noinline))
+C* ps_join(const PsPart<C>* parts, intptr_t count) {
+    intptr_t total = 0, used = 0;
+    C* only = nullptr;
+    for (intptr_t i = 0; i < count; ++i) {
+        intptr_t n = parts[i].size();
+        if (!n) continue;
+        if (n > INTPTR_MAX - total) throw std::bad_alloc();
+        total += n;
+        if (!used++) only = parts[i].ptr;
+    }
+    if (used < 2) return (C*)ps_retain(only);
+    C* text = PsText<C>::allocate(total);
+    ((PsStringHeader*)text)[-1].codepage = ((PsStringHeader*)only)[-1].codepage;
+    C* to = text;
+    for (intptr_t i = 0; i < count; ++i) {
+        intptr_t n = parts[i].size();
+        if (n) memcpy(to, parts[i].ptr, n * sizeof(C));
+        to += n;
+    }
+    return text;
+}
+template<class C, intptr_t N> PsText<C> ps_concat(const PsPart<C> (&parts)[N]) {
+    PsText<C> result;
+    result.ptr = ps_join(parts, N);
+    return result;
+}
+template<class C> PsText<C> operator+(const PsText<C>& a, const PsText<C>& b) { return ps_concat<C>({a, b}); }
+
+// S := S + ... extends a string in place when nothing else shares it.
+template<class C> __attribute__((noinline))
+void ps_append_parts(PsText<C>& s, const PsPart<C>* parts, intptr_t count) {
+    auto* h = s.ptr ? s.header() : nullptr;
+    bool grow = h && __atomic_load_n(&h->refs, __ATOMIC_ACQUIRE) == 1 && parts[0].ptr == s.ptr;
+    intptr_t length = s.size(), total = length;
+    for (intptr_t i = 1; grow && i < count; ++i) {
+        intptr_t n = parts[i].size();
+        grow = parts[i].ptr != s.ptr && n < INTPTR_MAX / 4 && total < INTPTR_MAX / 4;
+        total += n;
+    }
+    if (!grow) {
+        C* text = ps_join(parts, count);
+        s.release();
+        s.ptr = text;
+        return;
+    }
+    h = (PsStringHeader*)ps_reallocate(h, sizeof(PsStringHeader) + (total + 1) * sizeof(C));
+    if (!h) throw std::bad_alloc();
+    s.ptr = (C*)(h + 1);
+    for (intptr_t i = 1; i < count; ++i) {
+        intptr_t n = parts[i].size();
+        if (n) memcpy(s.ptr + length, parts[i].ptr, n * sizeof(C));
+        length += n;
+    }
+    s.ptr[length] = 0;
+    h->length = length;
+}
+template<class C, intptr_t N> void ps_assign_concat(PsText<C>& s, const PsPart<C> (&parts)[N]) {
+    ps_append_parts(s, parts, N);
+}
 template<class C> PsText<C> ps_concat(const PsText<C>& a, const PsText<C>& b) { return a + b; }
 template<class C> void ps_unique(PsText<C>& s) { s.resize(s.size()); }
+
+PS_LOCAL PsStr ps_uint_to_str(uint64_t n, bool negative = false) {
+    char digits[24];
+    int i = 24;
+    do digits[--i] = char('0' + n % 10); while (n /= 10);
+    if (negative) digits[--i] = '-';
+    return PsStr(digits + i, 24 - i);
+}
+PS_LOCAL PsStr ps_int_to_str(int64_t n) { return ps_uint_to_str(n < 0 ? 0 - uint64_t(n) : uint64_t(n), n < 0); }
 
 template<class C> uint16_t ps_string_code_page(const PsText<C>& s) {
     if (s.raw()) return s.header()->codepage;
@@ -391,6 +512,11 @@ template<class T, intptr_t N> void ps_dispose_ordered(PsArray<T,N>* p) {
 
 struct PsDynHeader { intptr_t refs, high; };
 
+PS_LOCAL __attribute__((noinline)) void ps_release_block(PsDynHeader* h) noexcept {
+    if (__atomic_load_n(&h->refs, __ATOMIC_ACQUIRE) == 1 ||
+        __atomic_fetch_sub(&h->refs, 1, __ATOMIC_ACQ_REL) == 1) ps_dealloc(h);
+}
+
 // Elements are individually placement-constructed in the backing block.
 // For fixed arrays, end the subobject lifetimes in ascending index order.
 template<class T> void ps_end_element(T* p) { p->~T(); }
@@ -401,18 +527,24 @@ template<class T, intptr_t N> void ps_end_element(PsArray<T,N>* p) {
 template<class T> struct PsDyn {
     T* ptr = nullptr;
     PsDynHeader* header() const { return (PsDynHeader*)ptr - 1; }
+    __attribute__((noinline)) static void release_elements(T* old) {
+        auto* h = (PsDynHeader*)old - 1;
+        if (__atomic_load_n(&h->refs, __ATOMIC_ACQUIRE) != 1 &&
+            __atomic_fetch_sub(&h->refs, 1, __ATOMIC_ACQ_REL) != 1) return;
+        for (intptr_t i = 0; i <= h->high; ++i) ps_end_element(old + i);
+        ps_dealloc(h);
+    }
+    static void release(T* old) {
+        if constexpr (std::is_trivially_destructible_v<T>) ps_release_block((PsDynHeader*)old - 1);
+        else release_elements(old);
+    }
     void ps_clear() {
         if (!ptr) return;
         // A destructor may inspect the original handle. Detach first, and
         // finalize elements in Pascal index order before freeing the block.
-        auto* h = header();
         auto* old = ptr;
         ptr = nullptr;
-        if (__atomic_fetch_sub(&h->refs, 1, __ATOMIC_ACQ_REL) == 1) {
-            if constexpr (!std::is_trivially_destructible_v<T>)
-                for (intptr_t i = 0; i <= h->high; ++i) ps_end_element(old + i);
-            ps_dealloc(h);
-        }
+        release(old);
     }
     PsDyn() = default;
     PsDyn(decltype(nullptr)) {}
@@ -421,8 +553,12 @@ template<class T> struct PsDyn {
     }
     PsDyn(PsDyn&& a) : ptr(a.ptr) { a.ptr = nullptr; }
     PsDyn& operator=(const PsDyn& a) {
+        PsDyn next(a);
+        return *this = (PsDyn&&)next;
+    }
+    PsDyn& operator=(PsDyn&& a) {
         T* next = a.ptr;
-        if (next) __atomic_fetch_add(&a.header()->refs, 1, __ATOMIC_RELAXED);
+        a.ptr = nullptr;
         ps_clear();
         ptr = next;
         return *this;

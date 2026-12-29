@@ -97,11 +97,8 @@ inline PsObject* ps_as(PsObject* obj, PsVmt* c) {
     if (obj && !ps_is(obj, c)) ps_invalid_cast();
     return obj;
 }
-inline PsCode ps_method(PsVmt* cls, int slot) {
-    PsCode f = cls->slots[slot];
-    if (!f) ps_abstract_error();
-    return f;
-}
+// Abstract slots hold a routine that raises, so a call needs no test.
+inline PsCode ps_method(PsVmt* cls, int slot) { return cls->slots[slot]; }
 inline PsCode ps_method(PsObject* p, int slot) { return ps_method(p->vmt, slot); }
 
 // The managed interface value has a single owning object pointer. Each
@@ -181,21 +178,29 @@ decltype(auto) ps_interface_call(PsObject* obj, const char* id, int slot, A&&...
     return fn(obj, (A&&)args...);
 }
 
-template<class T, class F, class... A> T* ps_construct(PsVmt* cls, F fn, int slot, A&&... args) {
-    auto* p = (T*)((PsAllocator)cls->slots[1])(cls);
+// Destroys the instance unless its construction ran to completion.
+struct PsConstruction {
+    PsObject* object;
     bool constructed = false;
-    try {
-        if (slot >= 0) fn = (F)ps_method(cls, slot);
-        fn(p, (A&&)args...);
+    explicit PsConstruction(PsVmt* cls) : object(((PsAllocator)cls->slots[1])(cls)) {}
+    PsConstruction(const PsConstruction&) = delete;
+    PsObject* finish() {
         // AfterConstruction may raise, but its object is fully constructed
         // and must receive BeforeDestruction during unwinding.
         constructed = true;
-        ((PsLife)cls->slots[3])(p);
-    } catch (...) {
-        ps_destroy(p, constructed);
-        throw;
+        auto* p = object;
+        ((PsLife)p->vmt->slots[3])(p);
+        object = nullptr;
+        return p;
     }
-    return p;
+    __attribute__((noinline, cold)) void abandon() { ps_destroy(object, constructed); }
+    ~PsConstruction() { if (object) abandon(); }
+};
+template<class T, class F, class... A> T* ps_construct(PsVmt* cls, F fn, int slot, A&&... args) {
+    PsConstruction made(cls);
+    if (slot >= 0) fn = (F)ps_method(cls, slot);
+    fn((T*)made.object, (A&&)args...);
+    return (T*)made.finish();
 }
 template<class F, class T, class... A> decltype(auto) ps_virtual(T* p, int slot, A&&... args) {
     F fn = (F)ps_method(p, slot);

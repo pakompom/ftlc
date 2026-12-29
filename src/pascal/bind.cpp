@@ -388,6 +388,48 @@ Expr Compiler::integer_literal(At at, __int128 value, bool unsigned_bits) {
     error(*at, "integer overflow in constant expression");
 }
 
+// Two independent mixes make an accidental collision between the literals
+// of one program negligible. Lengths separate prefixes.
+static String literal_name(const char* prefix, StringView bytes) {
+    u64 a = 0xcbf29ce484222325 ^ bytes.size(), b = 0x9e3779b97f4a7c15;
+    for (u8 c : bytes) {
+        a = (a ^ c) * 0x100000001b3;
+        b = (b + c) * 0xff51afd7ed558ccd;
+        b ^= b >> 32;
+    }
+    char name[40];
+    std::snprintf(name, sizeof name, "%s%016llx%08x", prefix, (unsigned long long)a, unsigned(b));
+    return name;
+}
+
+String Compiler::literal(StringView text) {
+    String name = literal_name("ps_s", text);
+    String& def = literals[name];
+    if (def.empty())
+        def = "static const PsLiteral<char," + std::to_string(text.size()) + "> " + name + "{{65001,1,-1," +
+              std::to_string(text.size()) + "}," + quoted(text) + "};\n"
+              "static const char* const " + name + "_p=" + (text.empty() ? String("nullptr") : name + ".text") + ";\n";
+    return "PS_LITERAL(" + name + "_p)";
+}
+
+String Compiler::literal(const Vec<u16>& units) {
+    StringView bytes(reinterpret_cast<const char*>(units.data()), units.size() * 2);
+    String name = literal_name("ps_w", bytes);
+    String& def = literals[name];
+    if (def.empty())
+        def = "static const PsLiteral<char16_t," + std::to_string(units.size()) + "> " + name + "{{1200,2,-1," +
+              std::to_string(units.size()) + "}," + wide_literal(units) + "};\n"
+              "static const char16_t* const " + name + "_p=" + (units.empty() ? String("nullptr") : name + ".text") + ";\n";
+    return "PS_WIDE_LITERAL(" + name + "_p)";
+}
+
+Expr Compiler::text(const String& s) {
+    Expr e(b.str, literal(s));
+    e.literal = e.demand.constant = true;
+    e.text = s;
+    return e;
+}
+
 Type* Compiler::array(Kind k, Type* base, i64 lo, i64 hi) {
     Type* t = type(k);
     t->low = lo;
@@ -787,9 +829,7 @@ void Compiler::setup() {
     number("pathdelim", b.ch, '/');
     number("pathseparator", b.ch, ':');
     auto& nl = define(&system, nullptr, Role::Const, b.str, "lineending")->value;
-    nl = Expr(b.str, "PsStr(\"\\n\")");
-    nl.literal = true;
-    nl.text = "\n";
+    nl = text("\n");
     auto& pi = define(&system, nullptr, Role::Const, b.extended, "pi")->value;
     pi = Expr(b.extended, "3.14159265358979323846");
     pi.real = real_literal("3.14159265358979323846");

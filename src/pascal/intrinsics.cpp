@@ -184,7 +184,7 @@ static String format(Parser& p, const Expr& e, String& code, String& width, bool
     if (t->kind == Kind::Enum)
         return "ps_fmt_enum(" + x + "," + width + "," + enum_names(t) + ")";
     if (t->kind == Kind::Int)
-        return String(t->uns ? "ps_fmt_uint(" : "ps_fmt_int(") + x + ")";
+        return String(t->uns ? "ps_uint_to_str(" : "ps_int_to_str(") + x + ")";
     if (str) error(*at, "Str requires a number, Boolean or enumeration");
     if (t->kind == Kind::Char) {
         if (t->wide) return "PsStr(PsWide((char16_t)(" + x + ")))";

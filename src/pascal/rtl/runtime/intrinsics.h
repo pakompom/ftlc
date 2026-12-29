@@ -206,23 +206,13 @@ PS_RTL void ps_write(PsFile& file, const PsStr& text, int width, bool check) {
     if (text.size() && fwrite(text.data(), 1, text.size(), f) != size_t(text.size()))
         ps_io_fail(101, check);
 }
-PS_RTL PsStr ps_fmt_int(int64_t v) {
-    char buf[32];
-    snprintf(buf, sizeof buf, "%lld", (long long)v);
-    return PsStr(buf);
-}
-PS_RTL PsStr ps_fmt_uint(uint64_t v) {
-    char buf[32];
-    snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
-    return PsStr(buf);
-}
 PS_RTL PsStr ps_pad(const PsStr& s, int width) {
     if (s.size() >= width) return s;
     return ps_repeat(' ', width - s.size()) + s;
 }
 PS_RTL PsStr ps_enum_name(const void* type, int value) {
     auto info = (const PsTypeInfo*)type;
-    if (info->kind == 1) return ps_fmt_int(value);
+    if (info->kind == 1) return ps_int_to_str(value);
     for (intptr_t i = 0; i < info->count; ++i)
         if (info->entries[i].value == value) return PsStr(info->entries[i].name);
     return {};
@@ -243,7 +233,7 @@ PS_RTL PsStr ps_fmt_enum(int64_t value, int width, std::initializer_list<PsEnumN
         if (s.size() >= width) return s;
         return s + ps_repeat(' ', width - s.size());
     }
-    return ps_fmt_int(value);
+    return ps_int_to_str(value);
 }
 template<class T>
 intptr_t ps_val_enum(const char* s, T& out, std::initializer_list<PsEnumName> names) {
