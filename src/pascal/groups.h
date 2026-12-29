@@ -61,7 +61,7 @@ private:
     String startup(usize group, Body& out);
     // Units whose private declarations a group refers to.
     UnorderedSet<Module*> sources(usize group, const Vec<Routine*>& uses) const;
-    String declarations(usize group, const Vec<Routine*>& uses, const UnorderedSet<Module*>& from);
+    String declarations(usize group, const Vec<Routine*>& uses, const UnorderedSet<Module*>& from, Mentions& used);
     String imported(const Vec<Routine*>& uses);
 
     const Unit& hashes(Module* m);

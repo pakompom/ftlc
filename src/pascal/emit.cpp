@@ -64,23 +64,29 @@ String Compiler::prototype(Routine* r) {
     return "extern \"C\" " + signature(r, false) + ";\n";
 }
 
-String Compiler::emit_scope(Scope* s, bool global, String* imports) {
+String Compiler::import_scope(Scope* s, const Mentions& used) {
+    String out;
+    for (auto* v : s->vars) {
+        if ((v->role == Role::Const && !v->typed_const) || v->absolute) continue;
+        if (!v->external_name.empty()) {
+            validate_external(v->at, v->external_name);
+            out += "extern \"C\" " + v->type->cpp + " " + v->cpp + ";\n";
+        } else if (used.contains(v->cpp))
+            out += String("extern ") + (v->threadvar ? "thread_local " : "") + v->type->cpp + " " + v->cpp + ";\n";
+    }
+    return out;
+}
+
+String Compiler::emit_scope(Scope* s, bool global) {
     String out;
     for (auto* v : s->vars) {
         if (v->role == Role::Const && !v->typed_const) continue;
         if (!v->external_name.empty()) {
             validate_external(v->at, v->external_name);
-            String decl = "extern \"C\" " + v->type->cpp + " " + v->cpp + ";\n";
-            out += decl;
-            if (imports) *imports += decl;
+            out += "extern \"C\" " + v->type->cpp + " " + v->cpp + ";\n";
             continue;
         }
         if (v->absolute) continue;
-        if (imports) {
-            *imports += "extern ";
-            if (v->threadvar) *imports += "thread_local ";
-            *imports += v->type->cpp + " " + v->cpp + ";\n";
-        }
         if (v->threadvar) out += "thread_local ";
         else if (!global && v->typed_const) out += "static ";
         out += v->type->cpp + " " + v->cpp;

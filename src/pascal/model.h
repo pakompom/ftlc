@@ -13,6 +13,17 @@ struct Symbol;
 struct Routine;
 struct Compiler;
 struct Groups;
+
+// The unit-level names that occur in generated text.
+class Mentions {
+    UnorderedSet<StringView> names;
+
+public:
+    void scan(StringView text);
+    // Names outside the units' own namespace are not tracked.
+    bool contains(StringView name) const { return !name.starts_with("u") || names.contains(name); }
+};
+
 struct Parser;
 struct DefaultArgument;
 struct Generic;
@@ -529,7 +540,8 @@ struct Compiler {
     String signature(Routine* r, bool names = true);
     String prototype(Routine* r);
     String emit_routine(Routine* r);
-    String emit_scope(Scope* s, bool global, String* imports = nullptr);
+    String emit_scope(Scope* s, bool global);
+    String import_scope(Scope* s, const Mentions& used);
     Module* load(const String& path, const String& builtin = {});
     void implementation(Module* m);
     void visit(Module* m);

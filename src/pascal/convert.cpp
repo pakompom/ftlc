@@ -82,7 +82,16 @@ bool inherits(Type* source, Type* target, u32 limit) {
 String wide_literal(const Vec<u16>& units) {
     static constexpr char hex[] = "0123456789abcdef";
     String code = "u\"";
+    bool escaped = false;
     for (u16 ch : units) {
+        // A hexadecimal escape would absorb a digit written after it.
+        bool digit = (ch >= '0' && ch <= '9') || ((ch | 32) >= 'a' && (ch | 32) <= 'f');
+        if (ch >= ' ' && ch < 127 && ch != '"' && ch != '\\' && ch != '?' && !(escaped && digit)) {
+            code += char(ch);
+            escaped = false;
+            continue;
+        }
+        escaped = true;
         code += "\\x";
         for (int sh = 12; sh >= 0; sh -= 4) code += hex[(ch >> sh) & 15];
     }

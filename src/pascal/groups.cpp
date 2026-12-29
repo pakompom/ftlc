@@ -40,6 +40,19 @@ static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& funct
     return count + 1;
 }
 
+void Mentions::scan(StringView text) {
+    auto word = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
+    for (usize i = 0; i < text.size();) {
+        if (!word(text[i])) {
+            ++i;
+            continue;
+        }
+        usize begin = i;
+        while (i < text.size() && word(text[i])) ++i;
+        if (text[begin] == 'u') names.insert(text.substr(begin, i - begin));
+    }
+}
+
 static Module* module_of(const Routine* r) { return r->scope ? r->scope->module : nullptr; }
 
 Groups::Groups(Compiler& compiler, bool separate) : c(compiler), whole(!separate) {
@@ -246,7 +259,7 @@ UnorderedSet<Module*> Groups::sources(usize group, const Vec<Routine*>& uses) co
 
 // Types and prototypes. Exported ones are the same in every group. Private
 // ones only accompany the units whose code this group contains.
-String Groups::declarations(usize group, const Vec<Routine*>& uses, const UnorderedSet<Module*>& from) {
+String Groups::declarations(usize group, const Vec<Routine*>& uses, const UnorderedSet<Module*>& from, Mentions& used) {
     String out = "\n#line 1 \"<Pascal declarations>\"\n";
     groups::Types shared, selected;
     if (!whole) {
@@ -260,14 +273,16 @@ String Groups::declarations(usize group, const Vec<Routine*>& uses, const Unorde
             if (i >= known_types || !t->module || from.contains(t->module)) selected.add(t);
         }
     }
-    out += c.emit_types(whole ? nullptr : &selected.seen, whole ? c.types.size() : known_types);
+    String types = c.emit_types(whole ? nullptr : &selected.seen, whole ? c.types.size() : known_types);
+    if (!whole) used.scan(types);
+    out += types;
 
     for (auto* r : c.functions) {
         if (whole) {
             out += c.prototype(r);
             continue;
         }
-        if (local_prototype(r)) continue;
+        if (local_prototype(r) || !used.contains(r->cpp)) continue;
         // External declarations have no body scope, so ownership always
         // comes from the declaring symbol.
         auto* m = r->sym ? r->sym->scope->module : nullptr;
@@ -279,8 +294,8 @@ String Groups::declarations(usize group, const Vec<Routine*>& uses, const Unorde
 
     if (group)
         for (auto* m : c.order) {
-            c.emit_scope(m->exports, true, &out);
-            if (from.contains(m)) c.emit_scope(m->impl, true, &out);
+            out += c.import_scope(m->exports, used);
+            if (from.contains(m)) out += c.import_scope(m->impl, used);
         }
     return out;
 }
@@ -357,20 +372,24 @@ Program::Group Groups::translate(usize group) {
 
     Program::Group result;
     auto from = sources(group, uses);
-    String types = declarations(group, uses, from);
     // The tables follow the prototypes of the methods they list.
-    if (!whole) types += c.emit_vtables(known_types, c.types.size());
+    String late_tables = whole ? String() : c.emit_vtables(known_types, c.types.size());
     UnorderedSet<Type*> tested;
     for (auto* m : c.order)
         if (from.contains(m))
             for (auto* t : m->class_tests)
-                if (tested.insert(t).second) types += c.class_test(t);
+                if (tested.insert(t).second) late_tables += c.class_test(t);
     String storage;
     if (!group) {
         storage = root().storage;
         c.emit_startup(body.text, run);
         metadata += c.emit_resources();
     }
+    Mentions used;
+    if (!whole)
+        for (StringView text : {StringView(late_tables), StringView(metadata), StringView(storage), StringView(body.text)})
+            used.scan(text);
+    String types = declarations(group, uses, from, used) + late_tables;
     String& out = result.source;
     StringView prelude = runtime();
     out.reserve(prelude.size() + types.size() + metadata.size() + storage.size() + body.text.size() + 65536);
@@ -581,10 +600,14 @@ String Groups::key(usize group, const String& imports) {
     }
     if (!group) {
         // Private constants and helpers leave the shared storage as it is.
-        h.field(c.emit_types(nullptr, known_types)).field(root().metadata).field(root().storage);
+        String types = c.emit_types(nullptr, known_types);
+        h.field(types).field(root().metadata).field(root().storage);
+        // Code of this group mentions its other callees by name.
+        Mentions used;
+        for (StringView text : {StringView(types), StringView(root().metadata), StringView(root().storage)}) used.scan(text);
         for (auto* m : c.order) h.field(m->name).add_u64(bool(m->initialization) + 2 * bool(m->finalization));
         for (auto* r : c.functions)
-            if (!local_prototype(r)) h.field(c.prototype(r));
+            if (!local_prototype(r) && used.contains(r->cpp)) h.field(c.prototype(r));
         for (const auto& r : c.scanner.resources) h.field(r.type).field(r.name).add_u64(r.language).field(r.data);
     }
     h.field(imports);
