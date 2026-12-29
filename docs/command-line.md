@@ -30,6 +30,11 @@ ftlc --emit-cpp main.pas -o main.cpp
 - `-Fu` adds a unit directory, `-Fi` an include directory and `-I` both.
   `-dNAME` or `-DNAME` defines a conditional symbol and `-UNAME` undefines
   it. Names are case insensitive. Use UTF-8 source with `-FcUTF8`.
+- Conditional compilation targets the FPC 3.3.1 dialect. In `{$if}` and
+  `{$elseif}`, `FPC_VERSION`, `FPC_RELEASE`, `FPC_PATCH` and `FPC_FULLVERSION`
+  evaluate to 3, 3, 1 and 30301. This compatibility level selects source
+  branches. Support for individual language and library features varies.
+  Use `{$ifdef FTLPAS}` to identify this compiler.
 - `--separate` caches groups of Pascal units under `<output>.ftlc`.
   `--time=json` reports native object counts and time in the Pascal
   frontend. A one-program `--separate -c` produces one native object.

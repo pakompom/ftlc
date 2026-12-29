@@ -9,11 +9,12 @@ namespace Ftl::Pascal {
 struct Mode {
     bool pc24 : 1 = false, compact : 1 = false, delphi_order : 1 = false, integer32 : 1 = false;
     bool bool_complete : 1 = false, range_check : 1 = false, overflow_check : 1 = false;
-    bool pointer_math : 1 = false, long_strings : 1 = true, typed_address : 1 = false;
+    bool pointer_math : 1 = false, auto_deref : 1 = true, long_strings : 1 = true, typed_address : 1 = false;
     bool delphi : 1 = true, writable_const : 1 = true;
     bool io_check : 1 = true, extended_syntax : 1 = true, assertions : 1 = false, scoped_enums : 1 = false;
     bool statement_expressions : 1 = true, type_inquiry : 1 = false, record_composition : 1 = false;
-    bool inlining : 1 = true;
+    bool type_helpers : 1 = false;
+    bool inlining : 1 = true, stack_frames : 1 = false;
     u8 alignment = 8, enum_size = 1, pack_set = 1;
 };
 
@@ -46,14 +47,18 @@ struct Scanner {
     const Options& options;
     String find_unit(const String& name, const String& from, const String& explicit_path = {});
     Vec<Token> scan(const String& path);
-    Vec<Token> scan_text(const String& path, const String& source);
+    Vec<Token> scan_text(const String& path, const String& source, StringView dialect);
+    Vec<Token> scan_assertion(const Token& at);
     const Lexeme* identifier(StringView name);
     const Lexeme* literal(StringView text);
 
     // Keys refer to the owned lexemes, which stay put across table growth.
     UnorderedMap<StringView, Unique<Lexeme>> names, literals;
     const Lexeme* single[256] = {};
-    Vec<Unique<Lexeme>> assertions;
+    struct LayoutAssertion : Lexeme {
+        Vec<Token> condition;
+    };
+    Vec<Unique<LayoutAssertion>> assertions;
     // The same directories are searched for every import in a unit graph.
     StringMap<StringMap<String>> directories;
     StringMap<Vec<String>> unit_paths;

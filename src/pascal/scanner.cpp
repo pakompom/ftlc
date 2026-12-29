@@ -1,5 +1,6 @@
 // MIT License, see LICENSE
 #include "pascal/scanner.h"
+#include "pascal/order.h"
 #include "front/lexer.h"
 #include "support/diag.h"
 #include "support/track.h"
@@ -235,6 +236,9 @@ static Optional<bool> switch_flag(Mode& m, StringView key, const Token* at = nul
     OPTION(key == "q" || key == "overflowchecks", overflow_check)
     OPTION(key == "r" || key == "rangechecks", range_check)
     OPTION(key == "t" || key == "typedaddress", typed_address)
+    // Keep $IFOPT in sync with the source hint. The native backend
+    // selects frame pointers for the target as a whole.
+    OPTION(key == "w" || key == "stackframes", stack_frames)
     OPTION(key == "x" || key == "extendedsyntax", extended_syntax)
     OPTION(key == "pointermath", pointer_math)
     OPTION(key == "scopedenums", scoped_enums)
@@ -246,109 +250,6 @@ static Optional<bool> switch_flag(Mode& m, StringView key, const Token* at = nul
 #undef OPTION
     return {};
 }
-
-// Boolean conditional directives are evaluated as they are encountered.
-// Type-dependent layout checks are passed to the declaration parser instead.
-struct Condition {
-    const Token& at;
-    const StringSet& defines;
-    StringView rest;
-    unsigned depth = 0;
-    bool needs_types = false;
-
-    bool accept(StringView word) {
-        rest = trim(rest);
-        if (!rest.starts_with(word)) return false;
-        if (letter(word.back()) && rest.size() > word.size()
-            && (letter(rest[word.size()]) || digit(rest[word.size()]))) return false;
-        rest.remove_prefix(word.size());
-        return true;
-    }
-    void expect(StringView word) {
-        if (!accept(word)) error(at, "expected '" + String(word) + "' in $IF");
-    }
-    String identifier() {
-        rest = trim(rest);
-        if (rest.empty() || !letter(rest.front())) error(at, "expected symbol in $IF");
-        usize n = 1;
-        while (n < rest.size() && (letter(rest[n]) || digit(rest[n]))) ++n;
-        String result(rest.substr(0, n));
-        rest.remove_prefix(n);
-        return result;
-    }
-    i64 size_of(const String& name) {
-        if (name == "byte" || name == "shortint" || name == "char" || name == "boolean") return 1;
-        if (name == "word" || name == "smallint" || name == "widechar") return 2;
-        if (name == "integer" || name == "cardinal" || name == "single" || name == "longint") return 4;
-        if (name == "int64" || name == "qword" || name == "double" || name == "extended" || name == "cextended")
-            return 8;
-        if (name == "pointer" || name == "nativeint" || name == "nativeuint" || name == "ptrint" || name == "ptruint")
-            return arch_info.ptr_size;
-        needs_types = true;
-        return 0;
-    }
-    i64 primary() {
-        if (++depth > 128) error(at, "conditional expression too deep");
-        i64 value;
-        if (accept("not")) value = !primary();
-        else if (accept("-")) value = i64(0 - u64(primary()));
-        else if (accept("(")) {
-            value = expression();
-            expect(")");
-        } else if (accept("defined")) {
-            bool parens = accept("(");
-            value = defines.contains(identifier());
-            if (parens) expect(")");
-        } else if (accept("sizeof")) {
-            expect("(");
-            value = size_of(identifier());
-            expect(")");
-        } else if (accept("true")) value = 1;
-        else if (accept("false")) value = 0;
-        else if (!rest.empty() && number_start(rest.front())) {
-            bool overflow = false;
-            value = i64(integer_part(at, rest, overflow));
-            if (overflow) error(at, "integer literal exceeds 64 bits");
-        } else error(at, "unsupported $IF condition near '" + String(rest) + "'");
-        --depth;
-        return value;
-    }
-    i64 product() {
-        i64 result = primary();
-        for (;;) {
-            if (accept("and")) result &= primary();
-            else if (accept("*")) result = i64(u64(result) * u64(primary()));
-            else break;
-        }
-        return result;
-    }
-    i64 sum() {
-        i64 result = product();
-        for (;;) {
-            if (accept("or")) result |= product();
-            else if (accept("xor")) result ^= product();
-            else if (accept("+")) result = i64(u64(result) + u64(product()));
-            else if (accept("-")) result = i64(u64(result) - u64(product()));
-            else break;
-        }
-        return result;
-    }
-    i64 expression() {
-        i64 left = sum();
-        if (accept("=")) return left == sum();
-        if (accept("<>")) return left != sum();
-        if (accept("<=")) return left <= sum();
-        if (accept(">=")) return left >= sum();
-        if (accept("<")) return left < sum();
-        if (accept(">")) return left > sum();
-        return left;
-    }
-    bool evaluate() {
-        bool result = expression();
-        if (!trim(rest).empty()) error(at, "unexpected text in $IF: " + String(rest));
-        return result;
-    }
-};
 
 struct Input {
     Scanner& scanner;
@@ -484,10 +385,255 @@ struct Input {
     }
 };
 
+// The preprocessor compatibility level follows the supported FPC dialect.
+// It is independent of the compiler used to build FTLPas.
+static constexpr int fpc_version = 3, fpc_release = 3, fpc_patch = 1;
+using Defines = StringMap<Optional<int>>;
+
+// Use the normal lexer and source locations. Fold the preprocessor-only
+// operands as we read them, so even a layout assertion bound later sees
+// the symbols in force at its declaration.
+struct Condition {
+    const Token& at;
+    const Defines& defines;
+    Input input;
+    Vec<Token> tokens;
+    Token current;
+    bool decimal = false, needs_types = false;
+
+    struct Value {
+        // The extra bit distinguishes a positive QWord result from a
+        // negative Int64 with the same bits.
+        __int128 n;
+        Optional<double> real;
+        Value(__int128 v = 0) : n(v < 0 ? __int128(i64(v)) : __int128(u64(v))) {}
+        static Value fp(double d) {
+            Value v;
+            v.real = d;
+            return v;
+        }
+        double number() const { return real ? *real : double(n); }
+        bool boolean() const { return !real && (n == 0 || n == 1); }
+    };
+
+    void read() {
+        while (!input.done() && space(input.peek())) input.take();
+        current = input.here(at.mode);
+        decimal = digit(input.peek());
+        if ((input.peek() == '<' || input.peek() == '>') && input.peek(1) == input.peek())
+            error(current, "expected 'shl' or 'shr' for a shift in $IF");
+        if (!input.done()) input.token(current);
+    }
+
+    void advance() {
+        tokens.push_back(current);
+        read();
+    }
+
+    bool accept(StringView word) {
+        if (current.text() != word || current.kind == TK::Text) return false;
+        advance();
+        return true;
+    }
+
+    void expect(StringView word) {
+        if (!accept(word)) error(current, "expected '" + String(word) + "' in $IF");
+    }
+
+    const String& identifier() {
+        if (current.kind != TK::Id) error(current, "expected symbol in $IF");
+        const String& name = current.text();
+        advance();
+        return name;
+    }
+
+    i64 size_of(const String& name) {
+        if (name == "byte" || name == "shortint" || name == "char" || name == "ansichar" ||
+            name == "boolean" || name == "int8" || name == "uint8" || name == "bytebool") return 1;
+        if (name == "word" || name == "smallint" || name == "widechar" || name == "unicodechar" ||
+            name == "int16" || name == "uint16" || name == "wordbool") return 2;
+        if (name == "integer" || name == "cardinal" || name == "single" || name == "longint" ||
+            name == "longword" || name == "int32" || name == "uint32" || name == "longbool" || name == "dword")
+            return 4;
+        if (name == "int64" || name == "qword" || name == "uint64" || name == "double" ||
+            name == "extended" || name == "cextended") return 8;
+        if (name == "pointer" || name == "nativeint" || name == "nativeuint" || name == "ptrint" ||
+            name == "ptruint" || name == "sizeint" || name == "sizeuint") return arch_info.ptr_size;
+        needs_types = true;
+        return 0;
+    }
+
+    Value primary(unsigned depth, bool live) {
+        if (depth > 128) error(current, "conditional expression too deep");
+        Token first = current;
+        if (accept("not")) {
+            auto value = primary(depth + 1, live);
+            if (live && value.real) error(first, "expected integer or Boolean after 'not' in $IF");
+            if (value.boolean()) return value.n == 0;
+            return ~i64(value.n);
+        }
+        if (accept("-")) {
+            auto value = primary(depth + 1, live);
+            return value.real ? Value::fp(-*value.real) : Value(-value.n);
+        }
+        if (accept("(")) {
+            auto value = expression(depth + 1, live);
+            expect(")");
+            return value;
+        }
+        if (accept("defined")) {
+            usize start = tokens.size() - 1;
+            expect("(");
+            bool defined = defines.contains(identifier());
+            expect(")");
+            tokens.resize(start + 1);
+            tokens.back().word = input.scanner.identifier(defined ? "true" : "false");
+            return defined;
+        }
+        if (accept("sizeof")) {
+            expect("(");
+            const auto& name = identifier();
+            expect(")");
+            return live ? size_of(name) : 0;
+        }
+        if (accept("true")) return 1;
+        if (accept("false")) return 0;
+        if (current.kind == TK::Integer) {
+            // In directives a digit string can denote a positive QWord.
+            // Explicit binary, octal and hex literals encode Int64 bits.
+            u64 value = std::strtoull(first.text().c_str(), nullptr, 10);
+            Value result = decimal ? Value(value) : Value(i64(value));
+            advance();
+            return result;
+        }
+        if (current.kind == TK::Real) {
+            advance();
+            auto d = x87_to_f64(real_literal(first.text()));
+            if (!std::isfinite(d)) error(first, "real literal out of range");
+            return Value::fp(d);
+        }
+        if (current.kind == TK::Id) {
+            const auto& name = identifier();
+            auto it = defines.find(name);
+            if (it != defines.end() && it->second) {
+                int value = *it->second;
+                tokens.back().word = input.scanner.literal(std::to_string(value));
+                tokens.back().kind = TK::Integer;
+                return value;
+            }
+            if (!live) return 0;
+            if (it != defines.end())
+                error(first, "conditional symbol '" + first.spelling() + "' has no numeric value, use Defined");
+            error(first, "unsupported $IF condition near '" + first.spelling() + "'");
+        }
+        error(first, "expected operand in $IF");
+    }
+
+    static int precedence(const Token& t) {
+        if (t.kind != TK::Id && t.kind != TK::Symbol) return 0;
+        const auto& op = t.text();
+        if (op == "=" || op == "<>" || op == "<" || op == ">" || op == "<=" || op == ">=" || op == "in") return 1;
+        if (op == "+" || op == "-" || op == "or" || op == "xor") return 2;
+        if (op == "*" || op == "/" || op == "div" || op == "mod" || op == "and" || op == "shl" || op == "shr")
+            return 3;
+        return 0;
+    }
+
+    static Value binary(const Token& token, Value a, Value b) {
+        const auto& op = token.text();
+        if (op == "and" || op == "or" || op == "xor") {
+            if (a.boolean() && !b.boolean()) error(token, "expected Boolean after '" + op + "' in $IF");
+            if (a.real || b.real) error(token, "expected integer operands for '" + op + "' in $IF");
+            if (op == "and") return i64(a.n & b.n);
+            if (op == "or") return i64(a.n | b.n);
+            return i64(a.n ^ b.n);
+        }
+        if (precedence(token) == 1) {
+            auto compare = [&](auto x, auto y) {
+                if (op == "=") return x == y;
+                if (op == "<>") return x != y;
+                if (op == "<") return x < y;
+                if (op == "<=") return x <= y;
+                if (op == ">") return x > y;
+                return x >= y;
+            };
+            return a.real || b.real ? compare(a.number(), b.number()) : compare(a.n, b.n);
+        }
+        if (op == "/" || a.real || b.real) {
+            double x = a.number(), y = b.number();
+            if (op == "+") return Value::fp(x + y);
+            if (op == "-") return Value::fp(x - y);
+            if (op == "*") return Value::fp(x * y);
+            if (op == "/" && y == 0) error(token, "division by zero in $IF");
+            if (op == "/") return Value::fp(x / y);
+            error(token, "expected integer operands for '" + op + "' in $IF");
+        }
+        if (op == "+") return a.n + b.n;
+        if (op == "-") return a.n - b.n;
+        if (op == "*") {
+            u64 product = u64(a.n) * u64(b.n);
+            return (a.n < 0) != (b.n < 0) ? Value(i64(product)) : Value(product);
+        }
+        if (op == "shl" || op == "shr") {
+            if (u64(b.n) >= 64) return 0;
+            return i64(op == "shl" ? u64(a.n) << u64(b.n) : u64(a.n) >> u64(b.n));
+        }
+        if (!b.n) error(token, "division by zero in $IF");
+        return op == "div" ? a.n / b.n : a.n % b.n;
+    }
+
+    Value membership(Value value, unsigned depth, bool live) {
+        expect("[");
+        if (live && value.real) error(current, "expected integer before 'in' in $IF");
+        bool found = false;
+        UnorderedSet<i64> members;
+        if (!accept("]")) {
+            do {
+                Token start = current;
+                Value item = primary(depth + 1, live);
+                if (!live || needs_types) continue;
+                if (item.real) error(start, "expected integer set element in $IF");
+                if (!members.insert(i64(item.n)).second) error(start, "duplicate set element in $IF");
+                found |= item.n == value.n;
+            } while (accept(","));
+            expect("]");
+        }
+        return found;
+    }
+
+    Value expression(unsigned depth, bool live, int min = 1) {
+        Value left = primary(depth, live);
+        while (precedence(current) >= min) {
+            Token op = current;
+            advance();
+            if (op.text() == "in") {
+                left = membership(left, depth, live);
+                continue;
+            }
+            // In a directive, 0 and 1 are Booleans too. A skipped operand
+            // still has to parse, but it need not name an available symbol.
+            bool skip = !live || needs_types || (left.boolean() &&
+                ((op.text() == "or" && left.n) || (op.text() == "and" && !left.n)));
+            Value right = expression(depth, !skip, precedence(op) + 1);
+            if (!skip && !needs_types) left = binary(op, left, right);
+        }
+        return left;
+    }
+
+    bool evaluate() {
+        read();
+        auto value = expression(0, true);
+        if (current.kind != TK::End) error(current, "unexpected text in $IF: " + current.text());
+        if (!needs_types && !value.boolean()) error(at, "expected Boolean result in $IF");
+        return value.n != 0;
+    }
+};
+
 struct Branch {
     Token at;
     bool parent, taken, saw_else = false;
-    String assertion, message;
+    Vec<Token> assertion;
+    String message;
 };
 
 // A state is shared by textual includes but never by separate units.
@@ -495,7 +641,7 @@ struct State {
     Scanner& scanner;
     const String& unit;
     Vec<Token> tokens;
-    StringSet defines;
+    Defines defines;
     Mode mode;
     Vec<Mode> saved;
     Vec<Branch> branches;
@@ -507,35 +653,48 @@ struct State {
         mode.delphi = name == "delphi";
         mode.statement_expressions = mode.delphi;
         mode.type_inquiry = name == "objfpc";
+        mode.type_helpers = false;
         mode.record_composition = false;
         mode.long_strings = mode.delphi;
         mode.pointer_math = !mode.delphi;
+        mode.auto_deref = mode.delphi;
         mode.enum_size = mode.delphi ? 1 : 4;
         mode.pack_set = mode.delphi ? 1 : 0;
         defines.erase("fpc_delphi");
         defines.erase("fpc_objfpc");
         defines.erase("fpc_fpc");
-        defines.insert("fpc_" + name);
+        defines.try_emplace("fpc_" + name);
     }
 
-    State(Scanner& s, const Token& at) : scanner(s), unit(*at.file) {
-        defines = {"fpc", "ftlpas", "endian_little", "fpc_little_endian", "conditionalexpressions"};
-        defines.insert(os());
-        defines.insert("cpu" + cpu());
-        defines.insert(arch_info.ptr_size == 8 ? "cpu64" : "cpu32");
-        if (target_is_x64) defines.insert("cpuamd64");
-        if (target_os_macos || target_os_linux) defines.insert("unix");
-        if (target_os_macos) defines.insert("macosx");
+    State(Scanner& s, const Token& at, StringView initial_mode) : scanner(s), unit(*at.file) {
+        for (auto* name : {"fpc", "ftlpas", "endian_little", "fpc_little_endian", "conditionalexpressions"})
+            defines.try_emplace(name);
+        defines["fpc_version"] = fpc_version;
+        defines["fpc_release"] = fpc_release;
+        defines["fpc_patch"] = fpc_patch;
+        defines["fpc_fullversion"] = fpc_version * 10000 + fpc_release * 100 + fpc_patch;
+        String version = "ver" + std::to_string(fpc_version);
+        defines.try_emplace(version);
+        version += "_" + std::to_string(fpc_release);
+        defines.try_emplace(version);
+        defines.try_emplace(version + "_" + std::to_string(fpc_patch));
+        defines.try_emplace(os());
+        defines.try_emplace("cpu" + cpu());
+        defines.try_emplace(arch_info.ptr_size == 8 ? "cpu64" : "cpu32");
+        if (target_is_x64) defines.try_emplace("cpuamd64");
+        if (target_os_macos || target_os_linux) defines.try_emplace("unix");
+        if (target_os_macos) defines.try_emplace("macosx");
         if (target_os_windows) {
-            defines.insert("mswindows");
-            defines.insert("windows");
+            defines.try_emplace("mswindows");
+            defines.try_emplace("windows");
         }
-        dialect(at, fold(s.options.mode));
-        for (const String& sym : s.options.defines) defines.insert(fold(sym));
+        dialect(at, fold(initial_mode));
+        for (const String& sym : s.options.defines) defines.try_emplace(fold(sym));
         for (const String& sym : s.options.undefines) defines.erase(fold(sym));
     }
 
-    bool test(const Token& at, StringView cmd, const String& arg, String* deferred = nullptr) {
+    bool test(const Token& at, StringView cmd, StringView source, Vec<Token>* deferred = nullptr) {
+        String arg = fold(source);
         if (arg.empty()) error(at, "expected conditional expression");
         if (cmd == "ifdef" || cmd == "ifndef") {
             check_symbol(at, arg);
@@ -548,11 +707,12 @@ struct State {
             }
             error(at, "unsupported $IFOPT switch '" + arg + "'");
         }
-        Condition condition{at, defines, arg};
+        Condition condition{at, defines, {scanner, at.file, source, 0, at.line, at.column}};
         bool result = condition.evaluate();
         if (condition.needs_types) {
             if (!deferred) error(at, "type-dependent $ELSEIF is unsupported");
-            *deferred = arg;
+            condition.tokens.push_back(condition.current);
+            *deferred = std::move(condition.tokens);
             return false;
         }
         return result;
@@ -585,8 +745,19 @@ struct State {
         file(path, *bytes, depth + 1);
     }
 
-    void directive(Token at, StringView raw, unsigned depth) {
-        raw = trim(raw);
+    bool module_header() const {
+        if (tokens.empty()) return true;
+        const String& kind = tokens.front().text();
+        if (kind != "program" && kind != "unit" && kind != "library") return false;
+        for (usize i = 0; i < tokens.size(); ++i)
+            if (tokens[i].text() == ";")
+                return i + 1 == tokens.size() ||
+                       (kind == "unit" && i + 2 == tokens.size() && tokens.back().text() == "interface");
+        return true;
+    }
+
+    void directive(Token at, StringView body, unsigned prefix, unsigned depth) {
+        StringView raw = trim(body);
         if (raw.empty()) error(at, "expected compiler directive after '$'");
         if (raw.find('\0') != StringView::npos) error(at, "NUL in compiler directive");
         usize n = 0;
@@ -601,10 +772,16 @@ struct State {
             b.message = String(value);
             return;
         }
+        auto argument = [&] {
+            Input start{scanner, at.file, body.substr(0, value.data() - body.data()), 0,
+                        at.line, at.column + prefix};
+            while (!start.done()) start.take();
+            return start.here(mode);
+        };
         if (cmd == "if" || cmd == "ifdef" || cmd == "ifndef" || cmd == "ifopt") {
             Branch branch{at, active, false, false, {}, {}};
-            active = active && test(at, cmd, arg, &branch.assertion);
-            if (!branch.assertion.empty()) branch.assertion = String(value);
+            active = active && test(argument(), cmd, value, &branch.assertion);
+            if (!branch.assertion.empty()) branch.at = branch.assertion.front();
             branch.taken = active;
             branches.push_back(std::move(branch));
         } else if (cmd == "else" || cmd == "elseif") {
@@ -612,7 +789,7 @@ struct State {
             auto& b = branches.back();
             if (b.saw_else) error(at, "unexpected $" + cmd + " after $ELSE");
             b.saw_else = cmd == "else";
-            active = b.parent && !b.taken && (b.saw_else || test(at, cmd, arg));
+            active = b.parent && !b.taken && (b.saw_else || test(argument(), cmd, value));
             b.taken |= active;
         } else if (cmd == "endif" || cmd == "ifend") {
             if (branches.empty()) error(at, "unmatched $" + cmd);
@@ -621,14 +798,17 @@ struct State {
             if (!b.assertion.empty()) {
                 if (b.message.empty()) error(b.at, "expected $FATAL after type-dependent $IF");
                 b.at.kind = TK::Assert;
-                scanner.assertions.emplace_back(new Lexeme{std::move(b.assertion), std::move(b.message)});
+                auto layout = std::make_unique<Scanner::LayoutAssertion>();
+                layout->condition = std::move(b.assertion);
+                layout->spelling = std::move(b.message);
+                scanner.assertions.push_back(std::move(layout));
                 b.at.word = scanner.assertions.back().get();
                 tokens.push_back(std::move(b.at));
             }
         } else if (!active) return;
         else if (cmd == "define" || cmd == "undef") {
             check_symbol(at, arg);
-            if (cmd == "define") defines.insert(arg);
+            if (cmd == "define") defines[arg].reset();
             else defines.erase(arg);
         } else if (cmd == "include" || (cmd == "i" && arg != "+" && arg != "-")) {
             include(at, path_argument(at, value), depth);
@@ -666,6 +846,8 @@ struct State {
         } else if (cmd == "r" && arg != "+" && arg != "-") {
             // Resource files are a linker concern.
         } else if (cmd == "inline" && arg == "auto") mode.inlining = true;
+        else if ((cmd == "x" || cmd == "extendedsyntax") && !module_header())
+            warn_at(Warn::Cpp, at, "extended syntax is a module switch and must precede declarations");
         else if (switch_flag(mode, cmd, &at, arg)) return;
         else if (cmd == "codepage" && arg != "utf8" && arg != "utf-8" && arg != "65001")
             error(at, "only UTF-8 source is supported");
@@ -673,6 +855,10 @@ struct State {
             bool enabled = !arg.ends_with('-');
             if (!enabled || arg.ends_with('+')) arg.pop_back();
             if (arg == "typeinquiry") mode.type_inquiry = enabled;
+            else if (arg == "typehelpers") mode.type_helpers = enabled;
+            else if (arg == "autoderef") mode.auto_deref = enabled;
+            else if (arg == "pointermath")
+                warn_at(Warn::Cpp, at, "unknown mode switch 'pointermath', use the {$POINTERMATH ON} directive");
             else if (arg == "statementexpressions") mode.statement_expressions = enabled;
             else if (arg == "recordcomposition") mode.record_composition = enabled;
             // These extensions are already enabled by the parser in every
@@ -698,13 +884,13 @@ struct State {
             char c = input.take();
             if (c == '}' && brace) {
                 if (--level == 0) {
-                    if (is_directive) directive(at, input.source.substr(start, input.pos - start - 1), depth);
+                    if (is_directive) directive(at, input.source.substr(start, input.pos - start - 1), 2, depth);
                     return;
                 }
             } else if (c == '*' && !brace && input.peek() == ')') {
                 input.take();
                 if (--level == 0) {
-                    if (is_directive) directive(at, input.source.substr(start, input.pos - start - 2), depth);
+                    if (is_directive) directive(at, input.source.substr(start, input.pos - start - 2), 3, depth);
                     return;
                 }
             } else if (!is_directive && !mode.delphi && (brace ? c == '{' : c == '(' && input.peek() == '*')) {
@@ -779,11 +965,15 @@ String Scanner::find_unit(const String& name, const String& from, const String& 
     return {};
 }
 
-Vec<Token> Scanner::scan_text(const String& path, const String& source) {
+Vec<Token> Scanner::scan_assertion(const Token& at) {
+    return static_cast<const LayoutAssertion*>(at.word)->condition;
+}
+
+Vec<Token> Scanner::scan_text(const String& path, const String& source, StringView dialect) {
     Token start;
     start.file = &path;
     start.line = start.column = 1;
-    scan_impl::State state(*this, start);
+    scan_impl::State state(*this, start, dialect);
     state.file(path, source, 0);
     return std::move(state.tokens);
 }
@@ -792,7 +982,7 @@ Vec<Token> Scanner::scan(const String& path) {
     String source;
     auto* bytes = scan_impl::source_file(path, source);
     if (!bytes) fatal_printf("cannot read Pascal file '%s'", path.c_str());
-    return scan_text(path, *bytes);
+    return scan_text(path, *bytes, options.mode);
 }
 
 } // namespace Ftl::Pascal

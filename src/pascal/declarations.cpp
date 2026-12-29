@@ -431,7 +431,10 @@ static Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         p.expect("helper");
         p.expect("for");
         type->base = lookup_type(p);
-        if (type->base == type || type->base->kind == Kind::Class || type->base->kind == Kind::Interface)
+        Kind target = type->base->kind;
+        if (target == Kind::Helper || target == Kind::ClassRef || target == Kind::Forward)
+            error(*id, "type '" + display_type(type->base) + "' cannot be extended by a helper");
+        if (keyword->text() == "record" && (target == Kind::Class || target == Kind::Interface))
             error(*id, "invalid target for a record helper");
         type->base->has_helpers = true;
         p.scope->helpers.push_back(type);
@@ -580,6 +583,10 @@ static bool range_start(Parser& p) {
 } // namespace decl
 
 Type* Parser::parse_type(At named, bool parameter) {
+    if (is("type") && peek(1) == "helper" && peek(2) == "for") {
+        if (!pos->mode.type_helpers) fail("type helper requires modeswitch typehelpers");
+        return decl::aggregate(*this, named, Kind::Helper, false);
+    }
     bool distinct = is("type") && peek(1) != "of" && take("type");
     bool inquiry = is("type") && peek(1) == "of";
     bool packed = take("packed");

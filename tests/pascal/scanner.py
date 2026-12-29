@@ -33,6 +33,22 @@ end.
 """, "43 ANameLongEnoughForDynamicStorage 3\n")
 
 
+def test_stackframe_switch(compiler, work):
+    check(compiler, work, """
+program Options;
+{$W+}
+{$PUSH}{$STACKFRAMES OFF}
+{$IFOPT W-}const First = 4;{$ENDIF}
+{$POP}
+{$IFOPT W+}const Second = 2;{$ENDIF}
+{$W-}
+begin
+  {$IFOPT W-}WriteLn(First, Second){$ENDIF}
+end.
+""", "42\n")
+    reject(compiler, work, "program Test; {$STACKFRAMES MAYBE} begin end.", "expected +, -, ON or OFF")
+
+
 def test_scanner_include(compiler, work):
     check(compiler, work, """
 program Nested;
@@ -78,6 +94,36 @@ implementation
 end.
 """,
     })
+
+
+def test_scanner_rtl_mode(compiler, work):
+    source = """
+program RTLMode;
+uses Classes, SysUtils, LocalText;
+var S: string; L: TStringList;
+begin
+  L := TStringList.Create;
+  L.Add(StringOfChar('x',300));
+  S := L[0];
+  WriteLn(Length(L[0]), ' ', Length(S), ' ', UserLength(L[0]));
+  L.Free
+end.
+"""
+    files = {"localtext.pas": """
+unit LocalText;
+interface
+function UserLength(const Value: AnsiString): Integer;
+implementation
+function UserLength(const Value: AnsiString): Integer;
+var S: string;
+begin
+  S := Value;
+  UserLength := Length(S)
+end;
+end.
+"""}
+    for mode, lengths in [("-Mfpc", "255 255"), ("-Mobjfpc", "255 255"), ("-Mdelphi", "300 300")]:
+        check(compiler, work, source, f"300 {lengths}\n", files=files, flags=[mode])
 
 
 def test_scanner_layout(compiler, work):

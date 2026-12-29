@@ -68,7 +68,9 @@ Module* Compiler::load(const String& path, const String& builtin) {
     m->builtin = !builtin.empty();
     m->path = path;
     m->prefix = split_units ? "pu" + std::to_string(modules.size()) : fresh("ps_unit");
-    m->tokens = m->builtin ? scanner.scan_text(path, builtin) : scanner.scan(path);
+    // Embedded RTL declarations use Delphi syntax and managed strings.
+    // The user's -M switch must not change their types or layout.
+    m->tokens = m->builtin ? scanner.scan_text(path, builtin, "delphi") : scanner.scan(path);
     m->exports = scope(&system, m);
     m->impl = scope(m->exports);
     Parser p(*this, m->exports, m->tokens.data(), &m->tokens.back());
@@ -154,7 +156,7 @@ Translation translate(const String& path, const Options& options, bool separate)
     compiler.visit(root);
     compiler.prepare_types();
     for (auto& [s, token] : compiler.assertions) {
-        auto condition = compiler.scanner.scan_text(*token.file, token.text());
+        auto condition = compiler.scanner.scan_assertion(token);
         Parser parser(compiler, s, condition.data(), &condition.back());
         Expr value = parser.expression();
         if (!parser.done() || !value.constant) error(token, "expected a constant layout assertion");

@@ -325,6 +325,79 @@ end.
 """, "42\n", files=files)
 
 
+def test_type_helpers(compiler, work):
+    check(compiler, work, """
+program Helpers;
+{$mode objfpc}{$H+}
+uses Bits;
+var B: TBits; A: TNumbers; Obj: TCounter;
+begin
+  B := TBits.Make(258);
+  WriteLn(B.Value);
+  B.Value := 9;
+  WriteLn(B);
+  A.Append(17);
+  A.Append(B.Value);
+  WriteLn(A.Last, ' ', Length(A));
+  Obj := TCounter.Create;
+  Obj.N := 7;
+  WriteLn(Obj.DoubleValue);
+  Obj.Free
+end.
+""", "2\n265\n9 2\n14\n", flags=("--separate",), files={"bits.pas": """
+unit Bits;
+{$mode objfpc}{$H+}
+{$modeswitch typehelpers}
+interface
+type
+  TBits = type LongWord;
+  TBitsHelper = type helper for TBits
+    class function Make(N: LongWord): TBits; static;
+  private
+    function GetByte: Byte;
+    procedure SetByte(N: Byte);
+  public
+    property Value: Byte read GetByte write SetByte;
+  end;
+  TNumbers = array of Integer;
+  TNumberHelper = type helper for TNumbers
+    procedure Append(N: Integer);
+    function Last: Integer;
+  end;
+  TCounter = class N: Integer end;
+  TCounterHelper = type helper for TCounter
+    function DoubleValue: Integer;
+  end;
+implementation
+class function TBitsHelper.Make(N: LongWord): TBits;
+begin Result := N end;
+function TBitsHelper.GetByte: Byte;
+begin Result := Self and $ff end;
+procedure TBitsHelper.SetByte(N: Byte);
+begin Self := (Self and $ffffff00) or N end;
+procedure TNumberHelper.Append(N: Integer);
+begin SetLength(Self, Length(Self) + 1); Self[High(Self)] := N end;
+function TNumberHelper.Last: Integer;
+begin Result := Self[High(Self)] end;
+function TCounterHelper.DoubleValue: Integer;
+begin Result := Self.N + N end;
+end.
+"""})
+    reject(compiler, work, """
+program NoHelpers;
+{$mode objfpc}{$push}{$modeswitch typehelpers}{$pop}
+type TExtra = type helper for Integer end;
+begin end.
+""", "type helper requires modeswitch typehelpers")
+    reject(compiler, work, """
+program BadTarget;
+{$mode delphi}{$modeswitch typehelpers}
+type TExtra = type helper for Integer end;
+     TMore = type helper for TExtra end;
+begin end.
+""", "cannot be extended by a helper")
+
+
 def test_helper_fields(compiler, work):
     reject(compiler, work, """
 program Bad;
