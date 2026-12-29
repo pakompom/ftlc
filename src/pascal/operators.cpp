@@ -346,7 +346,7 @@ Expr Parser::binary(At at, Expr left, Expr right) {
             c.active_module->class_tests.push_back(target);
             return result(b.boolean, target->tag + "_is((PsObject*)(" + left.code + "))");
         }
-        String table = right.is_type ? "&" + target->tag + "_vmt" : right.code;
+        String table = right.is_type ? target->class_table() : right.code;
         String args = "((PsObject*)(" + left.code + ")," + table + ")";
         if (op == "is") return result(b.boolean, "ps_is" + args);
         effect = true;
@@ -504,7 +504,7 @@ Expr Parser::binary(At at, Expr left, Expr right) {
             return result(b.boolean, op == "=" ? eq : "!" + eq);
         }
         auto addr = [&](const Expr& e) {
-            if (e.is_type && e.type->kind == Kind::Class) return "(uintptr_t)&" + e.type->tag + "_vmt";
+            if (e.is_type && e.type->kind == Kind::Class) return "(uintptr_t)" + e.type->class_table();
             if (e.type->kind == Kind::Dynamic) return "(uintptr_t)(" + e.code + ").raw()";
             return "(uintptr_t)(" + e.code + ")";
         };

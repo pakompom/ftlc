@@ -13,10 +13,12 @@ struct PsVmt {
     long long size;
     PsObject* (*initialize)(PsVmt*);
     void (*finalize)(PsObject*);
-    PsCode* slots;
     const PsInterfaceTable* interfaces;
     unsigned id, count;
+    // Pointers to the virtual methods follow the header.
+    PsCode* slots() { return (PsCode*)(this + 1); }
 };
+template<int N> struct PsClass : PsVmt { PsCode methods[N]; };
 struct PsObject { PsVmt* vmt; };
 
 // A record method can be invoked on a variable, a const parameter, or a
@@ -76,7 +78,7 @@ inline void ps_before_destruction(PsObject*) {}
 using PsLife = void(*)(PsObject*);
 using PsAllocator = PsObject*(*)(PsVmt*);
 inline void ps_destroy(PsObject* p, bool constructed) {
-    auto* slots = p->vmt->slots;
+    auto* slots = p->vmt->slots();
     if (constructed) ((PsLife)slots[4])(p);
     // FreeInstance runs on normal destructor return. A failed destructor
     // leaves the caller responsible for the still-allocated instance.
@@ -112,7 +114,7 @@ inline PsObject* ps_as(PsObject* obj, PsVmt* c) {
     return obj;
 }
 // Abstract slots hold a routine that raises, so a call needs no test.
-inline PsCode ps_method(PsVmt* cls, int slot) { return cls->slots[slot]; }
+inline PsCode ps_method(PsVmt* cls, int slot) { return cls->slots()[slot]; }
 template<class T> PsVmt* ps_table(T* p) { return p->vmt; }
 inline PsVmt* ps_table(PsVmt* c) { return c; }
 inline PsCode ps_method(PsObject* p, int slot) { return ps_method(p->vmt, slot); }
@@ -210,18 +212,19 @@ decltype(auto) ps_interface_call(PsObject* obj, const char* id, int slot, A&&...
     ps_destroy(p, constructed);
     throw;
 }
-template<class T, class F, class... A> T* ps_construct(PsVmt* cls, F fn, int slot, A&&... args) {
-    auto* p = ((PsAllocator)cls->slots[1])(cls);
+template<class... P> __attribute__((noinline))
+PsObject* ps_construct(PsVmt* cls, void (*fn)(PsObject*, P...), int slot, P... args) {
+    auto* p = ((PsAllocator)ps_method(cls, 1))(cls);
     bool constructed = false;
     try {
-        if (slot >= 0) fn = (F)ps_method(cls, slot);
-        fn((T*)p, (A&&)args...);
+        if (slot >= 0) fn = (void(*)(PsObject*, P...))ps_method(cls, slot);
+        fn(p, std::forward<P>(args)...);
         // AfterConstruction may raise, but its object is fully constructed
         // and must receive BeforeDestruction during unwinding.
         constructed = true;
-        ((PsLife)p->vmt->slots[3])(p);
+        ((PsLife)ps_method(p, 3))(p);
     } catch (...) { ps_abandon(p, constructed); }
-    return (T*)p;
+    return p;
 }
 template<class F, class T, class... A> decltype(auto) ps_virtual(T* p, int slot, A&&... args) {
     F fn = (F)ps_method(ps_table(p), slot);

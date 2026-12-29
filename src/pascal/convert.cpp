@@ -280,7 +280,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             return result("((char*)" + from->interface_id() + ")");
         if (from->kind == Kind::Class && (t->kind == Kind::ClassRef || t == b.ptr)) {
             if (!cast && t != b.ptr && !inherits(from, t->base, binding_limit)) invalid();
-            return result("&" + from->tag + "_vmt");
+            return result(from->class_table());
         }
         if (from->kind != Kind::Class)
             error(*(e.origin ? e.origin : pos), "expected a value, got a type name '" + display_type(from) + "'");
