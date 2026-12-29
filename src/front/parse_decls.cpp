@@ -7497,7 +7497,8 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
         return c;
     Func* d = internal_func(interner().intern("__ftl_destroy_static"), void_type, {});
     {
-        Override in_d(fn_, d);
+        // This exit callback unwinds independently of the scope registering it.
+        InFunc in_d(*this, d);
         d->body = block_of({destroy_var(g)}, loc);
     }
     static_objs_.push_back(g);

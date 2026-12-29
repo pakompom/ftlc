@@ -6,6 +6,7 @@ system_library = "-lz" if macos else "-ldl"
 
 
 test_static_order = Program("during.cpp", "between.cpp", expected="+1 +2 top -2 +3 late -3 between -1 ")
+test_static_cleanup = Program("cleanup.cpp", expected="1 2 ")
 test_private_prelude_name = Program("order.cpp", "main.cpp")
 
 
