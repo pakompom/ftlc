@@ -33,20 +33,31 @@ library are built in. The executable needs no Pascal toolchain. The
 for inspection and independent comparisons.
 
 Whole-program builds let the optimizer see across unit boundaries.
-`--separate` groups units into native objects, with shared storage and
-startup in one object. Each group receives the public type declarations,
-its own units' private declarations, and declarations needed by imported
-inline bodies. Private layout changes therefore rebuild the owning group
-and the storage/metadata object without invalidating unrelated groups.
-At `-O2` and `-O3`, groups can also import small scalar storage accessors.
-Changing an imported accessor rebuilds its callers. These automatic imports
-exclude routine calls, local state and virtual methods, so they do not pull
-private helper implementations into other groups. Pascal `inline` directives
-and argument evaluation rules retain their existing meaning.
-The driver tracks inputs and reuses an unchanged build
-without running the frontend. A changed input still causes a pass over
-the Pascal program. Object reuse and reuse of a bound Pascal unit are
-different milestones.
+`--separate` groups units into native objects and keeps shared storage,
+class tables and startup in one of them. When no input changed, the driver
+reuses the program without running the frontend. Otherwise it proceeds as
+follows:
+
+1. Scan the program and bind the declarations of all units. Routine bodies
+   are skipped.
+2. Compute a key for each group and compare it with the existing object.
+   Keys hash tokens, so comments and formatting do not matter. A unit
+   depends on its own text, the interfaces it can see, and each routine of
+   another unit whose name it mentions.
+3. Bind and translate the bodies of the changed groups, in parallel worker
+   processes, and compile them.
+
+An object can contain copies of code from other units: `inline` routines,
+methods of specialized generics and, at `-O2` and `-O3`, small storage
+accessors. Automatic imports exclude routine calls, local state and virtual
+methods, so they never pull private helpers along. A manifest beside the
+object lists the copied routines and the private declarations and class
+numbers they rely on. An edit to one of those rebuilds the object too.
+
+This has consequences for the frontend. Generated names have to follow from
+the declaration alone, not from the order of binding or of other units. A
+type or method that comes into being while a body is bound belongs to every
+object that asks for it, so its definition must be mergeable.
 
 Generic record, class and array declarations bind their type parameters in
 Pascal scopes. Specializations substitute bound types and members, sharing one
@@ -75,10 +86,10 @@ object-list and map families are outside this subset.
    to source diagnostics and lowering. A borrowed address must retain the
    owner it depends on through its last use. Represent operand evaluation
    and rounding explicitly when the dialect makes them observable.
-3. **Isolate unit changes.** Separate public identities from private
-   declarations. Record dependencies on imported inline bodies, layout
-   and dispatch tables, then reuse unchanged interfaces and bodies. An edit
-   to a private helper should usually stay in its own object.
+3. **Isolate unit changes.** Do work in proportion to the edit. A change to
+   a body or a private helper should stay in its own object, and a change
+   to an interface should reach only the units that use it. Whatever else
+   affects an object goes into its key or its manifest.
 4. **Measure generated code.** Use direct calls and stack storage for
    nested routines whose environment cannot escape. Check loop overhead,
    cold exception paths and inlining against instruction counts, runtime,
