@@ -176,7 +176,14 @@ struct Symbol {
     bool threadvar = false, typed_const = false, readonly = false;
     Visibility visibility = Visibility::Public;
     String external_name, library;
-    Vec<Symbol*> reader, writer; // fields or method bound where the property was declared
+    // A descendant can replace just one of the two accessors. Each path
+    // uses the access rights of the class that bound it.
+    struct Accessor {
+        Type* owner = nullptr;
+        Vec<Symbol*> path;
+        bool empty() const { return path.empty(); }
+    };
+    Accessor reader, writer;
     Vec<Param> indices;
     Unique<Expr> fixed_index; // index directive, independent of explicit [] parameters
     bool default_property = false, extends_overloads = false;

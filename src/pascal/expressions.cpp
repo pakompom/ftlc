@@ -208,20 +208,20 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
     return e;
 }
 
-static Expr property(Parser& p, Expr e, const Vec<Symbol*>& path, bool write, Expr* value = nullptr) {
-    if (path.empty()) p.fail(write ? "property is read-only" : "property is write-only");
+static Expr property(Parser& p, Expr e, const Symbol::Accessor& accessor, bool write, Expr* value = nullptr) {
+    if (accessor.empty()) p.fail(write ? "property is read-only" : "property is write-only");
     At at = e.origin ? e.origin : p.pos;
     if (e.items.size() != e.sym->indices.size()) error(*at, "wrong number of property indices");
     // Accessors belong to the declaration. A new field or nonvirtual
     // method on a descendant cannot redirect an inherited property.
-    Type* declaring = e.sym->scope->owner;
+    Type* declaring = accessor.owner;
     Expr dest = e.receiver_value ? *e.receiver_value : Expr(declaring, e.receiver, true);
     dest.type = declaring;
     dest.readonly = e.readonly;
     dest.storage = e.storage;
     dest.demand = e.demand;
     dest.effect = e.effect;
-    for (Symbol* field : path) dest = member(p, std::move(dest), field, at, declaring);
+    for (Symbol* field : accessor.path) dest = member(p, std::move(dest), field, at, declaring);
     dest.origin = at;
     if (dest.sym && dest.sym->role == Role::Routine) {
         dest.bound_routine = true;

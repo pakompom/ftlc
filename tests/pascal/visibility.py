@@ -410,3 +410,56 @@ end.
         prefix = "@" if mode == "-Mobjfpc" else ""
         check(compiler, work, source % (prefix + "B.Get"), "42\n", flags=[mode])
         reject(compiler, work, source % (prefix + "TBox.Instance"), "incompatible signature", flags=[mode])
+
+
+def test_republished_properties(compiler, work):
+    files = {"items.pas": """
+unit Items;
+interface
+type TBase = class
+strict private
+  FValue: Integer;
+  function GetItem(I: Integer): Integer;
+  procedure SetItem(I, N: Integer);
+  property Secret: Integer read FValue;
+protected
+  property Value: Integer read FValue write FValue;
+  property Item[I: Integer]: Integer read GetItem write SetItem; default;
+  property First: Integer index 0 read GetItem write SetItem;
+end;
+implementation
+function TBase.GetItem(I: Integer): Integer;
+begin Result := FValue + I end;
+procedure TBase.SetItem(I, N: Integer);
+begin FValue := N - I end;
+end.
+"""}
+    # Replacing the writer must preserve the original reader's access
+    # rights, even across a unit boundary. Both index forms survive.
+    source = """
+program Published;
+uses Items;
+type TDerived = class(TBase)
+private
+  procedure SetValue(N: Integer);
+public
+  property Value write SetValue;
+  property Item;
+  property First;
+end;
+procedure TDerived.SetValue(N: Integer);
+begin First := N + 1 end;
+var X: TDerived;
+begin
+  X := TDerived.Create; X.Value := 41;
+  Writeln(X.Value, ' ', X[1], ' ', X.Item[2]);
+  X[7] := 23; Writeln(X.First);
+  X.Free
+end.
+"""
+    for mode in MODES:
+        for flags in ((), ("--separate",)):
+            check(compiler, work, source, "42 43 44\n16\n", flags=(mode, *flags), files=files)
+        for name, message in (("Unknown", "no inherited property"), ("Secret", "cannot access strict private")):
+            reject(compiler, work, f"program Bad; uses Items; type T = class(TBase) property {name}; end; begin end.",
+                   message, files=files, flags=(mode,))

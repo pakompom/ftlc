@@ -72,7 +72,7 @@ void Compiler::setup_objects() {
     auto* refs = define(impl->members, synthetic("FRefCount"), Role::Field, b.i32);
     refs->cpp = "ps_refs";
     impl->fields.push_back(refs);
-    define(impl->members, synthetic("RefCount"), Role::Property, b.i32)->reader = {refs};
+    define(impl->members, synthetic("RefCount"), Role::Property, b.i32)->reader = {impl, {refs}};
     for (auto* t : {iface, impl}) {
         owner = t;
         auto* query = add("QueryInterface", "ps_query", b.i32, false, false);

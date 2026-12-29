@@ -608,10 +608,24 @@ static void property(Parser& p, Type* t) {
     if (p.take("[")) indices = p.parameters("]");
     for (const Param& index : indices)
         if (index.def) error(*index.at, "property index cannot have a default value");
-    p.expect(":");
-    Type* type = p.parse_type();
+    Symbol* inherited = nullptr;
+    Type* type;
     Unique<Expr> fixed;
-    if (p.take("index")) {
+    if (indices.empty() && !p.is(":") && t->kind == Kind::Class && t->base) {
+        inherited = p.scope->visible_member(t->base, id->text());
+        if (!inherited) {
+            if (auto* hidden = t->base->member(id->text())) p.scope->require_access(hidden, id, t, t->base);
+        }
+        if (!inherited || inherited->role != Role::Property)
+            error(*id, "no inherited property '" + id->spelling() + "'");
+        type = inherited->type;
+        indices = inherited->indices;
+        if (inherited->fixed_index) fixed = std::make_unique<Expr>(*inherited->fixed_index);
+    } else {
+        p.expect(":");
+        type = p.parse_type();
+    }
+    if (!inherited && p.take("index")) {
         At at = p.pos;
         Expr value = p.constant_value();
         // Integer selectors bind to Integer even for Byte or Word constants.
@@ -626,8 +640,12 @@ static void property(Parser& p, Type* t) {
     Symbol* prop = p.c.define(t->members, id, Role::Property, type);
     prop->indices = std::move(indices);
     prop->fixed_index = std::move(fixed);
-    if (p.take("read")) prop->reader = property_path(p, t, prop, false);
-    if (p.take("write")) prop->writer = property_path(p, t, prop, true);
+    if (inherited) {
+        prop->reader = inherited->reader;
+        prop->writer = inherited->writer;
+    }
+    if (p.take("read")) prop->reader = {t, property_path(p, t, prop, false)};
+    if (p.take("write")) prop->writer = {t, property_path(p, t, prop, true)};
     if (prop->reader.empty() && prop->writer.empty()) p.fail("expected property accessor");
     // These are streaming metadata, not instance initializers. Keep checking
     // their types even though property RTTI/streaming is not implemented.
@@ -647,6 +665,9 @@ static void property(Parser& p, Type* t) {
         prop->default_property = true;
         t->default_prop = prop;
         p.expect(";");
+    } else if (inherited && inherited->default_property && !t->default_prop) {
+        prop->default_property = true;
+        t->default_prop = prop;
     }
 }
 

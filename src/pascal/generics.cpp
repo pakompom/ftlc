@@ -69,8 +69,12 @@ struct Instance {
         result->indices = source->indices;
         for (auto& param : result->indices) param.type = type(param.type);
         if (source->fixed_index) result->fixed_index = std::make_unique<Expr>(*source->fixed_index);
-        for (auto* field : source->reader) result->reader.push_back(symbol(field));
-        for (auto* field : source->writer) result->writer.push_back(symbol(field));
+        auto accessor = [&](const Symbol::Accessor& from, Symbol::Accessor& to) {
+            to.owner = type(from.owner);
+            for (auto* field : from.path) to.path.push_back(symbol(field));
+        };
+        accessor(source->reader, result->reader);
+        accessor(source->writer, result->writer);
         result->composed = symbol(source->composed);
         result->ancestor = symbol(source->ancestor);
         result->extends_overloads = source->extends_overloads;
