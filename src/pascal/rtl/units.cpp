@@ -473,6 +473,11 @@ type
   TByteArray = array[0..32767] of Byte;
   PByteArray = ^TByteArray;
   TStringArray = array of string;
+  TSysCharSet = set of AnsiChar;
+  TStringHelper = record helper for string
+    class function Join(const Separator: string; const Values: array of string): string; static; overload;
+    class function Join(const Separator: string; const Values: array of string; StartIndex, Count: SizeInt): string; static; overload;
+  end;
   TEventType = (etCustom,etInfo,etWarning,etError,etDebug);
   TEventTypes = set of TEventType;
   TReplaceFlag = (rfReplaceAll, rfIgnoreCase);
@@ -575,6 +580,8 @@ function AnsiUpperCase(const S: string): string;
 function CompareText(const A,B: string): Integer; external name 'ps_compare_text';
 function CompareStr(const A,B: string): Integer; external name 'ps_compare_str';
 function StrPLCopy(Dest: PAnsiChar; const S: string; MaxLen: SizeInt): PAnsiChar; external name 'ps_strplcopy';
+function StrPas(P: PAnsiChar): AnsiString; overload;
+function StrPas(P: PWideChar): UnicodeString; overload;
 function SameText(const A,B: string): Boolean;
 function SameStr(const A,B: string): Boolean;
 function StringReplace(const S,OldPattern,NewPattern: string; Flags: TReplaceFlags): string;
@@ -718,6 +725,42 @@ function StrToFloatDef(const S: string; Default: Double): Double;
 begin if not TryStrToFloat(S,Result) then Result := Default end;
 function StrToFloatDef(const S: string; Default: Double; const Settings: TFormatSettings): Double;
 begin if not TryFloat(S,Result,Settings.DecimalSeparator) then Result := Default end;
+class function TStringHelper.Join(const Separator: string; const Values: array of string): string;
+begin Result := Join(Separator,Values,0,Length(Values)) end;
+class function TStringHelper.Join(const Separator: string; const Values: array of string; StartIndex, Count: SizeInt): string;
+var I, N, P, SepLen: SizeInt;
+begin
+  if Count = 0 then Exit('');
+  if (StartIndex < 0) or (StartIndex > Length(Values)) or (Count < 0) then
+    raise ERangeError.Create('Range check error');
+  if Count > Length(Values)-StartIndex then Count := Length(Values)-StartIndex;
+  if Count = 0 then Exit('');
+  if Count = 1 then Exit(Values[StartIndex]);
+  SepLen := Length(Separator);
+  if SepLen > High(SizeInt) div (Count-1) then raise EOutOfMemory.Create('String too long');
+  N := (Count-1)*SepLen;
+  for I := StartIndex to StartIndex+Count-1 do begin
+    if Length(Values[I]) > High(SizeInt)-N then raise EOutOfMemory.Create('String too long');
+    Inc(N,Length(Values[I]))
+  end;
+  SetLength(Result,N);
+  P := 1;
+  for I := StartIndex to StartIndex+Count-1 do begin
+    if (I > StartIndex) and (SepLen > 0) then begin
+      Move(Separator[1],Result[P],SepLen);
+      Inc(P,SepLen)
+    end;
+    N := Length(Values[I]);
+    if N > 0 then begin
+      Move(Values[I][1],Result[P],N);
+      Inc(P,N)
+    end
+  end
+end;
+function StrPas(P: PAnsiChar): AnsiString;
+begin Result := P end;
+function StrPas(P: PWideChar): UnicodeString;
+begin Result := P end;
 function SameText(const A,B: string): Boolean;
 begin Result := CompareText(A,B) = 0 end;
 function AnsiLowerCase(const S: string): string;

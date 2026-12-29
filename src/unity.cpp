@@ -143,6 +143,7 @@
 #include "pascal/rtl/fcl.cpp"
 #include "pascal/rtl/platform.cpp"
 #include "pascal/rtl/text.cpp"
+#include "pascal/rtl/strutils.cpp"
 #include "pascal/rtl/images.cpp"
 #include "pascal/convert.cpp"
 #include "pascal/calls.cpp"

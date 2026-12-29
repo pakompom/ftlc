@@ -3,6 +3,8 @@
 
 namespace Ftl::Pascal {
 
+String strutils_unit();
+
 String text_unit(StringView name) {
     if (name == "strings") return R"pas(
 unit Strings;
@@ -20,18 +22,7 @@ end;
 end.
 )pas";
 
-    if (name == "strutils") return R"pas(
-unit StrUtils;
-interface
-function PosEx(const SubStr, S: AnsiString; Offset: SizeInt = 1): SizeInt; overload;
-function PosEx(const SubStr, S: UnicodeString; Offset: SizeInt = 1): SizeInt; overload;
-implementation
-function PosEx(const SubStr, S: AnsiString; Offset: SizeInt): SizeInt;
-begin Result := Pos(SubStr, S, Offset) end;
-function PosEx(const SubStr, S: UnicodeString; Offset: SizeInt): SizeInt;
-begin Result := Pos(SubStr, S, Offset) end;
-end.
-)pas";
+    if (name == "strutils") return strutils_unit();
 
     if (name == "uriparser") return R"pas(
 unit URIParser;

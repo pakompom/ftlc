@@ -1,4 +1,4 @@
-from pascal.support import check
+from pascal.support import check, reject
 
 
 def test_split_character(compiler, work):
@@ -28,6 +28,37 @@ begin
   writeln(PosEx('x', 'abcx'), ' ', PosEx('', 'abc', 2), ' ', PosEx('abc', 'abc', 0))
 end.
 """, "4 2\n4 0 0\n")
+
+
+def test_strpas(compiler, work):
+    check(compiler, work, """
+program CStrings;
+{$mode objfpc}{$H+}
+uses Strings, SysUtils;
+var
+  A: AnsiString;
+  W: UnicodeString;
+  P: PAnsiChar;
+  Q: PWideChar;
+  Buf: array[0..3] of Char = ('a','b',#0,'c');
+begin
+  WriteLn(System.StrPas(Buf));
+  A := StringOfChar('x', 300) + #0 + 'ignored';
+  P := PAnsiChar(A);
+  WriteLn(Length(System.StrPas(P)), ' ', Length(Strings.StrPas(P)), ' ', Length(StrPas(P)));
+  W := 'a'#$3B2#0'b';
+  Q := PWideChar(W);
+  W := SysUtils.StrPas(Q);
+  WriteLn(Length(W), ' ', Ord(W[2]));
+  P := nil;
+  WriteLn(Length(System.StrPas(P)), ' ', Length(SysUtils.StrPas(P)))
+end.
+""", "ab\n255 255 300\n2 946\n0 0\n")
+    reject(compiler, work, """
+program Invalid;
+var Buf: array[1..3] of Char;
+begin WriteLn(System.StrPas(Buf)) end.
+""", "StrPas expects a PAnsiChar")
 
 
 def test_file_uri(compiler, work):
