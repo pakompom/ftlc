@@ -13,6 +13,7 @@ struct Symbol;
 struct Routine;
 struct Compiler;
 struct Groups;
+class Preload;
 
 // The unit-level names that occur in generated text.
 class Mentions {
@@ -430,6 +431,8 @@ bool owns_storage(const Symbol* v);
 struct Module {
     String path, name;
     Vec<Token> tokens;
+    Vec<Unique<LayoutAssertion>> assertions;
+    Vec<String> unit_dirs; // that its own directives add
     Scope* exports = nullptr;
     Scope* impl = nullptr;
     Vec<Module*> dependencies;
@@ -456,6 +459,8 @@ struct Builtins {
 struct Compiler {
     const Options& options;
     Scanner scanner;
+    Unique<Preload> preload;
+    Vec<Resource> resources;
     Builtins b{};
     Scope system;
     Vec<Unique<Token>> synthetics;

@@ -1,6 +1,7 @@
 // MIT License, see LICENSE
 #include "pascal/groups.h"
 #include "support/diag.h"
+#include "support/parallel.h"
 
 namespace Ftl::Pascal {
 
@@ -71,6 +72,9 @@ Groups::Groups(Compiler& compiler, bool separate) : c(compiler), whole(!separate
     // program can wait for the classes that its bodies specialize.
     if (separate) c.number_classes();
 }
+
+// Counting costs every allocation, so only do it for programs that look.
+bool Groups::reads_heap_status() const { return c.scanner.words.has_identifier("getfpcheapstatus"); }
 
 usize Groups::weight(usize group) const {
     usize n = 0;
@@ -395,7 +399,7 @@ Program::Group Groups::translate(usize group) {
     out.reserve(prelude.size() + types.size() + metadata.size() + storage.size() + body.text.size() + 65536);
     if (count() > 1) out += group ? "#define PS_IMPORT_RUNTIME 1\n" : "#define PS_IMPORT_RUNTIME 0\n";
     if (c.dynamic_classes) out += "#define PS_DYNAMIC_CLASSES 1\n";
-    if (c.scanner.heap_status) out += "#define PS_TRACK_HEAP 1\n";
+    if (reads_heap_status()) out += "#define PS_TRACK_HEAP 1\n";
     out += prelude;
     if (c.units.contains("fpwritejpeg")) out += image_runtime();
     out += groups::literals(c.literals, {metadata, storage, body.text});
@@ -403,7 +407,10 @@ Program::Group Groups::translate(usize group) {
     out += metadata;
     out += storage;
     out += body.text;
-    if (!whole) result.imports = imported(foreign);
+    if (!whole) {
+        hash_units();
+        result.imports = imported(foreign);
+    }
     if (c.options.verbose)
         std::fprintf(stderr, "Pascal: group %zu, %zu modules, %zu routines, %zu bytes\n", group, c.order.size(),
                      members[group].size(), out.size());
@@ -431,26 +438,32 @@ Hash128 Groups::hash(Range range, Vec<Range> skip) const {
     return h.finish();
 }
 
-const Groups::Unit& Groups::hashes(Module* m) {
-    auto [it, fresh] = units.try_emplace(m);
-    Unit& unit = it->second;
-    if (!fresh) return unit;
-    At begin = m->tokens.data(), end = begin + m->tokens.size();
-    At middle = m->program ? begin : m->implementation;
-    Vec<Range> headers;
-    for (auto& [range, name] : m->exported) {
-        headers.push_back(range);
-        unit.exported.push_back(hash(range));
-    }
-    unit.interface = hash({begin, middle}, std::move(headers));
-    unit.implementation = hash({middle, end});
-    // Bodies and private routine headers only matter to their own group and
-    // to those that import from it, which record them separately.
-    Vec<Range> bodies = m->routines;
-    if (m->initialization) bodies.push_back(m->initialization);
-    if (m->finalization) bodies.push_back(m->finalization);
-    unit.declarations = hash({middle, end}, std::move(bodies));
-    return unit;
+void Groups::hash_units() {
+    if (!units.empty()) return;
+    usize tokens = 0;
+    for (auto* m : c.order) units.try_emplace(m), tokens += m->tokens.size();
+    parallel_for(iota_order(c.order.size()), tokens * 4 * work_ns, [&](u32 i) {
+        Module* m = c.order[i];
+        Unit& unit = units.at(m);
+        At begin = m->tokens.data(), end = begin + m->tokens.size();
+        At middle = m->program ? begin : m->implementation;
+        Vec<Range> headers;
+        for (auto& [range, name] : m->exported) {
+            headers.push_back(range);
+            unit.exported.push_back(hash(range));
+        }
+        unit.interface = hash({begin, middle}, std::move(headers));
+        unit.implementation = hash({middle, end});
+        // Bodies and private routine headers only matter to their own group
+        // and to those that import from it, which record them separately.
+        Vec<Range> bodies = m->routines;
+        if (m->initialization) bodies.push_back(m->initialization);
+        if (m->finalization) bodies.push_back(m->finalization);
+        unit.declarations = hash({middle, end}, std::move(bodies));
+        UnorderedSet<const Lexeme*> words;
+        for (const Token& t : m->tokens)
+            if (t.kind == TK::Id && words.insert(t.word->folded).second) unit.words.push_back(t.word->folded);
+    });
 }
 
 // A copied body can call private routines of its own unit. Their headers
@@ -488,8 +501,7 @@ Hash128 Groups::visible(Module* unit) {
     add(unit->impl);
     for (usize i = 0; i < found.size(); ++i) add(found[i]->exports);
     ++query;
-    for (const Token& t : unit->tokens)
-        if (t.kind == TK::Id) t.word->folded->mentioned = query;
+    for (auto* word : hashes(unit).words) word->mentioned = query;
     Hasher h;
     for (auto* m : found) {
         const auto& hashed = hashes(m);
@@ -574,11 +586,12 @@ bool Groups::unchanged(const String& imports) {
 }
 
 String Groups::key(usize group, const String& imports) {
+    hash_units();
     if (!unchanged(imports)) return {};
     Hasher h;
     auto add = [&](Hash128 x) { h.add_u64(x.lo).add_u64(x.hi); };
     h.field("ftlpas group 1").add_u64(count()).add_u64(group).add_u64(c.import_accessors);
-    h.add_u64(c.dynamic_classes).add_u64(c.scanner.heap_status).add_u64(c.units.contains("cwstring"));
+    h.add_u64(c.dynamic_classes).add_u64(reads_heap_status()).add_u64(c.units.contains("cwstring"));
     // Methods of a specialization live with the generic declaration, but
     // depend on type arguments that its unit might not import.
     bool everything = false;
@@ -608,7 +621,7 @@ String Groups::key(usize group, const String& imports) {
         for (auto* m : c.order) h.field(m->name).add_u64(bool(m->initialization) + 2 * bool(m->finalization));
         for (auto* r : c.functions)
             if (!local_prototype(r) && used.contains(r->cpp)) h.field(c.prototype(r));
-        for (const auto& r : c.scanner.resources) h.field(r.type).field(r.name).add_u64(r.language).field(r.data);
+        for (const auto& r : c.resources) h.field(r.type).field(r.name).add_u64(r.language).field(r.data);
     }
     h.field(imports);
     return h.finish().hex();

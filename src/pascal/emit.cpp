@@ -193,7 +193,7 @@ String Compiler::emit_routine(Routine* r) {
 // The root object owns all compiled resources, even those declared by
 // units. Keep the payload out of other objects' shared header and cache key.
 String Compiler::emit_resources() {
-    auto& entries = scanner.resources;
+    auto& entries = resources;
     if (entries.empty() && !units.contains("classes")) return {};
     if (entries.empty())
         return "static void* ps_resource_data(const PsStr&,const PsStr&,int64_t&){return nullptr;}\n";
@@ -203,7 +203,7 @@ String Compiler::emit_resources() {
         return a.language < b.language;
     });
     String out = "static const struct PsResource { const char *type,*name,*data; int64_t size; } ps_resources[]={\n";
-    const Scanner::Resource* prev = nullptr;
+    const Resource* prev = nullptr;
     for (const auto& e : entries) {
         if (prev && prev->type == e.type && prev->name == e.name && prev->language == e.language)
             error(e.at, "duplicate resource '" + e.name + "' of type '" + e.type + "' for language " +

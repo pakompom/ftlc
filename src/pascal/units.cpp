@@ -1,8 +1,98 @@
 // MIT License, see LICENSE
 #include "pascal/groups.h"
 #include "support/diag.h"
+#include "support/parallel.h"
 
 namespace Ftl::Pascal {
+
+// Scans the units of a program on several threads before they are needed.
+// This follows `uses` clauses by their tokens and only guesses. A unit that
+// cannot be scanned silently is left for load() to scan and report.
+class Preload {
+    Scanner& scanner;
+    std::mutex lock;
+    std::condition_variable changed;
+    struct File { String path; StringView builtin; };
+    Vec<File> queue;
+    usize busy = 0;
+    StringMap<Scanned> done;
+    UnorderedSet<String> found;
+
+    void follow(const File& file, const Scanned& unit) {
+        auto* uses = scanner.words.identifier("uses");
+        auto* in = scanner.words.identifier("in");
+        auto& tokens = unit.tokens;
+        for (usize i = 0; i < tokens.size(); ++i) {
+            if (tokens[i].word->folded != uses || tokens[i].kind != TK::Id) continue;
+            do {
+                String name, path;
+                for (++i; i < tokens.size() && (tokens[i].kind == TK::Id || tokens[i].text() == "."); ++i) {
+                    if (tokens[i].word->folded == in) break;
+                    name += tokens[i].text();
+                }
+                if (i + 1 < tokens.size() && tokens[i].word->folded == in) {
+                    path = tokens[i + 1].text();
+                    i += 2;
+                }
+                request(name, file.path, unit.unit_dirs, path);
+            } while (i < tokens.size() && tokens[i].text() == ",");
+        }
+    }
+
+    void request(const String& name, const String& from, const Vec<String>& dirs, const String& explicit_path) {
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (!found.insert(name).second) return;
+        }
+        File file{scanner.find_unit(name, from, dirs, explicit_path), {}};
+        if (file.path.empty()) {
+            file.builtin = library_unit(name);
+            if (file.builtin.empty()) return;
+            file.path = "<" + name + ">";
+        }
+        std::lock_guard<std::mutex> guard(lock);
+        queue.push_back(std::move(file));
+        changed.notify_one();
+    }
+
+    void work(usize stop_at) {
+        std::unique_lock<std::mutex> guard(lock);
+        for (;;) {
+            changed.wait(guard, [&] { return !queue.empty() || !busy; });
+            if (queue.empty() || queue.size() >= stop_at) return;
+            File file = take_back(queue);
+            ++busy;
+            guard.unlock();
+            Scanned unit;
+            bool scanned = false;
+            try {
+                Quiet discard(true);
+                unit = file.builtin.empty() ? scanner.scan(file.path) : scanner.scan_text(file.path, String(file.builtin), "delphi");
+                follow(file, unit);
+                scanned = true;
+            } catch (const Error&) {}
+            guard.lock();
+            if (scanned) done.emplace(file.path, std::move(unit));
+            if (!--busy && queue.empty()) changed.notify_all();
+        }
+    }
+
+public:
+    Preload(Scanner& s, const String& path) : scanner(s) {
+        queue.push_back({path, {}});
+        // Most programs only have a few units, not worth waking threads for.
+        work(8);
+        if (!queue.empty()) parallel_team(jobs(), 0, [&] { work(SIZE_MAX); });
+    }
+
+    bool take(const String& path, Scanned& unit) {
+        auto it = done.find(path);
+        if (it == done.end()) return false;
+        unit = std::move(it->second);
+        done.erase(it);
+        return true;
+    }
+};
 
 // A dotted prefix can be a namespace, a unit, or a unit followed by
 // record/class names. Consume the longest visible unit name only.
@@ -39,7 +129,7 @@ void Parser::uses() {
         Module* unit;
         auto it = c.units.find(name);
         if (it == c.units.end()) {
-            String file = c.scanner.find_unit(name, scope->module->path, path);
+            String file = c.scanner.find_unit(name, scope->module->path, scope->module->unit_dirs, path);
             if (!file.empty()) unit = c.load(file);
             else {
                 String source(path.empty() ? library_unit(name) : StringView());
@@ -83,7 +173,13 @@ Module* Compiler::load(const String& path, const String& builtin) {
     m->path = path;
     // Embedded RTL declarations use Delphi syntax and managed strings.
     // The user's -M switch must not change their types or layout.
-    m->tokens = m->builtin ? scanner.scan_text(path, builtin, "delphi") : scanner.scan(path);
+    Scanned text;
+    if (!preload || !preload->take(path, text))
+        text = m->builtin ? scanner.scan_text(path, builtin, "delphi") : scanner.scan(path);
+    m->tokens = std::move(text.tokens);
+    m->assertions = std::move(text.assertions);
+    m->unit_dirs = std::move(text.unit_dirs);
+    for (auto& r : text.resources) resources.push_back(std::move(r));
     m->exports = scope(&system, m);
     m->impl = scope(m->exports);
     Parser p(*this, m->exports, m->tokens.data(), &m->tokens.back());
@@ -178,16 +274,19 @@ struct Phases {
 static void bind_program(Compiler& c, const String& path) {
     Phases phases(c.options.verbose);
     c.setup();
+    c.preload = std::make_unique<Preload>(c.scanner, path);
+    phases.next("scan");
     Module* root = c.load(path);
     for (usize i = 0; i < c.modules.size(); ++i) c.implementation(c.modules[i].get());
     c.visit(root);
+    c.preload.reset();
     phases.next("declarations");
     c.prepare_types();
     for (auto& [s, token, limit, condition] : c.assertions) {
         c.active_module = s->module;
         // Keep token addresses valid as long as any symbols originating
         // here, even after the assertion has been checked.
-        condition = c.scanner.scan_assertion(token);
+        condition = static_cast<const LayoutAssertion*>(token.word)->condition;
         Parser parser(c, s, condition.data(), &condition.back());
         parser.binding_limit = limit;
         Expr value = parser.expression();
@@ -198,7 +297,7 @@ static void bind_program(Compiler& c, const String& path) {
     phases.next("layouts");
 }
 
-Compiler::Compiler(const Options& o) : options(o), scanner{o} {}
+Compiler::Compiler(const Options& o) : options(o), scanner(o) {}
 Compiler::~Compiler() = default;
 
 Program::Program(const String& path, const Options& options, bool separate)

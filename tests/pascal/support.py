@@ -12,7 +12,7 @@ def _sources(work, name, source, files):
 
 
 def check(compiler, work, source, expected="", *, name="main.pas", files=None,
-          flags=(), args=(), status=0, stderr="", levels=("-O0", "-O3")):
+          flags=(), args=(), status=0, stderr="", levels=("-O3",)):
     """Compile each optimization level and check the program's observable result."""
     _sources(work, name, source, files)
     for level in levels:

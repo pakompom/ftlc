@@ -244,7 +244,7 @@ Symbol* Scope::member(Type* receiver, const String& name, u32 limit) const {
 At Compiler::synthetic(String name) {
     Token* id = new Token;
     synthetics.emplace_back(id);
-    id->word = scanner.identifier(name);
+    id->word = scanner.words.identifier(name);
     id->kind = TK::Id;
     static const String system_file = "<System>";
     id->file = &system_file;

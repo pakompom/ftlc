@@ -310,8 +310,7 @@ Range Parser::capture_body() {
     int depth = 1;
     while (depth) {
         if (done()) error(*start, "unterminated begin block");
-        if (is("begin") || is("case") || is("try") || is("asm")) ++depth;
-        if (is("end")) --depth;
+        if (pos->kind == TK::Id && !pos->escaped) depth += pos->word->nesting;
         ++pos;
     }
     return {start, pos};

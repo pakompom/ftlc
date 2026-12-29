@@ -253,7 +253,7 @@ Type* Compiler::specialize(Generic* declaration, const Vec<Type*>& arguments, At
     String key;
     for (auto* argument : arguments) key += type_key(argument) + ";";
     char suffix[24];
-    std::snprintf(suffix, sizeof suffix, "_%016llx", (unsigned long long)Lexeme(std::move(key), {}).hash);
+    std::snprintf(suffix, sizeof suffix, "_%016llx", (unsigned long long)Words::hash(key));
     auto instance = Unique<generic::Instance>(new generic::Instance{*this, declaration, arguments, suffix});
     for (usize i = 0; i < arguments.size(); ++i) instance->types[declaration->parameters[i]] = arguments[i];
     Type* result = instance->result = instance->type(declaration->body);
