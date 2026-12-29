@@ -59,21 +59,22 @@ the declaration alone, not from the order of binding or of other units. A
 type or method that comes into being while a body is bound belongs to every
 object that asks for it, so its definition must be mergeable.
 
-Generic record, class and array declarations bind their type parameters in
-Pascal scopes. Specializations substitute bound types and members, sharing one
-type identity per declaration and argument list across units. Method bodies
-retain the declaration's lexical scope and name visibility. Type constraints,
-nested generic declarations, type-dependent declaration expressions and
-absolute locals are unsupported in generic types. Ordinary expressions
-in method bodies are resolved for each specialization.
+A generic declaration keeps its tokens. Each specialization binds them
+again in a scope that holds the arguments, so constants, layouts, nested
+types and overloads can depend on a parameter. Other names keep the meaning
+they had at the declaration. A specialization has one identity per
+declaration and argument list across units, and its generated names follow
+from both. A generic that is never specialized is only checked for its
+overall structure.
 
-The built-in `FGL` unit uses these same generic declarations. Its
-`TFPGList<T>` supports indexed access, resizing, insertion, deletion,
-lookup, extraction and live enumeration. Entries of class type are
-non-owning. `IndexOf` uses element comparisons while `Extract` compares
-stored representations. Equal strings can have different backing storage,
-including separately evaluated literals. Sorting, raw list access and the
-object-list and map families are outside this subset.
+An anonymous routine that uses variables of the calls around it moves them
+into a counted cell shared by all closures of that call. A variable declared
+inside a loop is also one cell, as in Delphi. The receiver of a method
+converted to a function reference is evaluated once, at the conversion.
+
+The library units are ordinary Pascal in `src/pascal/rtl/units`, including
+`FGL` and `Generics.Collections`. They cover commonly used declarations, not
+the complete Free Pascal or Delphi interfaces.
 
 ## Design priorities
 

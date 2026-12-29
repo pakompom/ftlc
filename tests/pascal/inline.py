@@ -100,6 +100,8 @@ type TI = array of Integer; TS = array of string; TM = array of TI;
   TOpt = record V: TI; end;
 procedure Show(const A: TI); overload; var I: Integer; begin Write(Length(A), ':'); for I in A do Write(I, ' '); WriteLn end;
 procedure Show(const A: array of string); overload; begin WriteLn('open ', Length(A)) end;
+procedure Pick(const A: array of TObject); overload; begin WriteLn('open') end;
+procedure Pick(const A: TArray<TObject>); overload; begin WriteLn('dynamic') end;
 function Sum(const A: array of Integer): Integer; var I: Integer; begin Result := 0; for I in A do Inc(Result, I) end;
 function Make: TI; begin Result := [7, 8] end;
 var A, B: TI; S: TS; M: TM; O: TOpt;
@@ -108,7 +110,7 @@ begin
   B := A + [6] + Make; Show(B); Show(Concat(A, B)); Show([9]); Show(['x', 'yy']);
   S := ['a', 'bc']; WriteLn(S[1], Length(S)); M := [[1], [2, 3]]; Show(M[1]);
   O.V := TI.Create(); Show(O.V); WriteLn(Sum([1, 2]), Sum(B)); Show(TI.Create(1) + A);
-  Insert(5, A, 1); Show(A)
+  Insert(5, A, 1); Show(A); Pick([nil]); Pick(TArray<TObject>.Create(nil))
 end.
 """
     expected = """\
@@ -125,6 +127,8 @@ bc2
 330
 3:1 4 5 
 3:4 5 5 
+open
+dynamic
 """
     for flags in BOTH:
         check(compiler, work, source, expected, flags=flags)

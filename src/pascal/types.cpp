@@ -278,16 +278,10 @@ static String proc_alias(Type* t) {
     return "using " + t->tag + " = " + expr + ";\n";
 }
 
-static String emit_struct(Type* t) {
-    int cap = t->packed ? 1 : t->alignment;
-    String out;
-    if (cap > 0 && cap < 8) out += "#pragma pack(push," + std::to_string(cap) + ")\n";
-    out += "struct " + t->tag;
-    if (t->base) out += " : " + t->base->tag;
-    out += " {\n";
-    auto members = [&](auto& self, usize& i, int arm) -> void {
+// Each variant part becomes a union of its arms, which can contain others.
+static void emit_fields(Type* t, usize& i, int arm, String& out) {
     bool variants = false;
-    for (; i < t->fields.size();) {
+    while (i < t->fields.size()) {
         auto* f = t->fields[i];
         if (f->variant != arm) {
             int inner = outer_arm(t, f->variant, arm);
@@ -295,7 +289,7 @@ static String emit_struct(Type* t) {
             if (!variants) out += "union {\n";
             variants = true;
             out += "struct {\n";
-            self(self, i, inner);
+            emit_fields(t, i, inner, out);
             out += "};\n";
             continue;
         }
@@ -310,9 +304,17 @@ static String emit_struct(Type* t) {
         out += f->type->cpp + " " + f->cpp + ";\n";
     }
     if (variants) out += "};\n";
-    };
+}
+
+static String emit_struct(Type* t) {
+    int cap = t->packed ? 1 : t->alignment;
+    String out;
+    if (cap > 0 && cap < 8) out += "#pragma pack(push," + std::to_string(cap) + ")\n";
+    out += "struct " + t->tag;
+    if (t->base) out += " : " + t->base->tag;
+    out += " {\n";
     usize next = 0;
-    members(members, next, -1);
+    emit_fields(t, next, -1, out);
     // Clear only the managed slots. Pascal leaves the ordinary fields of
     // an out parameter untouched, including padding and variant storage.
     String clear;
