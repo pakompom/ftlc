@@ -128,6 +128,52 @@ end.
 """, "NABF\n")
 
 
+def test_failing_lifetime_hooks(compiler, work):
+    check(compiler, work, """
+program FailingHooks;
+uses SysUtils;
+type TItem = class
+  constructor Create;
+  procedure AfterConstruction; override;
+  procedure BeforeDestruction; override;
+  destructor Destroy; override;
+  procedure FreeInstance; override;
+end;
+var Stage, Released: Integer; Item: TItem;
+procedure Hook(N: Integer);
+begin
+  Write(N);
+  if Stage = N then raise Exception.Create('stop')
+end;
+constructor TItem.Create;
+begin inherited Create; Hook(1) end;
+procedure TItem.AfterConstruction;
+begin Hook(2) end;
+procedure TItem.BeforeDestruction;
+begin Hook(3) end;
+destructor TItem.Destroy;
+begin Hook(4); inherited Destroy end;
+procedure TItem.FreeInstance;
+begin Inc(Released); Write('F'); inherited FreeInstance end;
+begin
+  for Stage := 0 to 4 do begin
+    Released := 0;
+    try
+      Item := TItem.Create;
+      Item.Free
+    except
+      on Exception do begin
+        Write('|');
+        if (Stage >= 3) and (Released = 0) then Item.FreeInstance
+      end
+    end;
+    if Released <> 1 then Halt(1);
+    WriteLn
+  end
+end.
+""", "1234F\n14F|\n1234F|\n123|F\n1234|F\n")
+
+
 def test_method_variable(compiler, work):
     check(compiler, work, """
 program Callback;

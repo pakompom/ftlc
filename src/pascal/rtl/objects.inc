@@ -66,12 +66,9 @@ using PsAllocator = PsObject*(*)(PsVmt*);
 inline void ps_destroy(PsObject* p, bool constructed) {
     auto* slots = p->vmt->slots;
     if (constructed) ((PsLife)slots[4])(p);
-    try {
-        ((PsLife)slots[0])(p);
-    } catch (...) {
-        ((PsLife)slots[2])(p);
-        throw;
-    }
+    // FreeInstance runs on normal destructor return. A failed destructor
+    // leaves the caller responsible for the still-allocated instance.
+    ((PsLife)slots[0])(p);
     ((PsLife)slots[2])(p);
 }
 inline void ps_free(PsObject* p) { if (p) ps_destroy(p, true); }
@@ -142,7 +139,12 @@ struct PsInterface {
     PsInterface(decltype(nullptr) = nullptr) : object(nullptr) {}
     explicit PsInterface(PsObject* obj) : object(obj) { if (object) ps_add_ref(object); }
     PsInterface(const PsInterface& other) : PsInterface(other.object) {}
-    ~PsInterface() { if (object) ps_release(object); }
+    void ps_clear() {
+        PsObject* old = object;
+        object = nullptr;
+        if (old) ps_release(old);
+    }
+    ~PsInterface() { ps_clear(); }
     PsInterface& operator=(const PsInterface& other) {
         PsObject* old = object;
         object = other.object;
@@ -183,12 +185,16 @@ decltype(auto) ps_interface_call(PsObject* obj, const char* id, int slot, A&&...
 
 template<class T, class F, class... A> T* ps_construct(PsVmt* cls, F fn, int slot, A&&... args) {
     auto* p = (T*)((PsAllocator)cls->slots[1])(cls);
+    bool constructed = false;
     try {
         if (slot >= 0) fn = (F)ps_method(cls, slot);
         fn(p, (A&&)args...);
+        // AfterConstruction may raise, but its object is fully constructed
+        // and must receive BeforeDestruction during unwinding.
+        constructed = true;
         ((PsLife)cls->slots[3])(p);
     } catch (...) {
-        ps_destroy(p, false);
+        ps_destroy(p, constructed);
         throw;
     }
     return p;

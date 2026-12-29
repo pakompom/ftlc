@@ -109,6 +109,7 @@ template<class C> struct PsText {
     void release() {
         if (ptr && __atomic_fetch_sub(&header()->refs, 1, __ATOMIC_ACQ_REL) == 1) ps_dealloc(header());
     }
+    void ps_clear() { release(); ptr = nullptr; }
     static C* allocate(intptr_t n) {
         if (n <= 0) return nullptr;
         auto h = (PsStringHeader*)ps_value_alloc(n, sizeof(C), sizeof(PsStringHeader) + sizeof(C));
@@ -346,6 +347,7 @@ template<int N> void ps_insert(const PsStr& src, PsShort<N>& dst, intptr_t start
 // here has no prefix or hidden pointer, even in a packed record.
 template<class T, intptr_t N> struct PsArray {
     T elements[N];
+    void ps_clear() { for (intptr_t i = 0; i < N; ++i) elements[i].ps_clear(); }
     intptr_t size() const { return N; }
     T* data() const { return const_cast<T*>(elements); }
     T* raw() const { return data(); }
@@ -353,15 +355,36 @@ template<class T, intptr_t N> struct PsArray {
     const T& operator[](intptr_t i) const { return elements[i]; }
 };
 
+// Clear observable elements before delete runs the fixed array's reverse
+// C++ destruction order. The ordinary dispose path still accounts for it.
+template<class T, intptr_t N> void ps_dispose_ordered(PsArray<T,N>* p) {
+    if (p) p->ps_clear();
+    ps_dispose(p);
+}
+
 struct PsDynHeader { intptr_t refs, high; };
+
+// Elements are individually placement-constructed in the backing block.
+// For fixed arrays, end the subobject lifetimes in ascending index order.
+template<class T> void ps_end_element(T* p) { p->~T(); }
+template<class T, intptr_t N> void ps_end_element(PsArray<T,N>* p) {
+    for (intptr_t i = 0; i < N; ++i) ps_end_element(p->elements + i);
+}
 
 template<class T> struct PsDyn {
     T* ptr = nullptr;
     PsDynHeader* header() const { return (PsDynHeader*)ptr - 1; }
-    void release() {
-        if (ptr && __atomic_fetch_sub(&header()->refs, 1, __ATOMIC_ACQ_REL) == 1) {
-            for (intptr_t i = size(); i > 0; --i) ptr[i - 1].~T();
-            ps_dealloc(header());
+    void ps_clear() {
+        if (!ptr) return;
+        // A destructor may inspect the original handle. Detach first, and
+        // finalize elements in Pascal index order before freeing the block.
+        auto* h = header();
+        auto* old = ptr;
+        ptr = nullptr;
+        if (__atomic_fetch_sub(&h->refs, 1, __ATOMIC_ACQ_REL) == 1) {
+            if constexpr (!std::is_trivially_destructible_v<T>)
+                for (intptr_t i = 0; i <= h->high; ++i) ps_end_element(old + i);
+            ps_dealloc(h);
         }
     }
     PsDyn() = default;
@@ -373,11 +396,11 @@ template<class T> struct PsDyn {
     PsDyn& operator=(const PsDyn& a) {
         T* next = a.ptr;
         if (next) __atomic_fetch_add(&a.header()->refs, 1, __ATOMIC_RELAXED);
-        release();
+        ps_clear();
         ptr = next;
         return *this;
     }
-    ~PsDyn() { release(); }
+    ~PsDyn() { ps_clear(); }
     PsDyn(std::initializer_list<T> a) {
         resize(a.size());
         intptr_t i = 0;
@@ -394,7 +417,7 @@ template<class T> struct PsDyn {
     // if the element count stays the same. Construct new elements as T{} so
     // nested strings, arrays and records take part in normal value lifetimes.
     void resize(intptr_t n) {
-        if (!n) { release(); ptr = nullptr; return; }
+        if (!n) { ps_clear(); return; }
         if (ptr && n == size() && __atomic_load_n(&header()->refs, __ATOMIC_RELAXED) == 1) return;
         auto h = (PsDynHeader*)ps_value_alloc(n, sizeof(T), sizeof(PsDynHeader));
         h->refs = 1;
@@ -410,7 +433,7 @@ template<class T> struct PsDyn {
             ::new ((void*)(result.ptr + i)) T();
             ++h->high;
         }
-        release();
+        ps_clear();
         ptr = result.ptr;
         result.ptr = nullptr;
     }
@@ -432,6 +455,14 @@ template<class T> struct PsOpen {
     T* data() const { return ptr; }
     T* raw() const { return ptr; }
     T& operator[](intptr_t i) const { return ptr[i]; }
+    void ps_clear() { for (intptr_t i = 0; i < count; ++i) ptr[i].ps_clear(); }
+};
+
+// Bound to owned values after all locals are initialized. Emit these guards
+// in reverse order so both Exit and an exception clear in declaration order.
+template<class T> struct PsOrderedClear {
+    T& value;
+    ~PsOrderedClear() { value.ps_clear(); }
 };
 
 template<class T>

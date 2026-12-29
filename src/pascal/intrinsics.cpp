@@ -434,8 +434,10 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         exact(2);
         if (!t->array() || !args[1].type->ordinal()) fail("Slice requires an array and an element count");
         Type* view = c.array(Kind::Open, t->base);
-        return pure(view, "ps_slice(" + view->cpp + "(" + x + ")," + args[1].code + ","
+        Expr slice = pure(view, "ps_slice(" + view->cpp + "(" + x + ")," + args[1].code + ","
             + flag(pos->mode.range_check) + ")");
+        slice.writable_view = a.writable() || a.writable_view;
+        return slice;
     }
     if (name.starts_with("bsf") || name.starts_with("bsr")) {
         exact(1);
@@ -601,6 +603,8 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         if (name == "dispose" && t == b.ptr) return action("ps_dealloc(" + x + ")");
         if (t->kind != Kind::Pointer || !t->base || t == b.ptr) fail("typed pointer expected");
         if (name == "new") return action("(" + var(0) + "=ps_new<" + t->base->cpp + ">())");
+        if (t->base->kind == Kind::Array && t->base->releases_interfaces)
+            return action("ps_dispose_ordered(" + x + ")");
         return action("ps_dispose(" + x + ")");
     }
     if (name == "getmem" || name == "allocmem") {

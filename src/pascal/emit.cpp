@@ -20,6 +20,7 @@ String runtime() {
 #include <new>
 #include <initializer_list>
 #include <functional>
+#include <type_traits>
 #include <exception>
 #include <stdexcept>
 #include <mutex>
@@ -114,6 +115,37 @@ String Compiler::emit_scope(Scope* s, bool global, String* imports) {
     return out;
 }
 
+static bool owns_storage(Symbol* v) {
+    return v->type->managed && !v->threadvar && !v->absolute && v->external_name.empty()
+        && (v->role == Role::Var || v->typed_const);
+}
+
+static String local_cleanup(Routine* r) {
+    // Strings alone have no user-visible release hooks. Keep ordinary C++
+    // destructors there. An interface destructor can inspect other locals,
+    // so order all owned parameters and variables in that scope explicitly.
+    FinalizationOrder order;
+    for (auto& p : r->params)
+        if (p.pass == Pass::Value) order.add(p.type);
+    for (auto* v : r->scope->vars)
+        if (!v->typed_const && owns_storage(v)) order.add(v->type);
+    if (!order.required()) return {};
+    String out;
+    auto guard = [&](Symbol* v) {
+        out += "PsOrderedClear<" + v->type->cpp + "> " + v->cpp + "_clear{" + v->cpp + "};\n";
+    };
+    auto& vars = r->scope->vars;
+    for (usize i = vars.size(); i; --i) {
+        auto* v = vars[i - 1];
+        if (!v->typed_const && owns_storage(v)) guard(v);
+    }
+    for (usize i = r->params.size(); i; --i) {
+        auto& p = r->params[i - 1];
+        if (p.pass == Pass::Value && p.type->managed) guard(r->scope->local(p.name));
+    }
+    return out;
+}
+
 String Compiler::emit_routine(Routine* r) {
     if (!r->body) {
         if (r->external || r->abstract || (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface))) return {};
@@ -130,10 +162,14 @@ String Compiler::emit_routine(Routine* r) {
         auto name = r->scope->local(p.name)->cpp;
         if (p.type->kind == Kind::Open && p.pass == Pass::Value) {
             out += "auto " + name + "_copy=ps_copy(" + name + "); " + name + "=" + p.type->cpp + "(" + name + "_copy);\n";
-        } else if (p.pass == Pass::Out && (p.type->str() || p.type->kind == Kind::Dynamic || p.type->kind == Kind::Interface))
-            out += name + "=" + p.type->cpp + "{};\n";
+        } else if (p.pass == Pass::Out && p.type->managed) {
+            // Another argument may have repopulated this slot between
+            // caller-side finalization and entry into the routine.
+            out += name + ".ps_clear();\n";
+        }
     }
     out += emit_scope(r->scope, false);
+    out += local_cleanup(r);
     // A nested procedure closes over its lexical frame. Declare all names
     // first so forward references and mutual recursion share the same frame.
     for (auto* child : r->children)
@@ -266,14 +302,30 @@ Translation Compiler::build(bool separate) {
                 result.bodies[m->group] += emit_block(*this, m, range, name);
             } catch (const Error&) {}
         };
+        // Finalize a unit's owned globals immediately after its explicit
+        // finalization, before shutting down dependencies. The program's
+        // globals are already live when its main block starts.
+        String cleanup;
+        for (Scope* scope : {m->exports, m->impl})
+            for (auto* v : scope->vars)
+                if (owns_storage(v)) cleanup += v->cpp + ".ps_clear();\n";
+        String finish;
+        if (m->finalization) {
+            finish = m->prefix + "_fini";
+            block(m->finalization, finish);
+        }
+        if (!cleanup.empty()) {
+            if (!finish.empty()) cleanup = finish + "();\n" + cleanup;
+            finish = m->prefix + "_clear";
+            result.bodies[0] += "static void " + finish + "(){\n" + cleanup + "}\n";
+        }
+        if (!finish.empty()) finish = "ps_finish[ps_count++] = &" + finish + ";\n";
+        if (m->program) startup += finish;
         if (m->initialization) {
             block(m->initialization, m->prefix + "_init");
             startup += m->prefix + "_init();\n";
         }
-        if (m->finalization) {
-            block(m->finalization, m->prefix + "_fini");
-            startup += "ps_finish[ps_count++] = &" + m->prefix + "_fini;\n";
-        }
+        if (!m->program) startup += finish;
     }
     if (diag_errors()) diag_finish();
     inline_uses = &uses[0];

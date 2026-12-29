@@ -56,7 +56,7 @@ static Type* argument_type(Compiler& c, const Expr& e) {
 
 static Match cost(Compiler& c, const Expr& arg, Type* t, bool ref, Rank& rank) {
     Type* a = argument_type(c, arg);
-    if (ref && !arg.writable()) return Invalid;
+    if (ref && !arg.writable_argument(t)) return Invalid;
     if (arg.sym && arg.sym->routine && t->kind == Kind::Proc)
         return callback_target(arg, t) ? (arg.untyped_address ? Convert1 : Equivalent) : Invalid;
     if (arg.bare_routine()) {
@@ -190,7 +190,7 @@ static String actual(Parser& p, Expr& e, const Param& param) {
     Type* t = param.type;
     bool ref = param.pass == Pass::Var || param.pass == Pass::Out;
     At at = e.origin ? e.origin : p.pos;
-    if (ref && !e.writable())
+    if (ref && !e.writable_argument(t))
         error(*at, "expected a writable variable for '" + param.name + "'", param.at, "parameter declared here");
     if (t->kind == Kind::Untyped) {
         if (!e.lvalue && e.type->str()) return "(" + e.code + ").data()";
@@ -332,12 +332,18 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         return p.pass == Pass::Var || p.pass == Pass::Out || p.pass == Pass::ConstRef ||
             (p.pass == Pass::Const && p.type->kind == Kind::Record);
     };
+    auto managed_out = [&](usize i) {
+        if (i >= params.size() || params[i].pass != Pass::Out) return false;
+        Type* t = params[i].type;
+        return (t->kind == Kind::Untyped ? args[i].type : t)->managed;
+    };
     auto early = [&](usize i) {
         return i < prepared && ((args[i].prepared_call && info[i].demand.selector) ||
             (i + 1 < prepared && info[i].demand.calllike));
     };
     String before;
     for (usize i = 0; i < prepared; ++i) {
+        if (managed_out(i)) continue;
         if (args[i].prepared_call) before += prepared_calls[args[i].prepared_call - 1].prefix;
         if (!early(i) || (args[i].prepared_call && info[i].demand.selector)) continue;
         Type* t = i < params.size() ? params[i].type : args[i].type;
@@ -347,11 +353,30 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
 
     // Preserve Pascal evaluation order explicitly while keeping references
     // bound to the original storage, including unaligned and aliased values.
-    String prefix;
-    Vec<String> saved;
+    String prefix, finalize;
+    Vec<String> saved, output_locations;
     bool receiver = pos->mode.delphi_order && r && reserved && !callee.receiver.empty() &&
         callee.receiver != "ps_self" && !r->constructor;
-    if (effects && (args.size() > 1 || ((!r || receiver) && !args.empty()))) {
+    bool sequence = effects && (args.size() > 1 || ((!r || receiver) && !args.empty()));
+    // Ordinarily the caller finalizes each managed out argument before
+    // evaluating ordinary arguments. Delphi scheduling captures addresses
+    // alongside the other arguments first, then clears in declaration order.
+    // Keep both phases inside this call, even when it is itself an argument.
+    for (usize i = 0; i < args.size(); ++i) {
+        if (!managed_out(i)) continue;
+        Type* t = params[i].type;
+        bool untyped = t->kind == Kind::Untyped;
+        String temp = fresh("ps_out");
+        String bind = String(t->kind == Kind::Open ? "auto " : "auto& ") + temp + "=(" +
+            (untyped ? args[i].target() : actuals[i]) + ");";
+        if (sequence && pos->mode.delphi_order) {
+            if (output_locations.empty()) output_locations.resize(args.size());
+            output_locations[i] = std::move(bind);
+            finalize += temp + ".ps_clear();";
+        } else prefix += bind + temp + ".ps_clear();";
+        actuals[i] = untyped ? "(void*)&" + temp : temp;
+    }
+    if (sequence) {
         bool schedule = pos->mode.delphi_order && !pascal;
         if (selector && pos->mode.delphi_order) saved.resize(args.size());
         Vec<Argument> slots;
@@ -406,6 +431,14 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
                 callee.code = temp;
                 continue;
             }
+            if (managed_out(i)) {
+                if (!output_locations.empty()) {
+                    if (!saved.empty()) saved[i] += output_locations[i];
+                    prefix += output_locations[i];
+                    output_locations[i].clear(); // the hidden array bound shares this view
+                }
+                continue;
+            }
             if (early(i) || args[i].constant || args[i].literal || args[i].is_type) continue;
             auto* param = i < params.size() ? &params[i] : nullptr;
             if (param && param->type->kind == Kind::Untyped) continue;
@@ -449,10 +482,12 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         }
         code += ")";
     }
+    prefix += finalize;
     u32 plan = 0;
     if (pos->mode.delphi_order && selector) {
         String preparation = before;
         for (auto& s : saved) preparation += s;
+        preparation += saved.empty() ? prefix : finalize;
         String temp = fresh();
         preparation += "auto " + temp + "=(" + code + ");";
         Demand stored;

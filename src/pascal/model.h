@@ -50,6 +50,7 @@ struct Expr {
     String code;
     bool lvalue = false;
     bool readonly = false;
+    bool writable_view = false; // Slice can lend elements, not the descriptor itself
     bool invoked = false; // expression itself is a call, not just one of its operands
     bool static_value = false; // constant, but not necessarily folded (sets, pointers)
     bool numeric_address = false; // value is a known address, including nil
@@ -79,6 +80,7 @@ struct Expr {
     Expr(Type* t, String c, bool lv = false) : type(t), code(std::move(c)), lvalue(lv) {}
     String target() const { return write.empty() ? code : write; }
     bool writable() const { return lvalue && !is_type && !readonly; }
+    bool writable_argument(Type* formal) const;
     bool is_constant() const;
     bool bare_routine() const { return address && !untyped_address; }
     Type* set_base(Type* raw_set) const;
@@ -133,6 +135,9 @@ struct Type {
     bool of_object = false;
     Convention convention = Convention::Default;
     bool has_helpers = false;
+    // Managed slots require initialization and finalization. Interface
+    // release is special because it can synchronously run user code.
+    bool managed = false, releases_interfaces = false;
     u32 class_id = 0, class_count = 0;
     String tag; // C++ struct tag
     String objc_name;
@@ -145,6 +150,23 @@ struct Type {
     bool pointer() const { return kind == Kind::Pointer || kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Nil; }
     void refresh_cpp();
     Symbol* member(const String& name) const;
+};
+
+inline bool Expr::writable_argument(Type* formal) const {
+    return writable() || (writable_view && formal->kind == Kind::Open);
+}
+
+// Automatic C++ destruction suffices for one slot, or when release cannot
+// run Pascal code. Fixed arrays contain a sequence of slots in index order.
+struct FinalizationOrder {
+    bool any = false, multiple = false, observable = false;
+    void add(Type* t) {
+        if (!t->managed) return;
+        multiple |= any || t->kind == Kind::Array;
+        observable |= t->releases_interfaces;
+        any = true;
+    }
+    bool required() const { return multiple && observable; }
 };
 
 inline bool Expr::is_constant() const {

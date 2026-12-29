@@ -1,4 +1,4 @@
-from pascal.support import check
+from pascal.support import check, reject
 
 
 def test_strings(compiler, work):
@@ -164,3 +164,148 @@ begin
   Writeln(Names[1], ' ', A[1], ' ', A[3])
 end.
 """, "alpha xlpha beta\n")
+
+
+def test_managed_out_order(compiler, work):
+    check(compiler, work, """
+program Outputs;
+uses SysUtils;
+type TChange = procedure(Seen: AnsiString; out A, B: AnsiString);
+var S: array[0..1] of AnsiString; Change: TChange;
+function Index(I: Integer): Integer;
+begin
+  Write(I, ':', S[0], '/', S[1], ' ');
+  Result := I
+end;
+procedure Replace(Seen: AnsiString; out A, B: AnsiString);
+begin
+  WriteLn('seen=', Seen, ' new=', A, B);
+  A := 'c'; B := 'd'
+end;
+function Fail: AnsiString;
+begin raise Exception.Create('stop') end;
+procedure Clear(out Value);
+begin end;
+function Observe: Integer;
+begin Result := Length(S[0]) end;
+function Fill(out Value: AnsiString): Integer;
+begin Value := 'x'; Result := 1 end;
+procedure Pair(A,B: Integer);
+begin WriteLn(A, B) end;
+begin
+  S[0] := 'a'; S[1] := 'b';
+  Change := @Replace;
+  Change(S[0], S[Index(0)], S[Index(1)]);
+  try
+    Replace(Fail, S[Index(0)], S[Index(1)])
+  except
+    on Exception do WriteLn('caught:', S[0], '/', S[1])
+  end;
+  S[0] := 'e'; Clear(S[0]); WriteLn('untyped:', S[0]);
+  {$DELPHIORDER ON}
+  S[0] := 'abc'; Pair(Observe, Fill(S[0]));
+  S[0] := 'a'; S[1] := 'b';
+  Change(S[0], S[Index(0)], S[Index(1)])
+end.
+""", "0:a/b 1:/b seen= new=\n0:c/d 1:/d caught:/\nuntyped:\n11\n1:a/b 0:a/b seen=a new=\n")
+
+
+def test_managed_out_storage(compiler, work):
+    check(compiler, work, """
+program Cells;
+type TCell = record
+  Number: Integer;
+  Tag: ShortString;
+  Text: array[1..2] of AnsiString;
+  Data: array of Byte;
+end;
+TCells = array of TCell;
+var A, Alias: TCells;
+procedure Reset(out C: TCell; I: Integer);
+begin
+  WriteLn(C.Number, C.Tag, ' ', Length(C.Text[1]), Length(C.Data));
+  C.Text[1] := 'after'
+end;
+function Modify: Integer;
+begin
+  WriteLn('observed:', A[0].Text[1]);
+  A[0].Text[1] := 'again';
+  Result := 0
+end;
+procedure ResetFirst(out V: array of TCell);
+begin
+  WriteLn(Length(V), ' ', V[0].Number, V[0].Tag, ':', V[0].Text[1]);
+  V[0].Text[1] := 'fresh'
+end;
+begin
+  SetLength(A, 2);
+  A[0].Number := 8; A[0].Tag := 'tag'; A[0].Text[1] := 'old'; SetLength(A[0].Data, 3);
+  A[1] := A[0]; Alias := A;
+  Reset(A[0], Modify);
+  ResetFirst(Slice(A, 1));
+  WriteLn(Alias[0].Text[1], '/', A[1].Text[1], '/', Length(A[1].Data))
+end.
+""", "observed:\n8tag 00\n1 8tag:\nfresh/old/3\n")
+    reject(compiler, work, """
+program Bad;
+type TItem = record Text: string end;
+  TBad = record case Boolean of
+    False: (N: Integer);
+    True: (Items: array[1..2] of TItem)
+  end;
+begin end.
+""", "a variant arm cannot contain managed fields")
+
+
+def test_managed_finalization_order(compiler, work):
+    unit = """
+unit Values;
+interface
+type IValue = interface function Read: Integer; end;
+  TValue = class(TInterfacedObject, IValue)
+    N: Integer;
+    constructor Create(I: Integer);
+    destructor Destroy; override;
+    function Read: Integer;
+  end;
+var First: IValue;
+implementation
+var Second: IValue;
+constructor TValue.Create(I: Integer);
+begin inherited Create; N := I end;
+destructor TValue.Destroy;
+begin Write(N); inherited Destroy end;
+function TValue.Read: Integer;
+begin Result := N end;
+initialization
+  First := TValue.Create(8);
+  Second := TValue.Create(9)
+finalization
+  Write('unit')
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, """
+program Order;
+uses Values, SysUtils;
+type TPair = record Left, Right: IValue end;
+  TFixed = array[0..1] of IValue;
+var Global: IValue; Heap: ^TFixed;
+procedure Run(Fail: Boolean);
+var Pair: TPair; A: TFixed; D: array of TFixed;
+begin
+  Pair.Left := TValue.Create(1); Pair.Right := TValue.Create(2);
+  A[0] := TValue.Create(3); A[1] := TValue.Create(4);
+  SetLength(D, 2); D[0][0] := TValue.Create(5); D[0][1] := TValue.Create(6);
+  D[1][0] := TValue.Create(0);
+  if Fail then raise Exception.Create('stop');
+  Exit
+end;
+begin
+  Global := TValue.Create(7);
+  Run(False); Write('/');
+  try Run(True) except on Exception do Write('/') end;
+  New(Heap); Heap^[0] := TValue.Create(3); Heap^[1] := TValue.Create(4);
+  Dispose(Heap); Write('/')
+end.
+""", "1234560/1234560/34/7unit89", files={"Values.pas": unit}, flags=flags)

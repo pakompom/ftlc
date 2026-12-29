@@ -281,6 +281,20 @@ static String emit_struct(Type* t) {
         out += f->type->cpp + " " + f->cpp + ";\n";
     }
     if (arm >= 0) out += "};\n};\n";
+    // Clear only the managed slots. Pascal leaves the ordinary fields of
+    // an out parameter untouched, including padding and variant storage.
+    String clear;
+    FinalizationOrder order;
+    for (auto* f : t->fields) {
+        if (f->type->managed) clear += f->cpp + ".ps_clear();";
+        order.add(f->type);
+    }
+    if (!clear.empty()) {
+        if (t->kind == Kind::Record) out += "void ps_clear(){" + clear + "}\n";
+        // A class releases the fields of the most derived class first.
+        // C++ already handles that part, but reverses the order within it.
+        if (order.required()) out += "~" + t->tag + "(){" + (t->kind == Kind::Record ? "ps_clear();" : clear) + "}\n";
+    }
     if (t->kind == Kind::Class) {
         // C++ may store the first derived field in a base object's tail padding.
         // In Pascal an ancestor reserves its entire rounded instance size.
@@ -313,7 +327,31 @@ void Compiler::prepare_types() {
             for (auto* m : t->methods) m->slot = slot++;
         }
         if (t->kind == Kind::Record || t->kind == Kind::Array || t->kind == Kind::Proc) t->bytes = type_bytes(t);
+        t->releases_interfaces = t->kind == Kind::Interface;
+        t->managed = t->releases_interfaces || t->kind == Kind::String || t->kind == Kind::Dynamic;
     }
+    // Inline fields and array elements propagate lifetime requirements,
+    // including across cycles such as a record with a dynamic array of Self.
+    // Class instances and pointers are borrowed handles, never owned fields.
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (auto& item : types) {
+            Type* t = item.get();
+            if (t->releases_interfaces) continue;
+            auto inherit = [&](Type* slot) {
+                if (slot->managed && !t->managed) t->managed = changed = true;
+                if (slot->releases_interfaces) t->releases_interfaces = changed = true;
+            };
+            if (t->array()) inherit(t->base);
+            if (t->kind == Kind::Record) for (auto* f : t->fields) inherit(f->type);
+        }
+    }
+    for (auto& t : types)
+        if (t->kind == Kind::Record || t->kind == Kind::Class)
+            for (auto* f : t->fields)
+                if (f->variant >= 0 && f->type->managed)
+                    error(*f->at, "a variant arm cannot contain managed fields");
     // The full class hierarchy is known before lowering any unit. Preorder
     // makes the descendants of each class a contiguous interval, so even a
     // failed "is" test is independent of the depth of the object's class.
