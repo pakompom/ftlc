@@ -324,6 +324,12 @@ template<int N> struct PsShort {
     char* raw() const { return data(); }
     const char& operator[](intptr_t i) const { return bytes[i + 1]; }
     char& write(intptr_t i) { return bytes[i + 1]; }
+    template<int M> int compare(const PsShort<M>& s) const {
+        intptr_t n = size(), m = s.size();
+        // Counted bytes include embedded zeroes; memcmp orders bytes unsigned.
+        int order = memcmp(data(), s.data(), n < m ? n : m);
+        return order ? order : (n > m) - (n < m);
+    }
     void resize(intptr_t n) {
         if (n < 0) n = 0;
         if (n > N) n = N;

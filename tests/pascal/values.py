@@ -151,6 +151,45 @@ end.
 """, "4 2 ab abc\n")
 
 
+def test_short_string_comparisons(compiler, work):
+    source = """
+program ShortComparisons;
+type TSmall = string[3]; TLarge = string[5];
+var A: TSmall; B: TLarge; Calls: Integer;
+procedure Compare(Order: Integer);
+begin
+  if (A = B) <> (Order = 0) then Halt(1);
+  if (A <> B) <> (Order <> 0) then Halt(2);
+  if (A < B) <> (Order < 0) then Halt(3);
+  if (A <= B) <> (Order <= 0) then Halt(4);
+  if (A > B) <> (Order > 0) then Halt(5);
+  if (A >= B) <> (Order >= 0) then Halt(6);
+  if (B < A) <> (Order > 0) then Halt(7)
+end;
+function Replace: TLarge;
+begin
+  Inc(Calls); A := 'new'; Result := 'old'
+end;
+begin
+  A := ''; B := ''; Compare(0);
+  B := 'a'; Compare(-1);
+  A := 'abc'; B := 'abc'; Compare(0);
+  B := 'abcd'; Compare(-1);
+  B := 'abb'; Compare(1);
+  A := 'a'#0'b'; B := 'a'#0'c'; Compare(-1);
+  A := #128; B := #127; Compare(1);
+  A := #255; B := #255; Compare(0);
+  {$delphiorder on}
+  A := 'old';
+  if A = Replace then Halt(8);
+  if (Calls <> 1) or (A <> 'new') then Halt(9);
+  WriteLn('ok')
+end.
+"""
+    check(compiler, work, source, "ok\n")
+    check(compiler, work, source, "ok\n", flags=("--separate",))
+
+
 def test_fixed_managed_elements(compiler, work):
     check(compiler, work, """
 program FixedText;

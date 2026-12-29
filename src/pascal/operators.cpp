@@ -366,6 +366,8 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     bool array_compare = cmp && (l->kind == Kind::Array || r->kind == Kind::Array);
     if (l->str() || r->str() || ((op == "+" || array_compare) && text_operand(l) && text_operand(r))) {
         if ((!cmp && op != "+") || !text_operand(l) || !text_operand(r)) invalid();
+        if (cmp && l->kind == Kind::ShortString && r->kind == Kind::ShortString)
+            return result(b.boolean, "((" + left.code + ").compare(" + right.code + ")" + cpp + "0)");
         Type* t = wide_text(l) || wide_text(r) ? b.wide : b.str;
         Expr x = convert(left, t), y = convert(right, t);
         Expr out = result(cmp ? b.boolean : t, infix(x.code, y.code));
