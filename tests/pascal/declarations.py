@@ -221,6 +221,112 @@ begin writeln(Pair(11, 23)) end.
 """, "42\n")
 
 
+def test_nested_frames(compiler, work):
+    check(compiler, work, """
+program Frames;
+{$mode delphi}
+uses SysUtils;
+type TCounter = record
+  Value: Integer;
+  function Walk(var N: Integer; const Prefix: AnsiString): AnsiString;
+end;
+function TCounter.Walk(var N: Integer; const Prefix: AnsiString): AnsiString;
+var Local: Integer;
+    Alias: Integer absolute Local;
+    State: AnsiString;
+  procedure Step(K: Integer); forward;
+  procedure Next(K: Integer);
+    procedure Resume;
+    begin
+      Inc(Alias);
+      Step(K - 1)
+    end;
+  begin
+    if K > 0 then Resume
+  end;
+  procedure Step;
+  begin
+    Inc(Value, 10);
+    if K > 0 then Next(K - 1)
+  end;
+  procedure Finish(var A: Integer);
+    procedure WriteBack;
+    begin
+      Walk := Prefix + State + IntToStr(A) + '/' + IntToStr(Self.Value)
+    end;
+  begin
+    try
+      Inc(N);
+      Inc(A, Local);
+      State := '!';
+      Exit
+    finally
+      WriteBack
+    end
+  end;
+begin
+  Local := 0;
+  Step(4);
+  Finish(N)
+end;
+var Counter: TCounter;
+    Total: Integer;
+begin
+  Total := 7;
+  Writeln(Counter.Walk(Total, 'A'));
+  Writeln(Total, ' ', Counter.Value)
+end.
+""", "A!10/30\n10 30\n")
+
+
+def test_nested_reentry(compiler, work):
+    # Each recursive entry owns a separate open-array copy and local K.
+    # Import the inline parent across an object boundary.
+    check(compiler, work, """
+program Reenter;
+uses InnerUnit;
+var A: array[0..1] of Integer;
+begin
+  A[0] := 2;
+  Writeln(Outer(3, A), ' ', A[0])
+end.
+""", "78 2\n", flags=("--separate",), files={"InnerUnit.pas": """
+unit InnerUnit;
+{$mode delphi}
+interface
+function Outer(N: Integer; A: array of Integer): Integer; inline;
+implementation
+function Outer(N: Integer; A: array of Integer): Integer;
+var K: Integer;
+  function Inner(V: Integer): Integer;
+  begin
+    if V > 0 then Exit(Inner(V - 1) + 1);
+    Result := K;
+    if N > 1 then Inc(Result, Outer(N - 1, A));
+    Inc(Result, A[0])
+  end;
+begin
+  K := N * 10;
+  Inc(A[0]);
+  Result := Inner(N)
+end;
+end.
+"""})
+
+
+def test_nested_address(compiler, work):
+    for decl, value in [("Pointer", "@Inner"), ("TCallback", "Inner")]:
+        reject(compiler, work, f"""
+program Escaping;
+type TCallback = procedure;
+procedure Outer;
+var P: {decl}; N: Integer;
+  procedure Inner; begin Inc(N) end;
+begin P := {value} end;
+begin Outer end.
+""", "cannot take the address of a nested routine")
+
+
 def test_static_initializers(compiler, work):
     check(compiler, work, """
 program Initializers;

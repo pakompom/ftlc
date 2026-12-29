@@ -319,6 +319,19 @@ String Parser::sequenced(const String& prefix, const String& code) const {
     return proc ? "({" + prefix + code + ";})" : "([&](){" + prefix + "return " + code + ";}())";
 }
 
+static String nested_name(Routine* caller, Routine* target, At at) {
+    if (caller == target->parent) return caller->cpp + "_env." + target->cpp;
+    // Siblings (including mutually recursive routines) are methods on the
+    // same frame. Only calls further out need explicit links between frames.
+    String path;
+    for (auto* frame = caller ? caller->parent : nullptr; frame != target->parent; frame = frame->parent) {
+        if (!frame || !frame->parent) error(*at, "nested routine is outside its enclosing scope");
+        frame->needs_parent = true;
+        path += "ps_parent.";
+    }
+    return path + target->cpp;
+}
+
 Expr Parser::call(Expr callee, Vec<Expr> args) {
     Symbol* s = callee.sym;
     At call_at = callee.origin ? callee.origin : pos;
@@ -559,6 +572,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         code = emit_call(r, callee, actuals);
     } else {
         String name = r ? r->cpp : "(" + callee.code + ")";
+        if (r && r->nested && !r->external) name = nested_name(proc, r, call_at);
         if (name == "ps_power" || name == "ps_intpower" || name == "ps_acos" || name == "ps_asin" ||
             name == "ps_acos_single" || name == "ps_asin_single") {
             bool pc24_math = pos->mode.pc24;

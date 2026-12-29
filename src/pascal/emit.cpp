@@ -19,7 +19,6 @@ String runtime() {
 #include <limits>
 #include <new>
 #include <initializer_list>
-#include <functional>
 #include <type_traits>
 #include <exception>
 #include <stdexcept>
@@ -153,8 +152,7 @@ String Compiler::emit_routine(Routine* r) {
     }
     String out;
     if (r->at->file) out += "\n#line " + std::to_string(r->at->line) + " " + quoted(*r->at->file) + "\n";
-    if (r->nested) out += r->cpp + " = [&]" + parameter_list(r, true) + " -> " + r->result->cpp;
-    else out += signature(r);
+    out += signature(r);
     out += "{\n";
     String cell = r->cpp + "_result";
     if (r->result != b.nothing) out += r->result->cpp + " " + cell + "{};\n";
@@ -170,11 +168,27 @@ String Compiler::emit_routine(Routine* r) {
     }
     out += emit_scope(r->scope, false);
     out += local_cleanup(r);
-    // A nested procedure closes over its lexical frame. Declare all names
-    // first so forward references and mutual recursion share the same frame.
-    for (auto* child : r->children)
-        out += "std::function<" + child->result->cpp + parameter_list(child, false) + "> " + child->cpp + ";\n";
-    for (auto* child : r->children) out += emit_routine(child);
+    if (!r->children.empty()) {
+        // Bind children first to discover their captures. One stack frame
+        // per invocation shares references across all sibling methods.
+        String methods;
+        for (auto* child : r->children) methods += emit_routine(child);
+        out += "struct " + r->cpp + "_frame{\n";
+        String init;
+        if (r->needs_parent) {
+            out += r->parent->cpp + "_frame& ps_parent;\n";
+            init = "*this";
+        }
+        for (auto* s : r->captures) {
+            // A record's Pascal Self is (*ps_self); capture the parameter
+            // itself. decltype also preserves const and reference parameters.
+            String name = s->scope->owner && s->name == "self" ? "ps_self" : s->cpp;
+            out += "decltype(" + name + ")& " + name + ";\n";
+            if (!init.empty()) init += ",";
+            init += name;
+        }
+        out += methods + "} " + r->cpp + "_env{" + init + "};\n";
+    }
     Parser p(*this, r->scope, r->body);
     p.binding_limit = r->binding_limit;
     out += p.routine_body();
@@ -189,7 +203,6 @@ String Compiler::emit_routine(Routine* r) {
     if (never_returns(r))
         out += "fprintf(stderr,\"noreturn routine %s returned\\n\"," + quoted(r->at->spelling()) + ");exit(255);\n}";
     else out += r->result == b.nothing ? "return;\n}" : "return " + cell + ";\n}";
-    if (r->nested) out += ";";
     return out + "\n";
 }
 
