@@ -1,0 +1,431 @@
+// MIT License, see LICENSE
+#include "pascal/model.h"
+#include "front/lexer.h"
+
+namespace Ftl::Pascal {
+
+bool same_storage(Type* a, Type* b) {
+    if (a == b) return true;
+    if (a->kind != b->kind) return false;
+    if (a->kind == Kind::Proc)
+        return a->of_object == b->of_object && procedure_abi(a->convention) == procedure_abi(b->convention) &&
+               matching(a->params, b->params) && same_storage(a->result, b->result);
+    if (a->kind == Kind::Pointer || a->kind == Kind::ClassRef) return a->base == b->base;
+    if (a->kind == Kind::Open || a->kind == Kind::Dynamic) return a->base == b->base;
+    if (a->kind == Kind::Set)
+        return a->low == b->low && a->high == b->high && a->cpp == b->cpp && compatible_ordinal(a->base, b->base);
+    if (a->kind == Kind::ShortString) return a->bytes == b->bytes;
+    if (a->kind == Kind::Float) return a->cpp == b->cpp && !a->at && !b->at;
+    return false;
+}
+
+Vec<u16> utf16_literal(StringView s) {
+    Vec<u16> units;
+    for (const char *p = s.data(), *end = p + s.size(); p != end;) {
+        u32 ch = decode_utf8(p, end);
+        if (ch > 0x10ffff || (ch >= 0xd800 && ch < 0xe000)) ch = 0xfffd;
+        if (ch > 0xffff) {
+            ch -= 0x10000;
+            units.push_back(u16(0xd800 + (ch >> 10)));
+            ch = 0xdc00 + (ch & 1023);
+        }
+        units.push_back(u16(ch));
+    }
+    return units;
+}
+
+Routine* callback_target(const Expr& arg, Type* t) {
+    for (auto* s = arg.sym; s; s = s->overload) {
+        Routine* r = s->routine;
+        if (t->of_object != (r->owner && !r->is_static)) continue;
+        if (procedure_abi(t->convention) == procedure_abi(r->convention) &&
+            matching(t->params, r->params) && same_storage(t->result, r->result)) return r;
+    }
+    // An explicit @ of a single free routine yields an untyped code pointer.
+    if (arg.untyped_address && !arg.sym->overload && !t->of_object) {
+        Routine* r = arg.sym->routine;
+        if (!r->owner || r->is_static) return r;
+    }
+    return nullptr;
+}
+
+bool inherits(Type* source, Type* target) {
+    for (Type* t = source; t; t = t->base) {
+        if (t == target) return true;
+        if (target->kind == Kind::Interface)
+            for (auto* iface : t->interfaces)
+                if (inherits(iface, target)) return true;
+    }
+    return false;
+}
+
+namespace convert_impl {
+
+static bool pointer_assignment(Type* source, Type* target) {
+    if (source->kind != target->kind) return false;
+    if (target->kind == Kind::Class) return inherits(source, target);
+    if (target->kind == Kind::ClassRef) return inherits(source->base, target->base);
+    return same_storage(source, target);
+}
+
+// Native string literals have static storage. In particular a PWideChar
+// assigned a literal must outlive the expression that initialized it.
+static String wide_literal(const Vec<u16>& units) {
+    static constexpr char hex[] = "0123456789abcdef";
+    String code = "u\"";
+    for (u16 ch : units) {
+        code += "\\x";
+        for (int sh = 12; sh >= 0; sh -= 4) code += hex[(ch >> sh) & 15];
+    }
+    return code + "\"";
+}
+
+static bool character_pointer(Type* t) {
+    return t->kind == Kind::Pointer && t->base->kind == Kind::Char;
+}
+
+static String typed_string(Expr& e, bool wide) {
+    Type* from = e.type;
+    if (e.literal && wide) {
+        auto units = utf16_literal(e.text);
+        return "PsWide(" + wide_literal(units) + "," + std::to_string(units.size()) + ")";
+    }
+    String code = e.code;
+    bool input_wide = from->wide;
+    if (from->kind == Kind::Pointer || from->kind == Kind::Array) input_wide = from->base->wide;
+    if (from->kind != Kind::String) {
+        if (from->kind == Kind::Char) code = String(input_wide ? "(char16_t)" : "(char)") + "(" + code + ")";
+        // Only a zero-based character array has C-string semantics. Other
+        // lower bounds preserve the whole array, including embedded NULs.
+        if (from->kind == Kind::Array && from->low != 0)
+            code = "(" + code + ").data()," + std::to_string(from->high - from->low + 1);
+        code = String(input_wide ? "PsWide(" : "PsStr(") + code + ")";
+    }
+    if (input_wide != wide) code = String(wide ? "PsWide(" : "PsStr(") + code + ")";
+    return code;
+}
+
+static String method_value(Routine* r, const Expr& e, Type* t) {
+    String self = e.receiver.empty() ? "ps_self" : e.receiver;
+    String fn = "(PsCode)&" + r->cpp;
+    if (r->slot >= 0 && !e.inherited) {
+        String get = "ps_method(" + self + "," + std::to_string(r->slot) + ")";
+        if (e.effect) return "([&](){auto ps_obj=(" + self + ");return " + t->cpp +
+            "(ps_method(ps_obj," + std::to_string(r->slot) + "),ps_obj);}())";
+        fn = get;
+    }
+    return t->cpp + "(" + fn + "," + self + ")";
+}
+
+} // namespace convert_impl
+
+Expr Parser::convert(Expr e, Type* t, bool cast) {
+    Type* from = e.type;
+    if (!from || !t) fail("missing type in conversion");
+    auto result = [&](String code) {
+        Expr r(t, std::move(code));
+        r.effect = e.effect;
+        r.demand = e.demand;
+        r.readonly = e.readonly;
+        r.static_value = e.is_constant();
+        if (t->pointer() && (e.numeric_address || (cast && e.constant && from->kind == Kind::Int))) {
+            r.numeric_address = true;
+            r.value = e.value;
+        }
+        if (from->pointer() && t->pointer()) {
+            if (!e.lvalue) r.storage = e.storage;
+            r.pointer_owner = e.pointer_owner;
+            r.pointer_raw = e.pointer_raw;
+        }
+        return r;
+    };
+    auto invalid = [&]() -> void {
+        error(*(e.origin ? e.origin : pos), "incompatible types, expected '" + display_type(t) +
+              "' but got '" + display_type(from) + "'");
+    };
+    if (!cast && !e.is_type && from->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped)
+        return convert(call(std::move(e), {}), t);
+    if (t->kind == Kind::Proc && e.sym && e.sym->routine) {
+        Routine* r = callback_target(e, t);
+        if (!r) error(*(e.origin ? e.origin : pos), "incompatible signature for routine '" + e.sym->name + "'",
+                      e.sym->at, "routine declared here");
+        if (r->nested) fail("nested routine cannot escape its enclosing routine");
+        c.reference(r);
+        if (t->of_object) return result(convert_impl::method_value(r, e, t));
+        Expr proc = result("((" + t->cpp + ")&" + r->cpp + ")");
+        proc.storage = r->sym;
+        return proc;
+    }
+    if (e.is_type) {
+        if (from->kind == Kind::Interface && t == b.pchar)
+            return result("((char*)" + quoted(from->guid.empty() ? from->tag : from->guid) + ")");
+        if (from->kind == Kind::Class && (t->kind == Kind::ClassRef || t == b.ptr)) {
+            if (!cast && t != b.ptr && !inherits(from, t->base)) invalid();
+            return result("&" + from->tag + "_vmt");
+        }
+        invalid();
+    }
+    if (cast && t->ordinal()) {
+        if (e.constant) e.literal = false;
+        if (from != t && !e.demand.bound) e.demand.calllike = false;
+        e.demand.bound = e.demand.narrow_result = false;
+    }
+    if (cast && t->str() && e.literal) e.typed_text = true;
+    // An explicit integer/real reinterpretation is a storage operation.
+    // Ordinary promotion of an integer initializer to a real remains valid.
+    if (constant_context && cast && ((from->real() && t->ordinal()) || (from->ordinal() && t->real())))
+        error(*(e.origin ? e.origin : pos), "integer/real typecast is not a constant expression");
+    if (from == t || t == b.untyped) {
+        if (cast && e.address) {
+            // An explicit pointer cast commits to the code address.
+            e.address = false;
+            e.sym = nullptr;
+        }
+        if (cast) e.untyped_address = false;
+        return e;
+    }
+    if (from->kind == Kind::Void) invalid();
+    if (t == b.vararg) return result("PsVarArg(" + e.code + ")");
+    if (t->kind == Kind::Interface) {
+        if (from == b.nil) return result("PsInterface{}");
+        if (from->kind != Kind::Class && from->kind != Kind::Interface) invalid();
+        if (!cast && !inherits(from, t)) invalid();
+        return result("ps_interface((PsObject*)(" + e.code + ")," + quoted(t->guid.empty() ? t->tag : t->guid) + ")");
+    }
+    if (from == b.nil) {
+        if (t->kind == Kind::Dynamic || (t->kind == Kind::Proc && t->of_object)) return result(t->cpp + "{}");
+        if (t->pointer() || t->kind == Kind::Proc || (cast && t->ordinal())) return result("((" + t->cpp + ")nullptr)");
+        invalid();
+    }
+    if (t->kind == Kind::Open && from->kind == Kind::Set) {
+        if (e.items.empty()) return result(t->cpp + "{}");
+        String list;
+        for (auto& item : e.items) list += convert(item, t->base).code + ",";
+        return result(t->cpp + "(PsArray<" + t->base->cpp + "," + std::to_string(e.items.size()) + ">{{" + list + "}})");
+    }
+    // Fixed arrays have nominal type identity, including when their C++
+    // representations have identical lengths. Dynamic and open arrays are
+    // compatible by element type.
+    if (!cast && t->kind == Kind::Array && from->kind == Kind::Array) invalid();
+    if (!cast && t->kind == Kind::Dynamic && from->kind == Kind::Dynamic && !same_storage(t, from)) invalid();
+    if (t->kind == Kind::Open && from->array()) {
+        if (!same_storage(t->base, from->base)) invalid();
+        return result(t->cpp + "(" + e.code + ")");
+    }
+    if (t->kind == Kind::Set && from->kind == Kind::Set) {
+        Type* element = e.set_base(b.set);
+        if (!cast && element && !compatible_ordinal(t->base, element)) invalid();
+        return result(t->cpp + "(" + e.code + ")");
+    }
+    if (t->str()) {
+        if (from->str() || from->kind == Kind::Char || convert_impl::character_pointer(from) ||
+            (from->kind == Kind::Array && from->base->kind == Kind::Char)) {
+            String code = convert_impl::typed_string(e, t->wide);
+            if (t->kind == Kind::ShortString) code = t->cpp + "(" + code + ")";
+            Expr r = result(code);
+            r.literal = e.literal;
+            r.typed_text = e.typed_text;
+            r.text = e.text;
+            return r;
+        }
+        if (cast && from == b.ptr) return result(t->cpp + "((" + (t->wide ? b.pwide : b.pchar)->cpp + ")" + e.code + ")");
+        invalid();
+    }
+    if (t->kind == Kind::Char && from->str() && e.literal) {
+        auto units = utf16_literal(e.text);
+        if (units.size() != 1 || (units[0] > 255 && !t->wide)) invalid();
+        Expr r = ordinal_value(t, units[0]);
+        r.text = e.text;
+        return r;
+    }
+    if (convert_impl::character_pointer(t) && from->kind == Kind::Char && e.constant) {
+        if (t->base->wide)
+            return result("((char16_t*)" + convert_impl::wide_literal({u16(e.value)}) + ")");
+        String bytes;
+        if (from->wide) put_utf8(bytes, u16(e.value));
+        else bytes += char(e.value);
+        return result("((char*)" + quoted(bytes) + ")");
+    }
+    if (convert_impl::character_pointer(t) && from->str()) {
+        if (e.literal) {
+            if (cast && constant_context) invalid();
+            if (t->base->wide) return result("((char16_t*)" + convert_impl::wide_literal(utf16_literal(e.text)) + ")");
+            return result("((char*)" + quoted(e.text) + ")");
+        }
+        if (!cast) invalid();
+        String owner = convert_impl::typed_string(e, t->base->wide);
+        Expr r = result("(" + owner + ").data()");
+        r.pointer_owner = std::move(owner);
+        return r;
+    }
+    if (t->kind == Kind::Pointer && (from->str() || from->array())) {
+        if (!cast && !(from->kind == Kind::Array && same_storage(from->base, t->base)) &&
+            !(from->kind == Kind::Dynamic && t == b.ptr)) invalid();
+        Expr r = result("((" + t->cpp + ")(" + e.code + ").raw())");
+        if (from->kind == Kind::String || from->kind == Kind::Dynamic) {
+            r.pointer_owner = e.code;
+            r.pointer_raw = true;
+        }
+        return r;
+    }
+    // A hard cast changes the view of storage. For temporaries, copy the
+    // representation instead of taking the address of a non-lvalue.
+    if (cast && (from == b.untyped || t->kind == Kind::Record || from->kind == Kind::Record ||
+                 t->kind == Kind::Array || t->kind == Kind::Set || from->kind == Kind::Set)) {
+        if (from != b.untyped && type_bytes(t) != type_bytes(from)) invalid();
+        if (!e.lvalue) return result("std::bit_cast<" + t->cpp + ">(" + e.code + ")");
+        Expr r = result("(*(" + t->cpp + "*)&(" + e.code + "))");
+        r.lvalue = true;
+        return r;
+    }
+    if (!cast && t->ordinal() && from->ordinal() && !compatible_ordinal(t, from)) invalid();
+    if (t->real() && from->ordinal() && from->kind != Kind::Int) invalid();
+    if (t->ordinal() && from->real()) {
+        // Delphi's same-size real-to-integer hard cast exposes the bits.
+        // Numeric conversion requires Trunc or Round.
+        if (!cast || t->kind != Kind::Int || (t->bytes != 4 && t->bytes != 8) ||
+            (!e.literal && t->bytes != from->bytes)) invalid();
+        if (e.real) {
+            double d = x87_to_f64(*e.real);
+            i64 bits = t->bytes == 8 ? std::bit_cast<i64>(d) :
+                t->uns ? i64(std::bit_cast<u32>(float(d))) : i64(std::bit_cast<i32>(float(d)));
+            return ordinal_value(t, bits, false);
+        }
+        Expr r = result("std::bit_cast<" + t->cpp + ">((" + from->cpp + ")(" + e.code + "))");
+        if (e.lvalue) {
+            r.lvalue = true;
+            r.write = "(*(" + t->cpp + "*)&(" + e.target() + "))";
+        }
+        return r;
+    }
+    if (t->real() && (e.constant || e.real)) {
+        X87Bits v;
+        if (e.real) v = *e.real;
+        else {
+            bool neg = !from->uns && e.value < 0;
+            v = x87_from_u64(neg ? u64(0) - u64(e.value) : u64(e.value), neg);
+        }
+        double d = x87_to_f64(v);
+        if (t == b.single) d = double(float(d));
+        if (!t->extended) v = x87_from_double(d);
+        Expr r = result("((" + t->cpp + ")" + real_code(v) + ")");
+        r.real = v;
+        r.demand.constant = true;
+        return r;
+    }
+    if (t->ordinal() && e.constant) {
+        if (!cast && pos->mode.range_check) {
+            bool negative = !from->uns && e.value < 0;
+            if ((negative && (t->uns || e.value < t->low)) ||
+                (!negative && ((t->low > 0 && e.value < t->low) || u64(e.value) > u64(t->high))))
+                fail("constant outside range of '" + t->name + "'");
+        }
+        unsigned bits = t->bytes * 8;
+        u64 n = u64(e.value);
+        if (bits < 64) n &= (u64(1) << bits) - 1;
+        if (!t->uns && bits < 64 && n >> (bits - 1)) n |= (~u64(0)) << bits;
+        return ordinal_value(t, i64(n), false);
+    }
+    if (!cast && pos->mode.range_check && from->ordinal() && t->ordinal() &&
+        (t->bytes < from->bytes || t->uns != from->uns || t->base)) {
+        String lo = t->low == INT64_MIN ? "(-9223372036854775807LL-1)" : std::to_string(t->low);
+        String hi = t->uns ? std::to_string(u64(t->high)) + "ULL" : std::to_string(t->high);
+        return result("ps_checked_cast<" + t->cpp + ">(" + e.code + "," + lo + "," + hi + ")");
+    }
+    if (!cast && t->pointer() && from->pointer() && from != b.ptr && t != b.ptr &&
+        !e.untyped_address && !convert_impl::pointer_assignment(from, t)) invalid();
+    if (!cast && t->kind == Kind::Class && from->kind == Kind::Interface) invalid();
+    if (!cast && t->kind == Kind::Proc && !same_storage(t, from) &&
+        (t->of_object || (from != b.ptr && !e.untyped_address))) invalid();
+    if (t->cpp == from->cpp) {
+        e.type = t;
+        return e;
+    }
+    if (t->kind == Kind::Class && from->kind == Kind::Interface)
+        return result("((" + t->cpp + ")(PsObject*)(" + e.code + "))");
+    if (t->kind == Kind::Proc && from->kind == Kind::Proc && t->of_object && from->of_object) {
+        return result(t->cpp + "((PsCode)(" + e.code + ").code,(" + e.code + ").data)");
+    }
+    if (((t->ordinal() || t->real()) && (from->ordinal() || from->real())) ||
+        (t->pointer() && from->pointer()) || (t->kind == Kind::Proc && (from->pointer() || from->kind == Kind::Proc)) ||
+        (t == b.ptr && from->kind == Kind::Proc) ||
+        (cast && (t->ordinal() || t->pointer()) && (from->ordinal() || from->pointer() || from->kind == Kind::Proc))) {
+        String value = e.code;
+        if (from == b.ch && t->bytes > 1) value = "(unsigned char)(" + value + ")";
+        if ((from->pointer() && t->ordinal()) || (from->ordinal() && t->pointer())) value = "(uintptr_t)(" + value + ")";
+        Expr r = result("((" + t->cpp + ")(" + value + "))");
+        // Delphi permits writable typecasts, for example Inc(PByte(p)).
+        if (cast && e.lvalue && t->bytes == from->bytes && !t->real() && !from->real()) {
+            r.lvalue = true;
+            r.write = "(*(" + t->cpp + "*)&(" + e.target() + "))";
+        }
+        return r;
+    }
+    invalid();
+    return {};
+}
+
+Expr Parser::constant_value(Type* expected) {
+    At at = pos;
+    constant_context = true;
+    Expr value = expression(0, expected);
+    constant_context = false;
+    // A typed declaration can store an address fixed by the linker. An
+    // untyped constant must be usable as a compile-time value at every use.
+    Symbol* s = value.storage;
+    bool fixed = s && (s->typed_const || (s->routine && !s->routine->nested) ||
+        (s->role == Role::Var && !s->threadvar && s->scope && !s->scope->routine));
+    bool address = expected && !value.lvalue &&
+        ((fixed && (expected->pointer() || expected->kind == Kind::Proc)) ||
+         (value.is_type && value.type->kind == Kind::Class && expected->kind == Kind::ClassRef));
+    if (!value.is_constant() && !address) error(*at, "expected a constant expression");
+    return value;
+}
+
+Expr Parser::initialize(Type* t) {
+    if (t->kind == Kind::Array && take("(")) {
+        String list;
+        i64 n = 0;
+        do {
+            if (++n > t->high - t->low + 1) fail("too many elements in array initializer");
+            list += initialize(t->base).code + ",";
+        } while (take(",") && !is(")"));
+        expect(")");
+        if (n != t->high - t->low + 1) fail("incomplete array initializer");
+        return Expr(t, t->cpp + "{{" + list + "}}");
+    }
+    if (t->kind == Kind::Record && take("(")) {
+        String tmp = fresh(), init = "([&](){" + t->cpp + " " + tmp + "{};";
+        usize field = 0;
+        while (!take(")")) {
+            At id = ident();
+            auto* member = t->member(id->text());
+            if (!member || member->role != Role::Field) error(*id, "expected record field '" + id->text() + "'");
+            // Regular fields may be skipped. Variant arms overlap, and
+            // their fields need not follow one another in layout order.
+            if (member->variant >= 0) field = t->fields.size();
+            else {
+                while (field < t->fields.size() && t->fields[field] != member) ++field;
+                if (field == t->fields.size()) error(*id, "initialize record fields once in declaration order");
+                ++field;
+            }
+            expect(":");
+            init += tmp + "." + member->cpp + "=" + initialize(member->type).code + ";";
+            if (!take(";")) { expect(")"); break; }
+        }
+        return Expr(t, init + "return " + tmp + ";}())");
+    }
+    if (t->kind == Kind::Array && t->base->kind == Kind::Char && pos->kind == TK::Text) {
+        auto text = next();
+        Vec<u16> units;
+        if (t->base->wide) units = utf16_literal(text->text());
+        else for (u8 c : text->text()) units.push_back(c);
+        if (i64(units.size()) > t->high - t->low + 1) error(*text, "string initializer too long");
+        String list;
+        for (u16 x : units) list += "(" + t->base->cpp + ")" + std::to_string(x) + ",";
+        return Expr(t, t->cpp + "{{" + list + "}}");
+    }
+    return convert(constant_value(t), t);
+}
+
+} // namespace Ftl::Pascal

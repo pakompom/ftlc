@@ -1,0 +1,373 @@
+import json
+import subprocess
+
+from pascal.support import check
+from separate_support import macos
+
+
+def test_driver(compiler, work):
+    check(compiler, work, """
+program Hello;
+uses Sample;
+begin
+  WriteLn(Value);
+end.
+""", "42\n", name="hello.DPR", files={
+        "units/Sample.pas": """
+unit Sample;
+interface
+{$I number.inc}
+implementation
+end.
+""",
+        "includes/number.inc": """
+{$IFDEF UseValue}
+  {$IFDEF Enabled}
+    {$IFNDEF Old}
+      const Value = 42;
+    {$ENDIF}
+  {$ENDIF}
+{$ENDIF}
+"""
+    }, flags=("-Mdelphi", "-FcUTF8", "-Fuunits", "-Fi", "includes", "-dusevalue",
+              "-DEnabled", "-dOLD", "-Uold"))
+
+
+def test_run(compiler, work):
+    # The run command should see changed Pascal includes, even with --cache.
+    (work / "show.lpr").write_text("""
+program Show;
+{$IFDEF FPC_OBJFPC}
+  {$I value.inc}
+{$ENDIF}
+begin WriteLn(N) end.
+""")
+    headers = work / "includes"
+    headers.mkdir()
+    for value in (11, 22):
+        (headers / "value.inc").write_text(f"const N = {value};")
+        cmd = [compiler, "run", "--cache", "-Mobjfpc", "-I", "includes", "show.lpr"]
+        output = subprocess.check_output(cmd, cwd=work, text=True)
+        assert output == f"{value}\n", output
+
+
+def test_emit_cpp(compiler, work):
+    (work / "demo.pp").write_text("program Demo; begin WriteLn(33) end.")
+    cmd = [compiler, "--emit-cpp", "demo.pp"]
+    text = subprocess.check_output(cmd, cwd=work)
+    subprocess.run([*cmd, "-o", "demo.cpp"], cwd=work, check=True)
+    assert text and (work / "demo.cpp").read_bytes() == text
+    subprocess.run([compiler, "-O0", "demo.cpp", "-o", "demo"], cwd=work, check=True)
+    assert subprocess.check_output([work / "demo"], cwd=work, text=True) == "33\n"
+
+
+def test_driver_modes(compiler, work):
+    (work / "foo.pas").write_text("int main() { return 0; }")
+    subprocess.run([compiler, "-x", "c++", "-fsyntax-only", "foo.pas"], cwd=work, check=True)
+    for flag in ("-c", "--fix"):
+        result = subprocess.run([compiler, flag, "foo.pas"], cwd=work, capture_output=True, text=True)
+        assert result.returncode == 2 and flag in result.stderr, result
+    check(compiler, work, "program Other; begin WriteLn(7) end.", "7\n",
+          name="program.txt", flags=("-x", "pascal"))
+
+
+def test_source_diagnostics(compiler, work):
+    (work / "main.pas").write_text("""program Test;
+type TCounter = record Remaining: Integer end;
+var CurrentIndex: Integer; Counter: TCounter;
+{$I broken.inc}
+begin CurrentIndex := 'six' end.
+""")
+    (work / "broken.inc").write_text("""procedure Bump;
+begin Inc(CurrentIndxe) end;
+procedure Reset;
+begin Counter.Remaning := 0 end;
+""")
+    for mode in ("-fsyntax-only", "--separate"):
+        cmd = [compiler, mode, "--diagnostics-format=json", "main.pas"]
+        run = subprocess.run(cmd, cwd=work, text=True, capture_output=True)
+        assert run.returncode == 1, run
+        errors = [json.loads(line) for line in run.stderr.splitlines()]
+        assert [(d["line"], d["col"]) for d in errors] == [(2, 11), (4, 15), (5, 23)], errors
+        for d, name, line in zip(errors, ("CurrentIndex", "Remaining"), (3, 2)):
+            assert d["file"].endswith("broken.inc") and name in d["help"], d
+            note, = d["notes"]
+            assert note["file"].endswith("main.pas") and note["line"] == line, note
+        assert "incompatible types" in errors[-1]["message"], errors
+    run = subprocess.run([compiler, "-fsyntax-only", "main.pas"], cwd=work, text=True, capture_output=True)
+    assert "begin Inc(CurrentIndxe) end;" in run.stderr and "var CurrentIndex:" in run.stderr, run
+
+
+def test_pascal_warnings(compiler, work):
+    (work / "main.pas").write_text("""program Demo;
+uses Store;
+begin Run end.
+""")
+    (work / "Store.pas").write_text("""unit Store;
+interface
+procedure Run;
+implementation
+procedure Run;
+var Count, Spare: Integer;
+  procedure Print; begin WriteLn(Count) end;
+begin
+  Count := 42;
+  Count := Count;
+  Print
+end;
+end.
+""")
+    for flags in ([], ["--separate"]):
+        cmd = [compiler, *flags, "-O3", "--diagnostics-format=json", "main.pas", "-o", "app"]
+        run = subprocess.run(cmd, cwd=work, text=True, capture_output=True)
+        assert run.returncode == 0, run
+        warnings = [json.loads(line) for line in run.stderr.splitlines()]
+        assert all(w["severity"] == "warning" and w["file"].lower().endswith("store.pas")
+                   for w in warnings), warnings
+        assert sorted((w["line"], w["col"], w["message"]) for w in warnings) == [
+            (6, 12, "unused variable 'Spare'"), (10, 3, "'Count' is assigned to itself")], warnings
+        assert subprocess.check_output([work / "app"], cwd=work, text=True) == "42\n"
+        strict = subprocess.run([*cmd, "-Wno-unused-variable", "-Werror"], cwd=work,
+                                text=True, capture_output=True)
+        assert strict.returncode == 1 and json.loads(strict.stderr)["severity"] == "error", strict
+        quiet = subprocess.run([*cmd, "-w"], cwd=work, text=True, capture_output=True)
+        assert quiet.returncode == 0 and not quiet.stderr, quiet
+
+
+def test_incremental_units(compiler, work):
+    # The dependency graph covers the whole program, including searches
+    # that missed a file earlier in the unit or include path.
+    (work / "lib").mkdir()
+    (work / "inc").mkdir()
+    (work / "main.dpr").write_text("""
+program Pricing;
+uses Rates;
+begin Writeln(Price(7)) end.
+""")
+    unit = work / "lib" / "RaTes.pp"
+    unit.write_text("""
+unit Rates;
+interface
+function Price(N: Integer): Integer;
+implementation
+{$i tax.inc}
+function Price(N: Integer): Integer;
+begin Result := N + Tax end;
+end.
+""")
+    tax = work / "inc" / "Tax.INC"
+    tax.write_text("const Tax = 5;")
+    cmd = [compiler, "--separate", "--time=json", "-O3", "-j4", "-Fulib", "-Fiinc", "main.dpr", "-o", "app"]
+
+    def build(expected, compiled):
+        run = subprocess.run(cmd, cwd=work, text=True, capture_output=True)
+        assert run.returncode == 0, run
+        stats = json.loads(run.stderr)
+        assert stats["compiled"] == compiled and stats["inputs"] == 2, stats
+        if not compiled:
+            assert stats["pascal"] == 0, stats
+        assert subprocess.check_output([work / "app"], cwd=work, text=True) == f"{expected}\n"
+        return stats
+
+    build(12, 2)
+    (work / "unrelated.pas").write_text("unrelated")
+    build(12, 0)
+    tax.write_text("const Tax = 6;")
+    stats = build(13, 1)
+    assert stats["functions_reused"] and stats["functions_generated"], stats
+    (work / "lib" / "TAX.inc").write_text("const Tax = 8;")
+    build(15, 1)
+    tax.write_text("ignored after shadowing")
+    build(15, 0)
+    unit.write_text(unit.read_text().replace("N + Tax", "N * Tax"))
+    build(56, 1)
+    shadow = work / "Rates.pas"
+    shadow.write_text("unit Rates; interface invalid end.")
+    failed = subprocess.run(cmd, cwd=work, text=True, capture_output=True)
+    assert failed.returncode == 1 and "rates.pas:" in failed.stderr.lower(), failed
+    shadow.write_text(unit.read_text().replace("{$i tax.inc}", "const Tax = 9;"))
+    build(63, 1)
+    build(63, 0)
+    shadow.unlink()
+    build(56, 1)
+
+
+def test_separate_units(compiler, work):
+    # Each small unit gets its own object. Identify them by which source
+    # changes them, without depending on the order of the unit graph.
+    main = work / "main.pas"
+    main.write_text("""
+program Main;
+uses State, User;
+begin Run(7) end.
+""")
+    state = work / "State.pas"
+    state.write_text("""
+unit State;
+interface
+type TState = record Value: Integer end;
+var Shared: TState;
+procedure Add(I: Integer);
+implementation
+procedure Add(I: Integer);
+begin Shared.Value := Shared.Value + I end;
+initialization
+  Shared.Value := 10
+finalization
+  WriteLn(Shared.Value)
+end.
+""")
+    user = work / "User.pas"
+    user.write_text("""
+unit User;
+interface
+procedure Run(I: Integer);
+implementation
+uses State;
+procedure Run(I: Integer);
+begin Add(I); WriteLn(Shared.Value) end;
+finalization
+  Add(1)
+end.
+""")
+    objects = {}
+
+    def build(output, count, *flags):
+        cmd = [compiler, "--separate", "--time=json", "-O3", *flags, main.name, "-o", "app"]
+        run = subprocess.run(cmd, cwd=work, text=True, capture_output=True)
+        assert not run.returncode, run
+        stats = json.loads(run.stderr)
+        assert (stats["compiled"], stats["inputs"]) == (count, 3), stats
+        assert subprocess.check_output([work / "app"], cwd=work, text=True) == output
+        changed = set()
+        for path in (work / "app.ftlc").glob("*.o"):
+            st = path.stat()
+            stamp = (st.st_ino, st.st_mtime_ns)
+            if objects.get(path) != stamp:
+                changed.add(path)
+            objects[path] = stamp
+        assert len(objects) == 3 and len(changed) == count, (stats, changed)
+        return changed
+
+    all_objects = build("17\n18\n", 3, "-j4")
+    build("17\n18\n", 0, "-j1")
+    user.write_text(user.read_text().replace("Add(I)", "Add(I * 2)"))
+    consumer = build("24\n25\n", 1)
+    state.write_text(state.read_text().replace("+ I", "+ I + 1"))
+    supplier = build("25\n27\n", 1)
+    main.write_text(main.read_text().replace("Run(7)", "Run(9)"))
+    owner = build("29\n31\n", 1)
+    assert owner | supplier | consumer == all_objects
+    next(iter(supplier)).unlink()
+    assert build("29\n31\n", 1) == supplier
+    # A layout edit must invalidate code that directly accesses the field.
+    state.write_text(state.read_text().replace("record Value", "record Extra, Value"))
+    build("29\n31\n", 3)
+    build("29\n31\n", 0)
+    build("29\n31\n", 3, "--cache=off")
+
+
+def test_separate_object(compiler, work):
+    source = work / "test.pas"
+    source.write_text("program Test; uses SysUtils; begin WriteLn(IntToStr(17)) end.")
+    cmd = [compiler, "--separate", "-O3", "-j4"]
+    subprocess.run([*cmd, "-c", source.name, "-o", "test.o"], cwd=work, check=True)
+    source.unlink()
+    subprocess.run([*cmd, "test.o", "-o", "app"], cwd=work, check=True)
+    assert subprocess.check_output([work / "app"], cwd=work, text=True) == "17\n"
+
+
+def test_inline_dependencies(compiler, work):
+    (work / "main.pas").write_text("""
+program Main;
+uses Compute, Other;
+begin WriteLn(Calculate(7), ' ', Lookup) end.
+""")
+    (work / "Compute.pas").write_text("""
+unit Compute;
+interface
+function Calculate(N: Integer): Integer;
+implementation
+uses Arithmetic;
+function Calculate(N: Integer): Integer;
+begin Result := Twice(N) end;
+end.
+""")
+    (work / "Other.pas").write_text("""
+unit Other;
+interface
+function Lookup: Integer;
+implementation
+uses Arithmetic;
+function Lookup: Integer;
+begin Result := Offset end;
+end.
+""")
+    unit = work / "Arithmetic.pas"
+    unit.write_text("""
+unit Arithmetic;
+interface
+function Twice(N: Integer): Integer; inline;
+function Offset: Integer; noinline;
+implementation
+function Offset: Integer;
+begin Result := 3 end;
+function Adjust(N: Integer): Integer; inline;
+begin Result := N + Offset end;
+function Twice(N: Integer): Integer;
+begin Result := 2 * Adjust(N) end;
+end.
+""")
+
+    def build(compiled, output):
+        cmd = [compiler, "--separate", "-O3", "--time=json", "-j4", "main.pas", "-o", "app"]
+        run = subprocess.run(cmd, cwd=work, text=True, capture_output=True)
+        assert run.returncode == 0, run
+        stats = json.loads(run.stderr)
+        assert (stats["compiled"], stats["inputs"]) == (compiled, 4), stats
+        assert subprocess.check_output([work / "app"], cwd=work, text=True) == output
+
+    build(4, "20 3\n")
+    # Adjust is private, but part of Twice's inline body. Other only uses
+    # Offset, so its object and main's object must remain clean.
+    unit.write_text(unit.read_text().replace("N + Offset", "N - Offset"))
+    build(2, "8 3\n")
+    unit.write_text(unit.read_text().replace("Result := 3", "Result := 4"))
+    build(1, "6 4\n")
+    build(0, "6 4\n")
+
+
+def test_c_callback(compiler, work):
+    # A C library calls back into Pascal and writes to a Pascal caller's
+    # record. This exercises native function addresses in both directions.
+    (work / "probe.c").write_text("""
+struct Pair { int first, second; };
+typedef int (*Fill)(int, struct Pair *);
+int invoke(Fill fill, struct Pair *out) {
+    int result = fill(20, out);
+    return result + out->first + out->second;
+}
+""")
+    if macos:
+        build = ["cc", "-dynamiclib", "-Wl,-install_name,@rpath/libprobe.dylib", "-o", "libprobe.dylib"]
+    else:
+        build = ["cc", "-shared", "-fPIC", "-o", "libprobe.so"]
+    subprocess.run([*build, "probe.c"], cwd=work, check=True)
+    check(compiler, work, """
+program Callback;
+type
+  TPair = record First, Second: Integer end;
+  TFill = function(N: Integer; out P: TPair): Integer; cdecl;
+function InvokeFromC(Fill: TFill; out P: TPair): Integer; cdecl; external 'probe' name 'invoke';
+function FillPair(N: Integer; out P: TPair): Integer; cdecl;
+begin
+  P.First := N;
+  P.Second := N + 1;
+  Result := 1
+end;
+var Pair: TPair;
+begin
+  WriteLn(InvokeFromC(@FillPair, Pair));
+  WriteLn(Pair.Second)
+end.
+""", "42\n21\n", flags=("-L.", "-lprobe", "-Wl,-rpath," + ("@loader_path" if macos else "$ORIGIN")))

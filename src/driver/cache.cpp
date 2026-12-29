@@ -244,7 +244,7 @@ inline String encode(const Vec<Candidate>& cs) {
     return out;
 }
 
-inline String observe(const Track::Entry& e) {
+inline String observe(const Track::Entry& e, Track::Directories& dirs) {
     switch (e.kind) {
         case Track::Read: {
             String bytes;
@@ -253,6 +253,11 @@ inline String observe(const Track::Entry& e) {
         case Track::Probe: return Track::probe_value(e.path.c_str());
         case Track::Identity: return Track::identity(e.path.c_str());
         case Track::Dir: return Track::dir_value(e.path.c_str());
+        case Track::Folded: {
+            auto i = e.path.rfind('/');
+            if (i == String::npos) return "?";
+            return Track::folded_name(dirs, e.path.substr(0, i), e.path.substr(i + 1));
+        }
         case Track::Canon: {
             String s = real_path(e.path.c_str());
             return s.empty() ? String("-") : s;
@@ -261,8 +266,8 @@ inline String observe(const Track::Entry& e) {
     return "?";
 }
 
-inline bool unchanged(Track::Entry& e, Atomic<bool>* refreshed = nullptr) {
-    if (e.kind != Track::Read) return observe(e) == e.value;
+inline bool unchanged(Track::Entry& e, Track::Directories& dirs, Atomic<bool>* refreshed = nullptr) {
+    if (e.kind != Track::Read) return observe(e, dirs) == e.value;
     usize at = e.value.find('@');
     if (at != String::npos) {
         if (Track::stat_sig(e.path.c_str(), false) == StringView(e.value).substr(at + 1)) return true;
@@ -271,7 +276,7 @@ inline bool unchanged(Track::Entry& e, Atomic<bool>* refreshed = nullptr) {
     // A just-written file starts with only a hash. Once it settles, remember
     // the stamp from *before* re-reading it so later edits can skip the read.
     String stamp = refreshed ? Track::stat_sig(e.path.c_str(), true) : String{};
-    if (observe(e) != StringView(e.value).substr(0, at)) return false;
+    if (observe(e, dirs) != StringView(e.value).substr(0, at)) return false;
     if (!stamp.empty()) {
         if (at != String::npos) e.value.resize(at);
         e.value += "@" + stamp;
@@ -288,11 +293,12 @@ inline String changed_inputs(Vec<Track::Entry>& inputs, StringView focus = {}, A
     String mask((inputs.size() + 7) / 8, 0);
     usize lanes = min(usize(jobs()), 1 + inputs.size() / 384);
     auto probe = [&](usize lane) {
+        Track::Directories dirs;
         usize begin = mask.size() * lane / lanes, end = mask.size() * (lane + 1) / lanes;
         for (usize i = begin * 8; i < min(end * 8, inputs.size()); ++i) {
             auto& e = inputs[i];
             if (!focus.empty() && e.path == focus && (e.kind == Track::Read || e.kind == Track::Identity)) continue;
-            if (!unchanged(e, refreshed)) mask[i / 8] |= 1u << (i % 8);
+            if (!unchanged(e, dirs, refreshed)) mask[i / 8] |= 1u << (i % 8);
         }
     };
     Vec<std::thread> workers;
@@ -311,8 +317,9 @@ inline bool lookup(const Config& c, const Hash128& m, Result& out) {
         unlink(path.c_str());
         return false;
     }
+    Track::Directories dirs;
     for (Candidate& cand : cs) {
-        if (!std::ranges::all_of(cand.deps, [](auto& e) { return unchanged(e); })) continue;
+        if (!std::ranges::all_of(cand.deps, [&](auto& e) { return unchanged(e, dirs); })) continue;
         String rpath = entry_path(c, 'r', cand.result), rdata;
         if (!read_regular_file(rpath, rdata)) continue;
         Result r;

@@ -1,0 +1,539 @@
+R"pas(
+
+// Each managed value occupies one pointer, pointing directly at element zero.
+// The reference count and length live before the pointer, including on 64-bit.
+struct PsStringHeader {
+    uint16_t codepage, width;
+    int32_t refs;
+    intptr_t length;
+};
+
+#if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
+extern uint16_t ps_default_codepage;
+#elif defined(PS_IMPORT_RUNTIME)
+uint16_t ps_default_codepage = 65001;
+#else
+static uint16_t ps_default_codepage = 65001;
+#endif
+
+// Legacy single-byte text can be tagged explicitly while normal source and
+// UTF8Encode results remain UTF-8. Only the non-contiguous ranges need tables.
+PS_LOCAL unsigned ps_decode_byte(unsigned b, uint16_t cp) {
+    static const uint16_t cyrillic[] = {
+        0x0402, 0x0403, 0x201a, 0x0453, 0x201e, 0x2026, 0x2020, 0x2021,
+        0x20ac, 0x2030, 0x0409, 0x2039, 0x040a, 0x040c, 0x040b, 0x040f,
+        0x0452, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+        0xfffd, 0x2122, 0x0459, 0x203a, 0x045a, 0x045c, 0x045b, 0x045f,
+        0x00a0, 0x040e, 0x045e, 0x0408, 0x00a4, 0x0490, 0x00a6, 0x00a7,
+        0x0401, 0x00a9, 0x0404, 0x00ab, 0x00ac, 0x00ad, 0x00ae, 0x0407,
+        0x00b0, 0x00b1, 0x0406, 0x0456, 0x0491, 0x00b5, 0x00b6, 0x00b7,
+        0x0451, 0x2116, 0x0454, 0x00bb, 0x0458, 0x0405, 0x0455, 0x0457
+    };
+    static const uint16_t western[] = {
+        0x20ac, 0xfffd, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+        0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0xfffd, 0x017d, 0xfffd,
+        0xfffd, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+        0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0xfffd, 0x017e, 0x0178
+    };
+    if (b < 128) return b;
+    if (cp == 1251) return b < 192 ? cyrillic[b - 128] : 0x410 + (b - 192);
+    return b < 160 ? western[b - 128] : b;
+}
+
+PS_LOCAL void* ps_value_alloc(intptr_t count, size_t width, size_t overhead) {
+    if (count < 0 || size_t(count) > (size_t(INTPTR_MAX) - overhead) / width)
+        throw std::bad_alloc();
+    void* block = ps_malloc(size_t(count) * width + overhead);
+    if (!block) throw std::bad_alloc();
+    return block;
+}
+
+// Consume a single code point, leaving a malformed continuation for the next
+// iteration. Encoded NUL is data, not a terminator for counted strings.
+PS_LOCAL unsigned ps_decode(const char* p, intptr_t& i, intptr_t n, uint16_t cp) {
+    unsigned first = (unsigned char)p[i++];
+    if (first < 128) return first;
+    if (cp == 1251 || cp == 1252) return ps_decode_byte(first, cp);
+    if (first < 194 || first > 244) return 0xfffd;
+    int more = first < 224 ? 1 : first < 240 ? 2 : 3;
+    unsigned value = first & (63 >> more);
+    for (int k = 0; k < more; ++k) {
+        if (i == n) return 0xfffd;
+        unsigned b = (unsigned char)p[i];
+        if (b < 128 || b >= 192) return 0xfffd;
+        if (!k && ((first == 224 && b < 160) || (first == 237 && b >= 160) ||
+                   (first == 240 && b < 144) || (first == 244 && b >= 144))) return 0xfffd;
+        ++i;
+        value = value * 64 + (b & 63);
+    }
+    return value;
+}
+
+PS_LOCAL unsigned ps_decode(const char16_t* p, intptr_t& i, intptr_t n, uint16_t = 1200) {
+    unsigned c = p[i++];
+    if (c < 0xd800 || c >= 0xe000) return c;
+    if (c >= 0xdc00 || i == n || p[i] < 0xdc00 || p[i] >= 0xe000) return 0xfffd;
+    return 0x10000 + ((c - 0xd800) << 10) + (p[i++] - 0xdc00);
+}
+
+PS_LOCAL int ps_encode(char16_t* p, unsigned c) {
+    if (c < 65536) {
+        if (p) p[0] = char16_t(c);
+        return 1;
+    }
+    if (p) {
+        p[0] = char16_t(0xd800 + ((c - 65536) >> 10));
+        p[1] = char16_t(0xdc00 + (c & 1023));
+    }
+    return 2;
+}
+
+PS_LOCAL int ps_encode(char* p, unsigned c) {
+    int n = c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4;
+    if (p) {
+        for (int i = n - 1; i > 0; --i) {
+            p[i] = char(128 | (c & 63));
+            c >>= 6;
+        }
+        p[0] = char((n == 1 ? 0 : n == 2 ? 192 : n == 3 ? 224 : 240) | c);
+    }
+    return n;
+}
+
+template<class T, intptr_t N> struct PsArray;
+template<int N> struct PsShort;
+
+template<class C> struct PsText {
+    C* ptr = nullptr;
+    PsStringHeader* header() const { return (PsStringHeader*)ptr - 1; }
+    void release() {
+        if (ptr && __atomic_fetch_sub(&header()->refs, 1, __ATOMIC_ACQ_REL) == 1) ps_dealloc(header());
+    }
+    static C* allocate(intptr_t n) {
+        if (n <= 0) return nullptr;
+        auto h = (PsStringHeader*)ps_value_alloc(n, sizeof(C), sizeof(PsStringHeader) + sizeof(C));
+        h->codepage = sizeof(C) == 1 ? 65001 : 1200;
+        h->width = sizeof(C);
+        h->refs = 1;
+        h->length = n;
+        C* p = (C*)(h + 1);
+        p[n] = 0;
+        return p;
+    }
+
+    PsText() = default;
+    PsText(const PsText& s) : ptr(s.ptr) {
+        if (ptr) __atomic_fetch_add(&header()->refs, 1, __ATOMIC_RELAXED);
+    }
+    PsText(PsText&& s) : ptr(s.ptr) { s.ptr = nullptr; }
+    PsText& operator=(const PsText& s) {
+        C* next = s.ptr;
+        if (next) __atomic_fetch_add(&s.header()->refs, 1, __ATOMIC_RELAXED);
+        release();
+        ptr = next;
+        return *this;
+    }
+    ~PsText() { release(); }
+
+    explicit PsText(C c) : ptr(allocate(1)) { ptr[0] = c; }
+    explicit PsText(const C* s, intptr_t n = -1) {
+        if (n == -1) {
+            n = 0;
+            if (s) while (s[n]) ++n;
+        }
+        ptr = allocate(n);
+        if (ptr && s) memcpy(ptr, s, n * sizeof(C));
+        else if (ptr) memset(ptr, 0, n * sizeof(C));
+    }
+    template<intptr_t N> explicit PsText(const PsArray<C,N>& a) {
+        intptr_t n = 0;
+        while (n < N && a[n]) ++n;
+        ptr = allocate(n);
+        if (ptr) memcpy(ptr, a.data(), n * sizeof(C));
+    }
+    template<int N> explicit PsText(const PsShort<N>& s) {
+        *this = PsText<C>(PsText<char>(s.data(), s.size()));
+    }
+    template<class D> explicit PsText(const PsText<D>& s) {
+        intptr_t n = s.size(), len = 0, i = 0;
+        if (!n) return;
+        uint16_t cp = s.header()->codepage;
+        while (i < n) len += ps_encode((C*)nullptr, ps_decode(s.ptr, i, n, cp));
+        ptr = allocate(len);
+        i = 0;
+        intptr_t j = 0;
+        while (i < n) j += ps_encode(ptr + j, ps_decode(s.ptr, i, n, cp));
+    }
+
+    intptr_t size() const { return ptr ? header()->length : 0; }
+    C* raw() const { return ptr; }
+    C* data() const {
+        static C zero = 0;
+        return ptr ? ptr : &zero;
+    }
+    void resize(intptr_t n) {
+        intptr_t len = size();
+        if (len == n && (!ptr || __atomic_load_n(&header()->refs, __ATOMIC_RELAXED) == 1)) return;
+        C* next = allocate(n);
+        if (next && ptr) ((PsStringHeader*)next)[-1].codepage = header()->codepage;
+        intptr_t keep = len < n ? len : n;
+        if (keep > 0) memcpy(next, ptr, keep * sizeof(C));
+        if (n > keep) memset(next + keep, 0, (n - keep) * sizeof(C));
+        release();
+        ptr = next;
+    }
+    const C& operator[](intptr_t i) const { return data()[i]; }
+    C& write(intptr_t i) {
+        resize(size());
+        return data()[i];
+    }
+    int compare(const PsText& b) const {
+        if (ptr == b.ptr) return 0;
+        intptr_t len = size(), other = b.size();
+        intptr_t n = len < other ? len : other;
+        for (intptr_t i = 0; i < n; ++i) {
+            unsigned x = unsigned(ptr[i]) & 65535, y = unsigned(b.ptr[i]) & 65535;
+            if constexpr (sizeof(C) == 1) { x &= 255; y &= 255; }
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return (len > other) - (len < other);
+    }
+    bool operator==(const PsText& s) const { return compare(s) == 0; }
+    bool operator!=(const PsText& s) const { return compare(s) != 0; }
+    bool operator< (const PsText& s) const { return compare(s) < 0; }
+    bool operator<=(const PsText& s) const { return compare(s) <= 0; }
+    bool operator> (const PsText& s) const { return compare(s) > 0; }
+    bool operator>=(const PsText& s) const { return compare(s) >= 0; }
+    PsText operator+(const PsText& b) const {
+        if (!ptr) return b;
+        if (!b.ptr) return *this;
+        PsText result;
+        intptr_t n = size(), m = b.size();
+        if (m > INTPTR_MAX - n) throw std::bad_alloc();
+        result.ptr = allocate(n + m);
+        result.header()->codepage = header()->codepage;
+        memcpy(result.ptr, ptr, n * sizeof(C));
+        memcpy(result.ptr + n, b.ptr, m * sizeof(C));
+        return result;
+    }
+};
+using PsStr = PsText<char>;
+using PsWide = PsText<char16_t>;
+
+template<class C> PsText<C> ps_concat(const PsText<C>& a, const PsText<C>& b) { return a + b; }
+template<class C> void ps_unique(PsText<C>& s) { s.resize(s.size()); }
+
+template<class C> uint16_t ps_string_code_page(const PsText<C>& s) {
+    if (s.raw()) return s.header()->codepage;
+    return sizeof(C) == 1 ? ps_default_codepage : 1200;
+}
+
+PS_LOCAL void ps_set_code_page(PsStr& s, uint16_t cp, bool convert) {
+    if (!cp) cp = ps_default_codepage;
+    if (!s.raw() || cp == ps_string_code_page(s)) return;
+    if (convert && cp != 65535) {
+        PsWide text(s);
+        if (cp == 65001) s = PsStr(text);
+        else if (cp == 1251 || cp == 1252) {
+            PsStr bytes;
+            bytes.resize(text.size());
+            intptr_t i = 0, n = 0;
+            while (i < text.size()) {
+                unsigned c = ps_decode(text.ptr, i, text.size());
+                unsigned b = c < 128 ? c : 128;
+                while (b < 256 && ps_decode_byte(b, cp) != c) ++b;
+                bytes.ptr[n++] = char(b == 256 || c == 0xfffd ? '?' : b);
+            }
+            bytes.resize(n);
+            s = bytes;
+        } else throw std::invalid_argument("Unsupported code page");
+    }
+    ps_unique(s);
+    s.header()->codepage = cp;
+}
+template<class C>
+void ps_setstring(PsText<C>& s, const void* ptr, intptr_t count) {
+    s = PsText<C>((const C*)ptr, count < 0 ? 0 : count);
+}
+
+template<class C>
+PsText<C> ps_copy(const PsText<C>& s, intptr_t start, intptr_t count = INTPTR_MAX) {
+    intptr_t i = start <= 1 ? 0 : start - 1;
+    intptr_t available = s.size() - i;
+    if (available <= 0 || count <= 0) return {};
+    PsText<C> result(s.ptr + i, count < available ? count : available);
+    result.header()->codepage = s.header()->codepage;
+    return result;
+}
+
+template<class C>
+intptr_t ps_pos(const PsText<C>& needle, const PsText<C>& s, intptr_t start = 1) {
+    intptr_t n = needle.size(), last = s.size() - n;
+    if (n == 0 || start < 1) return 0;
+    for (intptr_t i = start - 1; i <= last; ++i)
+        if (s.ptr[i] == needle.ptr[0] && memcmp(s.ptr + i, needle.ptr, n * sizeof(C)) == 0) return i + 1;
+    return 0;
+}
+
+template<class C>
+void ps_delete(PsText<C>& s, intptr_t start, intptr_t count) {
+    intptr_t n = s.size();
+    if (start < 1 || start > n || count <= 0) return;
+    intptr_t i = start - 1;
+    if (count >= n - i) s.resize(i);
+    else s = ps_copy(s, 1, i) + ps_copy(s, start + count);
+}
+
+template<class C>
+void ps_insert(const PsText<C>& src, PsText<C>& dst, intptr_t start) {
+    if (!src.size()) return;
+    if (start <= 1) dst = src + dst;
+    else if (start > dst.size()) dst = dst + src;
+    else dst = ps_copy(dst, 1, start - 1) + src + ps_copy(dst, start);
+}
+
+// Short strings own exactly N+1 bytes. Pascal s[0] denotes the length byte
+// and there need not be room for a trailing zero when the value is full.
+template<int N> struct PsShort {
+    static_assert(N >= 0 && N <= 255);
+    char bytes[N + 1];
+    PsShort() = default;
+    explicit PsShort(const char* src, intptr_t n = -1) {
+        if (n < 0) {
+            n = 0;
+            if (src) while (n < N && src[n]) ++n;
+        }
+        if (n > N) n = N;
+        bytes[0] = char(n);
+        if (src && n) memcpy(bytes + 1, src, n);
+        if (n < N) bytes[n + 1] = 0;
+    }
+    explicit PsShort(char c) : PsShort(&c, 1) {}
+    explicit PsShort(const PsStr& s) : PsShort(s.data(), s.size()) {}
+    explicit PsShort(const PsWide& s) : PsShort(PsStr(s)) {}
+    template<int M> explicit PsShort(const PsShort<M>& s) : PsShort(s.data(), s.size()) {}
+    intptr_t size() const { return (unsigned char)bytes[0]; }
+    char* data() const { return const_cast<char*>(bytes + 1); }
+    char* raw() const { return data(); }
+    const char& operator[](intptr_t i) const { return bytes[i + 1]; }
+    char& write(intptr_t i) { return bytes[i + 1]; }
+    void resize(intptr_t n) {
+        if (n < 0) n = 0;
+        if (n > N) n = N;
+        if (n > size()) memset(data() + size(), 0, n - size());
+        bytes[0] = char(n);
+    }
+};
+
+template<int N> void ps_setstring(PsShort<N>& dst, const void* src, intptr_t count) {
+    dst = PsShort<N>((const char*)src, count < 0 ? 0 : count);
+}
+template<int N> PsStr ps_copy(const PsShort<N>& s, intptr_t start, intptr_t count = INTPTR_MAX) {
+    return ps_copy(PsStr(s), start, count);
+}
+template<int N> void ps_delete(PsShort<N>& s, intptr_t start, intptr_t count) {
+    PsStr text(s);
+    ps_delete(text, start, count);
+    s = PsShort<N>(text);
+}
+template<int N> void ps_insert(const PsStr& src, PsShort<N>& dst, intptr_t start) {
+    PsStr text(dst);
+    ps_insert(src, text, start);
+    dst = PsShort<N>(text);
+}
+
+// Index rebasing for fixed arrays belongs to the Pascal frontend. The storage
+// here has no prefix or hidden pointer, even in a packed record.
+template<class T, intptr_t N> struct PsArray {
+    T elements[N];
+    intptr_t size() const { return N; }
+    T* data() const { return const_cast<T*>(elements); }
+    T* raw() const { return data(); }
+    T& operator[](intptr_t i) { return elements[i]; }
+    const T& operator[](intptr_t i) const { return elements[i]; }
+};
+
+struct PsDynHeader { intptr_t refs, high; };
+
+template<class T> struct PsDyn {
+    T* ptr = nullptr;
+    PsDynHeader* header() const { return (PsDynHeader*)ptr - 1; }
+    void release() {
+        if (ptr && __atomic_fetch_sub(&header()->refs, 1, __ATOMIC_ACQ_REL) == 1) {
+            for (intptr_t i = size(); i > 0; --i) ptr[i - 1].~T();
+            ps_dealloc(header());
+        }
+    }
+    PsDyn() = default;
+    PsDyn(decltype(nullptr)) {}
+    PsDyn(const PsDyn& a) : ptr(a.ptr) {
+        if (ptr) __atomic_fetch_add(&header()->refs, 1, __ATOMIC_RELAXED);
+    }
+    PsDyn(PsDyn&& a) : ptr(a.ptr) { a.ptr = nullptr; }
+    PsDyn& operator=(const PsDyn& a) {
+        T* next = a.ptr;
+        if (next) __atomic_fetch_add(&a.header()->refs, 1, __ATOMIC_RELAXED);
+        release();
+        ptr = next;
+        return *this;
+    }
+    ~PsDyn() { release(); }
+    PsDyn(std::initializer_list<T> a) {
+        resize(a.size());
+        intptr_t i = 0;
+        for (const T& x : a) ptr[i++] = x;
+    }
+    bool operator==(const PsDyn& a) const { return ptr == a.ptr; }
+    bool operator!=(const PsDyn& a) const { return ptr != a.ptr; }
+    intptr_t size() const { return ptr ? header()->high + 1 : 0; }
+    T* raw() const { return ptr; }
+    T* data() const { return ptr; }
+    T& operator[](intptr_t i) const { return ptr[i]; }
+
+    // Element stores share the buffer. Only SetLength makes it unique, even
+    // if the element count stays the same. Construct new elements as T{} so
+    // nested strings, arrays and records take part in normal value lifetimes.
+    void resize(intptr_t n) {
+        if (!n) { release(); ptr = nullptr; return; }
+        if (ptr && n == size() && __atomic_load_n(&header()->refs, __ATOMIC_RELAXED) == 1) return;
+        auto h = (PsDynHeader*)ps_value_alloc(n, sizeof(T), sizeof(PsDynHeader));
+        h->refs = 1;
+        h->high = -1;
+        PsDyn result;
+        result.ptr = (T*)(h + 1);
+        intptr_t keep = size() < n ? size() : n;
+        for (intptr_t i = 0; i < keep; ++i) {
+            ::new ((void*)(result.ptr + i)) T(ptr[i]);
+            ++h->high;
+        }
+        for (intptr_t i = keep; i < n; ++i) {
+            ::new ((void*)(result.ptr + i)) T();
+            ++h->high;
+        }
+        release();
+        ptr = result.ptr;
+        result.ptr = nullptr;
+    }
+    template<class... Dims> void resize(intptr_t n, intptr_t next, Dims... dims) {
+        resize(n);
+        for (intptr_t i = 0; i < n; ++i) ptr[i].resize(next, dims...);
+    }
+};
+
+// Open arrays borrow storage only for the duration of a call.
+template<class T> struct PsOpen {
+    T* ptr = nullptr;
+    intptr_t count = 0;
+    PsOpen() = default;
+    PsOpen(T* p, intptr_t n) : ptr(p), count(n) {}
+    PsOpen(const PsDyn<T>& a) : ptr(a.data()), count(a.size()) {}
+    template<intptr_t N> PsOpen(const PsArray<T,N>& a) : ptr(a.data()), count(N) {}
+    intptr_t size() const { return count; }
+    T* data() const { return ptr; }
+    T* raw() const { return ptr; }
+    T& operator[](intptr_t i) const { return ptr[i]; }
+};
+
+template<class T>
+PsDyn<T> ps_copy(const PsOpen<T>& a, intptr_t start = 0, intptr_t count = INTPTR_MAX) {
+    PsDyn<T> result;
+    if (count <= 0) return result;
+    if (start < 0) { count += start; start = 0; }
+    if (count > a.size() - start) count = a.size() - start;
+    if (count > 0) {
+        result.resize(count);
+        for (intptr_t i = 0; i < count; ++i) result[i] = a[start + i];
+    }
+    return result;
+}
+
+template<class T>
+PsDyn<T> ps_copy(const PsDyn<T>& a, intptr_t start = 0, intptr_t count = INTPTR_MAX) {
+    return ps_copy(PsOpen<T>(a), start, count);
+}
+
+template<class T, intptr_t N>
+PsDyn<T> ps_copy(const PsArray<T,N>& a, intptr_t start = 0, intptr_t count = INTPTR_MAX) {
+    return ps_copy(PsOpen<T>(a), start, count);
+}
+
+template<class T> void ps_delete(PsDyn<T>& a, intptr_t start, intptr_t count) {
+    if (count <= 0 || start < 0 || start >= a.size()) return;
+    if (count >= a.size() - start) { a.resize(start); return; }
+    PsDyn<T> result;
+    result.resize(a.size() - count);
+    for (intptr_t i = 0; i < result.size(); ++i) result[i] = a[i < start ? i : i + count];
+    a = result;
+}
+
+template<class T> void ps_insert(const T& value, PsDyn<T>& a, intptr_t start) {
+    if (start < 0) start = 0;
+    if (start > a.size()) start = a.size();
+    PsDyn<T> result;
+    result.resize(a.size() + 1);
+    for (intptr_t i = 0; i < start; ++i) result[i] = a[i];
+    result[start] = value;
+    for (intptr_t i = start; i < a.size(); ++i) result[i + 1] = a[i];
+    a = result;
+}
+
+// Sets store byte-aligned bitmaps. Min names the lowest representable bit.
+template<int Min, int Bytes> struct PsSet {
+    alignas(Bytes % 8 == 0 ? 8 : Bytes % 4 == 0 ? 4 : Bytes % 2 == 0 ? 2 : 1)
+    unsigned char bits[Bytes];
+    // Preserve aggregate storage for sets in variant records.
+    template<int Other, int Size> explicit operator PsSet<Other,Size>() const {
+        PsSet<Other,Size> result{};
+        for (int i = 0; i < Size; ++i) {
+            int j = (Other - Min) / 8 + i;
+            if (j >= 0 && j < Bytes) result.bits[i] = bits[j];
+        }
+        return result;
+    }
+    bool has(intptr_t x) const {
+        if (x < Min || x >= Min + 8 * Bytes) return false;
+        return (bits[(x - Min) / 8] & (1u << ((x - Min) % 8))) != 0;
+    }
+    PsSet& add(intptr_t x) {
+        if (x >= Min && x < Min + 8 * Bytes) bits[(x - Min) / 8] |= 1u << ((x - Min) % 8);
+        return *this;
+    }
+    PsSet& remove(intptr_t x) {
+        if (x >= Min && x < Min + 8 * Bytes) bits[(x - Min) / 8] &= ~(1u << ((x - Min) % 8));
+        return *this;
+    }
+    PsSet& add_range(intptr_t first, intptr_t last) {
+        if (first < Min) first = Min;
+        if (last >= Min + 8 * Bytes) last = Min + 8 * Bytes - 1;
+        for (intptr_t x = first; x <= last; ++x) add(x);
+        return *this;
+    }
+    PsSet operator+(const PsSet& b) const {
+        PsSet result;
+        for (int i = 0; i < Bytes; ++i) result.bits[i] = bits[i] | b.bits[i];
+        return result;
+    }
+    PsSet operator-(const PsSet& b) const {
+        PsSet result;
+        for (int i = 0; i < Bytes; ++i) result.bits[i] = bits[i] & ~b.bits[i];
+        return result;
+    }
+    PsSet operator*(const PsSet& b) const {
+        PsSet result;
+        for (int i = 0; i < Bytes; ++i) result.bits[i] = bits[i] & b.bits[i];
+        return result;
+    }
+    PsSet operator^(const PsSet& b) const {
+        PsSet result;
+        for (int i = 0; i < Bytes; ++i) result.bits[i] = bits[i] ^ b.bits[i];
+        return result;
+    }
+    bool operator==(const PsSet& b) const { return memcmp(bits, b.bits, Bytes) == 0; }
+    bool operator!=(const PsSet& b) const { return !(*this == b); }
+    bool operator<=(const PsSet& b) const {
+        for (int i = 0; i < Bytes; ++i) if (bits[i] & ~b.bits[i]) return false;
+        return true;
+    }
+    bool operator>=(const PsSet& b) const { return b <= *this; }
+};
+)pas"

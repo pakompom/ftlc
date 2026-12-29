@@ -1,0 +1,402 @@
+// MIT License, see LICENSE
+#pragma once
+
+#include "pascal/scanner.h"
+#include "pascal/order.h"
+
+namespace Ftl::Pascal {
+
+struct Module;
+struct Scope;
+struct Type;
+struct Symbol;
+struct Routine;
+struct Compiler;
+struct Parser;
+struct DefaultArgument;
+using At = const Token*;
+struct Range {
+    At begin = nullptr;
+    At end = nullptr; // exclusive
+    explicit operator bool() const { return begin != nullptr; }
+};
+
+enum class Kind : u8 {
+    Void, Untyped, Int, Bool, Char, Float, Enum, String, ShortString, Pointer,
+    Record, Class, ClassRef, Interface, Array, Dynamic, Open, Set, Proc, Opaque, Nil, Forward, Helper
+};
+enum class Role : u8 { Type, Var, Const, Routine, Field, Property, Result, Unit, Intrinsic, Label };
+enum class Convention : u8 { Default, Register, Stdcall, Pascal, Cdecl, Cppdecl, Safecall, Syscall };
+
+// Several source conventions share the native calling convention on 64-bit
+// targets. Keep the spelling for Delphi argument evaluation order.
+inline Convention procedure_abi(Convention cc) {
+    return cc == Convention::Register || cc == Convention::Stdcall || cc == Convention::Pascal
+        ? Convention::Default : cc;
+}
+enum class Pass : u8 { Value, Const, Var, Out, ConstRef };
+
+struct Param {
+    At at = nullptr;
+    String name;
+    Type* type = nullptr;
+    Pass pass = Pass::Value;
+    const DefaultArgument* def = nullptr;
+};
+
+struct Expr {
+    Type* type = nullptr;
+    At origin = nullptr;
+    String code;
+    bool lvalue = false;
+    bool readonly = false;
+    bool invoked = false; // expression itself is a call, not just one of its operands
+    bool static_value = false; // constant, but not necessarily folded (sets, pointers)
+    bool numeric_address = false; // value is a known address, including nil
+    Symbol* sym = nullptr;
+    Symbol* storage = nullptr; // fixed offset within this declaration, also retained by @
+    bool constant = false; // known integer/ordinal
+    u32 prepared_call = 0; // 1-based index into the current parser's saved argument plans
+    i64 value = 0;
+    bool literal = false, nonnegative = false, typed_text = false;
+    Optional<X87Bits> real;
+    String text; // literal bytes, or a full bitmap for a constant set constructor
+    bool is_type = false;
+    bool effect = false;
+    Demand demand;
+    String write; // alternate writable lvalue, e.g. detached string element
+    String pointer_owner; // keep a converted managed value alive through a sequenced call
+    bool pointer_raw = false;
+    String receiver;
+    Type* owner = nullptr;
+    bool inherited = false;
+    bool address = false, untyped_address = false;
+    Vec<Expr> items; // untyped bracket construction
+    Type* set_element = nullptr; // inferred ordinal type, untyped for mixed open-array constructors
+    At duplicate_element = nullptr;
+    String width, precision; // write formatting
+    Expr() = default;
+    Expr(Type* t, String c, bool lv = false) : type(t), code(std::move(c)), lvalue(lv) {}
+    String target() const { return write.empty() ? code : write; }
+    bool writable() const { return lvalue && !is_type && !readonly; }
+    bool is_constant() const;
+    bool bare_routine() const { return address && !untyped_address; }
+    Type* set_base(Type* raw_set) const;
+};
+
+struct DefaultArgument {
+    // Forward declarations compare the original constant, even when two
+    // different constants would round to the same parameter value.
+    Expr source, value;
+};
+
+struct Symbol {
+    At at = nullptr;
+    Role role = Role::Var;
+    String name, cpp;
+    Type* type = nullptr;
+    Scope* scope = nullptr;
+    Routine* routine = nullptr;
+    Symbol* overload = nullptr;
+    Symbol* composed = nullptr; // nested field through which this member is visible
+    Expr value;
+    String init;
+    bool absolute = false;
+    bool referenced = false;
+    bool threadvar = false, typed_const = false, readonly = false;
+    bool strict_private = false;
+    String external_name, library;
+    String reader, writer; // folded field path or method for a property
+    Vec<Param> indices;
+    bool default_property = false;
+    int variant = -1; // union arm, -1 for regular fields
+};
+
+struct Type {
+    Kind kind = Kind::Void;
+    At at = nullptr;
+    String name, cpp; // folded Pascal name and complete C++ type spelling
+    Type* base = nullptr; // pointee, element, ordinal base, parent, or instance type
+    Type* index = nullptr; // declared ordinal type of a fixed array's index
+    Type* meta = nullptr; // class of this class
+    i64 low = 0, high = 0;
+    i64 bytes = 0;
+    bool uns = false, packed = false, wide = false, extended = false;
+    int alignment = 8;
+    Scope* members = nullptr;
+    Vec<Symbol*> fields; // instance fields or enumeration labels in declaration order
+    Vec<Routine*> methods, slots;
+    Vec<Type*> interfaces;
+    Symbol* default_prop = nullptr;
+    Vec<Param> params; // procvars
+    Type* result = nullptr;
+    bool of_object = false;
+    Convention convention = Convention::Default;
+    bool has_helpers = false;
+    u32 class_id = 0, class_count = 0;
+    String tag; // C++ struct tag
+    String objc_name;
+    String guid;
+    bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
+    bool real() const { return kind == Kind::Float; }
+    bool str() const { return kind == Kind::String || kind == Kind::ShortString; }
+    bool array() const { return kind == Kind::Array || kind == Kind::Dynamic || kind == Kind::Open; }
+    bool record_receiver() const { return kind == Kind::Record || kind == Kind::Helper; }
+    bool pointer() const { return kind == Kind::Pointer || kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Nil; }
+    void refresh_cpp();
+    Symbol* member(const String& name) const;
+};
+
+inline bool Expr::is_constant() const {
+    return !is_type && (constant || real || literal || static_value || type->kind == Kind::Nil);
+}
+
+// Bracketed lists are also used for open arrays, where duplicates are valid.
+// Diagnose repeated members only when the list is consumed as a set.
+inline Type* Expr::set_base(Type* raw_set) const {
+    if (duplicate_element) error(*duplicate_element, "duplicate set element");
+    return type == raw_set ? set_element : type->base;
+}
+
+inline bool compatible_ordinal(Type* a, Type* b) {
+    if (!a->ordinal() || a->kind != b->kind) return false;
+    return a->kind != Kind::Enum || a == b || (a->members && a->members == b->members);
+}
+
+// Var parameters alias their caller's storage. Equal byte counts alone
+// cannot establish type identity (e.g. Single, Integer and Cardinal).
+bool same_storage(Type* a, Type* b);
+bool inherits(Type* source, Type* target);
+Routine* callback_target(const Expr& arg, Type* t);
+
+// Keep typed constants (e.g. High(Cardinal)) distinct from untyped
+// literals for arithmetic promotions, even when their values are equal.
+inline Expr ordinal_value(Type* t, i64 value, bool literal = true) {
+    String code;
+    if (t->kind == Kind::Bool) code = value ? "true" : "false";
+    else code = "((" + t->cpp + ")" + std::to_string(u64(value)) + "ULL)";
+    Expr e(t, std::move(code));
+    e.constant = e.demand.constant = true;
+    e.literal = literal;
+    e.value = value;
+    return e;
+}
+
+struct Routine {
+    At at = nullptr;
+    String name, cpp;
+    Type* owner = nullptr;
+    Type* result = nullptr;
+    Vec<Param> params;
+    Scope* scope = nullptr;
+    Symbol* sym = nullptr;
+    Range body;
+    String external_name, library;
+    int slot = -1;
+    bool constructor = false, destructor = false, class_method = false, is_static = false;
+    bool is_virtual = false, is_override = false, abstract = false, is_overload = false;
+    bool external = false, forward = false, varargs = false;
+    Convention convention = Convention::Default;
+    bool nested = false, main = false, no_return = false;
+    bool inline_hint = false, no_inline = false, initializer_ref = false;
+    bool saved_selector = false;
+    unsigned locals = 0;
+    Vec<Routine*> children;
+    bool share_body() const {
+        return inline_hint && !no_inline && !initializer_ref && !nested && !is_virtual && body;
+    }
+};
+
+struct Scope {
+    Scope* parent = nullptr;
+    Module* module = nullptr;
+    Routine* routine = nullptr;
+    Type* owner = nullptr;
+    StringMap<Symbol*> names;
+    Vec<Symbol*> vars;
+    Vec<Module*> uses;
+    Vec<Type*> helpers;
+    bool strict_private = false; // visibility of subsequent declarations
+    Symbol* local(const String& name) const;
+    Scope* unit(const String& name) const;
+    Symbol* qualified(const String& name) const;
+    Symbol* lookup(const String& name) const;
+    Symbol* member(Type* receiver, const String& name) const;
+    void require_access(Symbol* sym, At at, Type* accessor = nullptr) const;
+    [[noreturn]] void unknown(At id, Type* receiver = nullptr, bool qualified = false) const;
+};
+
+String display_type(const Type* t);
+
+struct Module {
+    String path, name;
+    Vec<Token> tokens;
+    Scope* exports = nullptr;
+    Scope* impl = nullptr;
+    Vec<Module*> dependencies;
+    Range initialization, finalization;
+    At implementation = nullptr;
+    bool program = false, builtin = false, loading = false, visited = false;
+    usize group = 0;
+    String prefix;
+};
+
+struct Builtins {
+    Type *nothing, *untyped, *nil, *boolean, *ch, *wch, *str, *wide, *ptr, *pchar, *pwide;
+    Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended;
+    Type *object, *metaclass, *vararg, *set;
+};
+
+struct Compiler {
+    const Options& options;
+    Scanner scanner;
+    Builtins b{};
+    Scope system;
+    Vec<Unique<Token>> synthetics;
+    Vec<Unique<DefaultArgument>> default_values;
+    Vec<Unique<Type>> types;
+    Vec<Unique<Symbol>> symbols;
+    Vec<Unique<Scope>> scopes;
+    Vec<Unique<Routine>> routines;
+    Vec<Unique<Module>> modules;
+    StringMap<Module*> units;
+    Vec<Module*> order;
+    Vec<Routine*> functions;
+    Vec<Routine*>* inline_uses = nullptr;
+    void reference(Routine* r) {
+        if (!r) return;
+        if (!inline_uses) r->initializer_ref = true;
+        else if (r->share_body()) inline_uses->push_back(r);
+    }
+    Vec<Pair<Scope*, Token>> assertions;
+    bool heap_stats = false;
+    int serial = 0, temporary = 0;
+    explicit Compiler(const Options& o) : options(o), scanner{o} {}
+    String fresh(StringView prefix = "p") { return String(prefix) + std::to_string(++serial); }
+    At synthetic(String name);
+    Scope* scope(Scope* parent, Module* m = nullptr);
+    Symbol* define(Scope* s, At name, Role role, Type* type, String as = {});
+    Type* type(Kind k, At at = nullptr, String cpp = {});
+    Type* pointer(Type* base);
+    Type* meta(Type* base);
+    Type* integer(int bytes, bool uns);
+    Type* array(Kind k, Type* base, i64 lo = 0, i64 hi = -1);
+    Type* set_type(Type* base, i64 lo, i64 hi, At at);
+    Routine* routine(At at);
+    Routine* declare(Scope* s, Routine* r, bool header);
+    void setup();
+    void setup_objects();
+    void setup_platform();
+    void prepare_types();
+    String emit_types();
+    String emit_vtables();
+    String signature(Routine* r, bool names = true);
+    String emit_routine(Routine* r);
+    String emit_scope(Scope* s, bool global, String* imports = nullptr);
+    Module* load(const String& path, const String& builtin = {});
+    void implementation(Module* m);
+    void visit(Module* m);
+    Translation build(bool separate);
+};
+
+struct Parser {
+    Compiler& c;
+    Builtins& b;
+    Scope* scope;
+    Routine* proc;
+    At pos;
+    At end;
+    bool constant_context = false;
+    struct PreparedCall { String prefix, value; Demand demand; };
+    Vec<PreparedCall> prepared_calls;
+    // A scalar wrapper around a saved argument still uses its prepared
+    // value. Lower both paths here, before the enclosing expression decides
+    // which path to emit. Only one is evaluated in the resulting program.
+    template<class Lower> Expr prepared_unary(Expr operand, Lower lower) {
+        u32 id = operand.prepared_call;
+        operand.prepared_call = 0;
+        Expr alternate = operand;
+        alternate.code = std::move(prepared_calls[id - 1].value);
+        alternate.demand = prepared_calls[id - 1].demand;
+        if (alternate.demand.selector) alternate.effect = false;
+        alternate.demand.selector = operand.demand.selector = false;
+        Expr prepared = lower(std::move(alternate));
+        Expr normal = lower(std::move(operand));
+        prepared_calls[id - 1].value = std::move(prepared.code);
+        prepared_calls[id - 1].demand = prepared.demand;
+        normal.prepared_call = id;
+        return normal;
+    }
+    Vec<Expr> withs;
+    Vec<Pair<Type*, Scope*>>* pending_pointers = nullptr;
+    Parser(Compiler& c, Scope* s, At p, At e = nullptr)
+        : c(c), b(c.b), scope(s), proc(s ? s->routine : nullptr), pos(p), end(e) {}
+    Parser(Compiler& c, Scope* s, Range range) : Parser(c, s, range.begin, range.end) {}
+    bool done() const { return (end && pos >= end) || pos->kind == TK::End; }
+    StringView peek(int n = 0) const { return (end && pos + n >= end) ? StringView() : StringView(pos[n].text()); }
+    bool is(StringView x) const { return !done() && pos->kind != TK::Text && !pos->escaped && pos->text() == x; }
+    bool take(StringView x) { if (!is(x)) return false; ++pos; return true; }
+    At next() { if (done()) fail("unexpected end of input"); return pos++; }
+    At expect(StringView x) { if (!is(x)) fail("expected '" + String(x) + "'"); return pos++; }
+    At ident() { if (done() || pos->kind != TK::Id) fail("expected identifier"); return pos++; }
+    [[noreturn]] void fail(const String& message) const { error(*pos, message); }
+    String fresh(StringView prefix = "p") { return String(prefix) + std::to_string(++c.temporary); }
+    void uses();
+    Scope* unit_qualifier(At first);
+    void declarations(bool interface_only = false);
+    Type* parse_type(At named = nullptr, bool parameter = false);
+    Vec<Param> parameters(StringView close = ")");
+    void parse_routine(bool header, Type* owner = nullptr, bool class_method = false);
+    Range capture_body();
+    i64 ordinal();
+    Expr expression(int min_precedence = 0, Type* expected = nullptr);
+    Expr primary(Type* expected = nullptr);
+    Expr postfix(Expr e, Type* expected = nullptr, bool inquiry = false);
+    Expr lookup(At name);
+    Expr field(Expr base, At name, Type* accessor = nullptr);
+    Expr call(Expr callee, Vec<Expr> args);
+    String capture(String& prefix, const Expr& e, Type* t, const String& value, bool ref = false);
+    String sequenced(const String& prefix, const String& code) const;
+    Expr unary(At op, Expr value);
+    Expr binary(At op, Expr left, Expr right);
+    Expr intrinsic(const String& name, Vec<Expr> args, At at = nullptr);
+    Expr convert(Expr e, Type* t, bool cast = false);
+    Expr initialize(Type* t);
+    Expr constant_value(Type* expected = nullptr);
+    String assignment(Expr dest, Expr value); // complete statement
+    String statement();
+    String statement_list();
+    String routine_body();
+    String emit_call(Routine* r, Expr callee, const Vec<String>& args);
+};
+
+// A case statement and a case expression parse identical label lists.
+struct CaseLabels {
+    Parser& p;
+    Expr selector;
+    String value;
+    OrderedMap<u64, u64> ordinals;
+    OrderedMap<String, String> strings;
+    explicit CaseLabels(Parser& parser);
+    String capture() const;
+    String condition(bool* matches = nullptr);
+    bool finished() const;
+    bool exhaustive() const;
+};
+
+i64 type_bytes(Type* t);
+i64 delphi_stride(Type* t);
+bool matching(const Vec<Param>& a, const Vec<Param>& b);
+String image_unit(StringView name);
+String fcl_unit(StringView name);
+String text_unit(StringView name);
+String platform_unit(StringView name);
+bool is_intrinsic(StringView name);
+String param_type(const Param& p);
+String quoted(StringView s);
+Vec<u16> utf16_literal(StringView s);
+String builtin_unit(StringView name);
+String zlib_unit(StringView name);
+String runtime();
+
+} // namespace Ftl::Pascal

@@ -1,0 +1,534 @@
+// MIT License, see LICENSE
+#include "pascal/model.h"
+
+namespace Ftl::Pascal {
+namespace {
+
+bool relation(StringView op) {
+    return op == "=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=";
+}
+
+String operator_text(StringView op) {
+    if (op == "=") return "==";
+    if (op == "<>") return "!=";
+    if (op == "and") return "&";
+    if (op == "or") return "|";
+    if (op == "xor" || op == "><") return "^";
+    if (op == "shl") return "<<";
+    if (op == "shr") return ">>";
+    if (op == "div") return "/";
+    if (op == "mod") return "%";
+    return String(op);
+}
+
+IntType operand_type(const Expr& e) {
+    return {u8(e.type->bytes), e.type->uns, e.literal && e.constant, e.value, e.nonnegative};
+}
+
+Optional<X87Bits> real_value(const Expr& e) {
+    if (e.real) return e.real;
+    if (!e.constant) return {};
+    bool neg = !e.type->uns && e.value < 0;
+    return x87_from_u64(neg ? 0 - u64(e.value) : u64(e.value), neg);
+}
+
+// A normal Single keeps 24 leading significand bits. Subnormals lose one
+// bit per exponent step below -126. Test the original constant before any
+// rounding to Double so a nearly representable coefficient stays wide.
+bool exact_single(X87Bits v) {
+    if (v.zero()) return true;
+    int exponent = (v.se & 0x7fff) - 16383;
+    if (exponent < -149 || exponent > 127) return false;
+    int keep = exponent < -126 ? exponent + 150 : 24;
+    return (v.m << keep) == 0;
+}
+
+bool exact_double_scale(const Optional<X87Bits>& v) {
+    if (!v || v->m != (u64{1} << 63)) return false;
+    int exponent = (v->se & 0x7fff) - 16383;
+    return exponent >= -1074 && exponent <= 1023;
+}
+
+String pc24_tail(At at, X87Bits v, bool comparison) {
+    double high = x87_to_f64(v);
+    if (!std::isfinite(high)) error(*at, "LEGACYPC24 literal outside the Double exponent range");
+    X87Bits low = real_residual(v, high);
+    if (low.zero()) return "0.0";
+    // At most one operand is a constant here. Only the sign of its
+    // residual matters when compared with an exactly stored Double.
+    if (comparison) return low.se & 0x8000 ? "-1.0" : "1.0";
+    if (x87_cmp(low, x87_from_double(x87_to_f64(low))) != 0)
+        error(*at, "LEGACYPC24 literal requires a wider exponent range");
+    return real_code(low);
+}
+
+bool constant_compare(StringView op, bool eq, bool lt, bool gt) {
+    if (op == "=") return eq;
+    if (op == "<>") return !eq;
+    if (op == "<") return lt;
+    if (op == ">") return gt;
+    if (op == "<=") return lt || eq;
+    return gt || eq;
+}
+
+// Fold with the same width and signedness used for a runtime operation.
+// Unsigned temporaries keep host overflow out of the compiler.
+Expr fold_integer(At at, Type* t, i64 a, i64 b) {
+    StringView op = at->text();
+    unsigned bits = 8 * t->bytes;
+    u64 mask = ~u64{0} >> (64 - bits);
+    u64 x = u64(a) & mask, y = u64(b) & mask;
+    u64 r;
+    bool overflow = false;
+    if (op == "+") r = x + y;
+    else if (op == "-") r = x - y;
+    else if (op == "*") r = x * y;
+    else if (op == "or") r = x | y;
+    else if (op == "and") r = x & y;
+    else if (op == "xor") r = x ^ y;
+    else if (op == "shl") r = x << (y & (bits - 1));
+    else if (op == "shr") r = x >> (y & (bits - 1));
+    else if (op == "div" || op == "mod") {
+        if (!y) error(*at, "division by zero in constant expression");
+        if (t->uns) r = op == "div" ? x / y : x % y;
+        else {
+            if (x == (u64{1} << (bits - 1)) && y == mask)
+                error(*at, "integer overflow in constant expression");
+            r = u64(op == "div" ? a / b : a % b);
+        }
+    } else error(*at, "invalid integer operation");
+    if (op == "+" || op == "-" || op == "*") {
+        if (t->uns)
+            overflow = op == "+" ? x > mask - y : op == "-" ? x < y : y && x > mask / y;
+        else {
+            i64 value;
+            if (op == "+") overflow = __builtin_add_overflow(a, b, &value);
+            if (op == "-") overflow = __builtin_sub_overflow(a, b, &value);
+            if (op == "*") overflow = __builtin_mul_overflow(a, b, &value);
+            if (bits < 64) {
+                i64 top = i64{1} << (bits - 1);
+                overflow |= value < -top || value >= top;
+            }
+        }
+    }
+    if (overflow) error(*at, "integer overflow in constant expression");
+    r &= mask;
+    if (!t->uns && (r >> (bits - 1))) r |= ~mask;
+    return ordinal_value(t, i64(r));
+}
+
+bool text_operand(const Type* t) {
+    return t->str() || t->kind == Kind::Char ||
+        ((t->kind == Kind::Pointer || t->kind == Kind::Array) && t->base && t->base->kind == Kind::Char);
+}
+bool wide_text(const Type* t) {
+    return t->wide || (t->base && t->base->kind == Kind::Char && t->base->wide);
+}
+
+} // namespace
+
+Expr Parser::unary(At at, Expr e) {
+    Type* t = e.type;
+    if (e.prepared_call) return prepared_unary(std::move(e), [&](Expr v) { return unary(at, std::move(v)); });
+    if (e.is_type || !t) error(*at, "expected operand of '" + at->text() + "'");
+    e.sym = nullptr;
+    e.lvalue = false;
+    e.write.clear();
+    if (at->text() == "not") {
+        if (t->kind != Kind::Int && t->kind != Kind::Bool) error(*at, "expected integer or Boolean after 'not'");
+        bool logical = t->kind == Kind::Bool;
+        if (e.constant) {
+            if (logical) return ordinal_value(t, !e.value);
+            u64 mask = t->uns ? ~u64{0} >> (64 - t->bytes * 8) : ~u64{0};
+            return ordinal_value(t, i64(~u64(e.value) & mask));
+        }
+        e.code = "((" + t->cpp + ")" + (logical ? "!" : "~") + "(" + e.code + "))";
+        e.nonnegative = false;
+        e.demand.score |= t->bytes == 8 ? 0xc00 : 0x44;
+        return e;
+    }
+    if (!t->real() && t->kind != Kind::Int) error(*at, "expected numeric operand of '" + at->text() + "'");
+    if (at->text() == "+") {
+        if (!e.constant && t->kind == Kind::Int && t->bytes < 4 && at->mode.integer32) {
+            e.type = b.i32;
+            e.code = "((int32_t)(" + e.code + "))";
+            e.demand.score |= 0x40;
+        }
+        return e;
+    }
+    if (t->real()) {
+        if (e.real) e.real->se ^= 0x8000;
+        else e.demand.score |= 0x40;
+        e.code = "(-(" + e.code + "))";
+        return e;
+    }
+    if (e.constant) {
+        if ((!t->uns && e.value == INT64_MIN) || (t->uns && u64(e.value) > (u64{1} << 63)))
+            error(*at, "integer overflow in constant expression");
+        i64 n = i64(0 - u64(e.value));
+        return ordinal_value(n >= INT32_MIN && n <= INT32_MAX ? b.i32 : b.i64, n);
+    }
+    // An unsigned subword variable negates in a Cardinal register. A
+    // full Cardinal instead needs Int64 to represent its negative range.
+    Type* dest = b.i64;
+    if (at->mode.integer32 && t->bytes <= 4) {
+        if (t->uns && t->bytes < 4) dest = b.u32;
+        else if (!t->uns && !e.nonnegative) dest = b.i32;
+    }
+    if (at->mode.overflow_check) {
+        e.code = "ps_checked_sub<" + dest->cpp + ">(0," + e.code + ")";
+        e.effect = true;
+    } else {
+        String u = c.integer(dest->bytes, true)->cpp;
+        e.code = "((" + dest->cpp + ")(0-(" + u + ")(" + e.code + ")))";
+    }
+    e.type = dest;
+    e.nonnegative = false;
+    e.demand.score |= t->bytes == 8 ? 0xc00 : 0x40;
+    return e;
+}
+
+Expr Parser::binary(At at, Expr left, Expr right) {
+    const String& op = at->text();
+    const Mode& mode = at->mode;
+    if (left.bare_routine() || (mode.delphi && left.type && left.type->kind == Kind::Proc && !left.is_type))
+        left = call(std::move(left), {});
+    if (right.bare_routine() || (mode.delphi && right.type && right.type->kind == Kind::Proc && !right.is_type))
+        right = call(std::move(right), {});
+    String cpp = operator_text(op);
+    Type *l = left.type, *r = right.type;
+    if (!l || !r) error(*at, "missing operand for '" + op + "'");
+    bool cmp = relation(op);
+    bool boolean = l->kind == Kind::Bool && r->kind == Kind::Bool;
+    bool lazy = boolean && !mode.bool_complete && (op == "and" || op == "or");
+    bool real = l->real() || r->real() || op == "/";
+    auto wide_int = [](const Expr& e) {
+        return e.type->kind == Kind::Int && e.type->bytes == 8 && !e.demand.bound && !e.demand.narrow_result;
+    };
+    bool wide = wide_int(left) || wide_int(right);
+    bool effect = left.effect || right.effect;
+    Demand a = left.demand, d = right.demand;
+    a.constant |= left.constant || left.literal || bool(left.real);
+    d.constant |= right.constant || right.literal || bool(right.real);
+    if (real) {
+        if (!l->real() && !a.constant) a.score |= 0x41;
+        if (!r->real() && !d.constant) d.score |= 0x41;
+    }
+    Demand demand = binary_demand(op, a, d, real, wide);
+    demand.narrow_result = !real && !cmp && !wide;
+
+    // Snapshot the first operand when the other can observe or mutate it.
+    // Keeping && and || intact is essential for guards around nil values.
+    String prefix;
+    bool first = !mode.delphi_order || left_first(op, a, d, real, wide);
+    if (effect && !lazy && !a.constant && !d.constant && !left.is_type && !right.is_type) {
+        Expr& e = first ? left : right;
+        e.code = capture(prefix, e, e.type, e.code);
+    }
+    auto result = [&](Type* t, String code) {
+        if (!prefix.empty()) code = sequenced(prefix, code);
+        Expr out(t, std::move(code));
+        out.effect = effect;
+        out.static_value = left.is_constant() && right.is_constant();
+        out.demand = demand;
+        return out;
+    };
+    auto infix = [&](const String& x, const String& y) {
+        return "((" + x + ")" + cpp + "(" + y + "))";
+    };
+    auto invalid = [&]() -> void { error(*at, "incompatible operands for '" + op + "'"); };
+
+    if (op == "is" || op == "as") {
+        if (left.is_type) invalid();
+        if (l->kind != Kind::Class && l->kind != Kind::Nil && l->kind != Kind::Interface) invalid();
+        if (r->kind == Kind::Interface && right.is_type) {
+            String iid = quoted(r->guid.empty() ? r->tag : r->guid);
+            String args = "((PsObject*)(" + left.code + ")," + iid + ")";
+            if (op == "is") return result(b.boolean, "ps_supports" + args);
+            effect = true;
+            return result(r, "ps_interface" + args);
+        }
+        Type* target = r->kind == Kind::ClassRef ? r->base : r;
+        if (!target || target->kind != Kind::Class || (!right.is_type && r->kind != Kind::ClassRef)) invalid();
+        if (l->kind == Kind::Class && !inherits(l, target) && !inherits(target, l)) invalid();
+        if (op == "is" && right.is_type && target->class_count) {
+            if (target->class_count == 1)
+                return result(b.boolean, "ps_exact_class((PsObject*)(" + left.code + "),&" + target->tag + "_vmt)");
+            return result(b.boolean, "ps_is((PsObject*)(" + left.code + ")," + std::to_string(target->class_id)
+                + "," + std::to_string(target->class_count) + ")");
+        }
+        String table = right.is_type ? "&" + target->tag + "_vmt" : right.code;
+        String args = "((PsObject*)(" + left.code + ")," + table + ")";
+        if (op == "is") return result(b.boolean, "ps_is" + args);
+        effect = true;
+        return result(target, "((" + target->cpp + ")ps_as" + args + ")");
+    }
+    if (left.is_type && !(cmp && l->kind == Kind::Class)) invalid();
+    if (right.is_type && !(cmp && r->kind == Kind::Class)) invalid();
+    if (op == "in") {
+        if (!l->ordinal() || r->kind != Kind::Set) invalid();
+        if (Type* element = right.set_base(b.set); element && !compatible_ordinal(l, element)) invalid();
+        // Membership narrows wide integers to the corresponding signed
+        // or unsigned 32-bit type before checking the set's domain.
+        if (l->kind == Kind::Int && l->bytes > 4) {
+            left = convert(std::move(left), c.integer(4, l->uns));
+            effect |= mode.range_check;
+        }
+        if (constant_context && left.constant && !right.text.empty()) {
+            u64 n = u64(left.value);
+            return ordinal_value(b.boolean, n < 256 && (u8(right.text[n / 8]) & (1u << (n % 8))), false);
+        }
+        String value = left.code;
+        if (l->kind == Kind::Char && l->bytes == 1) value = "(unsigned char)(" + value + ")";
+        if (r == b.set && right.text.size() == 32 && !right.effect) {
+            // Recover at most two runs from the constructor's bitmap.
+            // More fragmented sets use the bitmap directly from read-only data.
+            auto member = [&](unsigned i) { return u8(right.text[i / 8]) & (1u << (i % 8)); };
+            unsigned lo[2], hi[2], n = 0;
+            for (unsigned i = 0; i < 256; ++i) {
+                if (!member(i)) continue;
+                if (n == 2) { ++n; break; }
+                lo[n] = i;
+                while (i + 1 < 256 && member(i + 1)) ++i;
+                hi[n++] = i;
+            }
+            // FPC folds membership in [] before evaluating the left operand.
+            if (!n) return ordinal_value(b.boolean, 0, false);
+            String x = "((uint32_t)(" + value + "))";
+            if (n > 1) x = capture(prefix, left, l, x);
+            auto range = [&](unsigned j) {
+                String start = std::to_string(lo[j]);
+                if (hi[j] == lo[j]) return "(" + x + "==" + start + ")";
+                return "(" + x + "-" + start + "<=" + std::to_string(hi[j] - lo[j]) + ")";
+            };
+            if (n == 1) return result(b.boolean, range(0));
+            if (n == 2) return result(b.boolean, "(" + range(0) + "||" + range(1) + ")");
+            return result(b.boolean, "(" + x + "<256 && ((uint8_t)" + quoted(right.text) + "[" + x
+                + ">>3] & (1u<<(" + x + "&7))))");
+        }
+        return result(b.boolean, "(" + right.code + ").has(" + value + ")");
+    }
+    if ((op == "=" || op == "<>") && l == r && l->kind == Kind::Record && l->members) {
+        // Only the built-in coordinate types have these equality overloads.
+        // Compare their declared coordinates, never a record's padding.
+        Module* m = l->members->module;
+        if (!m || !m->builtin || m->name != "types" ||
+            (l->name != "tpoint" && l->name != "trect" && l->name != "tsize")) invalid();
+        String compare;
+        for (Symbol* field : l->fields) {
+            if (field->variant > 0) continue;
+            if (!compare.empty()) compare += "&&";
+            compare += "a." + field->cpp + "==b." + field->cpp;
+        }
+        String args = "const " + l->cpp + "& a,const " + l->cpp + "& b";
+        String eq = "([](" + args + "){return " + compare + ";}(" + left.code + "," + right.code + "))";
+        return result(b.boolean, op == "=" ? eq : "!" + eq);
+    }
+    if (l->kind == Kind::Set || r->kind == Kind::Set) {
+        if (l->kind != Kind::Set || r->kind != Kind::Set ||
+            !(op == "+" || op == "-" || op == "*" || op == "><" || op == "=" ||
+              op == "<>" || op == "<=" || op == ">=")) invalid();
+        Type *a = left.set_base(b.set), *b_elem = right.set_base(b.set);
+        if (a == b.untyped || b_elem == b.untyped || (a && b_elem && !compatible_ordinal(a, b_elem))) invalid();
+        Type* t = l == b.set ? r : r == b.set ? l : l->bytes >= r->bytes ? l : r;
+        String x = l == t ? left.code : t->cpp + "(" + left.code + ")";
+        String y = r == t ? right.code : t->cpp + "(" + right.code + ")";
+        auto out = result(cmp ? b.boolean : t, infix(x, y));
+        if (!cmp) out.set_element = a ? a : b_elem;
+        // A constructor has a full 256-bit domain. Avoid assuming that a
+        // conversion to a narrower named set preserves every bit.
+        if (constant_context && l == r && !left.text.empty() && !right.text.empty()) {
+            if (cmp && (op == "=" || op == "<>"))
+                return ordinal_value(b.boolean, (left.text == right.text) == (op == "="), false);
+            for (usize i = 0; i < left.text.size(); ++i) {
+                u8 x = left.text[i], y = right.text[i];
+                if (cmp) {
+                    if ((op == "<=" ? x & ~y : y & ~x) != 0) return ordinal_value(b.boolean, 0, false);
+                } else out.text += char(op == "+" ? x | y : op == "-" ? x & ~y : op == "*" ? x & y : x ^ y);
+            }
+            if (cmp) return ordinal_value(b.boolean, 1, false);
+        }
+        return out;
+    }
+    bool array_compare = cmp && (l->kind == Kind::Array || r->kind == Kind::Array);
+    if (l->str() || r->str() || ((op == "+" || array_compare) && text_operand(l) && text_operand(r))) {
+        if ((!cmp && op != "+") || !text_operand(l) || !text_operand(r)) invalid();
+        Type* t = wide_text(l) || wide_text(r) ? b.wide : b.str;
+        Expr x = convert(left, t), y = convert(right, t);
+        Expr out = result(cmp ? b.boolean : t, infix(x.code, y.code));
+        if (!cmp && left.literal && right.literal) {
+            out.literal = out.demand.constant = true;
+            out.text = left.text + right.text;
+        }
+        return out;
+    }
+    auto address_kind = [](Type* t) {
+        return t->pointer() || t->kind == Kind::Proc || t->kind == Kind::Dynamic || t->kind == Kind::Interface;
+    };
+    if (cmp && (address_kind(l) || address_kind(r))) {
+        if (!address_kind(l) || !address_kind(r)) invalid();
+        bool equality = op == "=" || op == "<>";
+        if (!equality && ((l != b.nil && l->kind != Kind::Pointer) || (r != b.nil && r->kind != Kind::Pointer)))
+            invalid();
+        if (equality && l->kind == Kind::Pointer && r->kind == Kind::Pointer && l != b.ptr && r != b.ptr &&
+            !left.untyped_address && !right.untyped_address && !same_storage(l, r)) invalid();
+        if ((l->kind == Kind::Dynamic && r->kind != Kind::Dynamic && r != b.nil) ||
+            (r->kind == Kind::Dynamic && l->kind != Kind::Dynamic && l != b.nil)) invalid();
+        if (l != b.nil && r != b.nil && l != b.ptr && r != b.ptr) {
+            Kind lk = left.is_type ? Kind::ClassRef : l->kind;
+            Kind rk = right.is_type ? Kind::ClassRef : r->kind;
+            if (lk != rk && !left.untyped_address && !right.untyped_address) invalid();
+            if (lk == rk && (lk == Kind::Class || lk == Kind::ClassRef)) {
+                Type* a = l->kind == Kind::ClassRef ? l->base : l;
+                Type* b = r->kind == Kind::ClassRef ? r->base : r;
+                if (!inherits(a, b) && !inherits(b, a)) invalid();
+            }
+        }
+        if (l->of_object || r->of_object) {
+            if (op != "=" && op != "<>") invalid();
+            if (!l->of_object) swap(left, right);
+            cpp = "==";
+            String eq = infix(left.code, right.code);
+            return result(b.boolean, op == "=" ? eq : "!" + eq);
+        }
+        auto addr = [&](const Expr& e) {
+            if (e.is_type && e.type->kind == Kind::Class) return "(uintptr_t)&" + e.type->tag + "_vmt";
+            if (e.type->kind == Kind::Dynamic) return "(uintptr_t)(" + e.code + ").raw()";
+            return "(uintptr_t)(" + e.code + ")";
+        };
+        return result(b.boolean, infix(addr(left), addr(right)));
+    }
+    if ((op == "+" || op == "-") && (l->kind == Kind::Pointer || r->kind == Kind::Pointer)) {
+        if (l->kind == Kind::Pointer && r->kind == Kind::Pointer) {
+            if (op != "-") invalid();
+            String stride = l->base && l != b.ptr ? "(intptr_t)sizeof(" + l->base->cpp + ")" : "1";
+            return result(b.i64, "(((intptr_t)(" + left.code + ")-(intptr_t)(" + right.code + "))/" + stride + ")");
+        }
+        if (l->kind != Kind::Pointer) {
+            if (op == "-") invalid();
+            swap(left, right);
+            swap(l, r);
+        }
+        if (r->kind != Kind::Int) invalid();
+        String x = l == b.ptr ? "(unsigned char*)(" + left.code + ")" : left.code;
+        return result(l, "((" + l->cpp + ")" + infix(x, right.code) + ")");
+    }
+    if (real) {
+        if ((l->kind != Kind::Int && !l->real()) || (r->kind != Kind::Int && !r->real()) ||
+            (!cmp && op != "+" && op != "-" && op != "*" && op != "/")) invalid();
+        auto x = real_value(left), y = real_value(right);
+        if (x && y) {
+            if (cmp) {
+                int sign = x87_cmp(*x, *y);
+                return ordinal_value(b.boolean, constant_compare(op, sign == 0, sign == 2, sign == 1));
+            }
+            X87Bits folded;
+            if (!x87_fold(op[0], *x, *y, &folded)) error(*at, "invalid constant real operation");
+            Expr out(b.extended, real_code(folded));
+            out.real = folded;
+            out.demand = {0, true, true};
+            return out;
+        }
+        String xa = left.code, ya = right.code;
+        if (mode.pc24) {
+            String xt = x ? pc24_tail(left.origin ? left.origin : at, *x, cmp) : "0.0";
+            String yt = y ? pc24_tail(right.origin ? right.origin : at, *y, cmp) : "0.0";
+            bool split = xt != "0.0" || yt != "0.0";
+            if (cmp && split) {
+                if (op == ">" || op == ">=") {
+                    swap(xa, ya);
+                    swap(xt, yt);
+                    cpp[0] = '<';
+                }
+                return result(b.boolean, "(ps_pc_cmp(" + xa + "," + ya + "," + xt + "," + yt + ")" + cpp + "0)");
+            }
+            // Only exact constants and small integers can join Single
+            // operands without rounding first. Keep wide loads as Double.
+            auto promote = [](String& code, Type* t, const Optional<X87Bits>& value) {
+                if (value ? exact_single(*value) : t->kind == Kind::Int && t->bytes <= 2)
+                    code = "((float)(" + code + "))";
+                else if (t->kind == Kind::Int) code = "((double)(" + code + "))";
+            };
+            promote(xa, l, x);
+            promote(ya, r, y);
+            if (cmp) return result(b.boolean, infix(xa, ya));
+            // Binary scaling cannot leave a residual near a Single midpoint.
+            if ((op == "*" && exact_double_scale(x)) ||
+                ((op == "*" || op == "/") && exact_double_scale(y)))
+                return result(b.extended, "((float)" + infix(xa, ya) + ")");
+            String fn = op == "+" ? "add" : op == "-" ? "sub" : op == "*" ? "mul" : "div";
+            if (mode.compact) fn = "shared_" + fn;
+            String tails = split ? "," + xt + "," + yt : "";
+            return result(b.extended, "ps_pc_" + fn + "(" + xa + "," + ya + tails + ")");
+        }
+        return result(cmp ? b.boolean : b.extended, infix("(double)(" + xa + ")", "(double)(" + ya + ")"));
+    }
+    if (!compatible_ordinal(l, r)) invalid();
+    if (cmp) {
+        if (left.constant && right.constant) {
+            bool xn = !l->uns && left.value < 0, yn = !r->uns && right.value < 0;
+            bool lt = xn != yn ? xn : u64(left.value) < u64(right.value);
+            bool eq = xn == yn && left.value == right.value;
+            return ordinal_value(b.boolean, constant_compare(op, eq, lt, !lt && !eq));
+        }
+        auto operand = [&](const Expr& e) {
+            String value = e.code;
+            if (e.type->kind == Kind::Char && e.type->bytes == 1) value = "(unsigned char)(" + value + ")";
+            if (l->uns != r->uns) {
+                bool full = (l->uns && l->bytes == 8) || (r->uns && r->bytes == 8);
+                return String(full ? "(__int128)(" : "(int64_t)(") + value + ")";
+            }
+            return value;
+        };
+        return result(b.boolean, infix(operand(left), operand(right)));
+    }
+    if (boolean && (op == "and" || op == "or" || op == "xor")) {
+        if (left.constant && right.constant) {
+            bool x = left.value, y = right.value;
+            return ordinal_value(b.boolean, op == "and" ? x && y : op == "or" ? x || y : x != y);
+        }
+        if (lazy) cpp = op == "and" ? "&&" : "||";
+        return result(b.boolean, "(bool)" + infix("(bool)(" + left.code + ")", "(bool)(" + right.code + ")"));
+    }
+    if (l->kind != Kind::Int) invalid();
+    bool shift = op == "shr" || op == "shl";
+    bool arithmetic = op == "+" || op == "-" || op == "*";
+    bool divide = op == "div" || op == "mod";
+    if (!shift && !arithmetic && !divide && op != "and" && op != "or" && op != "xor") invalid();
+    IntType width = integer_result(op, operand_type(left), operand_type(right), mode.integer32);
+    Type* t = c.integer(width.bytes, width.uns);
+    if (left.constant && right.constant) return fold_integer(at, t, left.value, right.value);
+    String checked = mode.overflow_check ? "true" : "false";
+    String args = "<" + t->cpp + ">(" + left.code + "," + right.code;
+    auto arithmetic_result = [&](String code) {
+        Expr value = result(t, std::move(code));
+        value.nonnegative = width.nonnegative;
+        return value;
+    };
+    if (divide) {
+        effect = true;
+        if (right.constant) {
+            // Only zero and signed -1 can trap. Check the divisor at the
+            // promoted width used by the runtime operation.
+            u64 mask = ~u64{0} >> (64 - 8 * t->bytes);
+            u64 divisor = u64(right.value) & mask;
+            if (divisor && (t->uns || divisor != mask)) {
+                String cast = "(" + t->cpp + ")";
+                return arithmetic_result(infix(cast + "(" + left.code + ")", cast + "(" + right.code + ")"));
+            }
+        }
+        return arithmetic_result("ps_divmod" + args + (op == "mod" ? ",true," : ",false,") + checked + ")");
+    }
+    if (mode.overflow_check && arithmetic) {
+        effect = true;
+        String fn = op == "+" ? "add" : op == "-" ? "sub" : "mul";
+        return arithmetic_result("ps_checked_" + fn + args + ")");
+    }
+    String u = c.integer(width.bytes, true)->cpp;
+    String x = "(" + u + ")(" + left.code + ")";
+    String y = "(" + u + ")(" + right.code + ")";
+    if (shift) y = "(" + y + "&" + std::to_string(width.bytes * 8 - 1) + ")";
+    return arithmetic_result("((" + t->cpp + ")" + infix(x, y) + ")");
+}
+
+} // namespace Ftl::Pascal

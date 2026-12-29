@@ -1,0 +1,361 @@
+// MIT License, see LICENSE
+R"pas(
+#include <pthread.h>
+#include <unistd.h>
+
+#if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
+extern int ps_argc, ps_exitcode;
+extern char** ps_argv;
+#else
+int ps_argc, ps_exitcode;
+char** ps_argv;
+#endif
+PS_RTL PsStr ps_param(int i) { return i >= 0 && i < ps_argc ? PsStr(ps_argv[i]) : PsStr(); }
+[[noreturn]] void ps_assertion_failed(const PsStr& message);
+[[noreturn]] void ps_io_failed(int status, const PsStr& message);
+
+// The common TTypeInfo header. The template argument is an identity in
+// the Pascal type table, so distinct types sharing a C++ type stay distinct.
+struct PsEnumName { int64_t value; const char* name; };
+struct PsTypeInfo {
+    uint8_t kind;
+    PsShort<255> name;
+    const PsEnumName* entries;
+    intptr_t count;
+};
+template<int Id> void* ps_typeinfo(uint8_t kind, const char* name,
+                                   const PsEnumName* entries = nullptr, intptr_t count = 0) {
+    static PsTypeInfo info{kind, PsShort<255>(name), entries, count};
+    return &info;
+}
+
+template<class T> PsOpen<T> ps_slice(PsOpen<T> a, intptr_t count, bool check) {
+    if (check && (count < 0 || count > a.size())) ps_range_error();
+    return PsOpen<T>(a.data(), count);
+}
+
+struct PsCritical {
+    std::recursive_mutex* lock;
+    void init() { lock = new std::recursive_mutex(); }
+    void done() { delete lock; lock = nullptr; }
+};
+template<class T> T ps_compare_exchange(T& cell, T value, T expected) {
+    __atomic_compare_exchange_n(&cell, &expected, value, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
+}
+
+// Pascal's untyped formal arguments denote storage, including unaligned
+// fields. Never read the first element just to compute the address.
+template<class T> const void* ps_const_address(const T& x) { return &x; }
+PS_RTL void ps_move(const void* src, void* dst, intptr_t count) {
+    if (count > 0) memmove(dst, src, size_t(count));
+}
+PS_RTL void ps_fill(void* dst, intptr_t count, int byte) {
+    if (count > 0) memset(dst, byte, size_t(count));
+}
+PS_RTL void ps_fill_dword(void* dst, intptr_t count, uint32_t value) {
+    for (intptr_t i = 0; i < count; ++i) memcpy((char*)dst + 4*i, &value, 4);
+}
+PS_RTL bool ps_equal(const void* a, const void* b, intptr_t count) {
+    return count <= 0 || memcmp(a, b, size_t(count)) == 0;
+}
+PS_RTL intptr_t ps_compare_byte(const void* a, const void* b, intptr_t count) {
+    int result = count > 0 ? memcmp(a, b, size_t(count)) : 0;
+    return (result > 0) - (result < 0);
+}
+PS_RTL int ps_free_mem(void* p, intptr_t size = 0) { ps_dealloc(p); return 0; }
+template<class T> T* ps_realloc(T*& p, intptr_t bytes) {
+    if (bytes <= 0) { ps_dealloc(p); p = nullptr; }
+    else {
+        void* q = ps_reallocate(p, size_t(bytes));
+        if (!q) throw std::bad_alloc();
+        p = (T*)q;
+    }
+    return p;
+}
+template<class T> T ps_abs(T v) { return v < 0 ? -v : v; }
+template<class T> void ps_step(T& v, __int128 delta, __int128 low, __int128 high) {
+    v = ps_checked_cast<T>(ps_ordinal(v) + delta, low, high);
+}
+template<class T> T ps_upcase(T v) { return v >= 'a' && v <= 'z' ? T(v - 32) : v; }
+template<class C> intptr_t ps_strlen(const C* p) {
+    intptr_t n = 0;
+    if (p) while (p[n]) ++n;
+    return n;
+}
+template<class C> int ps_strcomp(const C* a, const C* b, bool normalize) {
+    const C empty = 0;
+    if (!a) a = &empty;
+    if (!b) b = &empty;
+    while (*a && *a == *b) { ++a; ++b; }
+    int d = sizeof(C) == 1 ? int(uint8_t(*a)) - int(uint8_t(*b)) : int(*a) - int(*b);
+    return normalize ? (d > 0) - (d < 0) : d;
+}
+template<class C> PsText<C> ps_repeat(C ch, intptr_t n) {
+    PsText<C> s;
+    if (n > 0) {
+        s.resize(n);
+        for (intptr_t i = 0; i < n; ++i) s.data()[i] = ch;
+    }
+    return s;
+}
+template<class T, class C> void ps_set_transcoded(T& dst, const C* ptr, intptr_t count) {
+    dst = T(PsText<C>(ptr, count < 0 ? 0 : count));
+}
+
+struct PsFile {
+    FILE* stream = nullptr;
+    PsStr path;
+    bool assigned = false;
+};
+#if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
+extern PsFile ps_input, ps_output, ps_erroutput;
+extern thread_local int ps_ioerror;
+#else
+PsFile ps_input{stdin,{},true}, ps_output{stdout,{},true}, ps_erroutput{stderr,{},true};
+thread_local int ps_ioerror;
+#endif
+PS_RTL void ps_dump_exception(PsFile& file) {
+    // At present the exception carries only the raise site.
+    if (ps_except_active && file.stream)
+        fprintf(file.stream, "  %p\n", ps_except_active->address);
+}
+PS_RTL int ps_ioresult() { int n = ps_ioerror; ps_ioerror = 0; return n; }
+PS_RTL void ps_io_fail(int code, bool check) {
+    if (check) {
+        const char* msg = code == 2 ? "File not found" : code == 5 ? "Access denied"
+            : code == 102 ? "File not assigned" : code == 103 ? "File not open"
+            : code == 104 ? "File not open for input"
+            : code == 105 ? "File not open for output" : code == 106 ? "Invalid numeric input"
+            : code == 100 ? "File read error" : "File write error";
+        ps_io_failed(code, PsStr(msg));
+    }
+    if (!ps_ioerror) ps_ioerror = code;
+}
+PS_RTL void ps_assign(PsFile& file, const PsStr& path) {
+    file.path = path;
+    file.stream = nullptr;
+    file.assigned = true;
+}
+PS_RTL void ps_close(PsFile& file, bool check) {
+    if (!file.stream) { ps_io_fail(103, check); return; }
+    // The host runtime still owns the original standard streams.
+    int failed = file.stream == stdin ? 0
+        : file.stream == stdout || file.stream == stderr ? fflush(file.stream) : fclose(file.stream);
+    file.stream = nullptr;
+    if (failed) ps_io_fail(101, check);
+}
+PS_RTL void ps_open(PsFile& file, const char* mode, bool check) {
+    if (ps_ioerror) return;
+    if (!file.assigned) { ps_io_fail(102, check); return; }
+    if (file.stream) ps_close(file, check);
+    if (ps_ioerror) return;
+    if (file.path.size()) file.stream = fopen(file.path.data(), mode);
+    else {
+        // Assign(F,'') uses the same descriptor as Input or Output, with
+        // independent buffering and lifetime for the new Pascal text file.
+        bool input = *mode == 'r';
+        int fd = dup(input ? 0 : 1);
+        if (fd >= 0) {
+            file.stream = fdopen(fd, input ? "rb" : "wb");
+            if (!file.stream) close(fd);
+        }
+    }
+    if (!file.stream) ps_io_fail(errno == ENOENT ? 2 : 5, check);
+}
+PS_RTL void ps_flush(PsFile& file, bool check) {
+    if (!file.stream || fflush(file.stream)) ps_io_fail(101, check);
+}
+PS_RTL void ps_write(PsFile& file, const PsStr& text, int width, bool check) {
+    if (ps_ioerror) return;
+    FILE* f = file.stream;
+    if (!f) { ps_io_fail(103, check); return; }
+    for (intptr_t i = text.size(); i < width; ++i) {
+        if (fputc(' ', f) < 0) { ps_io_fail(101, check); return; }
+    }
+    if (text.size() && fwrite(text.data(), 1, text.size(), f) != size_t(text.size()))
+        ps_io_fail(101, check);
+}
+PS_RTL PsStr ps_fmt_int(int64_t v) {
+    char buf[32];
+    snprintf(buf, sizeof buf, "%lld", (long long)v);
+    return PsStr(buf);
+}
+PS_RTL PsStr ps_fmt_uint(uint64_t v) {
+    char buf[32];
+    snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
+    return PsStr(buf);
+}
+PS_RTL PsStr ps_pad(const PsStr& s, int width) {
+    if (s.size() >= width) return s;
+    return ps_repeat(' ', width - s.size()) + s;
+}
+PS_RTL PsStr ps_enum_name(const void* type, int value) {
+    auto info = (const PsTypeInfo*)type;
+    if (info->kind == 1) return ps_fmt_int(value);
+    for (intptr_t i = 0; i < info->count; ++i)
+        if (info->entries[i].value == value) return PsStr(info->entries[i].name);
+    return {};
+}
+PS_RTL int ps_enum_value(const void* type, const PsStr& name) {
+    auto info = (const PsTypeInfo*)type;
+    for (intptr_t i = 0; i < info->count; ++i) {
+        const char* key = info->entries[i].name;
+        intptr_t j = 0;
+        while (key[j] && j < name.size() && ps_upcase(key[j]) == ps_upcase(name[j])) ++j;
+        if (!key[j] && j == name.size()) return info->entries[i].value;
+    }
+    return -1;
+}
+PS_RTL PsStr ps_fmt_enum(int64_t value, int width, std::initializer_list<PsEnumName> names) {
+    for (auto item : names) if (item.value == value) {
+        PsStr s(item.name);
+        if (s.size() >= width) return s;
+        return s + ps_repeat(' ', width - s.size());
+    }
+    return ps_fmt_int(value);
+}
+template<class T>
+intptr_t ps_val_enum(const PsStr& s, T& out, std::initializer_list<PsEnumName> names) {
+    intptr_t start = 0, best = 0;
+    while (s[start] == ' ' || s[start] == '\t') ++start;
+    for (auto item : names) {
+        intptr_t i = 0;
+        while (item.name[i] && ps_upcase(item.name[i]) == ps_upcase(s[start+i])) ++i;
+        if (!item.name[i] && !s[start+i]) { out = T(item.value); return 0; }
+        if (i > best) best = i;
+    }
+    out = 0;
+    return start + best + 1;
+}
+
+// Val reports a one-based error position. Keep Pascal's radix prefixes
+// distinct from C syntax, especially a leading zero in a decimal number.
+template<class T> intptr_t ps_val_integer(const PsStr& s, T& out) {
+    out = 0;
+    intptr_t i = 0;
+    while (s[i] == ' ' || s[i] == '\t') ++i;
+    bool neg = s[i] == '-';
+    if (neg || s[i] == '+') ++i;
+    if (neg && !std::numeric_limits<T>::is_signed) return i + 1;
+    int radix = 10;
+    if (s[i] == '$') { radix = 16; ++i; }
+    else if (s[i] == '&') { radix = 8; ++i; }
+    else if (s[i] == '%') { radix = 2; ++i; }
+    else if (s[i] == '0' && ps_upcase(s[i+1]) == 'X') { radix = 16; i += 2; }
+    if (!s[i]) return i + 1;
+    uint64_t value = 0;
+    uint64_t limit = UINT64_MAX >> (64 - 8 * sizeof(T));
+    if (std::numeric_limits<T>::is_signed && (neg || radix == 10)) limit = (limit >> 1) + neg;
+    for (; s[i]; ++i) {
+        char c = ps_upcase(s[i]);
+        int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? 10 + c - 'A' : 16;
+        if (digit >= radix || value > (limit - digit) / radix) return i + 1;
+        value = value * radix + digit;
+    }
+    out = T(neg ? 0 - value : value);
+    return 0;
+}
+template<class T> intptr_t ps_val_real(const PsStr& s, T& out) {
+    out = 0;
+    intptr_t i = 0;
+    while (s[i] == ' ' || s[i] == '\t') ++i;
+    if (s[i] == '-' || s[i] == '+') ++i;
+    if (s[i] == '0' && ps_upcase(s[i+1]) == 'X') return i + 2;
+    char* end;
+    double v = strtod(s.data(), &end);
+    if (end == s.data()) return i + 1;
+    if (ps_upcase(*end) == 'E') {
+        ++end;
+        if (*end == '+' || *end == '-') ++end;
+        return end - s.data() + 1;
+    }
+    if (*end) return end - s.data() + 1;
+    out = T(v);
+    return 0;
+}
+PS_RTL PsStr ps_fmt_real(double v, bool single, int width, int precision) {
+    char buf[600];
+    if (precision >= 0) {
+        snprintf(buf, sizeof buf, "%.*f", precision > 255 ? 255 : precision, v);
+        return PsStr(buf);
+    }
+    // Scientific notation always reserves a sign, and pads the exponent
+    // to two digits for Single or three for Double.
+    int digits = single ? 9 : 16;
+    int available = width - (single ? 7 : 8);
+    if (width >= 0 && available < digits) digits = available < 1 ? 1 : available;
+    snprintf(buf, sizeof buf, "% .*E", digits, v);
+    if (!single) {
+        char* e = strchr(buf, 'E');
+        if (e && strlen(e) == 4) {
+            memmove(e + 3, e + 2, 3);
+            e[2] = '0';
+        }
+    }
+    return PsStr(buf);
+}
+PS_RTL bool ps_eof(PsFile& file, bool eol, bool check) {
+    if (!file.stream) { ps_io_fail(103, check); return true; }
+    int ch = fgetc(file.stream);
+    if (ch == EOF) return true;
+    ungetc(ch, file.stream);
+    return eol && (ch == '\r' || ch == '\n');
+}
+// Read strings through the last character before the line terminator.
+// ReadLn consumes that terminator once, after reading *all* arguments.
+PS_RTL void ps_line(PsFile& file, PsStr* out, bool check, intptr_t limit = INTPTR_MAX) {
+    if (ps_ioerror) return;
+    FILE* f = file.stream;
+    if (!f) { ps_io_fail(103, check); return; }
+    intptr_t len = 0;
+    int ch = EOF;
+    while (len < limit && (ch = fgetc(f)) != EOF && ch != '\r' && ch != '\n') {
+        if (!out) continue;
+        if (len == out->size()) out->resize(len ? len * 2 : 64);
+        out->write(len++) = char(ch);
+    }
+    if (out) {
+        out->resize(len);
+        if (ch == '\r' || ch == '\n') ungetc(ch, f);
+    } else if (ch == '\r') {
+        int next = fgetc(f);
+        if (next != EOF && next != '\n') ungetc(next, f);
+    }
+    if (ferror(f)) ps_io_fail(100, check);
+}
+PS_RTL void ps_read(PsFile& file, PsStr& out, bool check) { ps_line(file, &out, check); }
+template<int N> void ps_read(PsFile& file, PsShort<N>& out, bool check) {
+    PsStr s;
+    ps_line(file, &s, check, N);
+    out = PsShort<N>(s);
+}
+PS_RTL void ps_read(PsFile& file, PsWide& out, bool check) {
+    PsStr s;
+    ps_line(file, &s, check);
+    out = PsWide(s);
+}
+PS_RTL void ps_read(PsFile& file, char& out, bool check) {
+    if (!file.stream) { ps_io_fail(103, check); return; }
+    int ch = fgetc(file.stream);
+    out = ch == EOF ? 0 : char(ch);
+}
+template<class T> void ps_read_number(PsFile& file, T& out, bool real, bool uns, bool check) {
+    if (!file.stream) { ps_io_fail(103, check); return; }
+    int ok;
+    if (real) {
+        double value = 0;
+        ok = fscanf(file.stream, "%lf", &value);
+        out = T(value);
+    } else if (uns) {
+        unsigned long long value = 0;
+        ok = fscanf(file.stream, "%llu", &value);
+        out = T(value);
+    } else {
+        long long value = 0;
+        ok = fscanf(file.stream, "%lld", &value);
+        out = T(value);
+    }
+    if (ok != 1) ps_io_fail(106, check);
+}
+)pas"

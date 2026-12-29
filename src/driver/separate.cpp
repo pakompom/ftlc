@@ -30,7 +30,7 @@ struct Dependencies {
     String changed, linked;
     Atomic<bool> refreshed = false;
 
-    void load(const String& path, Hash128 flags, const Vec<String>& paths) {
+    void load(const String& path, Hash128 flags, Vec<String>& paths, bool discover = false) {
         String data;
         StringView body;
         if (!read_regular_file(path, data) || !unseal(data, magic, body)) return;
@@ -45,6 +45,7 @@ struct Dependencies {
         usize next = 0;
         while (r.ok && !r.in.empty()) {
             String file(r.field());
+            if (discover) paths.push_back(file);
             if (next >= paths.size() || paths[next] != file) output = {};
             ++next;
             uses.emplace(std::move(file), String(r.field()));
@@ -167,6 +168,7 @@ static Hash128 command_key(const Options& opt, int argc, char** argv, bool share
     if (compiler.empty()) compiler = Track::stat_sig(argv[0], false);
     if (compiler.empty() || !uncached_variable().empty()) return {};
     flags.field(current_dir()).field(compiler);
+    if (opt.pascal_program) flags.field("pascal").field(opt.input);
 #if defined(FTL_OS_MACOS)
     flags.field(opt.headers.sdk);
 #endif
@@ -188,16 +190,60 @@ static Hash128 command_key(const Options& opt, int argc, char** argv, bool share
 static int compile_unit(Options& o, Vec<Unit>* units, const char* object, const Config& cfg, Hash128 key,
                         FunctionPack& pack, bool quiet) {
     struct stat st;
+    // Pascal's entry point can be tiny even when the units it imports
+    // contribute tens of thousands of optimized functions.
     if (cfg.enabled && key != Hash128{} && o.opt_level >= 2 && !o.link.debug
-        && !stat(o.input, &st) && st.st_size >= (4 << 20)) {
-        Hash128 file = Hasher().field("ftlc separate pack 1").field(current_dir()).field(o.input)
-                           .add_u64(u64(input_lang(o, o.input))).finish();
+        && (o.pascal_program || (!stat(o.input, &st) && st.st_size >= (4 << 20)))) {
+        Hasher object_key;
+        object_key.field("ftlc separate pack 1").field(current_dir()).field(o.input);
+        if (o.pascal_program && object) object_key.field(object);
+        Hash128 file = object_key.add_u64(u64(input_lang(o, o.input))).finish();
         pack.load(cfg, file, key.hex());
     }
     int rc = compile(o, units, object);
     pack.finish(!rc && (!Track::recorder || !Track::recorder->uncacheable), &cfg, quiet);
     return rc;
 }
+
+// A Pascal program names one input. Its unit graph determines the native
+// objects. Record the graph reads once, independently of each object's
+// native include dependencies and stamp. The slot is part of the key so
+// a move cannot accidentally reuse the old file at a different position.
+struct PascalBuild {
+    Pascal::Translation program;
+    Vec<String> names;
+    bool translated = false;
+    f64 seconds = 0;
+
+    void prepare(const Options& opt, Dependencies& deps, bool reuse) {
+        if (names.size() >= 2 && names.back() == opt.input &&
+            std::ranges::all_of(names, [&](const String& name) { return deps.hit(name); })) return;
+
+        auto start = Clock::now();
+        Track::Recorder rec;
+        if (reuse) Track::recorder = &rec;
+        program = Pascal::translate(opt.input, opt.pascal, true);
+        Track::recorder = nullptr;
+        translated = true;
+        if (rec.uncacheable) rec.entries.clear();
+        if (reuse) deps.replace(opt.input, rec.entries);
+
+        Vec<String> next;
+        Hasher base;
+        base.field(program.header).add_u64(program.bodies.size() > 1);
+        Hasher other = base;
+        other.field(program.imports);
+        base.field(program.definitions);
+        for (usize i = 0; i < program.bodies.size(); ++i) {
+            Hasher h = i ? other : base;
+            next.push_back("part:" + h.add_u64(i).field(program.bodies[i]).finish().hex());
+        }
+        next.push_back(opt.input);
+        if (names != next) deps.linked.clear();
+        names = std::move(next);
+        seconds = std::chrono::duration<f64>(Clock::now() - start).count();
+    }
+};
 
 // The normal -c format stores source for a whole-program build. Here the
 // driver's graph ends at machine code. The linker never opens a source file.
@@ -220,7 +266,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         && none_of(opt.inputs, [](StringView path) { return path.ends_with(".a"); });
     // A single closed unit can use ordinary whole-program optimization.
     // Plugin emitters can produce additional outputs outside this index.
-    bool standalone = !opt.dylib && !opt.link.blocks && fixed_inputs && sources == 1 && opt.inputs.size() == 1 && opt.dylibs.empty()
+    bool standalone = !opt.pascal_program && !opt.dylib && !opt.link.blocks && fixed_inputs && sources == 1 && opt.inputs.size() == 1 && opt.dylibs.empty()
         && opt.rpaths.empty() && Plugin::all().empty();
     Config cfg = config(cache_flag == 0 ? 0 : 1);
     // Explicit object links do not consume or update the source graph.
@@ -229,7 +275,15 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     bool owned_link = reuse && fixed_inputs;
     String index = dir + "/deps";
     String external;
-    for (usize k = 0; k < paths.size(); ++k) {
+    PascalBuild pascal;
+    usize count = opt.inputs.size();
+    if (opt.pascal_program) {
+        if (reuse) inputs.load(index, key, pascal.names, true);
+        pascal.prepare(opt, inputs, reuse);
+        count = pascal.names.size() - 1;
+        paths.resize(count);
+        for (usize i = 0; i < count; ++i) paths[i] = dir + "/pascal" + std::to_string(i) + ".o";
+    } else for (usize k = 0; k < paths.size(); ++k) {
         const char* in = opt.inputs[k];
         if (is_object_path(in)) {
             paths[k] = in;
@@ -242,7 +296,8 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         p = dir + "/" + Hasher().field(in).add_u64(u64(input_lang(opt, in, k))).finish().hex() + ".o";
     }
     if (shared) paths.push_back(dir + "/runtime.o");
-    if (reuse) inputs.load(index, key, paths);
+    if (reuse && !opt.pascal_program) inputs.load(index, key, paths);
+    const auto& names = opt.pascal_program ? pascal.names : paths;
     // Record external inputs outside the per-source dependency graph.
     // Replacing an object or library only invalidates the final link.
     auto link_stamp = [&] {
@@ -252,10 +307,11 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         return id;
     };
     bool linked = owned_link && !inputs.linked.empty() && inputs.linked == link_stamp();
-    for (usize k = 0; k < opt.inputs.size(); ++k)
-        if (!is_object_path(opt.inputs[k]) && (!inputs.hit(paths[k]) || (standalone && !linked))) dirty.push_back(k);
+    for (usize k = 0; k < count; ++k)
+        if ((opt.pascal_program || !is_object_path(opt.inputs[k])) &&
+            (!inputs.hit(names[k]) || (standalone && !linked))) dirty.push_back(k);
     usize compiled = dirty.size();
-    if (shared && !inputs.hit(paths.back())) dirty.insert(dirty.begin(), opt.inputs.size());
+    if (shared && !inputs.hit(paths.back())) dirty.insert(dirty.begin(), count);
     bool current = linked && dirty.empty();
     auto scanned = Clock::now();
     if (!dirty.empty() && (!standalone || reuse) && mkdir(dir.c_str(), 0777) && errno != EEXIST)
@@ -264,7 +320,10 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     auto one = [&](usize k) {
         Options o = opt;
         Vec<Unit> lib;
-        if (k == opt.inputs.size()) {
+        if (opt.pascal_program) {
+            lib.emplace_back().src = pascal.program.source(k);
+            o.input_langs = {Options::Lang::Cxx};
+        } else if (k == count) {
             parse_setup.runtime_exports = runtime;
             o.input = "<runtime>.c";
             o.predefs.clear(), o.include_dirs.clear(), o.quote_count = o.system_from = 0;
@@ -282,9 +341,9 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         Track::Recorder rec;
         if (reuse) Track::recorder = &rec;
         const String& p = paths[k];
-        if (reuse && dirty.size() == 1) inputs.prefetch(p, rec);
+        if (reuse && dirty.size() == 1) inputs.prefetch(names[k], rec);
         int rc = compile_unit(o, lib.empty() ? nullptr : &lib, standalone ? nullptr : p.c_str(), cfg,
-                              lib.empty() ? key : Hash128{}, pack, opt.time_json || opt.time_phases);
+                              k != count ? key : Hash128{}, pack, opt.time_json || opt.time_phases);
         Track::recorder = nullptr;
         if (dirty.size() == 1) reused = pack.funcs.hits.load(), generated = pack.funcs.misses.load();
         if (!rc && reuse) {
@@ -292,7 +351,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
             // that inode so a missing or replaced object forces a rebuild.
             if (rec.uncacheable) rec.entries.clear();
             else if (!standalone) rec.entries.push_back({Track::Read, p, "@" + Track::stat_sig(p.c_str(), false)});
-            if (dirty.size() == 1) inputs.replace(p, rec.entries);
+            if (dirty.size() == 1) inputs.replace(names[k], rec.entries);
             else {
                 Vec<Candidate> out;
                 out.push_back({std::move(rec.entries), key});
@@ -310,7 +369,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         // Bind public names while the dirty input parses. Fixed positions
         // preserve weak symbol precedence even if the first input is dirty.
         std::thread reader;
-        if (owned_link && shared && jobs() > 1)
+        if (owned_link && (shared || (opt.pascal_program && count > 1)) && jobs() > 1)
             reader = std::thread([&] {
                 for (usize i = 0; i < paths.size(); ++i)
                     if (i != dirty[0] && !read_regular_file(paths[i], objects[i])) objects[i].clear();
@@ -327,7 +386,8 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         if (cap < usize(jobs()))
             for (usize k : dirty) {
                 struct stat st;
-                usize bytes = k < opt.inputs.size() && !stat(opt.inputs[k], &st) ? usize(st.st_size) : 0;
+                usize bytes = opt.pascal_program ? pascal.program.bodies[k].size() :
+                    k < opt.inputs.size() && !stat(opt.inputs[k], &st) ? usize(st.st_size) : 0;
                 total += max(bytes, usize{65536});
                 if (bytes > largest) largest = bytes, heavy = k;
             }
@@ -357,29 +417,31 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
             String file = paths[k] + ".d", bytes;
             Vec<Candidate> cs;
             if (read_regular_file(file, bytes) && decode(bytes, cs) && cs.size() == 1 && cs[0].result == key)
-                inputs.replace(paths[k], cs[0].deps);
-            else inputs.uses.erase(paths[k]);
+                inputs.replace(names[k], cs[0].deps);
+            else inputs.uses.erase(names[k]);
             unlink(file.c_str());
         }
     }
     auto built = Clock::now();
     auto loaded = built;
     if (!current && !standalone) loaded = link(opt, paths, objects, linker);
-    if (reuse && (!dirty.empty() || (owned_link && (!linked || inputs.refreshed))))
-        inputs.save(index, key, paths, owned_link ? link_stamp() : String{});
+    if (reuse && (pascal.translated || !dirty.empty() || (owned_link && (!linked || inputs.refreshed))))
+        inputs.save(index, key, names, owned_link ? link_stamp() : String{});
     if (opt.time_phases || opt.time_json) {
         auto ms = [](auto a, auto b) { return std::chrono::duration<f64, std::milli>(b - a).count(); };
         auto end = Clock::now();
         if (opt.time_json) {
             std::fprintf(stderr, "{\"compiled\":%zu,\"inputs\":%zu,\"scan\":%.6f,\"compile\":%.6f,"
                                  "\"load\":%.6f,\"link\":%.6f,\"total\":%.6f",
-                         compiled, opt.inputs.size(), ms(start, scanned) / 1000, ms(scanned, built) / 1000,
+                         compiled, count, ms(start, scanned) / 1000 - pascal.seconds, ms(scanned, built) / 1000,
                          ms(built, loaded) / 1000, ms(loaded, end) / 1000, ms(start, end) / 1000);
+            if (opt.pascal_program) std::fprintf(stderr, ",\"pascal\":%.6f", pascal.seconds);
             FunctionPack::report(true, reused, generated);
             std::fputs("}\n", stderr);
         } else {
+            if (opt.pascal_program) std::fprintf(stderr, "Pascal frontend %.2f ms\n", pascal.seconds * 1000);
             std::fprintf(stderr, "ftlc: %zu/%zu compiled, scan %.2f ms, compile %.2f ms, load %.2f ms, link %.2f ms\n",
-                         compiled, opt.inputs.size(), ms(start, scanned), ms(scanned, built), ms(built, loaded), ms(loaded, end));
+                         compiled, count, ms(start, scanned) - pascal.seconds * 1000, ms(scanned, built), ms(built, loaded), ms(loaded, end));
             FunctionPack::report(false, reused, generated);
         }
     }

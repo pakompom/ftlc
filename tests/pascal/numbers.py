@@ -1,0 +1,554 @@
+"""Pascal arithmetic and source-level evaluation order."""
+
+import subprocess
+
+from pascal.support import check, reject
+
+
+def test_number_conversions(compiler, work):
+    check(compiler, work, """
+program rounding;
+begin
+  Writeln(Round(1.5), ' ', Round(2.5), ' ', Round(-2.5), ' ', Round(-3.5));
+  Writeln(Trunc(-1.9), ' ', Trunc(1.9), ' ', Sqr(7), ' ', Trunc(Sqrt(81)))
+end.
+""", "2 2 -2 -4\n-1 1 49 9\n")
+
+
+def test_pc24_scoped(compiler, work):
+    check(compiler, work, """
+program scoped;
+var a, b: Double; i: Integer;
+begin
+  a := 16777216;
+  i := 16777217;
+  {$push}{$legacypc24 on}
+  Writeln(Trunc(a + 1 - a), ' ', Trunc(i - a));
+  {$pop}
+  Writeln(Trunc(a + 1 - a));
+  a := 1.000000059604644775390625;
+  b := 5.5511151231257827021181583404541015625e-17;
+  {$legacypc24 on}{$pc24compact on}
+  if a + b <= a then Halt(1);
+  Writeln(Round(500 * Exp(-0.254892289638519287109375)))
+end.
+""", "0 1\n1\n388\n")
+
+
+def test_pc24_inverse_trig(compiler, work):
+    check(compiler, work, """
+program Angles;
+uses Math;
+var x, a, b: Double; y: Single;
+begin
+  x := 0.6; y := x;
+  {$legacypc24 on}
+  a := ArcCos(x);
+  b := ArcSin(x);
+  if SizeOf(ArcCos(y)) <> 4 then Halt(1);
+  if SizeOf(ArcSin(y)) <> 4 then Halt(2);
+  {$legacypc24 off}
+  if Abs(a-0.9272952251541695) > 1e-12 then Halt(3);
+  if Abs(b-0.643501101640727) > 1e-12 then Halt(4)
+end.
+""")
+
+
+def test_pc24_single_operands(compiler, work):
+    check(compiler, work, """
+program single_precision;
+{$legacypc24 on}
+var a, b: Single; d: Double; i: Integer;
+begin
+  a := 16777216;
+  b := 1;
+  d := 16777217;
+  i := 16777217;
+  Writeln(Trunc((a + b) - a), ' ', Trunc(d - a), ' ', Trunc(i - a));
+  if 16777217 - a <> 1 then Halt(3);
+  if a - 16777217.0 <> -1 then Halt(4);
+  if (a + 1) - a <> 0 then Halt(5);
+  if 1.000000059604644775390625 - b <> 0.000000059604644775390625 then Halt(6);
+  if Sqrt(b + 1) <> 1.41421353816986083984375 then Halt(7);
+  if Sqr(Sqrt(b + 1)) <> 1.99999988079071044921875 then Halt(8);
+  a := 1.00000011920928955078125;
+  b := 0.99999988079071044921875;
+  if (a * b) - 1 <> 0 then Halt(1);
+  a := 1;
+  b := 3;
+  if a / b <> 0.3333333432674407958984375 then Halt(2)
+end.
+""", "0 1 1\n")
+
+
+def test_pc24_constant_sqrt(compiler, work):
+    check(compiler, work, """
+program ConstantRoots;
+{$legacypc24 on}
+const Root = Sqrt(2);
+var x, y: Double;
+begin
+  x := Root;
+  if x <> Double(1.4142135623730951) then Halt(1);
+  if Sqrt(2.0) >= 1.4142135623730951 then Halt(2);
+  x := 2;
+  if Sqrt(x) <> 1.41421353816986083984375 then Halt(3);
+  {$pc24compact on}
+  y := Sqrt(1e-400);
+  if y <> Double(1e-200) then Halt(4);
+  y := Sqrt(1e400);
+  if y <> Double(1e200) then Halt(5);
+  if Sqrt(0.25) <> 0.5 then Halt(6)
+end.
+""")
+
+
+def test_pc24_extreme_literals(compiler, work):
+    check(compiler, work, """
+program Tiny;
+{$legacypc24 on}
+var x: Double;
+begin
+  x := 0;
+  if (x >= 1e-330) or (-1e-330 >= x) or (x = 1e-330) then Halt(1);
+  x := Double(1e-323);
+  if x / Double(1e-323) <> 1 then Halt(2)
+end.
+""")
+    for expr in ("x * 1e-320", "1e400 / x", "x < 1e400"):
+        reject(compiler, work, "program bad; {$legacypc24 on} var x: Double; begin writeln(" +
+               expr + ") end.", "exponent range")
+
+
+def test_pc24_compact(compiler, work):
+    check(compiler, work, """
+program Compact;
+{$legacypc24 on}
+var middle, delta, x, y, z: Double; small: Single; i: Integer;
+begin
+  middle := 1.000000059604644775390625;
+  delta := 5.5511151231257827021181583404541015625e-17;
+  x := middle + delta;
+  {$push}{$pc24compact on}
+  y := middle + delta;
+  if middle - delta <> 1 then Halt(1);
+  if middle / 0.99999999999999999994 <> y then Halt(2);
+  if middle * 1.0000000000000000001 <> y then Halt(3);
+  if 1.0000000596046447755 / (middle - delta) <> y then Halt(4);
+  if Sqr(Sqrt(middle)) <> 1 then Halt(5);
+  small := 1.401298464324817e-45;
+  if (small = 0) or (small / 2 <> 0) or ((small * 3) / 2 <> 2 * small) then Halt(6);
+  i := 16777217;
+  if (i - 16777216.0 <> 1) or (i <= Single(16777216)) then Halt(7);
+  {$pop}
+  z := middle + delta;
+  if (x <> 1.00000011920928955078125) or (x <> y) or (x <> z) then Halt(8)
+end.
+""")
+    # Sharing is a code size policy. Only the scoped addition may call
+    # the shared helper, even though all three results are identical.
+    cpp = subprocess.check_output([compiler, "--emit-cpp", "main.pas"], cwd=work, text=True)
+    body = cpp.split('"<Pascal declarations>"', 1)[1]
+    calls = [line for line in body.splitlines() if " = " in line and
+             ("ps_pc_add(" in line or "ps_pc_shared_add(" in line)]
+    assert ["ps_pc_shared_add(" in line for line in calls] == [False, True, False], calls
+
+
+def test_integer_width(compiler, work):
+    check(compiler, work, """
+program widths;
+{$Q-}{$R-}
+var a: Integer; n: Cardinal; v: Int64;
+begin
+  a := 65536;
+  {$delphiinteger32 on}
+  v := a * a;
+  Writeln(v, ' ', Int64(a) * a);
+  n := $FFFFFFFF;
+  v := n + 1;
+  Writeln(v, ' ', n shr 33);
+  {$delphiinteger32 off}
+  v := a * a;
+  Writeln(v)
+end.
+""", "0 4294967296\n0 2147483647\n4294967296\n")
+
+
+def test_random_sequence(compiler, work):
+    check(compiler, work, """
+program sequence;
+var n: Integer;
+procedure PrintSeed(var value: Cardinal);
+begin Writeln(value) end;
+begin
+  RandSeed := 0;
+  n := Random(10);
+  Writeln(n, ' ', RandSeed);
+  n := Random(1000);
+  Writeln(n, ' ', RandSeed);
+  RandSeed := 0;
+  if Random <> 2.3283064365386962890625e-10 then Halt(1);
+  RandSeed := $FFFFFFFF;
+  PrintSeed(RandSeed);
+  n := Random(10);
+  Writeln(n, ' ', RandSeed)
+end.
+""", "0 1\n31 134775814\n4294967295\n9 4160191484\n")
+
+
+def test_unary_width(compiler, work):
+    check(compiler, work, """
+program signs;
+{$delphiinteger32 on}{$q-}
+var a: Byte; b: Cardinal; c: Integer;
+begin
+  a := 255;
+  b := $FFFFFFFF;
+  c := Low(Integer);
+  Writeln(Int64(-a), ' ', Int64(-b), ' ', Int64(-c));
+  Writeln(not Byte(1), ' ', SizeOf(+a));
+  Writeln(Int64((a div 1) * 100000000))
+end.
+""", "4294967041 -4294967295 -2147483648\n254 4\n4025163520\n")
+
+
+def test_delphi_order(compiler, work):
+    check(compiler, work, """
+program calls;
+{$delphiorder on}{$delphiinteger32 on}
+var trace, shared: Integer;
+function Step(i: Integer): Integer;
+begin
+  trace := trace * 10 + i;
+  Result := trace
+end;
+function Change: Integer;
+begin
+  shared := 11;
+  Result := 3
+end;
+procedure Report(a, b: Integer);
+begin
+  Writeln(a, ' ', b)
+end;
+begin
+  trace := 0;
+  Report(Step(1), Step(2));
+  shared := 5;
+  Writeln(shared - Change)
+end.
+""", "21 2\n8\n")
+
+
+def test_saved_inline_arguments(compiler, work):
+    # A conditional inline has a saved result when used as an argument.
+    # In Four, prepare the selector before ReadNext(5) but leave Stamp
+    # in the ordinary register queue. Never evaluate a guarded selector.
+    check(compiler, work, """
+program Preparation;
+{$mode delphi}{$delphiorder on}{$inline on}
+uses Math;
+var Steps, Count, Value: Integer;
+function ReadNext(Id: Integer): Integer;
+begin
+  Steps := 10 * Steps + Id;
+  Inc(Count);
+  Result := Count
+end;
+function Smaller(X,Y: Integer): Integer; inline;
+begin
+  if X < Y then Result := X else Result := Y
+end;
+function Stamp(V: Integer): Integer;
+begin Steps := 10 * Steps + 9; Result := V end;
+procedure Show(X,Y: Integer); cdecl;
+begin WriteLn(Steps, ' ', X, ' ', Y) end;
+procedure Four(A,B,C,D: Integer);
+begin WriteLn(Steps, ' ', A, B, C, D) end;
+procedure Reset;
+begin Steps := 0; Count := 0 end;
+begin
+  Reset;
+  Value := Min(ReadNext(1), ReadNext(2));
+  WriteLn(Steps, ' ', Value);
+  Reset;
+  Show(ReadNext(1), Smaller(ReadNext(2), ReadNext(3)));
+  Reset;
+  Show(ReadNext(1), -Byte(Min(ReadNext(2),ReadNext(3))));
+  Reset;
+  Four(ReadNext(1), Stamp(Min(ReadNext(2),ReadNext(3))), ReadNext(4), ReadNext(5));
+  Reset;
+  Four(ReadNext(1), Abs(Smaller(ReadNext(2),ReadNext(3)) shl 1), ReadNext(4), ReadNext(5));
+  Reset;
+  Show(ReadNext(1), Ord((Count = -1) and (Min(ReadNext(2),ReadNext(3)) > 0)))
+end.
+""", "21 1\n123 1 2\n123 1 -2\n123549 1254\n12354 1454\n1 1 0\n")
+
+
+def test_pc24_literals(compiler, work):
+    check(compiler, work, """
+program coefficients;
+{$legacypc24 on}
+var x: Double; i: Integer;
+begin
+  x := 1;
+  if x >= 1.0000000000000000001 then Halt(1);
+  if x <= 0.99999999999999999 then Halt(2);
+  if x = 1.0000000000000000001 then Halt(3);
+  i := 1;
+  x := 1 / 50;
+  if x <> Double(0.02) then Halt(4);
+  if i / 50 = x then Halt(5);
+  if i / 50 <> Single(0.02) then Halt(6)
+end.
+""")
+
+
+def test_checked_arithmetic(compiler, work):
+    check(compiler, work, """
+program checked;
+{$delphiinteger32 on}{$q+}
+uses SysUtils;
+var x, y, r: Integer;
+begin
+  x := 65536;
+  y := 0;
+  try
+    r := x * x;
+    Halt(1)
+  except
+    on EIntOverflow do Writeln('overflow')
+  end;
+  try
+    r := x div y;
+    Halt(2)
+  except
+    on EDivByZero do Writeln('zero')
+  end;
+  x := -17;
+  Writeln(x div 3, ' ', x mod 3)
+end.
+""", "overflow\nzero\n-5 -2\n")
+
+
+def test_division_guards(compiler, work):
+    check(compiler, work, """
+program DivPaths;
+{$mode delphi}
+{$delphiinteger32 on}{$q+}
+uses SysUtils;
+function Step(x, scale: Integer): Integer;
+begin
+  Result := (x mod (scale div 5)) + (x div (scale div 5))
+end;
+var x: Integer;
+    u: QWord;
+begin
+  x := -17;
+  u := High(QWord);
+  Writeln(Step(x, 15), ' ', x div -3, ' ', x mod -3);
+  Writeln(u div 3, ' ', u mod 7);
+  try
+    x := Step(12, 4);
+    Halt(1)
+  except
+    on EDivByZero do Writeln('zero')
+  end;
+  x := Low(Integer);
+  try
+    x := x div -1;
+    Halt(2)
+  except
+    on EIntOverflow do Writeln('overflow')
+  end
+end.
+""", "-7 5 -2\n6148914691236517205 1\nzero\noverflow\n")
+
+
+def test_boolean_modes(compiler, work):
+    check(compiler, work, """
+program guards;
+var calls: Integer; flag: Boolean;
+function Tick: Boolean;
+begin
+  Inc(calls);
+  Result := True
+end;
+begin
+  flag := False;
+  {$B-}
+  if flag and Tick then Halt(1);
+  Writeln(calls);
+  {$B+}
+  if flag and Tick then Halt(2);
+  Writeln(calls)
+end.
+""", "0\n1\n")
+
+
+def test_coordinate_equality(compiler, work):
+    check(compiler, work, """
+program Coordinates;
+uses Types;
+var p: TPoint; r: TRect;
+begin
+  p := Point(42, 10);
+  if p <> Types.Point(42, 10) then Halt(1);
+  if p = Point(42, 9) then Halt(2);
+  r := Rect(1, 2, 3, 4);
+  if r <> Rect(1, 2, 3, 4) then Halt(3);
+  if r = Rect(1, 2, 3, 5) then Halt(4)
+end.
+""")
+
+
+def test_range_checks(compiler, work):
+    check(compiler, work, """
+program checked;
+{$R+}
+uses SysUtils;
+var arr: array[-2..1] of Byte; i: Integer;
+begin
+  i := 256;
+  try
+    arr[-2] := i;
+    Halt(1)
+  except
+    on ERangeError do Writeln('value')
+  end;
+  i := -2;
+  arr[i] := 19;
+  Writeln(arr[i]);
+  i := 2;
+  try
+    arr[i] := 1;
+    Halt(2)
+  except
+    on ERangeError do Writeln('index')
+  end
+end.
+""", "value\n19\nindex\n")
+
+
+def test_ordered_accesses(compiler, work):
+    check(compiler, work, """
+program Addresses;
+{$delphiorder on}
+type TBuffer = array[0..1] of Integer; PBuffer = ^TBuffer;
+var first, second: TBuffer; active: PBuffer;
+function SelectIndex: Integer;
+begin
+  active := @second;
+  Result := 0
+end;
+function Fetch(a,b,c: Integer): PBuffer;
+begin
+  Result := active
+end;
+begin
+  active := @first;
+  active^[SelectIndex] := 7;
+  active := @first;
+  Fetch(1,2,3)^[0] := SelectIndex + 42;
+  Writeln(first[0], ' ', second[0])
+end.
+""", "42 7\n")
+
+
+def test_open_array_bound_order(compiler, work):
+    check(compiler, work, """
+program Bounds;
+{$delphiorder on}
+uses Math;
+var items: array of Integer;
+procedure Reset;
+begin
+  SetLength(items, 2);
+  items[0] := 7
+end;
+function Grow: Integer;
+begin
+  SetLength(items, 3);
+  items[0] := 42;
+  Result := 0
+end;
+procedure Buffer(const x: array of Integer; n: Integer);
+begin Writeln(Length(x), ' ', x[0]) end;
+procedure Original(const x: array of Integer; n: Integer); pascal;
+begin Writeln(Length(x), ' ', x[0]) end;
+procedure Pair(x,y: Integer);
+begin Writeln(x, ' ', y) end;
+begin
+  Reset; Buffer(items, Grow);
+  Reset; Original(items, Grow);
+  Reset; Pair(Length(items), Min(3, Grow));
+  Reset; Pair(Integer(Length(items)), Min(3, Grow))
+end.
+""", "2 42\n2 7\n2 0\n3 0\n")
+
+
+def test_source_index_stride(compiler, work):
+    check(compiler, work, """
+program Stride;
+{$mode delphi}
+{$delphiorder on}
+type
+  {$packset 4} TBits = set of 17..31;
+  {$packset 1} TCompact = set of 17..31;
+  {$packset default} TFixed = set of 32..35;
+  TCell = record Tag: Word; Flags: TBits end;
+  TCells = array[0..1] of TCell;
+  PCells = ^TCells;
+  TRefs = array[0..1] of packed record Tag: Byte; Link: Pointer end;
+  PRefs = ^TRefs;
+var
+  cells: TCells; refs: TRefs; bits: TBits; compact: TCompact;
+function GetCells: PCells;
+begin Write('C'); Result := @cells end;
+function GetRefs: PRefs;
+begin Write('R'); Result := @refs end;
+function Choose: Integer;
+begin Write('I'); Result := 0 end;
+begin
+  GetCells()^[Choose].Tag := 3;
+  GetRefs()^[Choose].Tag := 4;
+  Writeln(cells[0].Tag, refs[0].Tag);
+  bits := [17,31]; compact := bits;
+  if compact <> [17,31] then Halt(1);
+  Writeln(SizeOf(bits), ' ', SizeOf(compact), ' ', SizeOf(TFixed))
+end.
+""", "CIIR34\n4 2 32\n")
+
+
+def test_receiver_and_nested_calls(compiler, work):
+    check(compiler, work, """
+program Receivers;
+{$delphiorder on}
+uses Math;
+type TCell = record
+  Value: Integer;
+  procedure Add(a,b: Integer);
+end;
+TCells = array[0..1] of TCell;
+var cells: TCells;
+procedure TCell.Add(a,b: Integer);
+begin Inc(Value,a+b) end;
+function Pick(a,b: Integer): Integer;
+begin Write('P'); Result := 1 end;
+function A: Integer;
+begin Write('A'); Result := 3 end;
+function B: Integer;
+begin Write('B'); Result := 4 end;
+procedure Pair(x,y: Integer);
+begin Writeln(x+y) end;
+procedure Narrow(x: Word; y: Byte);
+begin Writeln(x+y) end;
+begin
+  cells[Pick(0,0)].Add(A,B);
+  Writeln(cells[1].Value);
+  Pair(A,Pick(0,Min(1,2)));
+  Pair(Byte(A),Min(B,1));
+  Pair(A,Min(1,B));
+  Narrow(A,Min(1,B))
+end.
+""", "PBA7\nAP4\nBA4\nAB4\nBA4\n")

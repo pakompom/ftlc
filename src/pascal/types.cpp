@@ -1,0 +1,441 @@
+// MIT License, see LICENSE
+#include "pascal/model.h"
+
+namespace Ftl::Pascal {
+
+void Compiler::setup_objects() {
+    Type* obj = b.object = type(Kind::Class, synthetic("TObject"));
+    obj->name = "tobject";
+    obj->tag = "PsObject";
+    obj->cpp = "PsObject*";
+    obj->members = scope(&system);
+    obj->members->owner = obj;
+    obj->bytes = 8;
+    b.metaclass = meta(obj);
+    define(&system, obj->at, Role::Type, obj);
+    define(&system, synthetic("TClass"), Role::Type, b.metaclass);
+    Type* method = type(Kind::Record, synthetic("TMethod"));
+    method->members = scope(&system);
+    method->members->owner = method;
+    for (auto name : {"Code", "Data"})
+        method->fields.push_back(define(method->members, synthetic(name), Role::Field, b.ptr));
+    define(&system, method->at, Role::Type, method);
+
+    Type* owner = obj;
+    auto add = [&](String name, String cpp, Type* result, bool is_class, bool virt, Type* arg = nullptr) {
+        auto* r = routine(synthetic(name));
+        r->name = fold(name);
+        r->owner = owner;
+        r->result = result;
+        r->class_method = is_class;
+        r->is_virtual = virt;
+        r->constructor = name == "Create";
+        r->destructor = name == "Destroy";
+        r->external = true;
+        r->external_name = cpp;
+        if (arg) r->params.push_back({synthetic("AClass"), "aclass", arg});
+        r->cpp = cpp;
+        r = declare(owner->members, r, true);
+        r->cpp = cpp;
+        return r;
+    };
+    // The runtime invokes these five virtual slots around construction and destruction.
+    add("Destroy", "ps_object_destroy", b.nothing, false, true);
+    add("NewInstance", "ps_new_instance", obj, true, true);
+    add("FreeInstance", "ps_free_instance", b.nothing, false, true);
+    add("AfterConstruction", "ps_after_construction", b.nothing, false, true);
+    add("BeforeDestruction", "ps_before_destruction", b.nothing, false, true);
+    add("Create", "ps_object_create", b.nothing, false, false);
+    add("Free", "ps_free", b.nothing, false, false);
+    add("ClassName", "ps_class_name", b.str, true, false);
+    add("ClassType", "ps_class_type", b.metaclass, true, false);
+    add("ClassParent", "ps_class_parent", b.metaclass, true, false);
+    add("InstanceSize", "ps_instance_size", b.i64, true, false);
+    add("InheritsFrom", "ps_inherits", b.boolean, true, false, b.metaclass);
+
+    Type* iface = type(Kind::Interface, synthetic("IInterface"));
+    iface->guid = "{00000000-0000-0000-c000-000000000046}";
+    iface->members = scope(&system);
+    iface->members->owner = iface;
+    define(&system, iface->at, Role::Type, iface);
+    define(&system, synthetic("IUnknown"), Role::Type, iface);
+
+    Type* impl = type(Kind::Class, synthetic("TInterfacedObject"));
+    impl->tag = "PsInterfacedObject";
+    impl->cpp = "PsInterfacedObject*";
+    impl->base = obj;
+    impl->members = scope(&system);
+    impl->members->owner = impl;
+    impl->interfaces.push_back(iface);
+    define(&system, impl->at, Role::Type, impl);
+    define(&system, synthetic("TInterfacedClass"), Role::Type, meta(impl));
+    auto* refs = define(impl->members, synthetic("FRefCount"), Role::Field, b.i32);
+    refs->cpp = "ps_refs";
+    impl->fields.push_back(refs);
+    define(impl->members, synthetic("RefCount"), Role::Property, b.i32)->reader = "frefcount";
+    for (auto* t : {iface, impl}) {
+        owner = t;
+        auto* query = add("QueryInterface", "ps_query", b.i32, false, false);
+        query->params = {{synthetic("IID"), "iid", b.pchar}, {synthetic("Obj"), "obj", b.untyped, Pass::Out}};
+        add("_AddRef", "ps_add_ref", b.i32, false, false);
+        add("_Release", "ps_release", b.i32, false, false);
+    }
+    add("NewInstance", "ps_iface_new", obj, true, true)->is_override = true;
+    add("AfterConstruction", "ps_iface_after", b.nothing, false, true)->is_override = true;
+}
+
+namespace objects {
+
+struct Layout {
+    i64 size = 0;
+    int align = 1;
+    i64 rounded() const {
+        if (size > INT64_MAX - (align - 1)) fatal("record type is too large");
+        return (size + align - 1) & -i64(align);
+    }
+    void append(Layout f, int limit) {
+        int a = min(f.align, limit);
+        align = max(align, a);
+        if (size > INT64_MAX - (a - 1) || ((size + a - 1) & -i64(a)) > INT64_MAX - f.size)
+            fatal("record type is too large");
+        size = ((size + a - 1) & -i64(a)) + f.size;
+    }
+};
+
+static Layout layout(Type*, int, bool);
+
+static Layout fields(Type* t, int depth, bool delphi) {
+    Layout main, variants;
+    if (t->kind == Kind::Class) {
+        if (t->base) main = fields(t->base, depth + 1, delphi);
+        else main = delphi ? Layout{4, 4} : Layout{8, 8};
+        main.size = main.rounded();
+    }
+    int limit = t->packed ? 1 : t->alignment ? t->alignment : 8;
+    usize i = 0;
+    while (i < t->fields.size()) {
+        auto* field = t->fields[i];
+        if (field->variant < 0) {
+            main.append(layout(field->type, depth + 1, delphi), limit);
+            ++i;
+            continue;
+        }
+        Layout arm;
+        while (i < t->fields.size() && t->fields[i]->variant == field->variant) {
+            arm.append(layout(t->fields[i]->type, depth + 1, delphi), limit);
+            ++i;
+        }
+        variants.size = max(variants.size, arm.rounded());
+        variants.align = max(variants.align, arm.align);
+    }
+    if (variants.size) main.append({variants.rounded(), variants.align}, limit);
+    return main;
+}
+
+static Layout layout(Type* t, int depth, bool delphi) {
+    if (depth > 256) {
+        if (t->at) error(*t->at, "recursive type requires a pointer");
+        fatal("recursive type requires a pointer");
+    }
+    int word = delphi ? 4 : 8;
+    if (delphi) {
+        // Delphi 2007 computes index scaling from the source representation.
+        // Set padding on the target must not feed back into that calculation.
+        if (t->extended) return {10, 8};
+        if (t->kind == Kind::Set) {
+            i64 bytes = t->high / 8 - t->low / 8 + 1;
+            return {bytes == 3 ? 4 : bytes, 1};
+        }
+    }
+    switch (t->kind) {
+        case Kind::Class: case Kind::Interface: case Kind::String: case Kind::ClassRef:
+        case Kind::Pointer: case Kind::Nil: case Kind::Dynamic: return {word, word};
+        case Kind::Proc: return {t->of_object ? 2 * word : word, word};
+        case Kind::Open: return {2 * word, word};
+        case Kind::ShortString: return {t->bytes, 1};
+        case Kind::Set: return {t->bytes, t->bytes >= 5 ? 8 : int(t->bytes)};
+        case Kind::Array: {
+            Layout item = layout(t->base, depth + 1, delphi);
+            u64 n = u64(t->high) - u64(t->low) + 1;
+            // Pointer targets may describe the full addressable range of a
+            // table, even if the program allocates just its first few entries.
+            if (n == 0 || n > u64(INT64_MAX / max<i64>(item.size, 1))) {
+                if (t->at) error(*t->at, "array type is too large");
+                fatal("array type is too large");
+            }
+            return {item.size * i64(n), item.align};
+        }
+        case Kind::Record: {
+            Layout record = fields(t, depth + 1, delphi);
+            return {record.rounded(), record.align};
+        }
+        default: return {t->bytes, max(1, int(min<i64>(t->bytes, 8)))};
+    }
+}
+
+static bool overrides(Routine* r, Routine* parent) {
+    if (r->name != parent->name || r->params.size() != parent->params.size()
+        || r->class_method != parent->class_method || r->result->cpp != parent->result->cpp) return false;
+    for (usize i = 0; i < r->params.size(); ++i) {
+        const auto& x = r->params[i];
+        const auto& y = parent->params[i];
+        if (x.pass != y.pass || x.type->cpp != y.type->cpp) return false;
+    }
+    return true;
+}
+
+static void prepare_class(Type* t) {
+    if (!t->slots.empty()) return;
+    if (t->base) {
+        if (t->base->kind != Kind::Class) error(*t->at, "expected a parent class");
+        prepare_class(t->base);
+        t->slots = t->base->slots;
+    }
+    for (Routine* method : t->methods) {
+        if (method->is_override) {
+            for (auto i = t->slots.size(); i;) {
+                if (!overrides(method, t->slots[--i])) continue;
+                method->slot = int(i);
+                t->slots[i] = method;
+                break;
+            }
+            if (method->slot < 0) error(*method->at, "no matching virtual method to override '" + method->name + "'");
+        } else if (method->is_virtual) {
+            method->slot = int(t->slots.size());
+            t->slots.push_back(method);
+        }
+    }
+}
+
+static String iid(Type* t) { return quoted(t->guid.empty() ? t->tag : t->guid); }
+
+static String interface_tables(Type* t) {
+    if (t->interfaces.empty()) return {};
+    String tables;
+    String entries;
+    UnorderedSet<Type*> seen;
+    bool counted = false;
+    for (Type* parent = t; parent; parent = parent->base)
+        if (parent->tag == "PsInterfacedObject") counted = true;
+    if (!counted) error(*t->at, "managed interfaces require a TInterfacedObject ancestor");
+    for (auto* iface : t->interfaces) {
+        for (auto* i = iface; i && seen.insert(i).second; i = i->base) {
+            if (i->kind != Kind::Interface) error(*t->at, "expected an interface");
+            String table = t->tag + "_as_" + i->tag;
+            tables += "PsInterfaceSlot " + table + "[] = {";
+            for (auto* method : i->methods) {
+                Routine* impl = nullptr;
+                for (auto* s = t->member(method->name); s; s = s->overload) {
+                    if (s->routine && overrides(method, s->routine)) {
+                        impl = s->routine;
+                        break;
+                    }
+                }
+                if (!impl) error(*t->at, "missing interface method '" + method->name + "'");
+                String direct = impl->slot >= 0 ? "nullptr" : "(PsCode)&" + impl->cpp;
+                tables += "{" + direct + "," + std::to_string(impl->slot) + "},";
+            }
+            if (i->methods.empty()) tables += "{nullptr,-1}";
+            tables += "};\n";
+            entries += "{" + iid(i) + "," + table + "},";
+        }
+    }
+    return tables + "PsInterfaceTable " + t->tag + "_interfaces[] = {" + entries + "{nullptr,nullptr}};\n";
+}
+
+static String proc_alias(Type* t) {
+    String args = t->of_object ? "void*" : "";
+    for (const Param& p : t->params) {
+        if (!args.empty()) args += ",";
+        args += param_type(p);
+    }
+    String expr = t->result->cpp + "(*)(" + args + ")";
+    if (t->of_object) expr = "PsMethod<" + expr + ">";
+    return "using " + t->tag + " = " + expr + ";\n";
+}
+
+static String emit_struct(Type* t) {
+    int cap = t->packed ? 1 : t->alignment;
+    String out;
+    if (cap > 0 && cap < 8) out += "#pragma pack(push," + std::to_string(cap) + ")\n";
+    out += "struct " + t->tag;
+    if (t->base) out += " : " + t->base->tag;
+    out += " {\n";
+    int arm = -1;
+    for (auto* f : t->fields) {
+        if (f->variant != arm) {
+            out += arm < 0 ? "union {\n" : "};\n";
+            out += "struct {\n";
+            arm = f->variant;
+        }
+        // A five-byte set (or an array of such sets) still starts at a
+        // word boundary. Raising the alignment of its type would change
+        // the array stride, so apply it only to the enclosing field.
+        Type* elem = f->type;
+        while (elem->kind == Kind::Array) elem = elem->base;
+        if (elem->kind == Kind::Set && elem->bytes >= 5 && elem->bytes % 8)
+            out += "alignas(8) ";
+        out += f->type->cpp + " " + f->cpp + ";\n";
+    }
+    if (arm >= 0) out += "};\n};\n";
+    if (t->kind == Kind::Class) {
+        // C++ may store the first derived field in a base object's tail padding.
+        // In Pascal an ancestor reserves its entire rounded instance size.
+        Layout l = fields(t, 0, false);
+        if (i64 pad = l.rounded() - l.size) out += "unsigned char ps_pad[" + std::to_string(pad) + "];\n";
+    }
+    out += "};\n";
+    if (cap > 0 && cap < 8) out += "#pragma pack(pop)\n";
+    return out;
+}
+
+} // namespace objects
+
+i64 type_bytes(Type* t) { return objects::layout(t, 0, false).size; }
+i64 delphi_stride(Type* t) { return objects::layout(t, 0, true).size; }
+
+void Compiler::prepare_types() {
+    UnorderedMap<Type*, Vec<Type*>> subclasses;
+    for (auto& item : types) {
+        Type* t = item.get();
+        if ((t->kind == Kind::Class || t->kind == Kind::Interface) && !t->members)
+            error(*t->at, "unresolved forward declaration of '" + t->name + "'");
+        if (t->kind == Kind::Class) {
+            objects::prepare_class(t);
+            subclasses[t->base].push_back(t);
+        }
+        if (t->kind == Kind::Interface) {
+            if (t->base && t->base->kind != Kind::Interface) error(*t->at, "expected a parent interface");
+            int slot = 0;
+            for (auto* m : t->methods) m->slot = slot++;
+        }
+        if (t->kind == Kind::Record || t->kind == Kind::Array || t->kind == Kind::Proc) t->bytes = type_bytes(t);
+    }
+    // The full class hierarchy is known before lowering any unit. Preorder
+    // makes the descendants of each class a contiguous interval, so even a
+    // failed "is" test is independent of the depth of the object's class.
+    u32 next = 0;
+    auto visit = [&](auto& self, Type* t) -> void {
+        t->class_id = next++;
+        if (auto it = subclasses.find(t); it != subclasses.end())
+            for (auto* child : it->second) self(self, child);
+        t->class_count = next - t->class_id;
+    };
+    for (auto* root : subclasses[nullptr]) visit(visit, root);
+}
+
+String Compiler::emit_types() {
+    String out;
+    bool objc = false;
+    for (auto& item : types) {
+        auto* t = item.get();
+        if (t->kind == Kind::Record || t->kind == Kind::Class) out += "struct " + t->tag + ";\n";
+        if (t->kind == Kind::Class) out += "extern PsVmt " + t->tag + "_vmt;\n";
+        if (!t->objc_name.empty()) objc = true;
+    }
+    if (objc) out += "extern \"C\" void* objc_getClass(const char*);\n"
+                     "extern \"C\" void* sel_registerName(const char*);\n"
+                     "extern \"C\" void objc_msgSend(void*,void*);\n";
+    // All records and class tags are known here. A field by value requires a
+    // complete type. References and pointer parameters may name a later class.
+    UnorderedSet<Type*> emitted;
+    auto emit = [&](auto&& self, Type* t) -> void {
+        if (!t || !emitted.insert(t).second || t == b.object || t->tag == "PsInterfacedObject") return;
+        if (t->kind == Kind::Proc) {
+            if (t->result->kind == Kind::Proc) self(self, t->result);
+            for (auto& p : t->params) if (p.type->kind == Kind::Proc) self(self, p.type);
+            out += objects::proc_alias(t);
+        } else if (t->kind == Kind::Class || t->kind == Kind::Record) {
+            self(self, t->base);
+            for (auto* f : t->fields) {
+                Type* base = f->type;
+                while (base->array() || (base->kind == Kind::Pointer && base->base)) base = base->base;
+                if (base->kind == Kind::Proc || base->kind == Kind::Record) self(self, base);
+            }
+            out += objects::emit_struct(t);
+        }
+    };
+    for (auto& t : types) emit(emit, t.get());
+    return out;
+}
+
+String Compiler::emit_vtables() {
+    String out;
+    for (auto& item : types) {
+        auto* t = item.get();
+        if (t->kind != Kind::Class) continue;
+        String tag = t->tag;
+        out += objects::interface_tables(t);
+        out += "PsCode " + tag + "_slots[] = {";
+        for (Routine* method : t->slots)
+            out += method->abstract ? "nullptr," : "(PsCode)&" + method->cpp + ",";
+        out += "};\nPsVmt " + tag + "_vmt = {";
+        out += t->base ? "&" + t->base->tag + "_vmt," : "nullptr,";
+        out += quoted(t->at->spelling()) + ",sizeof(" + tag + "),ps_initialize<" + tag + ">,ps_finalize<"
+            + tag + ">," + tag + "_slots," + (t->interfaces.empty() ? "nullptr" : tag + "_interfaces")
+            + "," + std::to_string(t->class_id) + "," + std::to_string(t->class_count) + "};\n";
+    }
+
+    auto runtime_error = [&](String name, String kind, String msg, int status) {
+        String signature = status == 0 ? "int status,const PsStr& message" : msg.empty() ? "const PsStr& message" : "";
+        String text = msg.empty() ? "message" : "PsStr(" + quoted(msg) + ")";
+        out += "[[noreturn]] void " + name + "(" + signature + ") {\n";
+        auto it = units.find("sysutils");
+        auto* sym = it != units.end() ? it->second->exports->local(kind) : nullptr;
+        auto* field = sym ? sym->type->member("message") : nullptr;
+        if (field && field->role == Role::Field && field->type == b.str) {
+            Type* t = sym->type;
+            out += "auto* ex = ps_initialize<" + t->tag + ">(&" + t->tag + "_vmt);\n"
+                "((" + t->cpp + ")ex)->" + field->cpp + " = " + text + ";\n";
+            if (!status)
+                if (auto* code = t->member("errorcode"); code && code->role == Role::Field)
+                    out += "((" + t->cpp + ")ex)->" + code->cpp + " = status;\n";
+            out += "throw PsException(ex);\n";
+        } else {
+            out += "fprintf(stderr,\"%s\\n\"," + text + ".data()); exit("
+                + (status ? std::to_string(status) : "status") + ");\n";
+        }
+        out += "}\n";
+    };
+    runtime_error("ps_invalid_cast", "einvalidcast", "Invalid type cast", 219);
+    runtime_error("ps_abstract_error", "eabstracterror", "Abstract method called", 211);
+    runtime_error("ps_int_overflow", "eintoverflow", "Arithmetic overflow", 215);
+    runtime_error("ps_div_zero", "edivbyzero", "Division by zero", 200);
+    runtime_error("ps_range_error", "erangeerror", "Range check error", 201);
+    runtime_error("ps_assertion_failed", "eassertionfailed", "", 227);
+    runtime_error("ps_io_failed", "einouterror", "", 0);
+    return out;
+}
+
+String Parser::emit_call(Routine* r, Expr callee, const Vec<String>& args) {
+    String list;
+    for (const String& a : args) list += "," + a;
+    bool meta = callee.owner && callee.owner->kind == Kind::ClassRef;
+    String self = callee.receiver;
+    if (self.empty()) self = "ps_self";
+    if (r->owner->kind == Kind::Interface && !r->external) {
+        String sig = r->result->cpp + "(*)(PsObject*";
+        for (auto& p : r->params) sig += "," + param_type(p);
+        return "ps_interface_call<" + sig + ")>(" + self + "," + objects::iid(r->owner) + ","
+            + std::to_string(r->slot) + list + ")";
+    }
+    if (!r->owner->objc_name.empty()) {
+        if (!r->class_method || !args.empty() || r->result != b.nothing)
+            error(*r->at, "only parameterless Objective Pascal class procedures are supported");
+        return "objc_msgSend(objc_getClass(" + quoted(r->owner->objc_name) + "),sel_registerName("
+            + quoted(r->external_name) + "))";
+    }
+    if (r->is_static) return r->cpp + "(" + (list.empty() ? list : list.substr(1)) + ")";
+    if (r->constructor && meta && !callee.inherited) {
+        String tag = callee.owner->base->tag;
+        return "ps_construct<" + tag + ">(" + self + ",&" + r->cpp + "," + std::to_string(r->slot) + list + ")";
+    }
+    if (r->class_method && !meta) self = "ps_class(" + self + ")";
+    if (r->owner->record_receiver() && self != "ps_self") self = "ps_record_self(" + self + ")";
+    if (r->destructor && !callee.inherited) return "ps_free(" + self + ")";
+    if (r->slot >= 0 && !callee.inherited && r->owner->kind == Kind::Class)
+        return "ps_virtual<decltype(&" + r->cpp + ")>(" + self + "," + std::to_string(r->slot) + list + ")";
+    return r->cpp + "(" + self + list + ")";
+}
+
+} // namespace Ftl::Pascal

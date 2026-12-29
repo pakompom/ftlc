@@ -1,0 +1,288 @@
+"""Behavior of the bundled Pascal units."""
+
+from pascal.support import check
+
+
+def test_rectangles(compiler, work):
+    check(compiler, work, """
+program Rectangles;
+uses Types, Math;
+var A,B: TRect; F: TRectF; P: TPoint; D: Double;
+begin
+  A := Types.Rect(1,2,8,9);
+  B := Rect(4,5,10,12);
+  if not IntersectRect(A,A,B) then Halt(1);
+  P := A.TopLeft;
+  if not PtInRect(A,P) or PtInRect(A,A.BottomRight) then Halt(2);
+  WriteLn(P.X, ' ', P.Y, ' ', A.Width, ' ', A.Height);
+  if not IntersectRect(F,A,RectF(3,6.5,7.25,10)) then Halt(3);
+  if (F.Left<>4) or (F.Top<>6.5) or (F.Right<>7.25) or (F.Bottom<>9) then Halt(4);
+  A.Intersect(Bounds(4,3,2,4));
+  if A.IsEmpty or (A.CenterPoint.X <> 5) or (A.CenterPoint.Y <> 6) then Halt(5);
+  D := EnsureRange(Hypot(3,4), 1.0, 4.25);
+  WriteLn(Ceil(D), ' ', Floor(-D), ' ', Min(12,Max(1,-1)));
+end.
+""", "4 5 4 4\n5 -5 1\n")
+
+
+def test_math_modes(compiler, work):
+    check(compiler, work, """
+program MathModes;
+uses Math, BaseMath;
+var Flags: TArithmeticExceptions; Bits: QWord; N,Z: Double;
+begin
+  Flags := GetExceptionMask;
+  if Flags<>SetExceptionMask(exAllArithmeticExceptions) then Halt(1);
+  if GetExceptionMask<>exAllArithmeticExceptions then Halt(2);
+  Bits := $7FF8000000000000;
+  Move(Bits,N,SizeOf(N));
+  Z := 0;
+  if not IsNaN(Min(Z,N)) or (Max(N,Z)<>0) then Halt(3);
+  ClearExceptions(False);
+  if GetExceptions<>[] then Halt(4);
+  SetExceptionMask(Flags);
+  WriteLn('ok')
+end.
+""", "ok\n")
+
+
+def test_conversion(compiler, work):
+    check(compiler, work, """
+program Conversion;
+uses SysUtils;
+var N: Integer; S: string; W: UnicodeString;
+begin
+  if TryStrToInt('2147483648', N) then Halt(1);
+  if StrToIntDef('12z', 9) <> 9 then Halt(2);
+  S := Trim('  BaNaNa  ');
+  WriteLn(StringReplace(S, 'na', 'K', [rfReplaceAll, rfIgnoreCase]));
+  WriteLn(UpperCase(S), ' ', LowerCase(S), ' ', IntToHex(42,4));
+  W := 'Ёж, ёж';
+  if WideStringReplace(W,'ёж','fox',[rfIgnoreCase,rfReplaceAll]) <> 'fox, fox' then Halt(4);
+  if WideLowerCase(W) <> 'ёж, ёж' then Halt(5);
+  try
+    N := StrToInt('x');
+    Halt(3)
+  except
+    on E: EConvertError do WriteLn(IntToStr(StrToInt('$2A')))
+  end
+end.
+""", "BaKK\nBANANA banana 002A\n42\n")
+
+
+def test_format(compiler, work):
+    check(compiler, work, """
+program Formatting;
+uses SysUtils;
+begin
+  WriteLn(Format('%s %.3d %5.2f %X %%', ['test', 7, 2.5, 255]));
+  WriteLn(Format('%1:s %0:s', ['last', 'first']));
+  try
+    raise Exception.CreateFmt('error %d', [12])
+  except
+    on E: Exception do WriteLn(E.Message)
+  end
+end.
+""", "test 007  2.50 FF %\nfirst last\nerror 12\n")
+
+
+def test_list_bounds(compiler, work):
+    check(compiler, work, """
+program ListBounds;
+uses Classes, SysUtils;
+var L: TList; P: Pointer; I: Integer;
+begin
+  L := TList.Create;
+  L.Insert(0, nil);
+  for I := 1 to 4 do
+    try
+      case I of
+        1: P := L[-1];
+        2: L[1] := nil;
+        3: L.Insert(2, nil);
+        4: L.Delete(1)
+      end;
+      Halt(1)
+    except
+      on E: EListError do
+        if E.Message <> 'List index out of bounds' then Halt(2)
+    end;
+  Writeln(L.Count);
+  L.Free
+end.
+""", "1\n")
+
+
+def test_lists(compiler, work):
+    check(compiler, work, """
+program Lists;
+uses Classes, SysUtils, SyncObjs;
+var A,B: Integer; L: TList; Lock: TCriticalSection; T: TThreadList;
+begin
+  L := TList.Create;
+  Lock := TCriticalSection.Create;
+  Lock.Enter;
+  try
+    if (L.First<>nil) or (L.Last<>nil) then Halt(3);
+    A := 7; B := 8;
+    L.Add(@A); L.Insert(0,@B);
+    WriteLn(PInteger(L[0])^, ' ', PInteger(L.Last)^);
+    L.Exchange(0,1);
+    if L.Remove(@A) <> 0 then Halt(1);
+    WriteLn(L.Count, ' ', PInteger(L.List^[0])^)
+  finally
+    Lock.Leave; Lock.Free;
+    FreeAndNil(L)
+  end;
+  if L <> nil then Halt(2);
+  T := TThreadList.Create;
+  T.Add(@A);
+  T.Add(@A);
+  T.Duplicates := dupAccept;
+  T.Add(@A);
+  L := T.LockList;
+  try
+    if L.Count <> 2 then Halt(4)
+  finally T.UnlockList end;
+  T.Free
+end.
+""", "8 7\n1 8\n")
+
+
+def test_name_value_pairs(compiler, work):
+    check(compiler, work, """
+program NamePairs;
+uses Classes;
+var L: TStrings;
+begin
+  L := TStringList.Create;
+  L.Add('comment');
+  L.Add('Mode=A=B');
+  L.Values['flag'] := 'on';
+  Writeln(L.IndexOfName('comment'),' ',L.Names[1],' ',L.Values['mode']);
+  L.Values['MODE'] := 'quoted';
+  L.Values['flag'] := '';
+  L.Delete(0);
+  Writeln(L.Count,' ',L[0]);
+  L.NameValueSeparator := ':';
+  L.Values['new'] := 'a:b';
+  WriteLn(L.Names[1],' ',L.Values['NEW']);
+  L.Free
+end.
+""", "-1 Mode A=B\n1 MODE=quoted\nnew a:b\n")
+
+
+def test_output_alias(compiler, work):
+    check(compiler, work, """
+program TargetName;
+uses Strings;
+const Target = {$I %FPCTARGET%};
+var F: Text; Buffer: array[0..20] of Char;
+begin
+  if Target <> {$I %FPCTARGETCPU%} then Halt(1);
+  StrCopy(@Buffer[0],'end');
+  {$I-}Rewrite(F);{$I+}
+  if IOResult <> 102 then Halt(2);
+  Assign(F,'');
+  Rewrite(F);
+  Write('end=');
+  WriteLn(F,Strings.StrLen(@Buffer[0]));
+  Close(F);
+  WriteLn(Ord(StrEnd(@Buffer[0])^))
+end.
+""", "3\nend=0\n")
+
+
+def test_streams(compiler, work):
+    check(compiler, work, """
+program Streams;
+uses SysUtils, Classes;
+var Lines: TStringList; A: TFileStream; B: TMemoryStream;
+    Found: TSearchRec; S, Path: string;
+begin
+  if not ForceDirectories('nested/data') then Halt(1);
+  Path := ChangeFileExt('nested/data/notes.raw','.txt');
+  Lines := TStringList.Create;
+  Lines.Text := 'alpha'#13#10'beta';
+  Lines.SaveToFile(Path);
+  Lines.Clear;
+  Lines.LoadFromFile(Path);
+  WriteLn(Lines.Count, ' ', Lines[1]);
+  Lines.Free;
+  A := TFileStream.Create(Path,fmOpenRead);
+  B := TMemoryStream.Create;
+  B.CopyFrom(A,0);
+  A.Free;
+  SetLength(S,B.Size);
+  B.Position := 0;
+  B.ReadBuffer(S[1],Length(S));
+  B.Position := 6;
+  Lines := TStringList.Create;
+  Lines.LoadFromStream(B);
+  if (Lines.Count<>1) or (Lines[0]<>'beta') then Halt(4);
+  B.Clear;
+  Lines.SaveToStream(B);
+  if B.Size<>5 then Halt(5);
+  Lines.Free;
+  B.Free;
+  Write(S);
+  if FindFirst(ExtractFilePath(Path)+'*.txt',faAnyFile,Found) <> 0 then Halt(2);
+  WriteLn(Found.Name, ' ', Found.Size);
+  FindClose(Found);
+  if not DeleteFile(Path) then Halt(3)
+end.
+""", "2 beta\nalpha\nbeta\nnotes.txt 11\n")
+
+
+def test_worker(compiler, work):
+    check(compiler, work, """
+program Workers;
+uses cthreads, Classes, SysUtils;
+type
+  TWorker = class(TThread)
+    Input: Integer;
+    procedure Execute; override;
+  end;
+procedure TWorker.Execute;
+begin
+  if (TThread.CurrentThread <> Self) or (GetCurrentThreadID = MainThreadID) then Halt(1);
+  if Input < 0 then raise Exception.Create('background exception');
+  ReturnValue := Input * 2
+end;
+var W: TWorker;
+begin
+  W := TWorker.Create(True);
+  W.Input := 21;
+  W.Start;
+  WriteLn(W.WaitFor);
+  if not W.Finished then Halt(2);
+  W.Free;
+  W := TWorker.Create(True);
+  W.Input := -1;
+  W.Start;
+  W.WaitFor;
+  if W.FatalException = nil then Halt(3);
+  WriteLn(Exception(W.FatalException).Message);
+  W.Free
+end.
+""", "42\nbackground exception\n")
+
+
+def test_dates_and_separators(compiler, work):
+    check(compiler, work, """
+program Dates;
+uses SysUtils, DateUtils;
+var D: TDateTime; Year,Month,Day: Word; Settings: TFormatSettings;
+begin
+  if TryEncodeDate(1900,2,29,D) then Halt(1);
+  D := EncodeDate(2000,2,29) + EncodeTime(13,4,7,8);
+  DecodeDate(D,Year,Month,Day);
+  if (Year <> 2000) or (Month <> 2) or (Day <> 29) then Halt(2);
+  WriteLn(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz',D));
+  WriteLn(DateTimeToUnix(UnixToDateTime(-1)), ' ', CompareDateTime(D,UnixToDateTime(0)));
+  Settings := DefaultFormatSettings;
+  DecimalSeparator := ',';
+  WriteLn(FloatToStrF(StrToFloat('1,25'),ffFixed,1,2));
+  WriteLn(Round(StrToFloatDef('3.5',0,Settings)*10))
+end.
+""", "2000-02-29 13:04:07.008\n-1 1\n1,25\n35\n")

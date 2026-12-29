@@ -1,0 +1,320 @@
+// MIT License, see LICENSE
+#include "pascal/model.h"
+#include "support/diag.h"
+
+namespace Ftl::Pascal {
+
+// This prelude is compiled with the program. No runtime source search path
+// or Pascal installation is consulted when the compiler is run.
+String runtime() {
+    return R"pas(
+#include <cstdint>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cmath>
+#include <cerrno>
+#include <ctime>
+#include <limits>
+#include <new>
+#include <initializer_list>
+#include <functional>
+#include <exception>
+#include <stdexcept>
+#include <mutex>
+)pas"
+#include "pascal/rtl/heap.inc"
+#include "pascal/rtl/values.inc"
+#include "pascal/rtl/numbers.inc"
+#include "pascal/rtl/objects.inc"
+#include "pascal/rtl/intrinsics.inc"
+#include "pascal/rtl/library.inc"
+#include "pascal/rtl/platform.inc"
+    ;
+}
+
+String param_type(const Param& p) {
+    if (p.type->kind == Kind::Untyped) return p.pass == Pass::Const ? "const void*" : "void*";
+    String cpp = p.type->cpp;
+    if (p.type->kind == Kind::Open) return cpp;
+    if (p.pass == Pass::Var || p.pass == Pass::Out) return cpp + "&";
+    if (p.pass == Pass::ConstRef || (p.pass == Pass::Const && !p.type->ordinal() && !p.type->pointer() &&
+        !p.type->real() && p.type->kind != Kind::Proc)) return cpp + " const&";
+    return cpp;
+}
+
+static String parameter_list(Routine* r, bool names) {
+    String args;
+    if (r->owner && !r->is_static) {
+        args = r->class_method ? "PsVmt*" : r->owner->kind == Kind::Helper
+            ? r->owner->base->cpp + "*" : r->owner->tag + "*";
+        if (names) args += " ps_self";
+    }
+    for (auto& p : r->params) {
+        if (!args.empty()) args += ",";
+        args += param_type(p);
+        if (names) args += " " + r->scope->local(p.name)->cpp;
+    }
+    if (r->varargs) args += args.empty() ? "..." : ",...";
+    return "(" + args + ")";
+}
+
+// C++ permits unwinding from [[noreturn]], while the Pascal directive
+// forbids an escaping raise. A routine starting with an unconditional
+// raise still satisfies the C++ contract, including across unit boundaries.
+static bool never_returns(const Routine* r) {
+    if (r->no_return) return true;
+    if (!r->body) return false;
+    const Token& first = r->body.begin[1]; // after begin
+    return first.kind == TK::Id && !first.escaped && first.text() == "raise";
+}
+
+String Compiler::signature(Routine* r, bool names) {
+    String prefix = never_returns(r) ? "[[noreturn]] " : "";
+    if (r->no_inline) prefix += "[[gnu::noinline]] ";
+    else if (r->share_body()) prefix += "inline ";
+    return prefix + r->result->cpp + " " + r->cpp + parameter_list(r, names);
+}
+
+static void validate_external(At at, const String& name) {
+    if (name.empty() || (name.front() >= '0' && name.front() <= '9'))
+        error(*at, "invalid native identifier '" + name + "'");
+    for (char ch : name)
+        if (!(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') &&
+            !(ch >= '0' && ch <= '9') && ch != '_') error(*at, "invalid native identifier '" + name + "'");
+}
+
+String Compiler::emit_scope(Scope* s, bool global, String* imports) {
+    String out;
+    for (auto* v : s->vars) {
+        if (v->role == Role::Const && !v->typed_const) continue;
+        if (!v->external_name.empty()) {
+            validate_external(v->at, v->external_name);
+            String decl = "extern \"C\" " + v->type->cpp + " " + v->cpp + ";\n";
+            out += decl;
+            if (imports) *imports += decl;
+            continue;
+        }
+        if (v->absolute) continue;
+        if (imports) {
+            *imports += "extern ";
+            if (v->threadvar) *imports += "thread_local ";
+            *imports += v->type->cpp + " " + v->cpp + ";\n";
+        }
+        if (v->threadvar) out += "thread_local ";
+        else if (!global && v->typed_const) out += "static ";
+        out += v->type->cpp + " " + v->cpp;
+        if (!v->init.empty()) {
+            if (global && v->init.find("[&]") != String::npos) out += " = [](){return " + v->init + ";}()";
+            else out += " = " + v->init;
+        } else out += "{}";
+        out += ";\n";
+    }
+    return out;
+}
+
+String Compiler::emit_routine(Routine* r) {
+    if (!r->body) {
+        if (r->external || r->abstract || (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface))) return {};
+        error(*r->at, "missing body of '" + r->name + "'");
+    }
+    String out;
+    if (r->at->file) out += "\n#line " + std::to_string(r->at->line) + " " + quoted(*r->at->file) + "\n";
+    if (r->nested) out += r->cpp + " = [&]" + parameter_list(r, true) + " -> " + r->result->cpp;
+    else out += signature(r);
+    out += "{\n";
+    String cell = r->cpp + "_result";
+    if (r->result != b.nothing) out += r->result->cpp + " " + cell + "{};\n";
+    for (auto& p : r->params) {
+        auto name = r->scope->local(p.name)->cpp;
+        if (p.type->kind == Kind::Open && p.pass == Pass::Value) {
+            out += "auto " + name + "_copy=ps_copy(" + name + "); " + name + "=" + p.type->cpp + "(" + name + "_copy);\n";
+        } else if (p.pass == Pass::Out && (p.type->str() || p.type->kind == Kind::Dynamic || p.type->kind == Kind::Interface))
+            out += name + "=" + p.type->cpp + "{};\n";
+    }
+    out += emit_scope(r->scope, false);
+    // A nested procedure closes over its lexical frame. Declare all names
+    // first so forward references and mutual recursion share the same frame.
+    for (auto* child : r->children)
+        out += "std::function<" + child->result->cpp + parameter_list(child, false) + "> " + child->cpp + ";\n";
+    for (auto* child : r->children) out += emit_routine(child);
+    Parser p(*this, r->scope, r->body);
+    out += p.routine_body();
+    if (!p.done()) p.fail("unexpected input in routine body");
+    // A reference can come from an inner routine as well as this body.
+    for (auto* v : r->scope->vars)
+        if (v->role == Role::Var && !v->referenced && !v->absolute && v->external_name.empty())
+            warn_at(Warn::UnusedVariable, *v->at, "unused variable '" + v->at->spelling() + "'");
+    out += "ps_return: ";
+    // Both Exit and falling off the end must avoid returning into a caller
+    // whose continuation may have been eliminated.
+    if (never_returns(r))
+        out += "fprintf(stderr,\"noreturn routine %s returned\\n\"," + quoted(r->at->spelling()) + ");exit(255);\n}";
+    else out += r->result == b.nothing ? "return;\n}" : "return " + cell + ";\n}";
+    if (r->nested) out += ";";
+    return out + "\n";
+}
+
+static String emit_block(Compiler& compiler, Module* m, Range range, const String& name) {
+    Parser p(compiler, m->impl, range);
+    Routine main;
+    main.main = true;
+    main.result = compiler.b.nothing;
+    main.scope = m->impl;
+    p.proc = &main;
+    String body = p.statement_list();
+    if (!p.done()) p.fail("unexpected input in unit or program body");
+    return "void " + name + "(){\n{\n" + body + "}\nps_return:return;\n}\n";
+}
+
+// Group small units so the cost of parsing the shared declarations stays
+// bounded on large projects. Keep whole units together and use declaration
+// counts, so the mapping is stable across body edits and worker counts.
+static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& functions) {
+    UnorderedMap<Module*, usize> sizes;
+    usize total = 0;
+    for (auto* r : functions) {
+        Module* m = r->scope ? r->scope->module : nullptr;
+        if (!m || m->builtin || m->program || !r->body) continue;
+        ++sizes[m];
+        ++total;
+    }
+    Vec<Module*> units;
+    for (auto* m : order) {
+        if (m->builtin || m->program) continue;
+        if (m->initialization || m->finalization) ++sizes[m];
+        if (sizes[m]) units.push_back(m);
+    }
+    if (units.empty()) return 1;
+    usize count = min(units.size(), max(usize{4}, (total + 511) / 512));
+    Vec<usize> load(count);
+    std::stable_sort(units.begin(), units.end(), [&](Module* a, Module* b) { return sizes[a] > sizes[b]; });
+    for (auto* m : units) {
+        auto* lightest = std::min_element(load.data(), load.data() + count);
+        m->group = 1 + usize(lightest - load.data());
+        *lightest += sizes[m];
+    }
+    return count + 1;
+}
+
+String Translation::source(usize group) const {
+    const String& storage = group ? imports : definitions;
+    String out;
+    out.reserve(64 + header.size() + storage.size() + bodies[group].size());
+    if (bodies.size() > 1)
+        out += group ? "#define PS_IMPORT_RUNTIME 1\n" : "#define PS_IMPORT_RUNTIME 0\n";
+    out += header;
+    out += storage;
+    out += bodies[group];
+    return out;
+}
+
+Translation Compiler::build(bool separate) {
+    Translation result;
+    result.bodies.resize(separate ? assign_groups(order, functions) : 1);
+    String declarations, globals;
+    for (auto* r : functions) {
+        if (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface)) continue;
+        if (r->external) {
+            if (r->cpp.starts_with("ps_") && (r->owner == b.object || !r->sym->scope->module ||
+                                              r->sym->scope->module->builtin)) continue;
+            validate_external(r->at, r->cpp);
+            declarations += "extern \"C\" ";
+        }
+        declarations += signature(r, false) + ";\n";
+    }
+    for (auto* m : order) {
+        String* imports = result.bodies.size() > 1 ? &result.imports : nullptr;
+        globals += emit_scope(m->exports, true, imports);
+        globals += emit_scope(m->impl, true, imports);
+    }
+    // Keep an inline routine available at its call sites without adding
+    // every inline implementation to every object's dependency key.
+    struct InlineBody {
+        String text;
+        Vec<Routine*> calls;
+    };
+    UnorderedMap<Routine*, InlineBody> inlines;
+    Vec<Vec<Routine*>> uses(result.bodies.size());
+    // Each body has an independent scope and a known end. Resume there
+    // after a diagnostic instead of guessing how to resynchronize tokens.
+    for (auto* r : functions) {
+        temporary = 0;
+        Module* m = r->scope ? r->scope->module : nullptr;
+        usize group = m ? m->group : 0;
+        inline_uses = &uses[group];
+        try {
+            if (uses.size() > 1 && r->share_body()) {
+                auto& body = inlines[r];
+                uses[group].push_back(r);
+                inline_uses = &body.calls;
+                body.text = emit_routine(r);
+            } else result.bodies[group] += emit_routine(r);
+        }
+        catch (const Error&) { continue; }
+    }
+    String startup;
+    for (auto* m : order) {
+        auto block = [&](Range range, const String& name) {
+            temporary = 0;
+            inline_uses = &uses[m->group];
+            if (m->group) declarations += "void " + name + "();\n";
+            try {
+                result.bodies[m->group] += emit_block(*this, m, range, name);
+            } catch (const Error&) {}
+        };
+        if (m->initialization) {
+            block(m->initialization, m->prefix + "_init");
+            startup += m->prefix + "_init();\n";
+        }
+        if (m->finalization) {
+            block(m->finalization, m->prefix + "_fini");
+            startup += "ps_finish[ps_count++] = &" + m->prefix + "_fini;\n";
+        }
+    }
+    if (diag_errors()) diag_finish();
+    inline_uses = nullptr;
+    if (!inlines.empty()) for (usize i = 0; i < uses.size(); ++i) {
+        // An imported body can itself contain inline calls, including
+        // recursive ones. Include each definition once in first-use order.
+        UnorderedSet<Routine*> seen;
+        auto& pending = uses[i];
+        for (usize k = 0; k < pending.size(); ++k) {
+            auto* r = pending[k];
+            if (!seen.insert(r).second) continue;
+            const auto& body = inlines.at(r);
+            result.bodies[i] += body.text;
+            pending.insert(pending.end(), body.calls.begin(), body.calls.end());
+        }
+    }
+    if (heap_stats) result.header += "#define PS_TRACK_HEAP 1\n";
+    result.header += runtime();
+    if (units.contains("fpwritejpeg")) result.header +=
+#include "pascal/rtl/images.inc"
+    ;
+    result.header += "\n#line 1 \"<Pascal declarations>\"\n";
+    result.header += emit_types();
+    result.header += declarations;
+    result.definitions = emit_vtables();
+    result.definitions += globals;
+    String& out = result.bodies[0];
+    out += "\n#line 1 \"<Pascal startup>\"\nint main(int argc,char** argv){\nps_argc=argc;ps_argv=argv;\n";
+    out += "void (*ps_finish[" + std::to_string(order.size()) + "])();int ps_count=0;\n";
+    out += "try { try {\n" + startup + "} catch (...) { while(ps_count)ps_finish[--ps_count](); throw; }\n";
+    out += "while(ps_count)ps_finish[--ps_count]();\n} catch (PsException& ex) {\n";
+    out += "fprintf(stderr,\"Unhandled exception %s\",ex.object->vmt->name);\n";
+    if (auto it = units.find("sysutils"); it != units.end()) {
+        auto* exc = it->second->exports->local("exception");
+        if (exc && exc->type->member("message")) {
+            auto* t = exc->type;
+            out += "if(ps_is(ex.object,&" + t->tag + "_vmt)) fprintf(stderr,\": %s\",((" + t->cpp + ")ex.object)->"
+                + t->member("message")->cpp + ".data());\n";
+        }
+    }
+    out += "fprintf(stderr,\"\\n\");return 217; }\nreturn ps_exitcode;\n}\n";
+    if (options.verbose) std::fprintf(stderr, "Pascal: %zu modules, %zu routines\n", modules.size(), functions.size());
+    return result;
+}
+
+} // namespace Ftl::Pascal
