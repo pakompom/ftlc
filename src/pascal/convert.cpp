@@ -151,6 +151,18 @@ static String method_value(Routine* r, const Expr& e, Type* t) {
 Expr Parser::convert(Expr e, Type* t, bool cast) {
     Type* from = e.type;
     if (!from || !t) fail("missing type in conversion");
+    // A view can change representation without changing the owner that
+    // backs it, including a pointer cast through a pointer-sized integer.
+    if (e.borrow && from != t && t != b.untyped &&
+        !(from->pointer() && t->pointer() && !e.lvalue &&
+          e.borrow->access != Projection::Access::Expression)) {
+        Expr source = e;
+        String name = fresh("view");
+        e.borrow.reset();
+        e.code = name;
+        if (!e.write.empty()) e.write = name;
+        return project(convert(std::move(e), t, cast), {std::move(source)}, {name});
+    }
     auto result = [&](String code) {
         Expr r(t, std::move(code));
         r.effect = e.effect;
@@ -287,8 +299,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         if (!cast) invalid();
         String owner = convert_impl::typed_string(e, t->base->wide);
         Expr r = result("(" + owner + ").data()");
-        r.borrow = std::make_shared<PointerBorrow>(t->base->wide ? b.wide : b.str,
-                                                  PointerBorrow::Access::Data, std::move(owner));
+        r.borrow = std::make_shared<Projection>(t->base->wide ? b.wide : b.str,
+                                               Projection::Access::Data, std::move(owner));
         return r;
     }
     if (t->kind == Kind::Pointer && (from->str() || from->array())) {
@@ -296,7 +308,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             !(from->kind == Kind::Dynamic && t == b.ptr)) invalid();
         Expr r = result("((" + t->cpp + ")(" + e.code + ").raw())");
         if (from->kind == Kind::String || from->kind == Kind::Dynamic)
-            r.borrow = std::make_shared<PointerBorrow>(from, PointerBorrow::Access::Raw, std::move(e.code));
+            r.borrow = std::make_shared<Projection>(from, Projection::Access::Raw, std::move(e.code));
         return r;
     }
     // A hard cast changes the view of storage. For temporaries, copy the

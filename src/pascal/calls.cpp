@@ -353,13 +353,13 @@ Optional<Expr> Parser::operator_call(At at, StringView operation, Vec<Expr> args
     return call(std::move(callee), std::move(args));
 }
 
-Shared<const PointerBorrow> PointerBorrow::offset(Type* ptr, String index, bool subtract, bool index_first) const {
-    auto plan = std::make_shared<PointerBorrow>(*this);
+Shared<const Projection> Projection::offset(Type* ptr, String index, bool subtract, bool index_first) const {
+    auto plan = std::make_shared<Projection>(*this);
     plan->offsets.push_back({ptr, std::move(index), subtract, index_first});
     return plan;
 }
 
-String PointerBorrow::capture(Parser& p, String& prefix, const String& held) const {
+String Projection::capture(Parser& p, String& prefix, const String& held) const {
     auto save = [&](const String& value) {
         String name = p.fresh();
         prefix += "auto " + name + "=(" + value + ");";
@@ -381,7 +381,7 @@ String PointerBorrow::capture(Parser& p, String& prefix, const String& held) con
     return value;
 }
 
-String PointerBorrow::project(Parser& p, Type* pointer) const {
+String Projection::project(Parser& p, Type* pointer) const {
     // A statement expression ends before its consumer. Carry the allocation
     // out alongside the address when the offset needs ordered evaluation.
     String prefix, held = p.fresh();
@@ -390,8 +390,47 @@ String PointerBorrow::project(Parser& p, Type* pointer) const {
     return "((" + pointer->cpp + ")" + p.sequenced(prefix, pair) + ".address)";
 }
 
+Expr Parser::project(Expr e, Vec<Expr> operands, Vec<String> names) {
+    auto plan = std::make_shared<Projection>();
+    plan->operands = std::move(operands);
+    plan->names = std::move(names);
+    plan->code = e.code;
+    plan->write = e.write;
+    auto inline_view = [&](String code, bool write) {
+        if (code.empty()) return code;
+        String values, bindings;
+        for (usize i = 0; i < plan->operands.size(); ++i) {
+            const Expr& operand = plan->operands[i];
+            const String& value = write ? operand.target() : operand.code;
+            if (i) values += ",";
+            // Deduce cv-qualification without spelling the expression twice.
+            // Braced initialization fixes the order of the saved operands.
+            values += "ps_operand<" + String(operand.lvalue ? "true" : "false") + ">(" + value + ")";
+            bindings += "auto&& " + plan->names[i] + "=ps_view." + (i ? "second" : "first") + ".value;";
+        }
+        return "ps_project(PsOperands{" + values + "},[](auto& ps_view)->decltype(auto){" + bindings +
+            "return (" + code + ");}).get()";
+    };
+    e.code = inline_view(e.code, false);
+    e.write = inline_view(e.write, true);
+    e.borrow = std::move(plan);
+    return e;
+}
+
 String Parser::capture(String& prefix, const Expr& e, Type* t, const String& value, bool ref) {
     String temp = fresh();
+    if (e.borrow && e.borrow->access == Projection::Access::Expression) {
+        const auto& plan = *e.borrow;
+        bool write = !e.write.empty() && value == e.write;
+        String code = write ? plan.write : plan.code;
+        for (usize i = 0; i < plan.operands.size(); ++i) {
+            const Expr& base = plan.operands[i];
+            String held = capture(prefix, base, base.type, write ? base.target() : base.code, base.lvalue);
+            prefix += "auto&& " + plan.names[i] + "=(" + held + ");";
+        }
+        prefix += String(ref ? "auto&& " : "auto ") + temp + "=(" + code + ");";
+        return temp;
+    }
     // A pointer into a computed string or array cannot outlive the full
     // expression that made it. Save its owner through the consuming operation.
     if (e.borrow) {
@@ -555,7 +594,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         bool untyped = t->kind == Kind::Untyped;
         String temp = fresh("ps_out");
         String bind;
-        String place = untyped ? args[i].target() : actual[i].lower(*this, actual[i].open() ? &bind : nullptr);
+        String place = untyped ? capture(bind, args[i], args[i].type, args[i].target(), true)
+                               : actual[i].lower(*this, &bind);
         bind += String(actual[i].open() ? "auto " : "auto& ") + temp + "=(" + place + ");";
         if (sequence && delphi) {
             if (output_locations.empty()) output_locations.resize(args.size());
@@ -587,9 +627,14 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
             if (step.part == calls::Step::Receiver) {
                 if (n + 1 != steps.size()) {
                     String temp = fresh("self");
-                    prefix += String(r->owner->record_receiver() ? "auto&& " : "auto ") + temp +
-                        "=(" + callee.receiver + ");";
-                    callee.receiver = temp;
+                    if (callee.receiver_value) {
+                        const Expr& base = *callee.receiver_value;
+                        callee.receiver = capture(prefix, base, base.type, base.code, base.lvalue);
+                    } else {
+                        prefix += String(r->owner->record_receiver() ? "auto&& " : "auto ") + temp +
+                            "=(" + callee.receiver + ");";
+                        callee.receiver = temp;
+                    }
                 }
                 continue;
             }
@@ -597,9 +642,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
                 // Evaluate a field's base now but use the pointer held in
                 // that field at call time. Indexed targets save the value.
                 bool field = callee.sym && callee.sym->role == Role::Field;
-                String temp = fresh("fn");
-                prefix += String(field ? "auto&& " : "auto ") + temp + "=(" + callee.code + ");";
-                callee.code = temp;
+                callee.code = capture(prefix, callee, callee.type, callee.code, field);
                 continue;
             }
             if (actual[i].managed_out()) {

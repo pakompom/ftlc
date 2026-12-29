@@ -109,6 +109,23 @@ template<class T> struct PsProjected {
     void* address;
 };
 
+// References preserve aliases; values own computed operands. Deduction keeps
+// constness without repeating an arbitrarily large operand in decltype.
+template<class T> struct PsOperand { T value; };
+template<bool Ref, class T> auto ps_operand(T&& value) {
+    using Saved = std::conditional_t<Ref, T&, std::remove_cvref_t<T>>;
+    return PsOperand<Saved>{std::forward<T>(value)};
+}
+template<class A, class B = PsOperand<int>> struct PsOperands { A first; B second{}; };
+template<class T, class F> struct PsProjection {
+    T operands;
+    F select;
+    decltype(auto) get() { return select(operands); }
+};
+template<class T, class F> auto ps_project(T&& operands, F select) {
+    return PsProjection<T, F>{std::forward<T>(operands), std::move(select)};
+}
+
 template<class C> struct PsText {
     C* ptr = nullptr;
     PsStringHeader* header() const { return (PsStringHeader*)ptr - 1; }

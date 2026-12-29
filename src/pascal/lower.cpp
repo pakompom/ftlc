@@ -8,10 +8,15 @@ namespace Ftl::Pascal::body {
 struct Writer {
     String out;
 
+    const String& preparation(const Statement& s, usize i = 0) {
+        static const String empty;
+        return i < s.preparations.size() ? s.preparations[i] : empty;
+    }
+
     void store(const Assignment& a) {
         if (a.kind == Assignment::Setter) out += a.value.code + ";\n";
         else if (a.kind == Assignment::AddressFirst)
-            out += "{auto* ps_dst=&(" + a.place.target() + ");*ps_dst=" + a.value.code + ";}\n";
+            out += "{" + a.prefix + "auto* ps_dst=&(" + a.place.target() + ");*ps_dst=" + a.value.code + ";}\n";
         else out += a.place.target() + " = " + a.value.code + ";\n";
     }
 
@@ -91,7 +96,8 @@ struct Writer {
         const Expr& values = s.args[0];
         auto* t = values.type;
         const String& seq = s.temp;
-        out += values.lvalue && (t->kind == Kind::Array || t->kind == Kind::Record) ? "{auto& " : "{auto ";
+        out += "{" + preparation(s);
+        out += values.lvalue && (t->kind == Kind::Array || t->kind == Kind::Record) ? "auto& " : "auto ";
         out += seq + "=" + values.code + ";\n";
         if (s.op == Op::Enumerator) {
             String iter = seq + "_iter";
@@ -124,7 +130,7 @@ struct Writer {
             break;
         case Op::Store: store(*s.store); break;
         case Op::Update:
-            out += "{auto& " + s.temp + "=" + s.args[0].target() + ";";
+            out += "{" + preparation(s) + "auto& " + s.temp + "=" + s.args[0].target() + ";";
             store(*s.store);
             out += "}\n";
             break;
@@ -152,6 +158,7 @@ struct Writer {
             out += "{\n";
             for (usize i = 0; i < s.args.size(); ++i) {
                 const auto& arg = s.args[i];
+                out += preparation(s, i);
                 // A record aliases its storage. A class receiver keeps
                 // the pointer it had on entry across later assignments.
                 out += arg.lvalue && arg.type->kind == Kind::Record ? "auto& " : "auto ";

@@ -19,6 +19,7 @@ struct Statement {
     Symbol* symbol = nullptr; // handler variable or label
     Type* match = nullptr; // typed exception handler
     Vec<Expr> args;
+    Vec<String> preparations; // owner captures emitted beside each bound reference
     Vec<Statement> parts;
     Unique<Assignment> store;
     Vec<StorageUse> uses;

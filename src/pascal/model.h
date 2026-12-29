@@ -49,27 +49,8 @@ struct Param {
     const DefaultArgument* def = nullptr;
 };
 
-// A cast changes the type used by the next offset, never the storage
-// keeping an earlier address alive. Keep the projections in source order
-// until we know the scope in which the consumer will evaluate the value.
-struct PointerBorrow {
-    enum class Access : u8 { Data, Raw };
-    struct Offset {
-        Type* pointer;
-        String index;
-        bool subtract, index_first;
-    };
-    Type* owner;
-    Access access;
-    String initializer;
-    Vec<Offset> offsets;
-    PointerBorrow(Type* t, Access a, String init) : owner(t), access(a), initializer(std::move(init)) {}
-    Shared<const PointerBorrow> offset(Type* ptr, String index, bool subtract, bool index_first) const;
-    String capture(Parser& p, String& prefix, const String& held) const;
-    String project(Parser& p, Type* pointer) const;
-};
-
 struct PrintFormat;
+struct Projection;
 struct Expr {
     Type* type = nullptr;
     At origin = nullptr;
@@ -101,8 +82,9 @@ struct Expr {
     bool address = false, untyped_address = false;
     Demand demand;
     String write; // alternate writable lvalue, e.g. detached string element
-    Shared<const PointerBorrow> borrow; // storage backing a pointer or a dereferenced lvalue
+    Shared<const Projection> borrow; // storage backing a projected view or address
     String receiver;
+    Shared<const Expr> receiver_value; // record storage needed by a scheduled receiver
     Type* owner = nullptr;
     const Vec<Symbol*>* candidates = nullptr; // only when overloads span lexical scopes
     Vec<Expr> items; // constructor elements, property indices or the two Slice operands
@@ -118,6 +100,34 @@ struct Expr {
     bool is_constant() const;
     bool bare_routine() const { return address && !untyped_address; }
     Type* set_base(Type* raw_set) const;
+};
+
+// C++ references and pointer-sized values do not extend the lifetime of the
+// managed storage from which they were selected. Retain the operands in the
+// consumer's scope, then reconstruct the selection using their saved names.
+struct Projection {
+    enum class Access : u8 { Data, Raw, Expression };
+    struct Offset {
+        Type* pointer;
+        String index;
+        bool subtract, index_first;
+    };
+    Type* owner = nullptr;
+    Access access = Access::Expression;
+    // Root address projections keep typed offsets in source order. Casts
+    // change the next offset's stride without changing this owner.
+    String initializer;
+    Vec<Offset> offsets;
+    Vec<Expr> operands;
+    Vec<String> names;
+    // Bodies come from ordinary typed lowering. Names are lexical bindings,
+    // never placeholders to find and replace inside generated C++.
+    String code, write;
+    Projection() = default;
+    Projection(Type* t, Access a, String init) : owner(t), access(a), initializer(std::move(init)) {}
+    Shared<const Projection> offset(Type* ptr, String index, bool subtract, bool index_first) const;
+    String capture(Parser& p, String& prefix, const String& held) const;
+    String project(Parser& p, Type* pointer) const;
 };
 
 // Both qualifiers can be calls. Keep their source and effects until the
@@ -136,6 +146,7 @@ struct StorageUse {
 struct Assignment {
     enum Form : u8 { ValueFirst, AddressFirst, Setter } kind;
     Expr place, value;
+    String prefix; // owners retained through an address-first store
 };
 
 struct DefaultArgument {
@@ -527,6 +538,7 @@ struct Parser {
     Expr call(Expr callee, Vec<Expr> args);
     Optional<Expr> operator_call(At at, StringView operation, Vec<Expr> args, Type* target = nullptr);
     String capture(String& prefix, const Expr& e, Type* t, const String& value, bool ref = false);
+    Expr project(Expr e, Vec<Expr> operands, Vec<String> names);
     String sequenced(const String& prefix, const String& code) const;
     Expr unary(At op, Expr value);
     Expr binary(At op, Expr left, Expr right);

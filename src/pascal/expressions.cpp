@@ -178,6 +178,8 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
     if (base.is_type && owner->kind == Kind::Class) owner = p.c.meta(owner);
     Expr e = symbol(p, sym, at);
     e.receiver = base.code;
+    if (owner->kind == Kind::Record && sym->role != Role::Field && (!base.lvalue || base.borrow))
+        e.receiver_value = std::make_shared<Expr>(base);
     e.owner = owner;
     e.type_receiver = base.is_type;
     if (owner->kind == Kind::Record) e.storage = base.storage;
@@ -189,10 +191,18 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
         if (sym->role == Role::Property) error(*at, "instance property requires an object");
     }
     if (sym->role == Role::Field) {
+        bool retained = owner->kind == Kind::Record && (!base.lvalue || base.borrow);
+        Expr source;
+        String name;
+        if (retained) {
+            source = base;
+            base.code = name = p.fresh("view");
+        }
         e.code = "(" + base.code + ")" + (owner->kind == Kind::Record ? "." : "->") + sym->cpp;
         e.lvalue = owner->kind != Kind::Record || base.lvalue;
         e.demand.score |= 0x40;
         e.demand.extended = e.type->extended;
+        if (retained) e = p.project(std::move(e), {std::move(source)}, {name});
     }
     return e;
 }
@@ -204,7 +214,8 @@ static Expr property(Parser& p, Expr e, const Vec<Symbol*>& path, bool write, Ex
     // Accessors belong to the declaration. A new field or nonvirtual
     // method on a descendant cannot redirect an inherited property.
     Type* declaring = e.sym->scope->owner;
-    Expr dest(declaring, e.receiver, true);
+    Expr dest = e.receiver_value ? *e.receiver_value : Expr(declaring, e.receiver, true);
+    dest.type = declaring;
     dest.readonly = e.readonly;
     dest.storage = e.storage;
     dest.demand = e.demand;
@@ -236,7 +247,11 @@ static Expr dereference(Parser& p, const Expr& e) {
     Type* t = e.type->base;
     if (e.is_type) return selected_type(t);
     Expr ref(t, t == p.b.untyped ? "(*(unsigned char*)(" + e.code + "))" : "(*(" + e.code + "))", true);
-    if (!e.lvalue) ref.borrow = e.borrow;
+    if (e.borrow && e.borrow->access == Projection::Access::Expression) {
+        String name = p.fresh("view");
+        ref.code = "(*(" + name + "))";
+        ref = p.project(std::move(ref), {e}, {name});
+    } else if (!e.lvalue) ref.borrow = e.borrow;
     ref.effect = e.effect;
     ref.demand = {u16(e.demand.score | 0x40), t->extended};
     return ref;
@@ -262,9 +277,11 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
     Type* elem = t->str() ? (t->wide ? p.b.wch : p.b.ch) : t->base;
     if (e.is_type) return selected_type(elem);
     if (index.type->kind == Kind::Char && index.type->bytes == 1)
-        index.code = "(unsigned char)(" + index.code + ")";
+        index = p.convert(std::move(index), p.b.u8, true);
     bool fixed = t->kind == Kind::Array && e.sym && e.sym->role == Role::Var;
-    bool borrowed = e.borrow && !e.lvalue && t->kind == Kind::Pointer;
+    bool borrowed = e.borrow && e.borrow->access != Projection::Access::Expression &&
+        !e.lvalue && t->kind == Kind::Pointer;
+    bool retained = !borrowed && (e.borrow || (!e.lvalue && (t->array() || t->str())));
     bool index_first = false;
     String before;
     if (p.pos->mode.delphi_order && !index.constant && t->kind != Kind::Open) {
@@ -279,15 +296,24 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         }
         // An index can replace the array or pointer itself. Capture only
         // the index, then obtain the address of the selected element.
-        if (!fixed && (e.effect || index.effect) && (e.lvalue || t->kind == Kind::Pointer) &&
+        if (!fixed && (e.effect || index.effect) &&
             !left_first("[]", e.demand, index.demand)) {
             index_first = true;
-            if (!borrowed) {
+            if (!borrowed && !retained) {
                 String temp = p.fresh();
                 before = "(*({auto " + temp + "=(" + index.code + ");&(";
                 index.code = temp;
             }
         }
+    }
+    Expr source, selector;
+    String base_name, index_name;
+    if (retained) {
+        source = e;
+        selector = index;
+        e.code = base_name = p.fresh("view");
+        index.code = index_name = p.fresh("index");
+        selector.lvalue = false;
     }
     String sub = index.code;
     if (t->kind == Kind::Array && t->low != 0) sub = "((int64_t)(" + sub + ")-(" + std::to_string(t->low) + "))";
@@ -317,6 +343,10 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
     if (!before.empty()) {
         r.code = before + r.code + ");}))";
         if (!r.write.empty()) r.write = before + r.write + ");}))";
+    }
+    if (retained) {
+        if (index_first) return p.project(std::move(r), {std::move(selector), std::move(source)}, {index_name, base_name});
+        return p.project(std::move(r), {std::move(source), std::move(selector)}, {base_name, index_name});
     }
     return r;
 }
@@ -836,6 +866,13 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             ref.untyped_address = !pos->mode.typed_address;
             ref.effect = e.effect;
             ref.demand.score = e.demand.score;
+            if (e.borrow && e.borrow->access == Projection::Access::Expression) {
+                String name = fresh("view");
+                ref.code = "((" + ptr->cpp + ")&(" + name + "))";
+                Expr source = e;
+                if (!e.readonly) source.code = e.target();
+                ref = project(std::move(ref), {std::move(source)}, {name});
+            }
             return ref;
         }
         return e;
@@ -884,7 +921,14 @@ Assignment Parser::assignment(Expr dest, Expr value) {
         warn_at(Warn::SelfAssign, *target, "'" + dest.sym->at->spelling() + "' is assigned to itself");
     access(dest, Access::Write);
     Expr rhs = convert(std::move(value), dest.type);
-    return {prepare ? Assignment::AddressFirst : Assignment::ValueFirst, std::move(dest), std::move(rhs)};
+    String prefix;
+    if (prepare && dest.borrow) {
+        dest.code = capture(prefix, dest, dest.type, dest.target(), true);
+        dest.write.clear();
+        dest.borrow.reset();
+    }
+    return {prepare ? Assignment::AddressFirst : Assignment::ValueFirst,
+            std::move(dest), std::move(rhs), std::move(prefix)};
 }
 
 } // namespace Ftl::Pascal

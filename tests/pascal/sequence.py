@@ -139,6 +139,70 @@ end.
 """, "b 21\nc 1234\nb 123\nb 123\nb 213\nz 213\nb 213\na 123\n")
 
 
+def test_managed_projection_owners(compiler, work):
+    source = """
+program ManagedProjections;
+{$mode delphi}
+{$pointermath on}
+type
+  TBytes = array of Byte;
+  TRow = record A, B: LongInt; Data: TBytes; P: PByte end;
+  PRow = ^TRow;
+  TRows = array of TRow;
+  TFixed = array[3..4] of LongInt;
+var N: Integer;
+function Bytes(X: Integer): TBytes;
+begin SetLength(Result, 2); Result[0] := X; Result[1] := X + 1 end;
+function Row(X: Integer): TRow;
+begin
+  Result.A := X; Result.B := X + 1; Result.Data := Bytes(X + 2);
+  Result.P := @Result.Data[1]
+end;
+function Rows(X: Integer): TRows;
+begin SetLength(Result, 1); Result[0] := Row(X) end;
+function Fixed(X: Integer): TFixed;
+begin Result[3] := X; Result[4] := X + 1 end;
+function Next: Integer;
+begin Result := 1 end;
+procedure ReadByte(constref X: Byte; Y: Integer);
+begin WriteLn(X, ' ', Y) end;
+procedure ReadInt(constref X: LongInt; Y: Integer);
+begin WriteLn(X, ' ', Y) end;
+procedure Change(var X: LongInt; Y: Integer);
+begin Inc(X, Y); WriteLn(X) end;
+procedure Raw(const X; Y: Integer);
+begin WriteLn(PByte(@X)^, ' ', Y) end;
+procedure Addr(X: Pointer; Y: Integer);
+begin WriteLn(PByte(X)^, ' ', Y) end;
+procedure One(X: Pointer);
+begin WriteLn(PByte(X)^) end;
+begin
+  ReadByte(Bytes(12)[1], Next);
+  ReadInt(Rows(34)[0].B, Next);
+  ReadInt(PRow(Pointer(Rows(56)))^.B, Next);
+  ReadByte(Rows(70)[0].Data[1], Next);
+  ReadByte(Row(80).Data[1], Next);
+  ReadInt(Fixed(88)[4], Next);
+  Change(Rows(90)[0].B, Next);
+  Raw(Bytes(100)[1], Next);
+  Addr(Pointer(PtrUInt(Pointer(Bytes(110))) + 1), Next);
+  Addr(Pointer(PtrUInt(Pointer(Bytes(120))) + Next), Next);
+  ReadInt(LongInt(Rows(130)[0].B), Next);
+  One(Pointer(PtrUInt(Pointer(Bytes(140))) + Next));
+  N := Rows(150)[0].Data[Next];
+  WriteLn(N);
+  ReadByte(Rows(160)[0].P^, Next);
+  Addr(Pointer(@Rows(170)[0].B), Next)
+end.
+"""
+    expected = "13 1\n35 1\n57 1\n73 1\n83 1\n89 1\n92\n101 1\n111 1\n121 1\n131 1\n141\n153\n163 1\n171 1\n"
+    for order in ("", "{$delphiorder on}"):
+        for ranges in ("", "{$R+}"):
+            for flags in ((), ("--separate",)):
+                check(compiler, work, source.replace("{$pointermath on}", "{$pointermath on}" + order + ranges),
+                      expected, flags=flags, levels=("-O3",))
+
+
 def test_ordered_call_unwind(compiler, work):
     check(compiler, work, """
 program Unwind;
@@ -227,3 +291,175 @@ begin
   Writeln(Total, ' ', Trace)
 end.
 """, "18 121234\n")
+
+
+def test_projection_operations(compiler, work):
+    source = """
+program ProjectionOperations;
+{$mode delphi}
+{$pointermath on}
+type TInts = array of Integer;
+     TStrings = array of AnsiString;
+     PText = ^AnsiString;
+     TChars = array of Char;
+     TCharTable = array[Char] of Integer;
+var Text: AnsiString; Table: TCharTable;
+function Ints: TInts;
+begin SetLength(Result,1); Result[0]:=7 end;
+function Strings: TStrings;
+begin SetLength(Result,1); Result[0]:=Text end;
+function Chars: TChars;
+begin SetLength(Result,1); Result[0]:=#255 end;
+function Next: Integer;
+begin Result:=1 end;
+procedure See(X,Y: Integer);
+begin Writeln(X,' ',Y) end;
+procedure Change(var X: Char; N: Integer);
+begin X:='x'; Writeln(X,' ',N) end;
+procedure PutOne(out X: AnsiString);
+begin X:='one'; Writeln(X) end;
+procedure Put(out X: AnsiString; N: Integer);
+begin X:='new'; Writeln(X,' ',N) end;
+procedure Raw(out X; N: Integer);
+begin PText(@X)^:='raw'; Writeln(PText(@X)^,' ',N) end;
+procedure Address(P: PChar; N: Integer);
+begin Writeln(P^,' ',N) end;
+begin
+  Text:='old';
+  See(-Ints[0],Next);
+  See(not Ints[0],Next);
+  See(-Ints[0]+Next,Next);
+  See(ShortInt(-Ints[0]),Next);
+  See(+ShortInt(Ints[0]),Next);
+  Writeln(-Ints[0],' ',not Ints[0]);
+  Change(Strings[0][1],Next);
+  Address(@Strings()[0][1],Next);
+  PutOne(Strings[0]);
+  Put(Strings[0],Next);
+  Raw(Strings[0],Next);
+  Table[#255]:=42;
+  See(Table[Chars[0]],Next);
+  Writeln(Text)
+end.
+"""
+    expected = "-7 1\n-8 1\n-6 1\n-7 1\n7 1\n-7 -8\nx 1\no 1\none\nnew 1\nraw 1\n42 1\nold\n"
+    for order in ("", "{$delphiorder on}"):
+        for ranges in ("", "{$R+}"):
+            for flags in ((), ("--separate",)):
+                check(compiler, work, source.replace("{$mode delphi}", "{$mode delphi}" + order + ranges),
+                      expected, flags=flags, levels=("-O3",))
+
+
+def test_projection_statement_owners(compiler, work):
+    source = """
+program ProjectionStatements;
+{$mode delphi}
+{$delphiorder on}
+type TFixed = array[0..1] of Integer;
+  TRow = record N: Integer; Data: TFixed end;
+  TRows = array of TRow;
+var P: ^Integer; I: Integer;
+function Rows: TRows;
+begin SetLength(Result,1); Result[0].N:=7; Result[0].Data[0]:=8; Result[0].Data[1]:=9; P:=@Result[0].N end;
+function Next: Integer;
+begin Writeln(P^); Result:=1 end;
+begin
+  Rows[0].N := Next;
+  with Rows[0] do begin Inc(N); Writeln(N, ' ', Data[0]) end;
+  for I in Rows[0].Data do Writeln(I)
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "7\n8 8\n8\n9\n", flags=flags, levels=("-O3",))
+        # Compound assignment binds the destination before its RHS too.
+        check(compiler, work, source.replace("Rows[0].N := Next", "Rows[0].N += Next"),
+              "7\n8 8\n8\n9\n", flags=flags, levels=("-O3",))
+
+
+def test_projection_receiver_owners(compiler, work):
+    source = """
+program ProjectionReceivers;
+{$mode delphi}
+{$delphiorder on}
+type TProc = procedure(X: Integer);
+     TRow = record
+       N: Integer;
+       Fn: TProc;
+       procedure Show(A,B: Integer);
+       function ReadN: Integer;
+       property Value: Integer read ReadN;
+     end;
+     TRows = array of TRow;
+var Trace: Integer;
+procedure TRow.Show(A,B: Integer);
+begin Writeln(N,' ',A,' ',B,' ',Trace); Trace:=0 end;
+function TRow.ReadN: Integer;
+begin Result:=N end;
+procedure Print(X: Integer);
+begin Writeln(X,' ',Trace); Trace:=0 end;
+function Rows: TRows;
+begin Trace:=Trace*10+1; SetLength(Result,1); Result[0].N:=7; Result[0].Fn:=Print end;
+function Step(N: Integer): Integer;
+begin Trace:=Trace*10+N; Result:=N end;
+function Pick(A,B: Integer): Integer;
+begin Trace:=Trace*10+4; Result:=0 end;
+procedure Pair(A,B: Integer);
+begin Writeln(A,' ',B,' ',Trace); Trace:=0 end;
+begin
+  Rows[Pick(0,0)].Show(Step(2),Step(3));
+  Pair(Rows[0].Value,Step(2));
+  Rows[Pick(0,0)].Fn(Step(2))
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "7 2 3 4132\n7 2 21\n2 412\n", flags=flags, levels=("-O3",))
+
+
+def test_projection_order(compiler, work):
+    source = """
+program ProjectionOrder;
+{$mode delphi}
+type TInts = array of Integer;
+     TRow = record Data: TInts end;
+     TRows = array of TRow;
+var Trace: Integer;
+function Step(N: Integer): Integer;
+begin Trace:=Trace*10+N; Result:=0 end;
+function Rows(N: Integer): TRows;
+begin Step(N); SetLength(Result,1); SetLength(Result[0].Data,1); Result[0].Data[0]:=7 end;
+procedure See(constref N: Integer; X: Integer);
+begin Writeln(N,' ',Trace); Trace:=0 end;
+begin
+  See(Rows(1)[Step(2)].Data[Step(3)],Step(4));
+  Writeln(Rows(1)[Step(2)].Data[Step(3)]+Step(4),' ',Trace); Trace:=0;
+  Writeln(Step(1)+Rows(2)[Step(3)].Data[Step(4)],' ',Trace)
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "7 1234\n7 1234\n7 1234\n", flags=flags, levels=("-O3",))
+        check(compiler, work, source.replace("{$mode delphi}", "{$mode delphi}{$delphiorder on}"),
+              "7 2134\n7 2134\n7 3241\n", flags=flags, levels=("-O3",))
+
+
+def test_deep_projection_owners(compiler, work):
+    depth = 18
+    types = "T0 = Integer;\n" + "".join(f"T{i} = array of T{i-1};\n" for i in range(1, depth + 1))
+    init = "".join("SetLength(Result" + "[0]" * i + ",1);\n" for i in range(depth))
+    path = "[0]" * depth
+    source = f"""
+program DeepProjection;
+{{$mode delphi}}
+type {types}
+function Make: T{depth};
+begin {init} Result{path} := 42 end;
+procedure See(constref N: Integer; X: Integer);
+begin WriteLn(N, ' ', X) end;
+function Next: Integer;
+begin Result := 1 end;
+begin
+  WriteLn(Make{path});
+  See(Make{path}, Next)
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "42\n42 1\n", flags=flags, levels=("-O3",))

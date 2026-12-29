@@ -144,6 +144,15 @@ Expr Parser::unary(At at, Expr e) {
     if (e.is_type || !t) error(*at, "expected operand of '" + at->text() + "'");
     if (t->kind == Kind::Record)
         if (auto overloaded = operator_call(at, at->text(), {e})) return std::move(*overloaded);
+    if (e.borrow) {
+        Expr source = e;
+        String name = fresh("view");
+        e.borrow.reset();
+        e.code = name;
+        e.write.clear();
+        source.lvalue = false;
+        return project(unary(at, std::move(e)), {std::move(source)}, {name});
+    }
     e.sym = nullptr;
     e.lvalue = false;
     e.write.clear();
@@ -235,6 +244,21 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         ((l->kind == Kind::Pointer && r->kind == Kind::Int) ||
          (r->kind == Kind::Pointer && l->kind == Kind::Int));
     bool first = offset || !mode.delphi_order || left_first(op, a, d, real, wide);
+    if (!lazy && ((left.borrow && left.borrow->access == Projection::Access::Expression) ||
+                  (right.borrow && right.borrow->access == Projection::Access::Expression))) {
+        Expr x = left, y = right;
+        String xn = fresh("left"), yn = fresh("right");
+        left.borrow.reset();
+        right.borrow.reset();
+        left.code = xn;
+        right.code = yn;
+        // The plan snapshots value operands. Storage projections retain
+        // references only while reconstructing those snapshots.
+        x.lvalue = y.lvalue = false;
+        Expr out = binary(at, std::move(left), std::move(right));
+        if (first) return project(std::move(out), {std::move(x), std::move(y)}, {xn, yn});
+        return project(std::move(out), {std::move(y), std::move(x)}, {yn, xn});
+    }
     bool sequence = effect && !lazy && !a.constant && !d.constant && !left.is_type && !right.is_type;
     bool borrowed_offset = offset && (l->kind == Kind::Pointer ? left.borrow && !left.lvalue
                                                                : right.borrow && !right.lvalue);

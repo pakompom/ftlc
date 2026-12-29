@@ -71,6 +71,16 @@ struct Binder {
         s.parts.push_back(one());
     }
 
+    String retain(Expr& value, bool ref, bool write = false) {
+        String prefix;
+        if (value.borrow) {
+            value.code = p.capture(prefix, value, value.type, write ? value.target() : value.code, ref);
+            value.write.clear();
+            value.borrow.reset();
+        }
+        return prefix;
+    }
+
     void enumerator(Statement& s, Expr var, Expr values, At at) {
         // Bind the implicit calls now so the emitted loop needs no lookup.
         Parser q(p.c, p.scope, at, at);
@@ -88,6 +98,8 @@ struct Binder {
         Expr cursor(init.type, s.temp + "_iter", true);
         Expr advance = member(cursor, "movenext");
         if (!advance.type || advance.type->kind != Kind::Bool) error(*at, "MoveNext must return Boolean");
+        s.preparations.push_back(retain(values, values.lvalue &&
+            (values.type->kind == Kind::Array || values.type->kind == Kind::Record)));
         s.args.push_back(std::move(values));
         s.args.push_back(std::move(init));
         s.args.push_back(std::move(advance));
@@ -141,6 +153,8 @@ struct Binder {
             element = Expr(item, s.temp + "_item", true);
         } else error(*at, "expected an enumerable value after 'in'");
         auto* counter = var.sym;
+        s.preparations.push_back(retain(values, values.lvalue &&
+            (values.type->kind == Kind::Array || values.type->kind == Kind::Record)));
         s.args.push_back(std::move(values));
         if (element.type) s.assign(q.assignment(std::move(var), std::move(element)));
         loop_body(s, counter);
@@ -210,6 +224,7 @@ struct Binder {
             p.withs.push_back({p.scope, Expr(e.type, local, true)});
             p.withs.back().value.readonly = e.readonly;
             p.withs.back().value.is_type = e.is_type;
+            s.preparations.push_back(retain(e, e.lvalue && e.type->kind == Kind::Record));
             s.args.push_back(std::move(e));
         } while (p.take(","));
         p.expect("do");
@@ -297,6 +312,7 @@ struct Binder {
             Expr target(lhs.type, s.temp, true);
             Expr value = p.binary(&op, target, p.expression());
             p.access(lhs, Access::Update);
+            s.preparations.push_back(retain(lhs, true, true));
             s.args.push_back(std::move(lhs));
             s.assign(p.assignment(std::move(target), std::move(value)));
             return;
