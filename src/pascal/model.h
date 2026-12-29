@@ -44,6 +44,7 @@ struct Param {
     const DefaultArgument* def = nullptr;
 };
 
+struct PrintFormat;
 struct Expr {
     Type* type = nullptr;
     At origin = nullptr;
@@ -64,6 +65,7 @@ struct Expr {
     String text; // literal bytes, or a full bitmap for a constant set constructor
     bool is_type = false;
     bool effect = false;
+    bool array_constructor = false; // plain [a,b] can still bind as an open array
     Demand demand;
     String write; // alternate writable lvalue, e.g. detached string element
     String pointer_owner; // keep a converted managed value alive through a sequenced call
@@ -75,7 +77,7 @@ struct Expr {
     Vec<Expr> items; // untyped bracket construction
     Type* set_element = nullptr; // inferred ordinal type, untyped for mixed open-array constructors
     At duplicate_element = nullptr;
-    String width, precision; // write formatting
+    Shared<const PrintFormat> format;
     Expr() = default;
     Expr(Type* t, String c, bool lv = false) : type(t), code(std::move(c)), lvalue(lv) {}
     String target() const { return write.empty() ? code : write; }
@@ -84,6 +86,12 @@ struct Expr {
     bool is_constant() const;
     bool bare_routine() const { return address && !untyped_address; }
     Type* set_base(Type* raw_set) const;
+};
+
+// Both qualifiers can be calls. Keep their source and effects until the
+// intrinsic schedules the complete argument, including any destination.
+struct PrintFormat {
+    Expr width, precision;
 };
 
 struct DefaultArgument {

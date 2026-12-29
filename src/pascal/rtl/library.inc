@@ -437,13 +437,14 @@ PS_RTL void ps_assign(PsBinaryFile& file, const PsStr& path) {
     file.width = 128;
 }
 PS_RTL void ps_close(PsBinaryFile& file, bool check) {
+    if (ps_io_pending(check)) return;
     if (file.fd < 0) { ps_io_fail(103, check); return; }
     int failed = close(file.fd);
     file.fd = -1;
     if (failed) ps_io_fail(101, check);
 }
 PS_RTL void ps_binary_open(PsBinaryFile& file, int width, bool create, bool check) {
-    if (ps_ioerror) return;
+    if (ps_io_pending(check)) return;
     if (!file.width) { ps_io_fail(102, check); return; }
     if (file.fd >= 0) ps_close(file, check);
     if (ps_ioerror) return;
@@ -453,7 +454,7 @@ PS_RTL void ps_binary_open(PsBinaryFile& file, int width, bool create, bool chec
     if (file.fd < 0) ps_io_fail(errno == ENOENT ? 2 : 5, check);
 }
 PS_RTL int64_t ps_records(PsBinaryFile& file, bool size, bool check) {
-    if (ps_ioerror) return 0;
+    if (ps_io_pending(check)) return 0;
     if (file.fd < 0) { ps_io_fail(103, check); return 0; }
     struct stat st;
     int64_t bytes = size ? (fstat(file.fd,&st) ? -1 : st.st_size) : lseek(file.fd,0,SEEK_CUR);
@@ -464,14 +465,14 @@ PS_RTL bool ps_eof(PsBinaryFile& file, bool, bool check) {
     return ps_records(file,true,check) <= ps_records(file,false,check);
 }
 PS_RTL void ps_seek(PsBinaryFile& file, int64_t pos, bool check) {
-    if (ps_ioerror) return;
+    if (ps_io_pending(check)) return;
     if (file.fd < 0) { ps_io_fail(103, check); return; }
     if (pos < 0 || pos > INT64_MAX/file.width || lseek(file.fd,pos*file.width,SEEK_SET) < 0)
         ps_io_fail(100, check);
 }
 PS_RTL int64_t ps_block(PsBinaryFile& file, const void* data, int64_t count,
                         bool writing, bool exact, bool check) {
-    if (ps_ioerror) return 0;
+    if (ps_io_pending(check)) return 0;
     if (file.fd < 0) { ps_io_fail(103, check); return 0; }
     if (count < 0 || count > INT64_MAX/file.width) { ps_io_fail(writing ? 101 : 100, check); return 0; }
     size_t bytes = count * file.width;

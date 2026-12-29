@@ -97,7 +97,7 @@ Module* Compiler::load(const String& path, const String& builtin) {
                 if (!m->exports->local(name)) define(m->exports, nullptr, Role::Intrinsic, b.nothing, name);
         }
         if (m->builtin && m->name == "strings") {
-            for (const char* name : {"strlen", "strcomp"})
+            for (const char* name : {"strlen", "strcomp", "strpas"})
                 define(m->exports, nullptr, Role::Intrinsic, b.nothing, name);
         }
         p.expect("implementation");

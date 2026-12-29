@@ -37,6 +37,97 @@ end.
           args=("two words",))
 
 
+def test_format_qualifier_order(compiler, work):
+    check(compiler, work, """
+program Qualifiers;
+{$mode delphi}
+var Trace, Width: Integer; S: array[0..1] of string; Field: function: Integer;
+function Step(Id, Value: Integer): Integer;
+begin Trace := 10*Trace + Id; Result := Value end;
+function Number: Double;
+begin Width := 6; Result := Step(1, 2) end;
+function Digits: Integer;
+begin Result := Step(3, 2) end;
+begin
+  Field := Digits;
+  Write('[', Number:Step(2, 6):Field, ']');
+  Writeln(Trace);
+  Trace := 0;
+  Str(Number:Step(2, 6):Digits, S[Step(4, 1)]);
+  Writeln('[', S[1], ']', Trace);
+  Width := 0;
+  Writeln('[', Number:Width:2, ']')
+end.
+""", "[  2.00]123\n[  2.00]4321\n[  2.00]\n")
+
+
+def test_intrinsic_values(compiler, work):
+    check(compiler, work, """
+program Values;
+type TColor = (red, green, blue); TColors = set of TColor;
+var Colors: TColors; Letters: set of Char; C: Char; N: Integer;
+    Fixed: array[1..3] of Char = ('a', #0, 'b');
+    Buffer: array[0..2] of Char = ('a', #0, 'b');
+begin
+  Val('42', N);
+  Include(Colors, green);
+  C := Chr(200);
+  Include(Letters, C);
+  Writeln(N, ' ', Low(TColors), ' ', High(Colors), ' ', green in Colors, ' ', C in Letters);
+  Exclude(Letters, C);
+  if C in Letters then Halt(1);
+  Writeln('[', Fixed, '] [', Buffer, ']')
+end.
+""", "42 red blue TRUE TRUE\n[a\0b] [a]\n")
+
+
+def test_intrinsic_argument_diagnostics(compiler, work):
+    # These must fail before lowering, with a span in the original call.
+    for call, bad, message in (
+        ("WriteLn(Integer)", "Integer", "expected a value"),
+        ("WriteLn(5:'x')", "'x'", "field width must be an integer"),
+        ("WriteLn(5.5:6:False)", "False", "precision must be an integer"),
+        ("WriteLn(F:8)", ":", "a file argument cannot"),
+        ("DumpExceptionBacktrace(I)", "I", "'dumpexceptionbacktrace' requires a text file variable"),
+        ("ReadLn(I:3)", ":", "formatting is only allowed"),
+        ("Str(1, S:3)", ":", "formatting is only allowed"),
+        ("Call(5:12)", ":", "formatting is only allowed"),
+        ("I := Succ(2:2)", ":", "formatting is only allowed"),
+        ("I := Integer(2:4)", ":", "formatting is only allowed"),
+        ("F := Default(TextFile)", "TextFile", "Default does not support"),
+        ("{$C-} Assert(1)", "1", "Assert requires a Boolean"),
+        ("{$C-} Assert(True, 2)", "2", "incompatible types"),
+        ("{$C+} Assert('text')", "'text'", "Assert requires a Boolean"),
+        ("SetLength(S, True)", "True", "'setlength' requires an integer"),
+        ("Inc(I, 1.5)", "1.5", "'inc' requires an integer"),
+        ("I := Random(False)", "False", "'random' requires an integer"),
+        ("I := SarLongInt(1, True)", "True", "'sarlongint' requires an integer"),
+        ("Include(A, other)", "other", "incompatible types"),
+        ("Move(I, I, 1.5)", "1.5", "'move' requires an integer"),
+        ("Delete(I, 1, 1)", "I", "Delete requires a string"),
+        ("UniqueString(I)", "I", "UniqueString requires a managed string"),
+    ):
+        reject(compiler, work, f"""program Invalid;
+type TFirst = (first, last); TSecond = (other, second);
+var I: Integer; A: set of TFirst; F: TextFile; S: string;
+procedure Call(X: Integer); begin end;
+begin
+  {call}
+end.
+""", f"main.pas:6:{3 + call.rindex(bad)}: error: {message}", flags=("--emit-cpp",))
+
+
+def test_default_record_file(compiler, work):
+    source = """program Defaults;
+type TData = record F: TextFile end;
+     TOuter = record Value: Integer; Items: array[1..2] of TData end;
+var State: TOuter;
+begin State := Default(TOuter); Writeln(State.Value) end.
+"""
+    check(compiler, work, source, "0\n", flags=("-Mdelphi",))
+    reject(compiler, work, source, "Default does not support 'TOuter'", flags=("-Mobjfpc",))
+
+
 def test_text_file(compiler, work):
     check(compiler, work, """
 program TextIO;
@@ -61,6 +152,134 @@ begin
   CloseFile(f)
 end.
 """, "42: hello world\nabc def\nnext TRUE\n")
+
+
+def test_typed_input(compiler, work):
+    reader = """
+unit Reader;
+interface
+type Color = (Red, Green, Blue);
+procedure ReadFields(var F: Text);
+implementation
+procedure ReadFields(var F: Text);
+var A, B, C, D: Integer; K: Byte; V: Double; H: Color; W: WideChar; Ch: Char;
+    Fixed: array[1..3] of Char; Buffer: array[0..2] of Char;
+begin
+  Read(F, A, B, C, D, K, V, H);
+  WriteLn(A,' ',B,' ',C,' ',D,' ',K,' ',V:0:2,' ',H);
+  WriteLn(Eoln(F), ' ', SeekEoln(F), ' ', Eoln(F));
+  if SeekEof(F) then Halt(1);
+  ReadLn(F, Fixed, Buffer, Ch);
+  WriteLn('[', Fixed, '] [', Buffer, '] ', Ch);
+  ReadLn(F, W, Ch);
+  WriteLn(Ord(W), ' ', Ch, ' ', Eof(F));
+  Read(F, Ch, A);
+  WriteLn(Ord(Ch), ' ', A)
+end;
+end.
+"""
+    source = """
+program TypedInput;
+uses cwstring, Reader;
+var F: Text;
+begin
+  Assign(F, 'fields.txt');
+  Reset(F);
+  ReadFields(F);
+  Close(F)
+end.
+"""
+    files = {"Reader.pas": reader,
+             "fields.txt": "$ff %101 &7 0xAB 258 1.25e1 grEEn \t\r\n\n  abcdxyz\réQ\n"}
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source,
+              "255 5 7 171 2 12.50 Green\nFALSE TRUE TRUE\n[abc] [dx] z\n233 Q TRUE\n26 0\n",
+              files=files, flags=flags)
+
+
+def test_input_status(compiler, work):
+    check(compiler, work, """
+program Status;
+uses SysUtils;
+var F: Text; I, J, Code: Integer; B: Byte; Done: Boolean; N: Int64;
+begin
+  Assign(F,'data.txt');
+  {$I-}
+  Flush(F);
+  Code := IOResult;
+  WriteLn(Code);
+  Rewrite(F);
+  WriteLn(F, '42xyz 7');
+  WriteLn(F, '256');
+  WriteLn(F, 'x y');
+  Done := Eof(F);
+  Code := IOResult;
+  WriteLn(Done, ' ', Code);
+  Reset(F);
+  Write(F, 66);
+  Close(F);
+  Code := IOResult;
+  WriteLn(Code);
+  I := 1; J := 2;
+  ReadLn(F,I,J);
+  Code := IOResult;
+  WriteLn(I,' ',J,' ',Code);
+  ReadLn(F,I);
+  WriteLn(I);
+  {$I+}{$R+}
+  B := 17;
+  try ReadLn(F,B); Halt(1) except on ERangeError do WriteLn('range ',B) end;
+  I := 42; N := 42;
+  try Read(F,I) except on E:EInOutError do WriteLn(I, ' ', E.ErrorCode) end;
+  try Read(F,N) except on E:EInOutError do WriteLn(N, ' ', E.ErrorCode) end;
+  {$I-} Flush(F); {$I+}
+  try ReadLn(F) except on E:EInOutError do WriteLn(E.ErrorCode, ' ', IOResult, ' ', SizeOf(IOResult)) end;
+  Close(F)
+end.
+""", "103\nTRUE 104\n105\n0 0 106\n7\nrange 17\n42 106\n0 106\n105 0 2\n")
+    reject(compiler, work, "var B: Boolean; begin Read(B) end.", "cannot read value of type")
+    reject(compiler, work, "var F: File; begin SeekEof(F) end.", "requires a text file variable")
+
+
+def test_word_memory(compiler, work):
+    check(compiler, work, """
+program WordMemory;
+var A, B: array[0..31] of Byte;
+begin
+  FillChar(A,SizeOf(A),0);
+  FillByte(B,SizeOf(B),0);
+  FillWord(A[1],3,$0100);
+  FillDWord(B[1],1,$00ff00ff);
+  WriteLn(CompareWord(A[1],B[1],2),' ',CompareByte(A[1],B[1],2),' ',CompareDWord(B[1],A[1],1));
+  WriteLn(IndexWord(A[1],3,256),' ',IndexByte(A[1],6,1),' ',IndexByte(A[1],6,2));
+  FillQWord(B[1],2,High(QWord));
+  WriteLn(IndexQWord(B[1],3,0),' ',IndexWord(B[1],8,0),' ',IndexDWord(B[1],5,0));
+  FillWord(B[4],2,65);
+  WriteLn(IndexChar(B,SizeOf(B),'A'),' ',IndexChar(B,8,WideChar(65)));
+  WriteLn(CompareChar(B,B,4),' ', CompareByte(B,B,0))
+end.
+""", "1 -1 -1\n0 1 -1\n2 -1 4\n4 2\n0 0\n")
+    reject(compiler, work, "var W: Word; begin FillWord(W,1,True) end.", "incompatible types")
+    reject(compiler, work, "var B: Byte; begin IndexByte(B,1,'X') end.", "incompatible types")
+
+
+def test_constructor_bounds(compiler, work):
+    check(compiler, work, """
+program Bounds;
+type Color = (Red, Green, Blue); Index = 2..5;
+     Fixed = array[Index] of Byte; Subset = set of Green..Blue;
+const Colors = [Green, Blue];
+var S: string[15];
+function Element: Integer;
+begin Halt(99) end;
+begin
+  WriteLn(High([1,2]),' ',High([1..3]),' ',Low([1,2]),' ',Length([Element,Element]));
+  WriteLn(High([]),' ', Low([]),' ', Length([]),' ',Length([1,1]));
+  WriteLn(High([Red,Blue]),' ',High([Red..Green]),' ',Low(Colors),' ',Low(Subset));
+  WriteLn(SizeOf(High(Fixed)), SizeOf(High([1,2])), SizeOf(High([1..3])), SizeOf(Length(S)))
+end.
+""", "1 255 0 2\n-1 0 0 2\n1 Blue Red Green\n1411\n")
+    reject(compiler, work, "begin WriteLn(Length([1..3])) end.", "invalid argument for 'length'")
 
 
 def test_move(compiler, work):
@@ -312,14 +531,18 @@ type
   TDistinct = type Extended;
   TPoint = record X, Y: Integer end;
 var info: PTypeInfo;
+procedure Unevaluated;
+begin Halt(99) end;
 begin
   WriteLn(TypeInfo(TAlias) = TypeInfo(Double), ' ', TypeInfo(TDistinct) = TypeInfo(Double));
   info := TypeInfo(TDistinct);
   WriteLn(info^.Kind, ' ', info^.Name);
   WriteLn(GetTypeName(TypeInfo(TPoint)), ' ', GetTypeName(TypeInfo(Integer)));
-  WriteLn(PTypeInfo(TypeInfo(CodePointer))^.Kind)
+  WriteLn(PTypeInfo(TypeInfo(CodePointer))^.Kind);
+  info := TypeInfo(Unevaluated);
+  WriteLn(info^.Kind, ' ', info^.Name, ' ', SizeOf(Unevaluated()))
 end.
-""", "TRUE FALSE\ntkFloat TDistinct\nTPoint LongInt\ntkPointer\n")
+""", "TRUE FALSE\ntkFloat TDistinct\nTPoint LongInt\ntkPointer\ntkInteger $void 0\n")
 
 
 def test_character_pointers(compiler, work):

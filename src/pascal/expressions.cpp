@@ -117,6 +117,7 @@ static Expr symbol(Symbol* s) {
     if (s->role == Role::Const && !s->typed_const) {
         Expr e = s->value;
         e.origin = nullptr; // diagnose at this use, not the constant's initializer
+        e.array_constructor = false; // a named set has already acquired its element domain
         e.readonly = true;
         e.invoked = false;
         return e;
@@ -273,13 +274,35 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
             }
             if (callee->is_type) hint = callee->type;
         }
+        const auto* sym = callee ? callee->sym : nullptr;
+        bool intrinsic = sym && sym->role == Role::Intrinsic;
         Expr a = p.expression(0, hint);
-        if (a.type->kind == Kind::Proc && !a.is_type && callee && callee->sym &&
-            callee->sym->role == Role::Intrinsic && (callee->sym->name == "write" || callee->sym->name == "writeln"))
+        bool write = intrinsic && (sym->name == "write" || sym->name == "writeln");
+        if (write && a.type->kind == Kind::Proc && !a.is_type)
             a = p.call(std::move(a), {});
-        if (p.take(":")) {
-            a.width = p.expression().code;
-            if (p.take(":")) a.precision = p.expression().code;
+        if (p.is(":")) {
+            if (!write && !(intrinsic && sym->name == "str" && args.empty()))
+                p.fail("formatting is only allowed in Write, WriteLn and the first argument of Str");
+            if (write && args.empty() && a.type->cpp == "PsFile")
+                p.fail("a file argument cannot have a field width");
+            auto qualifier = [&](const char* name) {
+                p.expect(":");
+                At at = p.pos;
+                Expr e = p.expression(0, p.b.i32);
+                if (write && !e.is_type && e.type->kind == Kind::Proc)
+                    e = p.call(std::move(e), {});
+                if (e.is_type || e.type->kind != Kind::Int) error(*at, String(name) + " must be an integer");
+                e = p.convert(std::move(e), p.b.i32);
+                e.origin = at;
+                return e;
+            };
+            auto format = std::make_shared<PrintFormat>();
+            format->width = qualifier("field width");
+            if (p.is(":")) {
+                if (!a.type->real()) p.fail("only a real value accepts a precision");
+                format->precision = qualifier("precision");
+            }
+            a.format = std::move(format);
         }
         args.push_back(std::move(a));
     } while (p.take(","));
@@ -517,6 +540,7 @@ Expr Parser::primary(Type* expected) {
         }
         if (has_range && e.set_element == b.untyped)
             error(*at, "set range requires compatible ordinal elements");
+        e.array_constructor = !has_range;
         if (e.literal) e.text.assign(reinterpret_cast<const char*>(seen), sizeof seen);
         return e;
     }
