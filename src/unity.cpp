@@ -158,6 +158,7 @@
 #include "pascal/statements.cpp"
 #include "pascal/flow.cpp"
 #include "pascal/lower.cpp"
+#include "pascal/groups.cpp"
 #include "pascal/emit.cpp"
 #include "pascal/units.cpp"
 #include "driver/main.cpp"

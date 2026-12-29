@@ -414,6 +414,7 @@ struct Compiler {
     String emit_types(const UnorderedSet<Type*>* selected = nullptr, const UnorderedSet<Type*>* prior = nullptr);
     String emit_vtables();
     String signature(Routine* r, bool names = true);
+    String prototype(Routine* r);
     String emit_routine(Routine* r);
     String emit_scope(Scope* s, bool global, String* imports = nullptr);
     Module* load(const String& path, const String& builtin = {});

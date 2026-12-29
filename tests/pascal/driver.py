@@ -475,7 +475,7 @@ type TPrivate = record Value: Integer end;
 var State: TPrivate;
 procedure Inspect(constref Item: TPrivate); cdecl; external name 'inspect_item';
 function ReadValue: Integer;
-begin State.Value := 17; Result := State.Value end;
+begin Result := State.Value + 17 end;
 end.
 """)
     other = work / "Other.pas"
@@ -500,8 +500,11 @@ end.
     storage.write_text(storage.read_text().replace("type TPrivate", "type TAdded = record X: Int64 end; TPrivate"))
     assert build(2, "17 10\n") == all_objects - unrelated
     build(0, "17 10\n")
+    # Only startup needs the new entry point's declaration.
+    storage.write_text(storage.read_text().replace("end.", "initialization State.Value := 1; end."))
+    assert build(2, "18 10\n") == all_objects - unrelated
     storage.write_text(storage.read_text().replace("TPublic = record Value", "TPublic = record Extra, Value"))
-    build(3, "17 10\n")
+    build(3, "18 10\n")
 
 
 def test_inline_private_type_dependencies(compiler, work):

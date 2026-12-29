@@ -1,5 +1,5 @@
 // MIT License, see LICENSE
-#include "pascal/model.h"
+#include "pascal/groups.h"
 #include "support/diag.h"
 
 namespace Ftl::Pascal {
@@ -83,6 +83,15 @@ static void validate_external(At at, const String& name) {
     for (char ch : name)
         if (!(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') &&
             !(ch >= '0' && ch <= '9') && ch != '_') error(*at, "invalid native identifier '" + name + "'");
+}
+
+String Compiler::prototype(Routine* r) {
+    if (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface)) return {};
+    if (!r->external) return signature(r, false) + ";\n";
+    auto* unit = r->sym->scope->module;
+    if (r->cpp.starts_with("ps_") && (r->owner == b.object || !unit || unit->builtin)) return {};
+    validate_external(r->at, r->cpp);
+    return "extern \"C\" " + signature(r, false) + ";\n";
 }
 
 String Compiler::emit_scope(Scope* s, bool global, String* imports) {
@@ -218,49 +227,6 @@ static String emit_block(Compiler& compiler, Module* m, Range range, const Strin
     return "void " + name + "(){\n{\n" + body + "}\nps_return:return;\n}\n";
 }
 
-// Group small units so the cost of parsing the shared declarations stays
-// bounded on large projects. Keep whole units together and use declaration
-// counts that exclude private helpers, so adding one cannot move units.
-static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& functions) {
-    UnorderedMap<Module*, usize> sizes;
-    usize total = 0;
-    for (auto* r : functions) {
-        Module* m = r->scope ? r->scope->module : nullptr;
-        if (!m || m->builtin || m->program || !r->body || r->implementation_only) continue;
-        ++sizes[m];
-        ++total;
-    }
-    Vec<Module*> units;
-    for (auto* m : order) {
-        if (m->builtin || m->program) continue;
-        if (m->initialization || m->finalization) ++sizes[m];
-        if (sizes[m]) units.push_back(m);
-    }
-    if (units.empty()) return 1;
-    usize count = min(units.size(), max(usize{4}, (total + 511) / 512));
-    Vec<usize> load(count);
-    std::stable_sort(units.begin(), units.end(), [&](Module* a, Module* b) { return sizes[a] > sizes[b]; });
-    for (auto* m : units) {
-        auto* lightest = std::min_element(load.data(), load.data() + count);
-        m->group = 1 + usize(lightest - load.data());
-        *lightest += sizes[m];
-    }
-    return count + 1;
-}
-
-String Translation::source(usize group) const {
-    const String& storage = group ? imports : definitions;
-    String out;
-    out.reserve(64 + header.size() + declarations[group].size() + storage.size() + bodies[group].size());
-    if (bodies.size() > 1)
-        out += group ? "#define PS_IMPORT_RUNTIME 1\n" : "#define PS_IMPORT_RUNTIME 0\n";
-    out += header;
-    out += declarations[group];
-    out += storage;
-    out += bodies[group];
-    return out;
-}
-
 // The root object owns all compiled resources, even those declared by
 // units. Keep the payload out of other objects' shared header and cache key.
 static String emit_resources(Vec<Scanner::Resource>& entries) {
@@ -304,50 +270,18 @@ static void* ps_resource_data(const PsStr& type, const PsStr& name, int64_t& siz
 }
 
 Translation Compiler::build(bool separate) {
-    Translation result;
-    result.bodies.resize(separate ? assign_groups(order, functions) : 1);
-    result.declarations.resize(result.bodies.size());
-    String declarations, globals;
-    UnorderedMap<Module*, String> private_imports;
-    for (auto* m : order) {
-        String* imports = result.bodies.size() > 1 ? &result.imports : nullptr;
-        globals += emit_scope(m->exports, true, imports);
-        globals += emit_scope(m->impl, true, imports ? &private_imports[m] : nullptr);
-    }
-    // Keep an inline routine available at its call sites without adding
-    // every inline implementation to every object's dependency key.
-    struct InlineBody {
-        String text;
-        Vec<Routine*> calls;
-    };
-    UnorderedMap<Routine*, InlineBody> inlines;
-    Vec<Vec<Routine*>> uses(result.bodies.size());
+    Groups groups(*this, separate);
+    Translation& result = groups.output;
     // Each body has an independent scope and a known end. Resume there
     // after a diagnostic instead of guessing how to resynchronize tokens.
     for (auto* r : functions) {
-        temporary = 0;
-        Module* m = r->scope ? r->scope->module : nullptr;
-        usize group = m ? m->group : 0;
-        active_module = m;
-        inline_uses = &uses[group];
-        try {
-            if (uses.size() > 1 && r->local_prototype() && !r->share_body()) uses[group].push_back(r);
-            if (uses.size() > 1 && r->share_body()) {
-                auto& body = inlines[r];
-                uses[group].push_back(r);
-                inline_uses = &body.calls;
-                body.text = emit_routine(r);
-            } else result.bodies[group] += emit_routine(r);
-        }
+        try { groups.routine(r); }
         catch (const Error&) { continue; }
     }
     String startup;
     for (auto* m : order) {
         auto block = [&](Range range, const String& name) {
-            active_module = m;
-            temporary = 0;
-            inline_uses = &uses[m->group];
-            if (m->group) declarations += "void " + name + "();\n";
+            groups.begin_unit(m, name);
             try {
                 result.bodies[m->group] += emit_block(*this, m, range, name);
             } catch (const Error&) {}
@@ -378,100 +312,12 @@ Translation Compiler::build(bool separate) {
         if (!m->program) startup += finish;
     }
     if (diag_errors()) diag_finish();
-    active_module = nullptr;
-    inline_uses = &uses[0];
-    result.definitions = emit_vtables();
-    inline_uses = nullptr;
-    if (uses.size() > 1) for (usize i = 0; i < uses.size(); ++i) {
-        // An imported body can itself contain inline calls, including
-        // recursive ones. It can also refer to a non-inline private helper:
-        // include that prototype without importing the helper's body.
-        UnorderedSet<Routine*> seen;
-        String prototypes;
-        auto& pending = uses[i];
-        for (usize k = 0; k < pending.size(); ++k) {
-            auto* r = pending[k];
-            if (!seen.insert(r).second) continue;
-            if (r->local_prototype()) prototypes += signature(r, false) + ";\n";
-            if (!r->share_body()) continue;
-            const auto& body = inlines.at(r);
-            result.bodies[i] += body.text;
-            pending.insert(pending.end(), body.calls.begin(), body.calls.end());
-        }
-        if (!prototypes.empty()) result.bodies[i].insert(0, prototypes);
-    }
     if (heap_stats) result.header += "#define PS_TRACK_HEAP 1\n";
     result.header += runtime();
     if (units.contains("fpwritejpeg")) result.header +=
 #include "pascal/rtl/images.inc"
     ;
-    // A native group needs the public interface and the private declarations
-    // of its own units. Imported inline bodies add their defining units to
-    // that set, including dependencies discovered through recursive inlines.
-    // The metadata/storage owner deliberately retains every type.
-    UnorderedSet<Type*> public_types;
-    auto add_type = [&](auto& self, UnorderedSet<Type*>& set, Type* t) -> void {
-        if (!t || !set.insert(t).second) return;
-        self(self, set, t->base);
-        self(self, set, t->index);
-        self(self, set, t->meta);
-        self(self, set, t->result);
-        for (auto* f : t->fields) self(self, set, f->type);
-        for (auto* i : t->interfaces) self(self, set, i);
-        for (auto& p : t->params) self(self, set, p.type);
-        for (auto* r : t->methods) {
-            self(self, set, r->result);
-            for (auto& p : r->params) self(self, set, p.type);
-        }
-    };
-    auto add_scope = [&](Scope* scope) {
-        for (auto& [name, s] : scope->names) {
-            add_type(add_type, public_types, s->type);
-            for (auto* sym = s; sym; sym = sym->overload) if (auto* r = sym->routine) {
-                add_type(add_type, public_types, r->result);
-                for (auto& p : r->params) add_type(add_type, public_types, p.type);
-            }
-        }
-    };
-    add_scope(&system);
-    for (auto* m : order) add_scope(m->exports);
-    // Format the common closure once. Native groups extend it with private
-    // declarations instead of repeating work proportional to the public API.
-    result.header += "\n#line 1 \"<Pascal declarations>\"\n" + emit_types(&public_types);
-    for (usize i = 0; i < result.bodies.size(); ++i) {
-        UnorderedSet<Module*> private_units;
-        for (auto* m : order) if (!i || m->group == i) private_units.insert(m);
-        for (auto* r : uses[i])
-            if (r->scope && r->scope->module) private_units.insert(r->scope->module);
-        UnorderedSet<Type*> selected = public_types;
-        for (auto* m : private_units)
-            for (auto* t : m->type_uses) add_type(add_type, selected, t);
-        for (auto& t : types)
-            if (!t->module || private_units.contains(t->module)) add_type(add_type, selected, t.get());
-        String& header = result.declarations[i];
-        header = "\n#line 1 \"<Pascal declarations>\"\n" + emit_types(&selected, &public_types);
-        for (auto* r : functions) {
-            if (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface)) continue;
-            if (result.bodies.size() > 1 && r->local_prototype()) continue;
-            // External declarations have no body scope. Use the symbol's
-            // declaring unit for both private imports and exported routines.
-            Module* m = r->sym ? r->sym->scope->module : nullptr;
-            bool visible_routine = r->owner ? selected.contains(r->owner)
-                : r->sym && m && r->sym->scope == m->exports;
-            if (m && !private_units.contains(m) && !visible_routine) continue;
-            if (r->external) {
-                if (r->cpp.starts_with("ps_") && (r->owner == b.object || !r->sym->scope->module ||
-                                                  r->sym->scope->module->builtin)) continue;
-                validate_external(r->at, r->cpp);
-                header += "extern \"C\" ";
-            }
-            header += signature(r, false) + ";\n";
-        }
-        header += declarations;
-        if (i) for (auto* m : order)
-            if (private_units.contains(m)) header += private_imports[m];
-    }
-    result.definitions += globals;
+    groups.finish();
     if (!scanner.resources.empty() || units.contains("classes"))
         result.definitions += emit_resources(scanner.resources);
     String& out = result.bodies[0];
@@ -490,7 +336,7 @@ Translation Compiler::build(bool separate) {
     }
     out += "fprintf(stderr,\"\\n\");return 217; }\nreturn ps_exitcode;\n}\n";
     if (options.verbose) std::fprintf(stderr, "Pascal: %zu modules, %zu routines\n", modules.size(), functions.size());
-    return result;
+    return std::move(result);
 }
 
 } // namespace Ftl::Pascal
