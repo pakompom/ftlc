@@ -426,10 +426,13 @@ struct Module {
     Vec<Type*> class_tests;
     Range initialization, finalization;
     Vec<Range> routines; // each routine implementation in source order
+    struct Export { Range range; const Lexeme* name; };
+    Vec<Export> exported; // headers of the interface's own routines
+    StringMap<unsigned> type_names;
     At implementation = nullptr;
     bool program = false, builtin = false, loading = false, visited = false;
     usize group = 0;
-    unsigned routine_count = 0, symbol_count = 0, type_count = 0;
+    unsigned symbol_count = 0;
     String prefix;
 };
 
@@ -469,6 +472,7 @@ struct Compiler {
     bool dynamic_classes = false;
     Groups* groups = nullptr;
     u32 current_order = UINT32_MAX;
+    const Routine* local_types = nullptr; // routine whose declarations are being bound
     Module* active_module = nullptr;
     Type* use_type(Type* t) {
         if (active_module) active_module->type_uses.push_back(t);

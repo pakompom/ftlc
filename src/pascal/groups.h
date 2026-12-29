@@ -30,7 +30,9 @@ private:
         Vec<Routine*> calls; // methods named by interface tables
     };
     struct Unit {
-        Hash128 interface, declarations, implementation;
+        Hash128 interface; // without the headers of its own routines
+        Hash128 declarations, implementation;
+        Vec<Hash128> exported;
         usize tokens = 0;
     };
 
@@ -46,6 +48,7 @@ private:
     UnorderedMap<Routine*, Body> inlines;
     UnorderedSet<Routine*> bound, quiet;
     UnorderedMap<Module*, Unit> units;
+    u32 query = 0;
     StringMap<Routine*> by_name;
     Optional<Root> root_;
 
@@ -62,9 +65,9 @@ private:
     String imported(const Vec<Routine*>& uses);
 
     const Unit& hashes(Module* m);
-    Hash128 hash(Range range) const;
+    Hash128 hash(Range range, Vec<Range> skip = {}) const;
     Hash128 hash(Routine* r) const;
-    Hash128 visible(InitList<Module*> roots);
+    Hash128 visible(Module* m);
     String result(Routine* r) const;
     bool unchanged(const String& imports);
 };

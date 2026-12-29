@@ -512,6 +512,50 @@ end.
     assert build(2, "18 10\n") == all_objects - unrelated
 
 
+def test_exported_routine_dependencies(compiler, work):
+    (work / "main.pas").write_text("""program Main;
+uses First, Second;
+begin WriteLn(FirstValue, ' ', SecondValue) end.
+""")
+    shared = work / "Shared.pas"
+    shared.write_text("""unit Shared;
+interface
+function Pick(N: Int64): Integer; overload;
+function Other: Integer; overload;
+implementation
+function Pick(N: Int64): Integer; begin Result := 1 end;
+function Other: Integer; begin Result := 2 end;
+end.
+""")
+    # Both units see Shared. They mention different routines of it.
+    for name, value in ("First", "pick(5)"), ("Second", "Other"):
+        (work / f"{name}.pas").write_text(f"""unit {name};
+interface
+function {name}Value: Integer;
+implementation
+uses Shared;
+function {name}Value: Integer; begin Result := {value} end;
+end.
+""")
+
+    def add(header, body):
+        text = shared.read_text().replace("\nimplementation", f"\n{header}\nimplementation")
+        shared.write_text(text.replace("\nend.", f"\n{header} {body}\nend."))
+
+    build = _track_objects(compiler, work, 4)
+    everything = build(4, "1 2\n")
+    shared.write_text(shared.read_text().replace("function Other", "{ Reads\n nothing. }\nfunction Other"))
+    build(0, "1 2\n")
+    add("function Unused: Integer;", "begin Result := 3 end;")
+    own = build(1, "1 2\n")
+    # A better overload changes what an unedited caller means.
+    add("function Pick(N: Integer): Integer; overload;", "begin Result := 4 end;")
+    caller = build(2, "4 2\n") - own
+    add("function other(N: Integer): Integer; overload;", "begin Result := 5 end;")
+    assert build(2, "4 2\n") - own != caller
+    assert own < everything and caller < everything
+
+
 def test_inline_private_type_dependencies(compiler, work):
     (work / "main.pas").write_text("program Main; uses Consumer, Other; begin WriteLn(ReadValue, ' ', OtherValue) end.")
     (work / "Consumer.pas").write_text("""unit Consumer; interface function ReadValue: Integer;

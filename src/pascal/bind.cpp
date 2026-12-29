@@ -322,9 +322,15 @@ Type* Compiler::type(Kind k, At at, String cpp) {
     t->generic_owner = generic_owner;
     t->at = at;
     if (at) t->name = at->text();
-    t->tag = split_units && active_module
-        ? active_module->prefix + "T" + std::to_string(++active_module->type_count)
-        : "PsT" + std::to_string(types.size());
+    if (!split_units || !active_module) t->tag = "PsT" + std::to_string(types.size());
+    else {
+        // Only a repeated or missing name needs a number. Local types can
+        // repeat the names of others without affecting them.
+        t->tag = local_types ? local_types->cpp + "_T" : active_module->prefix + "T";
+        if (at && at->kind == TK::Id) t->tag += at->text();
+        unsigned& used = active_module->type_names[t->tag];
+        if (used++ || !at || at->kind != TK::Id) t->tag += "_" + std::to_string(used);
+    }
     t->cpp = std::move(cpp);
     if (t->cpp.empty()) {
         if (k == Kind::Class) t->cpp = t->tag + "*";
@@ -493,10 +499,10 @@ static bool same_default(const Expr& a, const Expr& b) {
     return a.code == b.code;
 }
 
-// A private routine can be called from an inline body copied to another
-// unit. Inserting a different helper must not rename that call target.
-static String private_routine_name(Module* m, const Symbol* sym) {
-    String name = m->prefix + "p";
+// Other objects refer to a routine by its generated name. Derive it from the
+// declaration alone, so inserting another one never renames its neighbors.
+static String routine_name(const String& prefix, const Symbol* sym) {
+    String name = prefix;
     for (u8 c : sym->name) {
         if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) name += char(c);
         else {
@@ -508,7 +514,7 @@ static String private_routine_name(Module* m, const Symbol* sym) {
     }
     unsigned index = 0;
     for (auto* p = sym->overload; p; p = p->overload) ++index;
-    return name + "_o" + std::to_string(index);
+    return index ? name + "_o" + std::to_string(index) : name;
 }
 
 // Keep declaration matching local. Direct calls follow the ancestor link
@@ -625,8 +631,8 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
             Module* m = s->module;
             r->implementation_only = !r->owner && !r->nested && s == m->impl && !m->program && !m->builtin;
             if (r->nested) r->cpp = s->routine->cpp + "_n" + std::to_string(s->routine->children.size());
-            else if (r->implementation_only) r->cpp = private_routine_name(m, r->sym);
-            else r->cpp = m->prefix + "f" + std::to_string(++m->routine_count);
+            else if (r->owner) r->cpp = routine_name(r->owner->tag + "_f", r->sym);
+            else r->cpp = routine_name(m->prefix + (r->implementation_only ? "p" : "f"), r->sym);
         }
         if (r->owner) {
             link_methods(r);

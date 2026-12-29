@@ -151,9 +151,10 @@ struct Instance {
             return result;
         }
         if (source->generic_owner != declaration) return source;
-        unsigned numbered = c.active_module ? c.active_module->type_count : 0;
+        // Its own name is replaced below and must not use up another.
+        auto* unit = std::exchange(c.active_module, nullptr);
         auto* result = c.type(source->kind, source->at);
-        if (c.active_module) c.active_module->type_count = numbered;
+        c.active_module = unit;
         *result = *source;
         result->module = c.active_module;
         result->tag = source->tag + suffix;

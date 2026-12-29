@@ -5,22 +5,28 @@
 namespace Ftl::Pascal {
 
 // Group small units so the cost of parsing the shared declarations stays
-// bounded on large projects. Keep whole units together and use declaration
-// counts that exclude private helpers, so adding one cannot move units.
+// bounded on large projects. Any unit that changes places rebuilds two
+// groups, and one move causes others. Rounded sizes keep nearly every edit
+// from moving any.
 static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& functions) {
     UnorderedMap<Module*, usize> sizes;
-    usize total = 0;
     for (auto* r : functions) {
         Module* m = r->scope ? r->scope->module : nullptr;
         if (!m || m->builtin || m->program || !r->body || r->implementation_only) continue;
         ++sizes[m];
-        ++total;
     }
     Vec<Module*> units;
+    usize total = 0;
     for (auto* m : order) {
         if (m->builtin || m->program) continue;
         if (m->initialization || m->finalization) ++sizes[m];
-        if (sizes[m]) units.push_back(m);
+        usize& size = sizes[m];
+        if (!size) continue;
+        usize step = 1;
+        while (step * 2 <= size) step *= 2;
+        size = size - step > step / 2 ? step * 2 : step;
+        total += size;
+        units.push_back(m);
     }
     if (units.empty()) return 1;
     usize count = min(units.size(), max(usize{4}, (total + 511) / 512));
@@ -387,11 +393,15 @@ Program::Group Groups::translate(usize group) {
 
 // Keys. Token text determines meaning, positions only matter to debuggers.
 
-Hash128 Groups::hash(Range range) const {
+Hash128 Groups::hash(Range range, Vec<Range> skip) const {
+    std::sort(skip.begin(), skip.end(), [](const Range& a, const Range& b) { return a.begin < b.begin; });
+    auto gap = skip.begin();
     Hasher h;
     Mode mode;
     u64 mode_key = mode.key();
     for (At at = range.begin; at < range.end; ++at) {
+        for (; gap != skip.end() && gap->begin <= at; ++gap) at = max(at, gap->end);
+        if (at >= range.end) break;
         if (std::memcmp(&at->mode, &mode, sizeof mode)) {
             mode = at->mode;
             mode_key = mode.key();
@@ -408,26 +418,19 @@ const Groups::Unit& Groups::hashes(Module* m) {
     if (!fresh) return unit;
     At begin = m->tokens.data(), end = begin + m->tokens.size();
     At middle = m->program ? begin : m->implementation;
-    unit.interface = hash({begin, middle});
+    Vec<Range> headers;
+    for (auto& [range, name] : m->exported) {
+        headers.push_back(range);
+        unit.exported.push_back(hash(range));
+    }
+    unit.interface = hash({begin, middle}, std::move(headers));
     unit.implementation = hash({middle, end});
     // Bodies and private routine headers only matter to their own group and
     // to those that import from it, which record them separately.
-    Vec<Range> skip = m->routines;
-    if (m->initialization) skip.push_back(m->initialization);
-    if (m->finalization) skip.push_back(m->finalization);
-    std::sort(skip.begin(), skip.end(), [](const Range& a, const Range& b) { return a.begin < b.begin; });
-    Hasher rest;
-    At at = middle;
-    for (const Range& range : skip) {
-        if (range.begin > at) {
-            Hash128 part = hash({at, range.begin});
-            rest.add_u64(part.lo).add_u64(part.hi);
-        }
-        at = max(at, range.end);
-    }
-    Hash128 tail = hash({at, end});
-    rest.add_u64(tail.lo).add_u64(tail.hi).add_u64(bool(m->initialization) + 2 * bool(m->finalization));
-    unit.declarations = rest.finish();
+    Vec<Range> bodies = m->routines;
+    if (m->initialization) bodies.push_back(m->initialization);
+    if (m->finalization) bodies.push_back(m->finalization);
+    unit.declarations = hash({middle, end}, std::move(bodies));
     return unit;
 }
 
@@ -452,23 +455,31 @@ Hash128 Groups::hash(Routine* r) const {
     return h.finish();
 }
 
-// Every interface that the given units can see, directly or through types.
-Hash128 Groups::visible(InitList<Module*> roots) {
+// Every interface that a unit can see, directly or through types. The
+// routines of another unit only matter to code that mentions their names.
+// Operators have no name to look for.
+Hash128 Groups::visible(Module* unit) {
     Vec<Module*> found;
     UnorderedSet<Module*> seen;
     auto add = [&](Scope* scope) {
         for (auto* m : scope->uses)
             if (seen.insert(m).second) found.push_back(m);
     };
-    for (auto* m : roots) {
-        add(m->exports);
-        add(m->impl);
-    }
+    add(unit->exports);
+    add(unit->impl);
     for (usize i = 0; i < found.size(); ++i) add(found[i]->exports);
+    ++query;
+    for (const Token& t : unit->tokens)
+        if (t.kind == TK::Id) t.word->folded->mentioned = query;
     Hasher h;
     for (auto* m : found) {
-        const auto& unit = hashes(m);
-        h.field(m->name).add_u64(unit.interface.lo).add_u64(unit.interface.hi);
+        const auto& hashed = hashes(m);
+        h.field(m->name).add_u64(hashed.interface.lo).add_u64(hashed.interface.hi);
+        for (usize i = 0; i < m->exported.size(); ++i) {
+            auto* name = m->exported[i].name;
+            if (name && name->mentioned != query) continue;
+            h.add_u64(hashed.exported[i].lo).add_u64(hashed.exported[i].hi);
+        }
     }
     return h.finish();
 }
@@ -493,8 +504,8 @@ String Groups::imported(const Vec<Routine*>& uses) {
     for (usize i = known_functions; i < c.functions.size(); ++i)
         if (auto* m = module_of(c.functions[i])) generic.insert(m);
     for (auto* m : c.order) {
-        if (copied.contains(m)) line('D', m->name, hashes(m).declarations.hex() + visible({m}).hex());
-        if (generic.contains(m)) line('G', m->name, hashes(m).implementation.hex() + visible({m}).hex());
+        if (copied.contains(m)) line('D', m->name, hashes(m).declarations.hex() + visible(m).hex());
+        if (generic.contains(m)) line('G', m->name, hashes(m).implementation.hex() + visible(m).hex());
         for (auto* t : m->class_tests)
             if (t->class_count) line('C', t->tag, std::to_string(t->class_id) + "+" + std::to_string(t->class_count));
     }
@@ -529,7 +540,7 @@ bool Groups::unchanged(const String& imports) {
             for (auto* unit : c.order) if (unit->name == name) m = unit;
             if (!m) return false;
             const auto& unit = hashes(m);
-            if ((kind == 'D' ? unit.declarations : unit.implementation).hex() + visible({m}).hex() != value) return false;
+            if ((kind == 'D' ? unit.declarations : unit.implementation).hex() + visible(m).hex() != value) return false;
         } else if (kind == 'C') {
             bool same = false;
             for (usize i = 0; i < known_types && !same; ++i) {
@@ -558,11 +569,13 @@ String Groups::key(usize group, const String& imports) {
         if (m->group == group) {
             h.field(m->name);
             add(unit.interface);
+            for (Hash128 x : unit.exported) add(x);
             add(unit.implementation);
-            add(visible({m}));
+            add(visible(m));
         } else if (everything) {
             h.field(m->name);
             add(unit.interface);
+            for (Hash128 x : unit.exported) add(x);
             add(unit.declarations);
         }
     }

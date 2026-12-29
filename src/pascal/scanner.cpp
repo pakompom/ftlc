@@ -81,6 +81,7 @@ const Lexeme* Scanner::identifier(StringView name) {
     if (it != names.end()) return it->second.get();
     auto* word = new Lexeme{fold(name), String(name)};
     names.emplace(StringView(word->spelling), Unique<Lexeme>(word));
+    if (word->text != word->spelling) word->folded = identifier(word->text);
     heap_status |= word->text == "getfpcheapstatus";
     return word;
 }

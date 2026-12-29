@@ -469,12 +469,16 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
     r = c.declare(scope, r, prototype, keyword->text() == "function" && r->result == b.nothing);
     r->header = {keyword, pos};
     if (prototype) {
-        if (!header && !proc) c.active_module->routines.push_back(r->header);
+        if (header && !owner) c.active_module->exported.push_back({r->header, operation ? nullptr : r->at->word->folded});
+        else if (!header && !proc) c.active_module->routines.push_back(r->header);
         c.generic_owner = enclosing_generic;
         return;
     }
     Parser body(c, r->scope, pos, end);
+    auto* enclosing_routine = c.local_types;
+    c.local_types = r;
     body.declarations();
+    c.local_types = enclosing_routine;
     // A forward's implementation sees intervening declarations. Each
     // nested body also sees just the enclosing names available here.
     r->binding_limit = c.binding_limit();

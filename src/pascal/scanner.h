@@ -32,6 +32,8 @@ struct Mode {
 struct Lexeme {
     String text, spelling;
     u64 hash = 0; // of the spelling, stable between runs
+    const Lexeme* folded = this; // one entry for all spellings of an identifier
+    mutable u32 mentioned = 0; // last query that found it, see Groups::visible
     Lexeme() = default;
     Lexeme(String text, String spelling);
 };
