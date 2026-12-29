@@ -1,11 +1,15 @@
-# pakompom/ftlc
+# FTLPas
 
-An experimental fork of [FTLC 0.5.5](https://github.com/rysana-os/ftlc/tree/0.5.5),
-a C23 and C++23 compiler with its own runtime and standard libraries. FTLC
-optimizes all sources together at `-O3` by default.
+FTLPas is an experimental native Pascal compiler based on the pakompom
+fork of [FTLC 0.5.5](https://github.com/rysana-os/ftlc/tree/0.5.5).
+It also compiles C23 and C++23. It optimizes the whole program at `-O3`
+by default.
 
 ## What this fork adds
 
+- A [Pascal frontend](docs/pascal.md) for a subset of Delphi and Free
+  Pascal, including units, classes, exceptions and managed values. It ships
+  its own runtime and compiles without a Free Pascal installation.
 - [Incremental builds](docs/command-line.md#incremental-builds) on x86-64 Linux,
   arm64 Linux and Apple silicon. `--separate` reuses machine code across edits
   without a running compiler process.
@@ -24,8 +28,27 @@ optimizes all sources together at `-O3` by default.
 
 ## Try it
 
-[Build the fork from source](docs/build.md), then run this on a multi-file
-project. Edit one source and repeat to see which files recompile.
+[Build from source](docs/build.md), then try a small program. The build
+commands produce `build/ftlc` for all three languages.
+
+```pascal
+program Hello;
+uses SysUtils;
+begin
+  WriteLn(UpperCase('Hello, Pascal!'))
+end.
+```
+
+Save it as `hello.pas`. [Pascal options](docs/command-line.md#pascal)
+cover unit search paths, compiler modes and source export.
+
+```sh
+build/ftlc run hello.pas
+build/ftlc --separate --time hello.pas -o hello
+```
+
+For a multi-file C++ project, edit one source and repeat the build to see
+which files recompile.
 
 ```sh
 build/ftlc --separate --time main.cpp util.cpp -o app

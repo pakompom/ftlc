@@ -10,6 +10,36 @@ ftlc help [<topic>]
 Options follow GCC's spelling, so most build systems work with `CC=ftlc CXX=ftlc`. `ftlc help all` lists the main
 ones.
 
+## Pascal
+
+Pass one main program with a `.pas`, `.pp`, `.p`, `.dpr` or `.lpr`
+extension. Use `-x pascal` for another extension. The compiler follows
+the program's `uses` clauses. Supply unit directories in search order.
+
+```sh
+ftlc run hello.pas
+ftlc -Mdelphi -Fusrc -Fusrc/io -Fiinclude -dTRACE -O3 main.dpr -o app
+ftlc -Mobjfpc --separate --time main.lpr -o app
+ftlc -Wall -Werror -fsyntax-only main.pas
+ftlc --emit-cpp main.pas -o main.cpp
+```
+
+- `-Mdelphi` is the default. `-Mobjfpc` and `-Mfpc` select supported
+  dialect differences. A unit can set its own mode with `{$mode ...}`.
+  The [Pascal design notes](pascal.md) describe the compatibility goals.
+- `-Fu` adds a unit directory, `-Fi` an include directory and `-I` both.
+  `-dNAME` or `-DNAME` defines a conditional symbol and `-UNAME` undefines
+  it. Names are case insensitive. Use UTF-8 source with `-FcUTF8`.
+- `--separate` caches groups of Pascal units under `<output>.ftlc`.
+  `--time=json` reports native object counts and time in the Pascal
+  frontend. A one-program `--separate -c` produces one native object.
+  Standalone Pascal unit files are not binary inputs to later builds.
+- `--emit-cpp` writes the whole program and runtime as a single C++ source
+  file. Omit `-o` for standard output. Native dependencies still need
+  their link options. To compare against a host compiler, use GNU C++23
+  with `-ffp-contract=off -fwrapv -fno-delete-null-pointer-checks
+  -fno-strict-aliasing`. Host compiler and runtime behavior can differ.
+
 ## Output
 
 ```sh

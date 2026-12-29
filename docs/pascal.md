@@ -17,19 +17,55 @@ brings its own runtime, and emits native programs with FTLC. Free Pascal
 and Delphi are useful references for behavior. Neither belongs in the
 build or execution path. Applications can still call native libraries.
 
-## Shape of a build
+## How it builds today
 
-Use a dedicated Pascal frontend. Track directives and source locations from
-the start. Load units through their uses clauses, establish interfaces before
-binding implementation bodies, and keep private names local. Common programs
-have large cycles through implementation sections. Respect initialization
-order and unwind finalization in reverse.
+The Pascal frontend scans one program and its units, keeping the source
+location and active directives on each token. It reads interfaces before
+implementations, which allows cyclic dependencies through implementation
+sections. It owns Pascal types, layouts, name lookup and overload resolution.
+The program initializes units in dependency order and finalizes them in
+reverse order.
 
-Keep Pascal types, scopes, storage and evaluation rules visible until they
-are resolved. Initially lower to a small subset of C++ in memory inside
-FTLC. This gives us its existing optimizations, native ABI support, executable
-writers and runtime without a second toolchain or generated project on disk.
-Measure where this costs us before replacing parts with direct IR lowering.
+The compiler lowers Pascal to C++ in memory, then uses FTLC for optimization,
+native code generation and linking. The runtime and a subset of the Pascal
+library are built in. The executable needs no Pascal toolchain. The
+[`--emit-cpp` option](command-line.md#pascal) exposes the intermediate source
+for inspection and independent comparisons.
+
+Whole-program builds let the optimizer see across unit boundaries.
+`--separate` groups units into native objects, with shared storage and
+startup in one object. It tracks inputs and reuses an unchanged build
+without running the frontend. A changed input still causes a pass over
+the Pascal program. Object reuse and reuse of a bound Pascal unit are
+different milestones.
+
+## Design priorities
+
+1. **Resolve meaning before emission.** Bind names at their declaration
+   point, including inside deferred bodies. Resolve access rights, overloads
+   and property accessors in their Pascal scopes. A later declaration must
+   never change which value an earlier routine reads.
+2. **Keep a typed body for analysis.** Start with a routine at a time. Make
+   values, storage, argument modes, control transfers and cleanup visible
+   to source diagnostics and lowering. A borrowed address must retain the
+   owner it depends on through its last use. Represent operand evaluation
+   and rounding explicitly when the dialect makes them observable.
+3. **Isolate unit changes.** Separate public identities from private
+   declarations. Record dependencies on imported inline bodies, layout
+   and dispatch tables, then reuse unchanged interfaces and bodies. An edit
+   to a private helper should usually stay in its own object.
+4. **Measure generated code.** Use direct calls and stack storage for
+   nested routines whose environment cannot escape. Check loop overhead,
+   cold exception paths and inlining against instruction counts, runtime,
+   code size and compile cost. Compare both build modes with the same
+   inputs. Compiling the exported source with another optimizer helps
+   distinguish frontend costs from backend costs.
+
+Keep the C++ backend boundary while this work proceeds. A direct path to
+FTLC IR is worth considering when a measured cost survives improvements
+to the shared optimizer and the Pascal representation. The first targets
+for the typed body are control flow and storage. Expression lowering still
+uses C++ fragments and will move over in stages.
 
 ## Compatibility priorities
 
