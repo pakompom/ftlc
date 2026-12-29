@@ -893,7 +893,11 @@ struct State {
             if (path.empty()) error(at, "expected directory in $UNITPATH");
             scanner.unit_paths[unit].push_back(join(directory(*at.file), path));
         } else if (cmd == "fatal" || cmd == "error") error(at, String(value));
-        else if (cmd == "mode") dialect(at, arg);
+        else if (cmd == "warning") warn_at(Warn::Cpp, at, String(value));
+        else if (cmd == "info") {
+            if (scanner.options.verbose)
+                std::fprintf(stderr, "%s:%u:%u: %s\n", at.file->c_str(), at.line, at.column, String(value).c_str());
+        } else if (cmd == "mode") dialect(at, arg);
         else if (cmd == "push") saved.push_back(mode);
         else if (cmd == "pop") {
             if (saved.empty()) error(at, "$POP without $PUSH");

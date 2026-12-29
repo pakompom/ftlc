@@ -4,6 +4,13 @@
 
 namespace Ftl::Pascal {
 
+void Symbol::warn_deprecated(At use) const {
+    if (!deprecated) return;
+    String message = "'" + at->spelling() + "' is deprecated";
+    if (deprecated->kind == TK::Text) message += " (" + deprecated->text() + ")";
+    warn_at(Warn::Deprecated, *use, message);
+}
+
 String display_type(const Type* t) {
     if (!t) return "untyped";
     if (t->generic && t->kind != Kind::Generic) {

@@ -157,6 +157,8 @@ struct DefaultArgument {
 
 struct Symbol {
     At at = nullptr;
+    At deprecated = nullptr; // directive or its optional message, local to this name
+    void warn_deprecated(At use) const;
     u32 declared_at = 0; // binding order, independent of source files and emitted names
     Role role = Role::Var;
     String name, cpp;

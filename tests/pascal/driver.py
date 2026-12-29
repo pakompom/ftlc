@@ -573,3 +573,47 @@ end.
         .replace("Item: TChild", "Item: TAdded").replace("Item := TChild.Create", "Item := TAdded.Create"))
     build(3, "42\n")
     build(0, "42\n")
+
+
+def test_deprecated_type_names(compiler, work):
+    # The warning belongs to the old spelling, even if both names denote
+    # the very same record in an imported unit.
+    files = {"items.pas": """
+unit Items;
+{$mode objfpc}
+interface
+type TItem = record Value: Integer end;
+     TOld = TItem deprecated 'Use TItem';
+implementation
+end.
+"""}
+    source = """program AliasUse;
+uses Items;
+var A: Items.TOld; B: TItem;
+begin A.Value := 42; B := A; WriteLn(B.Value, ' ', SizeOf(TOld)) end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "42 4\n", flags=(*flags, "-Werror", "-Wno-deprecated-declarations"),
+              files=files, levels=("-O3",))
+        result = subprocess.run([compiler, *flags, "-Werror", "--diagnostics-format=json", "main.pas"],
+                                cwd=work, text=True, capture_output=True)
+        assert result.returncode == 1, result
+        errors = [json.loads(line) for line in result.stderr.splitlines()]
+        assert [(d["line"], d["severity"], d["message"]) for d in errors] == [
+            (3, "error", "'TOld' is deprecated (Use TItem)"),
+            (4, "error", "'TOld' is deprecated (Use TItem)")], errors
+
+
+def test_pascal_message_directives(compiler, work):
+    source = """program Messages;
+{$info This is informational}
+{$ifdef Check}
+{$warning Review this setting}
+{$endif}
+begin WriteLn(42) end.
+"""
+    check(compiler, work, source, "42\n", flags=("-Werror",))
+    result = subprocess.run([compiler, "-dCheck", "-Werror", "main.pas"], cwd=work,
+                            text=True, capture_output=True)
+    assert result.returncode == 1 and "Review this setting" in result.stderr, result
+    assert "This is informational" not in result.stderr, result

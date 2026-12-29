@@ -88,7 +88,7 @@ static bool more_declarations(Parser& p) {
 
 // Parameters and fields can shadow types of the same name. A type position
 // searches for a type declaration, never an object field or parameter.
-static Type* visible_type(Scope* scope, At id, u32 limit) {
+static Type* visible_type(Scope* scope, At id, u32 limit, bool warn = false) {
     for (Scope* s = scope; s; s = s->parent) {
         Symbol* sym = s->lookup(id->text(), limit);
         if (!sym) break;
@@ -96,6 +96,7 @@ static Type* visible_type(Scope* scope, At id, u32 limit) {
             error(*id, "variable '" + id->spelling() + "' is not a type", sym->at, "variable declared here");
         if (sym->role == Role::Type) {
             scope->require_access(sym, id);
+            if (warn) sym->warn_deprecated(id);
             return sym->type;
         }
     }
@@ -105,13 +106,16 @@ static Type* visible_type(Scope* scope, At id, u32 limit) {
 static Type* lookup_type(Parser& p) {
     bool explicit_specialize = !p.pos->mode.delphi && p.take("specialize");
     At id = p.ident();
-    Type* t = visible_type(p.scope, id, p.binding_limit);
+    Type* t = visible_type(p.scope, id, p.binding_limit, true);
     if (!t && p.is(".")) {
         Scope* members = p.unit_qualifier(id);
         if (!members) error(*id, "unknown unit '" + id->spelling() + "'");
         id = p.ident();
         Symbol* sym = members->qualified(id->text(), p.binding_limit);
-        if (sym && sym->role == Role::Type) t = sym->type;
+        if (sym && sym->role == Role::Type) {
+            sym->warn_deprecated(id);
+            t = sym->type;
+        }
     }
     if (t) t = p.specialization(t, id, explicit_specialize);
     while (t && !p.pending_angle && p.take(".")) {
@@ -120,6 +124,7 @@ static Type* lookup_type(Parser& p) {
         if (!sym)
             if (auto* hidden = t->member(id->text())) p.scope->require_access(hidden, id, nullptr, t);
         if (!sym || sym->role != Role::Type) error(*id, "unknown nested type '" + id->spelling() + "'");
+        sym->warn_deprecated(id);
         t = sym->type;
         t = p.specialization(t, id);
     }
@@ -176,6 +181,14 @@ static void refresh_reference(Type* t, At id, int depth = 0) {
     t->refresh_cpp();
 }
 
+static void end_type(Parser& p, Symbol* binding) {
+    if (p.is("deprecated")) {
+        binding->deprecated = p.next();
+        if (p.pos->kind == TK::Text) binding->deprecated = p.next();
+    }
+    p.expect(";");
+}
+
 static void type_section(Parser& p, bool member = false) {
     auto begins = [&]() { return p.peek(1) == "=" || p.peek(1) == "<" || (!p.pos->mode.delphi && p.is("generic")); };
     if (!more_declarations(p) || (member && !begins())) p.fail("expected type declaration");
@@ -197,7 +210,7 @@ static void type_section(Parser& p, bool member = false) {
             g->scope = p.c.scope(p.scope);
             Type* generic_type = p.c.type(Kind::Generic, id);
             generic_type->generic = generic_type->generic_owner = g;
-            p.c.define(p.scope, id, Role::Type, generic_type);
+            Symbol* binding = p.c.define(p.scope, id, Role::Type, generic_type);
             p.c.generic_owner = g;
             Scope* enclosing = p.scope;
             p.scope = g->scope;
@@ -219,7 +232,7 @@ static void type_section(Parser& p, bool member = false) {
             p.scope->local(id->text())->type = g->body;
             p.scope = enclosing;
             p.c.generic_owner = nullptr;
-            p.expect(";");
+            end_type(p, binding);
             continue;
         }
         p.expect("=");
@@ -233,7 +246,7 @@ static void type_section(Parser& p, bool member = false) {
         binding->type = t;
         // Do not overwrite an aliased type's identity.
         if (t->at == id && t->name.empty()) t->name = id->text();
-        p.expect(";");
+        end_type(p, binding);
     }
     p.pending_pointers = outer;
     // An unqualified ^T in this section may refer to a later T even when

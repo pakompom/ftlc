@@ -52,6 +52,7 @@ struct Instance {
         auto* result = c.define(dest, source->at, source->role, type(source->type), source->name);
         symbols[source] = result;
         result->declared_at = source->declared_at;
+        result->deprecated = source->deprecated;
         if (source->scope->routine && source->role != Role::Routine) result->cpp = source->cpp;
         result->init = source->init;
         result->value = source->value;

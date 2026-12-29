@@ -136,6 +136,7 @@ static void capture_storage(Routine* proc, Symbol* s, At at) {
 }
 
 static Expr symbol(Parser& p, Symbol* s, At at) {
+    if (s->deprecated) s->warn_deprecated(at);
     if (s->role == Role::Var) s->referenced = true;
     if (s->role == Role::Const && !s->typed_const) {
         Expr e = s->value;
