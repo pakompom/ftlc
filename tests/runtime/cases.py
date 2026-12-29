@@ -10,6 +10,20 @@ test_static_cleanup = Program("cleanup.cpp", expected="1 2 ")
 test_private_prelude_name = Program("order.cpp", "main.cpp")
 
 
+def test_demand_library_names(compiler, work):
+    # A container hook and a separately gated stream operation can appear
+    # together even when another frontend has an intrinsic named Flush.
+    (work / "main.cpp").write_text(r"""
+#include <iostream>
+#include <map>
+int main() {
+    std::map<int, int> values{{1, 42}};
+    std::cout << values[1] << '\n' << std::flush;
+}
+""")
+    check(compiler, work, ["main.cpp"], 1, "42\n")
+
+
 def test_view_equality(compiler, work):
     check(compiler, work, ["views.cpp"], 1, "")
     # Comparing against a known empty view should require only its peer's length.
