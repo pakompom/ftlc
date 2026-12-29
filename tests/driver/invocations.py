@@ -100,6 +100,6 @@ def test_source_archive(compiler, work):
     (work / "total.h").write_text("extern int base; int value(void); static inline int sum(void) { return value() + base; }")
     (work / "calc.c").write_text('#include "total.h"\nint calc(void) { return sum(); }')
     subprocess.run([compiler, "-c", "root.c", "leaf.c", "middle.c"], cwd=work, check=True)
-    subprocess.run(["ar", "rcS", "liball.a", "root.o", "leaf.o", "middle.o"], cwd=work, check=True)
+    subprocess.run(["ar", "rcs", "liball.a", "root.o", "leaf.o", "middle.o"], cwd=work, check=True)
     subprocess.run([compiler, "calc.c", "liball.a", "-lz" if macos else "-ldl", "-o", "app"], cwd=work, check=True)
     subprocess.run([work / "app"], cwd=work, check=True)

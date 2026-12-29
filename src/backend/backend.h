@@ -276,5 +276,9 @@ class NativeLink {
 
 String object_file(const String& payload);
 StringView object_unit_section(StringView o);
+#if defined(FTL_OS_MACOS)
+String macho_object_note(usize size);
+StringView macho_payload(StringView bytes);
+#endif
 
 }

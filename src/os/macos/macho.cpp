@@ -579,9 +579,43 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     write_output_file(path, {file, sign}, true);
 }
 
+// Apple ranlib drops non-Mach-O members. Both -c formats use an MH_OBJECT
+// with a private LC_NOTE. Its length excludes Darwin archive padding.
+static StringView object_prefix() {
+    static const String prefix = [] {
+        String s;
+        for (u32 v : {0xfeedfacfu, 0x0100000cu, 0u, 1u, 1u, 40u, 0u, 0u, 0x31u, 40u}) put_le(s, v);
+        put_name16(s, "FTLC");
+        put_le<u64>(s, 32 + 40); // mach_header_64 + note_command
+        return s;
+    }();
+    return prefix;
+}
+
+String macho_object_note(usize size) {
+    String note(object_prefix());
+    put_le<u64>(note, size);
+    return note;
+}
+
+StringView macho_payload(StringView bytes) {
+    StringView prefix = object_prefix();
+    if (!bytes.starts_with(prefix)) return bytes; // raw units in the cache
+    bytes.remove_prefix(prefix.size());
+    if (bytes.size() < 8) return {};
+    u64 size = get_le<u64>(bytes, 0);
+    return size <= bytes.size() - 8 ? bytes.substr(8, size) : StringView();
+}
+
 constexpr StringView object_magic = "FTLCUNIT";
-String object_file(const String& payload) { return String(object_magic) + payload; }
+String object_file(const String& payload) {
+    String out = macho_object_note(object_magic.size() + payload.size());
+    out += object_magic;
+    out += payload;
+    return out;
+}
 StringView object_unit_section(StringView o) {
+    o = macho_payload(o);
     return o.starts_with(object_magic) ? o.substr(object_magic.size()) : StringView();
 }
 

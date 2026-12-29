@@ -49,7 +49,6 @@ using namespace IR;
 // require a new version, even if the serialized records stay the same.
 constexpr StringView magic = target_os_macos ? "FTLC-A13" : target_is_x64 ? "FTLC-X03" : "FTLC-L03";
 constexpr usize header_size = target_os_linux ? 32 : 28;
-constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
     Import = 128, Export = 256, Entry = 512, CExport = 1024, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384,
@@ -242,16 +241,14 @@ void write(const char* path, LinkImage& img, Module& m) {
     if (m.object_bytes) {
         m.object_bytes->reserve(header.size() + view(syms).size() + view(edges).size() + bytes.size());
         for (StringView part : {StringView(header), view(syms), view(edges), StringView(bytes)}) *m.object_bytes += part;
-    } else if constexpr (target_os_macos) {
-        // Apple's ar runs ranlib, which discards non-Mach-O members. Give it
-        // a real MH_OBJECT with one private note, without inventing any ld symbols.
-        String note;
-        for (u32 v : {0xfeedfacfu, 0x0100000cu, 0u, 1u, 1u, 40u, 0u, 0u, 0x31u, 40u}) put_le(note, v);
-        note += "FTLC", note.resize(56, '\0');
-        put_le<u64>(note, note_size);
-        put_le<u64>(note, header.size() + view(syms).size() + view(edges).size() + bytes.size());
-        write_output_file(path, {note, header, view(syms), view(edges), bytes}, false);
-    } else write_output_file(path, {header, view(syms), view(edges), bytes}, false);
+        return;
+    }
+#if defined(FTL_OS_MACOS)
+    String note = macho_object_note(header.size() + view(syms).size() + view(edges).size() + bytes.size());
+#else
+    StringView note;
+#endif
+    write_output_file(path, {note, header, view(syms), view(edges), bytes}, false);
 }
 
 struct Unit;
@@ -293,8 +290,9 @@ struct Unit {
     u32 ne, ni, startup_at, dynamic_entry = 0;
     bool pie = false, blocks = false;
     const char* read(StringView in) {
-        if (in.size() >= note_size && get_le<u32>(in, 0) == 0xfeedfacfu && in.substr(40, 4) == "FTLC")
-            in.remove_prefix(note_size);
+#if defined(FTL_OS_MACOS)
+        in = macho_payload(in);
+#endif
         if (!in.starts_with(magic) && in.starts_with("FTLC-"))
             return "incompatible FTLC object version or target, rebuild --separate objects and archives";
         if (!in.starts_with(magic) || in.size() < header_size) return "invalid native unit";
