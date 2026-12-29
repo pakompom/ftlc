@@ -413,6 +413,11 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         String eq = "([](" + args + "){return " + compare + ";}(" + left.code + "," + right.code + "))";
         return result(b.boolean, op == "=" ? eq : "!" + eq);
     }
+    if (op == "+" && mode.array_operators && (l->kind == Kind::Dynamic || r->kind == Kind::Dynamic)) {
+        Type* t = l->kind == Kind::Dynamic ? l : r;
+        String first = convert(std::move(left), t).code;
+        return result(t, "ps_concat(" + first + "," + convert(std::move(right), t).code + ")");
+    }
     if (l->kind == Kind::Set || r->kind == Kind::Set) {
         if (l->kind != Kind::Set || r->kind != Kind::Set ||
             !(op == "+" || op == "-" || op == "*" || op == "><" || op == "=" ||

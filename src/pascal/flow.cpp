@@ -50,6 +50,13 @@ struct Control {
         return false;
     }
 
+    // Whether a statement follows a declaration in the same block.
+    static bool declared_before(const Statement& declaration, const Statement* s) {
+        for (; s->parent; s = s->parent)
+            if (s->parent == declaration.parent) return &declaration < s;
+        return false;
+    }
+
     void resolve_gotos() {
         for (auto* s : jumps) {
             auto pos = labels.find(s->symbol);
@@ -66,6 +73,14 @@ struct Control {
                 error(*s->at, "unsupported goto into a '" + outer->at->text() + "' statement",
                       dest->at, "label '" + dest->at->spelling() + "' is inside this statement");
             }
+            // The same holds for an inline variable in front of the label.
+            for (const Statement* inner = dest; inner->parent; inner = inner->parent)
+                for (const auto& before : inner->parent->parts) {
+                    if (&before == inner) break;
+                    if (before.op != Op::Declare || declared_before(before, s)) continue;
+                    error(*s->at, "goto skips the declaration of '" + before.at->spelling() + "'",
+                          before.at, "declared here");
+                }
         }
     }
 

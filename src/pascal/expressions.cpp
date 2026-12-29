@@ -667,6 +667,19 @@ Expr Parser::field(Expr base, At name, bool type_query) {
         result.demand = call_demand({{base.demand}, {sep.demand}});
         return result;
     }
+    if (base.is_type && base.type->kind == Kind::Dynamic && name->text() == "create") {
+        Expr elements(b.set, {});
+        elements.array_constructor = true;
+        elements.origin = name;
+        if (take("(") && !take(")")) {
+            do {
+                elements.items.push_back(expression(0, base.type->base));
+                elements.effect |= elements.items.back().effect;
+            } while (take(","));
+            expect(")");
+        }
+        return convert(std::move(elements), base.type);
+    }
     if (base.type->kind == Kind::Pointer && name->mode.auto_deref && !base.untyped_address)
         base = expr::dereference(*this, base);
     if (c.generic_routines) {

@@ -9,12 +9,85 @@ struct Binder {
 
     Statement list(At begin = nullptr) {
         Statement s(begin ? Op::Block : Op::List, begin);
+        Scope* outer = p.scope;
         while (!stop()) {
             if (p.take(";")) continue;
-            s.parts.push_back(one());
+            if (p.pos->mode.delphi && (p.is("var") || p.is("const"))) {
+                // The names are visible up to the end of this block.
+                if (p.scope == outer) p.scope = block_scope();
+                declare(s);
+            } else s.parts.push_back(one());
             if (!stop()) p.expect(";");
         }
+        p.scope = outer;
         return s;
+    }
+
+    // Names inside a unit's own code belong to its block, not to the unit.
+    Scope* block_scope() {
+        Scope* s = p.c.scope(p.scope);
+        s->routine = p.proc;
+        return s;
+    }
+
+    Symbol* local(At name, Type* type) {
+        if (type == p.b.nothing || type == p.b.untyped || type->kind == Kind::Open)
+            error(*name, "a variable cannot have this type");
+        Symbol* sym = p.c.define(p.scope, name, Role::Var, type);
+        sym->declared_at = 0;
+        return sym;
+    }
+
+    Type* inferred(const Expr& value, At at) {
+        Type* t = value.is_type ? nullptr : p.c.value_type(value);
+        if (!t) error(*at, "cannot infer a type from this value");
+        return t;
+    }
+
+    Expr initial_value(Type* type) {
+        Expr value = p.expression(0, type);
+        // Without a declared type a routine name stands for its result.
+        if (!type && value.bare_routine()) value = p.call(std::move(value), {});
+        return value;
+    }
+
+    Statement variable(At name, Type* type, Expr* value) {
+        Statement s(Op::Declare, name);
+        s.symbol = local(name, type);
+        if (!value) return s;
+        auto* old = p.uses_in_statement;
+        p.uses_in_statement = &s.uses;
+        Expr target(type, s.symbol->cpp, true);
+        target.sym = target.storage = s.symbol;
+        target.origin = name;
+        s.assign(p.assignment(std::move(target), std::move(*value)));
+        p.uses_in_statement = old;
+        return s;
+    }
+
+    void declare(Statement& block) {
+        bool constant = p.next()->text() == "const";
+        Vec<At> names{p.ident()};
+        while (!constant && p.take(",")) names.push_back(p.ident());
+        Type* type = p.take(":") ? p.parse_type() : nullptr;
+        if (constant) p.expect("=");
+        if (!constant && !p.take(":=")) {
+            if (!type) p.fail("expected a type or an initial value");
+            for (At name : names) block.parts.push_back(variable(name, type, nullptr));
+            return;
+        }
+        if (names.size() > 1) error(*names[1], "only one variable can have an initial value");
+        At at = p.pos;
+        Expr value = initial_value(type);
+        if (constant && !type && value.is_constant()) {
+            auto* sym = p.c.define(p.scope, names[0], Role::Const, value.type);
+            sym->declared_at = 0;
+            sym->value = std::move(value);
+            return;
+        }
+        if (!type) type = inferred(value, at);
+        block.parts.push_back(variable(names[0], type, &value));
+        if (constant) block.parts.back().symbol->readonly = true;
     }
 
     bool stop() const {
@@ -25,7 +98,8 @@ struct Binder {
     void label(Statement& s, bool go) {
         At name = p.next();
         Symbol* sym = p.scope->lookup(name->text(), p.binding_limit);
-        if (!sym || sym->role != Role::Label || sym->scope->routine != p.scope->routine)
+        Routine* routine = p.proc && !p.proc->main ? p.proc : nullptr;
+        if (!sym || sym->role != Role::Label || sym->scope->routine != routine)
             error(*name, "undeclared label '" + name->text() + "'");
         s.op = go ? Op::Goto : Op::Label;
         s.symbol = sym;
@@ -81,7 +155,10 @@ struct Binder {
         return prefix;
     }
 
-    void enumerator(Statement& s, Expr var, Expr values, At at) {
+    // Yields the loop variable. An inline one takes the element's type.
+    using Target = std::function<Expr(Type*)>;
+
+    void enumerator(Statement& s, const Target& target, Expr values, At at) {
         // Bind the implicit calls now so the emitted loop needs no lookup.
         Parser q(p.c, p.scope, at, at);
         q.binding_limit = p.binding_limit;
@@ -103,16 +180,17 @@ struct Binder {
         s.args.push_back(std::move(values));
         s.args.push_back(std::move(init));
         s.args.push_back(std::move(advance));
+        Expr current = member(cursor, "current");
+        Expr var = target(current.type);
         auto* counter = var.sym;
-        s.assign(q.assignment(std::move(var), member(cursor, "current")));
+        s.assign(q.assignment(std::move(var), std::move(current)));
         loop_body(s, counter);
     }
 
-    void for_in(Statement& s, Expr var) {
+    void for_in(Statement& s, const Target& target) {
         At at = p.pos;
         Expr values = p.expression();
         p.expect("do");
-        p.access(var, Access::Write);
         Type* t = values.type;
         if (values.is_type) {
             if (!t->ordinal()) error(*at, "expected an ordinal type or enumerable value");
@@ -127,18 +205,19 @@ struct Binder {
             }
             Expr first = p.intrinsic("low", {values});
             Expr last = p.intrinsic("high", {values});
-            return counted(s, std::move(var), std::move(first), std::move(last), at, at);
+            return counted(s, target(t), std::move(first), std::move(last), at, at);
         }
         if (t->kind == Kind::Class || t->kind == Kind::Record)
-            return enumerator(s, std::move(var), std::move(values), at);
+            return enumerator(s, target, std::move(values), at);
         Parser q(p.c, p.scope, at, at);
         q.binding_limit = p.binding_limit;
         // A nonordinal constructor is an array. A fixed array variable
         // remains borrowed, but a constructor owns its managed elements.
         if (t == p.b.set && values.set_element == p.b.untyped && !values.items.empty()) {
-            t = p.c.array(Kind::Array, var.type, 0, i64(values.items.size()) - 1);
+            Type* item_type = target(p.c.value_type(values.items[0])).type;
+            t = p.c.array(Kind::Array, item_type, 0, i64(values.items.size()) - 1);
             String items;
-            for (auto& item : values.items) items += q.convert(std::move(item), var.type).code + ",";
+            for (auto& item : values.items) items += q.convert(std::move(item), item_type).code + ",";
             values = Expr(t, t->cpp + "{{" + items + "}}");
         }
         s.op = Op::Elements;
@@ -152,6 +231,7 @@ struct Binder {
             Type* item = t->str() ? (t->wide ? p.b.wch : p.b.ch) : t->base;
             element = Expr(item, s.temp + "_item", true);
         } else error(*at, "expected an enumerable value after 'in'");
+        Expr var = target(element.type);
         auto* counter = var.sym;
         s.preparations.push_back(retain(values, values.lvalue &&
             (values.type->kind == Kind::Array || values.type->kind == Kind::Record)));
@@ -162,9 +242,42 @@ struct Binder {
 
     void for_loop(Statement& s) {
         At at = p.pos;
+        if (at->mode.delphi && p.take("var")) {
+            // The variable belongs to a block around the loop.
+            Scope* outer = p.scope;
+            p.scope = block_scope();
+            At name = p.ident();
+            Type* type = p.take(":") ? p.parse_type() : nullptr;
+            Statement loop(Op::Empty, s.at);
+            auto target = [&](Type* element) -> Expr {
+                if (s.parts.empty()) {
+                    if (!type && !element) error(*name, "cannot infer the type of the loop variable");
+                    s.parts.push_back(variable(name, type ? type : element, nullptr));
+                }
+                Symbol* sym = s.parts[0].symbol;
+                Expr var(sym->type, sym->cpp, true);
+                var.sym = var.storage = sym;
+                var.origin = name;
+                return var;
+            };
+            if (p.take("in")) for_in(loop, target);
+            else {
+                p.expect(":=");
+                counting(loop, target, type, name);
+            }
+            p.scope = outer;
+            s.op = Op::Block;
+            loop.uses = std::move(s.uses);
+            s.parts.push_back(std::move(loop));
+            return;
+        }
         Expr var = p.expression(5);
         if (!var.writable()) error(*at, "expected a writable loop variable");
-        if (p.take("in")) return for_in(s, std::move(var));
+        auto target = [&](Type*) {
+            p.access(var, Access::Write);
+            return var;
+        };
+        if (p.take("in")) return for_in(s, target);
         p.expect(":=");
         Symbol* counter = var.sym;
         if (!counter || (counter->role != Role::Var && counter->role != Role::Result) || counter->threadvar ||
@@ -174,16 +287,20 @@ struct Binder {
             for (const auto& param : counter->frame()->params)
                 if (param.name == counter->name && param.pass != Pass::Value)
                     error(*at, "a reference parameter cannot be a for loop counter");
-        if (!var.type->ordinal()) error(*at, "for loop counter must have an ordinal type");
+        counting(s, target, var.type, at);
+    }
+
+    void counting(Statement& s, const Target& target, Type* t, At at) {
         At initial = p.pos;
-        Expr first = p.expression(0, var.type);
+        Expr first = p.expression(0, t);
+        if (!t) t = inferred(first, initial);
+        if (!t->ordinal()) error(*at, "for loop counter must have an ordinal type");
         s.down = p.take("downto");
         if (!s.down) p.expect("to");
         At final = p.pos;
-        Expr last = p.expression(0, var.type);
+        Expr last = p.expression(0, t);
         p.expect("do");
-        p.access(var, Access::Write);
-        counted(s, std::move(var), std::move(first), std::move(last), initial, final);
+        counted(s, target(t), std::move(first), std::move(last), initial, final);
     }
 
     Expr bound_value(Expr value, Type* t, At at) {
@@ -274,7 +391,7 @@ struct Binder {
                     p.expect("do");
                     Scope* old = p.scope;
                     if (name) {
-                        p.scope = p.c.scope(old);
+                        p.scope = block_scope();
                         handler.symbol = p.c.define(p.scope, name, Role::Var, type);
                         handler.symbol->declared_at = 0;
                     }

@@ -10,13 +10,13 @@ namespace Ftl::Pascal::body {
 enum class Op : u8 {
     Empty, List, Block, Call, Store, Update, If, While, Repeat, Counted, Elements,
     Enumerator, With, Case, Arm, Finally, Except, Handler, Raise, Reraise,
-    Exit, Break, Continue, Goto, Label
+    Exit, Break, Continue, Goto, Label, Declare
 };
 
 struct Statement {
     Op op = Op::Empty;
     At at = nullptr;
-    Symbol* symbol = nullptr; // handler variable or label
+    Symbol* symbol = nullptr; // handler variable, label or inline variable
     Type* match = nullptr; // typed exception handler
     Vec<Expr> args;
     Vec<String> preparations; // owner captures emitted beside each bound reference

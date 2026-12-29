@@ -188,6 +188,14 @@ struct Writer {
             out += "}\n";
             break;
         case Op::Finally: case Op::Except: protected_block(s); break;
+        case Op::Declare:
+            if (s.symbol->boxed) {
+                out += s.symbol->box_reference();
+                if (!s.store) out += s.symbol->cpp + "=" + s.symbol->type->cpp + "{};";
+            } else out += s.symbol->type->cpp + " " + s.symbol->cpp + "{};";
+            out += "\n";
+            if (s.store) store(*s.store);
+            break;
         case Op::Raise: out += "throw PsException((PsObject*)(" + s.args[0].code + "));\n"; break;
         case Op::Reraise: out += "throw;\n"; break;
         case Op::Goto: out += "goto " + s.target->symbol->cpp + ";\n"; break;
