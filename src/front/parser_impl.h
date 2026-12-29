@@ -3302,8 +3302,14 @@ class Parser : TokenCursor, ParseState, SoftState {
     usize tu_first_difference(usize a, usize b, bool to_semi = false) const;
     void add_guide(TemplateDef* t, TemplateDef* g) {
         if (tu_main_lines_)
-            for (const TemplateDef* o : t->guides)
-                if (o->pos < tu_start_ && tu_first_difference(o->pos, g->pos, true) == SIZE_MAX) return;
+            for (TemplateDef* o : t->guides)
+                if (o->pos < tu_start_ && tu_first_difference(o->pos, g->pos, true) == SIZE_MAX) {
+                    // Like a redeclared function template, one guide can be
+                    // visible at different positions in different units.
+                    o->also_at.push_back(u32(g->pos));
+                    o->view_unit = 0;
+                    return;
+                }
         t->guides.push_back(g);
         if (tu_main_lines_) unit_edit(UnitEdit::Guide, 0, t, reinterpret_cast<u64>(g), toks_[g->pos].loc());
     }
