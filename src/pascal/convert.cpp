@@ -212,7 +212,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             error(*(e.origin ? e.origin : pos), "expected a value, got a type name '" + display_type(from) + "'");
         invalid();
     }
-    if (from != t && (from->kind == Kind::Record || t->kind == Kind::Record)) {
+    if (from != t && (from->operator_operand() || t->operator_operand())) {
         At at = e.origin ? e.origin : pos;
         if (cast)
             if (auto overloaded = operator_call(at, "explicit", {e}, t)) return std::move(*overloaded);

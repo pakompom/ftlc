@@ -252,6 +252,7 @@ struct Type {
     bool real() const { return kind == Kind::Float; }
     bool str() const { return kind == Kind::String || kind == Kind::ShortString; }
     bool array() const { return kind == Kind::Array || kind == Kind::Dynamic || kind == Kind::Open; }
+    bool operator_operand() const { return kind == Kind::Record || kind == Kind::Array; }
     bool record_receiver() const { return kind == Kind::Record || kind == Kind::Helper; }
     bool pointer() const { return kind == Kind::Pointer || kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Nil; }
     void refresh_cpp();

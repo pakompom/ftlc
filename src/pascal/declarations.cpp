@@ -39,10 +39,11 @@ static void check_operator(Routine* r) {
     for (const Param& param : r->params) {
         if (param.pass == Pass::Var || param.pass == Pass::Out || param.def)
             error(*param.at, "operator parameters cannot be var, out or have defaults");
-        owns_operand |= r->owner ? param.type == r->owner : param.type->kind == Kind::Record;
+        owns_operand |= r->owner ? param.type == r->owner : param.type->operator_operand();
     }
-    if (!owns_operand && !(conversion && (r->owner ? r->result == r->owner : r->result->kind == Kind::Record)))
-        error(*r->at, "operator must have an operand of its record type");
+    if (!owns_operand && !(conversion && (r->owner ? r->result == r->owner : r->result->operator_operand())))
+        error(*r->at, r->owner ? "operator must have an operand of its record type" :
+              "operator requires a record or fixed array operand");
     if ((op == "=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=") && r->result->kind != Kind::Bool)
         error(*r->at, "comparison operator must return Boolean");
     if (r->is_virtual || r->abstract || r->constructor || r->destructor || r->varargs)

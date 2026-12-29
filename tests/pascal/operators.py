@@ -212,3 +212,48 @@ end.
 """}
     for flags in ((), ("--separate",)):
         check(compiler, work, source, "42 FALSE\n", files=files, flags=flags)
+
+
+def test_fixed_array_operators(compiler, work):
+    files = {"vectors.pas": """
+unit Vectors;
+{$mode objfpc}
+interface
+type TVector = packed array[1..3] of Single;
+operator +(const A, B: TVector): TVector; inline;
+operator -(const A: TVector): TVector;
+operator *(const A: TVector; B: Single): TVector;
+operator :=(I: Integer): TVector;
+implementation
+operator +(const A, B: TVector): TVector;
+var I: Integer;
+begin for I := 1 to 3 do Result[I] := A[I] + B[I] end;
+operator -(const A: TVector): TVector;
+var I: Integer;
+begin for I := 1 to 3 do Result[I] := -A[I] end;
+operator *(const A: TVector; B: Single): TVector;
+var I: Integer;
+begin for I := 1 to 3 do Result[I] := A[I] * B end;
+operator :=(I: Integer): TVector;
+begin Result[1] := I; Result[2] := I+1; Result[3] := I+2 end;
+end.
+"""}
+    source = """
+program VectorsTest;
+{$mode objfpc}
+uses Vectors;
+var A, B, C: TVector;
+begin
+  A := 20; B := 2; C := A * 2.0 + -B;
+  WriteLn(Round(C[1]), ' ', Round(C[2]), ' ', Round(C[3]))
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "38 39 40\n", files=files, flags=flags)
+    reject(compiler, work, """
+program Bad;
+{$mode objfpc}
+operator +(A, B: Integer): Integer;
+begin Result := 0 end;
+begin end.
+""", "operator requires a record or fixed array operand")

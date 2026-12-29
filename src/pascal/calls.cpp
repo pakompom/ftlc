@@ -215,7 +215,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
             // reporting failures in discarded candidates. A conversion's
             // own argument must be accepted without another user conversion.
             if (level == Invalid && !ref && !probe &&
-                (param.type->kind == Kind::Record || args[i].type->kind == Kind::Record) &&
+                (param.type->operator_operand() || args[i].type->operator_operand()) &&
                 r->operation != ":=" && r->operation != "explicit" &&
                 find_operator(p, at, ":=", {args[i]}, param.type, true))
                 level = UserConversion;
