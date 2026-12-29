@@ -904,7 +904,13 @@ struct __ftl_assoc {
   __ftl_rev_it<CI> crbegin() const requires(__ord) { return rbegin(); }
   __ftl_rev_it<CI> crend() const requires(__ord) { return rend(); }
   static constexpr bool __transp = requires { typename C::is_transparent; } && (__ord || requires { typename E::is_transparent; });
-  template <class Q> static constexpr bool __key_like = is_same_v<Q, K> || __transp || (!__ord && is_convertible_v<const Q&, K>);
+  template <class Q> static constexpr bool __is_key_like() {
+    if constexpr (is_same_v<Q, K> || __transp) return true;
+    else if constexpr (__ord) return false;
+    else if constexpr (Core::template __chars_probe<Q>) return is_convertible_v<const Q&, K>;
+    else return false;
+  }
+  template <class Q> static constexpr bool __key_like = __is_key_like<Q>();
   template <class Q> requires(__key_like<Q>) I find(const Q& k) {
     if constexpr (!__ord) return mk(t.__findq(k));
     else {

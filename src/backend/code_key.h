@@ -170,7 +170,8 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
     for (const Block* b : f.blocks) {
         key_u64(h, u64(b->id) | u64(b->cold) << 32 | u64(b->in_handler) << 33);
         if constexpr (exact)
-            key_u64(h, u64(b->dispatch) | u64(b->hint_cold) << 1 | u64(b->vector_loop) << 2), key_u64(h, b->count);
+            key_u64(h, u64(b->dispatch) | u64(b->hint_cold) << 1 | u64(b->vector_loop) << 2 | u64(b->likely_case) << 3),
+                key_u64(h, b->count);
         key_u64(h, u64(u32(b->rpo)) | u64(u32(b->loop_depth)) << 32);
         key_u64(h, b->idom ? u64(b->idom->id) : ~u64{0});
         h.add_u64(b->preds.size());

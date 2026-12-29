@@ -1299,13 +1299,15 @@ static unsigned long* __ftl_auxv_entry(unsigned long type) {
 }
 #else
 static unsigned long* __ftl_auxv_entry(unsigned long type) {
-  unsigned long* av = __ftl_envp;
-  for (int n = 0; av && n < 4;) {
+  static unsigned long* from;
+  unsigned long* av = from ? from : __ftl_envp;
+  for (int n = from ? 4 : 0; av && n < 4;) {
     while (*av) av++;
     av++;
     for (n = 0; av[2 * n] && av[2 * n] < 256 && n < 64; n++) {}
     if (av[2 * n]) n = 0;
   }
+  from = av;
   for (; av && av[0]; av += 2)
     if (av[0] == type) return av;
   return 0;

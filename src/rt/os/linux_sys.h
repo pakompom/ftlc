@@ -30,6 +30,7 @@ int (*volatile __ftl_linux_pthread_getattr_np)(unsigned long, void*);
 int (*volatile __ftl_linux_pthread_attr_init)(void*);
 int (*volatile __ftl_linux_pthread_attr_destroy)(void*);
 int (*volatile __ftl_linux_pthread_attr_getstack)(void*, void**, unsigned long*);
+int (*volatile __ftl_linux_pthread_attr_setstack)(void*, void*, unsigned long);
 int (*volatile __ftl_linux_pthread_attr_setstacksize)(void*, unsigned long);
 #define __FTL_HOSTED (__builtin_ftl_written(__ftl_linux_exit) && __ftl_linux_exit)
 void __ftl_foreign_attach(void);

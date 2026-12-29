@@ -15,7 +15,7 @@ namespace Ftl {
     \
     X(sv_data) X(sv_size)                                                                              \
     \
-    X(fn_base) X(fn_id) X(fn_obj) X(fn_x) X(exc_obj) X(exc_type)                                       \
+    X(fn_base) X(fn_ttp) X(fn_move_ttp) X(fn_id) X(fn_obj) X(fn_x) X(exc_obj) X(exc_type)                                       \
     X(array_elems)                                                                                     \
     \
     X(lib_vector) X(lib_basic_string) X(lib_char_traits) X(lib_astring) X(lib_vec_members) X(lib_vec_types) \

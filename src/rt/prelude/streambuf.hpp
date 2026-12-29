@@ -345,17 +345,23 @@ template <class C, class Tr, class A> class basic_string {
     term();
   }
   void reserve(size_type n) { d.reserve(n + 1); }
+  void __room(size_type n) {
+    if (n >= d.capacity()) d.reserve(n + 1 > 2 * d.capacity() ? n + 1 : 2 * d.capacity());
+  }
   basic_string& append(const C* p, size_type n) {
-    d.pop_back();
-    for (size_type i = 0; i < n; ++i) d.push_back(p[i]);
-    term();
+    if (n == 1) return push_back(*p), *this;
+    size_type k = size(), at = (size_type)(p - d.data());
+    bool own = p >= d.data() && p <= d.data() + k;
+    __room(k + n);
+    d.resize(k + n + 1);
+    if (n) __builtin_memmove(d.data() + k, own ? d.data() + at : p, n * sizeof(C));
+    d[k + n] = C();
     return *this;
   }
   basic_string& append(const basic_string& o) { return &o == this ? append(basic_string(o)) : append(o.data(), o.size()); }
   basic_string& append(size_type n, C c) {
-    d.pop_back();
-    for (size_type i = 0; i < n; ++i) d.push_back(c);
-    term();
+    __room(size() + n);
+    resize(size() + n, c);
     return *this;
   }
   basic_string& operator+=(C c) {
@@ -682,20 +688,31 @@ template <class T> requires is_arithmetic_v<T> basic_string<wchar_t> to_wstring(
   string s = to_string(v);
   return __ftl_widen<wchar_t>(s.data(), s.size());
 }
+inline string __ftl_wnum(const basic_string<wchar_t>& s, int base) {
+  unsigned long i = 0, n = s.size();
+  const wchar_t* p = s.data();
+  while (i < n && (p[i] == L' ' || (p[i] >= L'\t' && p[i] <= L'\r'))) ++i;
+  if (i < n && (p[i] == L'+' || p[i] == L'-')) ++i;
+  for (unsigned long from = i; i < n; ++i) {
+    int c = (int)p[i], v = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'z' ? (c | 32) - 'a' + 10 : 99;
+    if (v >= (base ? base : 16) && (i != from + 1 || v == 99)) break;
+  }
+  return __ftl_wnarrow(p, i);
+}
 inline int stoi(const basic_string<wchar_t>& s, unsigned long* idx = nullptr, int base = 10) {
-  return stoi(__ftl_wnarrow(s.data(), s.size()), idx, base);
+  return stoi(__ftl_wnum(s, base), idx, base);
 }
 inline long stol(const basic_string<wchar_t>& s, unsigned long* idx = nullptr, int base = 10) {
-  return stol(__ftl_wnarrow(s.data(), s.size()), idx, base);
+  return stol(__ftl_wnum(s, base), idx, base);
 }
 inline long long stoll(const basic_string<wchar_t>& s, unsigned long* idx = nullptr, int base = 10) {
-  return stoll(__ftl_wnarrow(s.data(), s.size()), idx, base);
+  return stoll(__ftl_wnum(s, base), idx, base);
 }
 inline unsigned long stoul(const basic_string<wchar_t>& s, unsigned long* idx = nullptr, int base = 10) {
-  return stoul(__ftl_wnarrow(s.data(), s.size()), idx, base);
+  return stoul(__ftl_wnum(s, base), idx, base);
 }
 inline unsigned long long stoull(const basic_string<wchar_t>& s, unsigned long* idx = nullptr, int base = 10) {
-  return stoull(__ftl_wnarrow(s.data(), s.size()), idx, base);
+  return stoull(__ftl_wnum(s, base), idx, base);
 }
 inline double stod(const basic_string<wchar_t>& s, unsigned long* idx = nullptr) {
   return stod(__ftl_wnarrow(s.data(), s.size()), idx);

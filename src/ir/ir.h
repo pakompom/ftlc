@@ -500,6 +500,9 @@ extern bool musttail_marked;
 [[nodiscard]] inline bool has_musttail(const Function& f) {
     return std::atomic_ref<bool>(musttail_marked).load(std::memory_order_relaxed) && musttail_of(f);
 }
+[[nodiscard]] inline bool returns_twice(const String& n) {
+    return n == "setjmp" || n == "sigsetjmp" || n == "_setjmp" || n == "__sigsetjmp" || n == "vfork";
+}
 inline void missed_tail(ThinVec<MustTail>& list, const Inst* c, TailMiss why) {
     for (MustTail& x : list)
         if (x.call == c && x.why == TailMiss::None) x.why = why;
@@ -953,6 +956,7 @@ struct Module {
     bool coroutines = false;
     bool gnu_vectors = false;
     bool reactor = false;
+    bool strip = false;
     u64 max_memory = 0;
     UnorderedMap<const Function*, Pair<String, String>> host_imports;
     Vec<Pair<Function*, String>> host_exports;

@@ -1200,6 +1200,9 @@ template <class Tr, class D, class TZ> basic_ostream<char, Tr>& operator<<(basic
 }
 }
 struct __ftl_chrono_t {
+  bool yset = false, centset = false;
+  long sunw = -1, monw = -1;
+  const char* zone = "UTC";
   long y = -1, m = -1, d = -1, wd = -1, yday = -1, h = -1, mi = -1, sec = -1, sub = 0;
   long cent = -1, yy = -1;
   long isoy = -1, isow = -1;
@@ -1240,7 +1243,10 @@ template <class D> __ftl_chrono_t __ftl_chrono_parts(const chrono::time_point<ch
   return c;
 }
 template <class C, class D> __ftl_chrono_t __ftl_chrono_parts(const chrono::time_point<C, D>& t) requires requires { __ftl_as_sys(t); } {
-  return __ftl_chrono_parts(__ftl_as_sys(t));
+  __ftl_chrono_t c = __ftl_chrono_parts(__ftl_as_sys(t));
+  if constexpr (is_same_v<C, chrono::tai_clock>) c.zone = "TAI";
+  else if constexpr (is_same_v<C, chrono::gps_clock>) c.zone = "GPS";
+  return c;
 }
 template <class D> __ftl_chrono_t __ftl_chrono_parts(const chrono::utc_time<D>& t) {
   bool leap = chrono::get_leap_second_info(t).is_leap_second;
@@ -1376,7 +1382,7 @@ inline void __ftl_chrono_format(const __ftl_chrono_t& c, const char* p, const ch
     out += b;
   };
   auto name = [&](const char* const* t, long i, long n, bool abbr) {
-    if (i < 0 || i >= n) out += '?';
+    if (i < 0 || i >= n) throw format_error("format error: format argument does not contain the information required by the chrono-specs");
     else if (abbr) out.append(t[i], 3);
     else out += t[i];
   };
@@ -1431,7 +1437,7 @@ inline void __ftl_chrono_format(const __ftl_chrono_t& c, const char* p, const ch
       case 'X': sub("%H:%M:"), num(c.sec, 2); break;
       case 'r': sub("%I:%M:"), num(c.sec, 2), sub(" %p"); break;
       case 'c': sub("%a %b %e %H:%M:"), num(c.sec, 2), sub(" %Y"); break;
-      case 'Z': out += "UTC"; break;
+      case 'Z': out += c.zone; break;
       case 'z': out += mod ? "+00:00" : "+0000"; break;
       case 'n': out += '\n'; break;
       case 't': out += '\t'; break;

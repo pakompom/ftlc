@@ -75,7 +75,9 @@ class bitset {
   template <class C>
   explicit constexpr bitset(const C* s, unsigned long n = (unsigned long)-1, C zero = C('0'), C one = C('1')) {
     unsigned long len = 0;
-    while (len < n && s[len] != C()) len++;
+    if (n != (unsigned long)-1) len = n;
+    else
+      while (s[len] != C()) len++;
     __from<char_traits<C>>(s, (long)len, zero, one);
   }
   constexpr reference operator[](unsigned long i) {
@@ -258,18 +260,25 @@ basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, const bitset<N>& b) {
 template <class C, class Tr, unsigned long N>
 basic_istream<C, Tr>& operator>>(basic_istream<C, Tr>& is, bitset<N>& b) {
   string s;
-  const C zero = is.widen('0'), one = is.widen('1');
-  auto ex = is.exceptions();
-  is.exceptions(ios_base::goodbit);
-  if (is.flags() & ios_base::skipws) is >> ws;
-  for (typename Tr::int_type c; (long)s.size() < N && !Tr::eq_int_type(c = is.peek(), Tr::eof()); is.get()) {
-    bool on = Tr::eq(Tr::to_char_type(c), one);
-    if (!on && !Tr::eq(Tr::to_char_type(c), zero)) break;
-    s += on ? '1' : '0';
+  int state = 0;
+  if (typename basic_istream<C, Tr>::sentry ready(is); ready) {
+    const C zero = is.widen('0'), one = is.widen('1');
+    auto* from = is.rdbuf();
+    while (s.size() < N) {
+      typename Tr::int_type c = from->sgetc();
+      if (Tr::eq_int_type(c, Tr::eof())) {
+        state |= 2;
+        break;
+      }
+      bool on = Tr::eq(Tr::to_char_type(c), one);
+      if (!on && !Tr::eq(Tr::to_char_type(c), zero)) break;
+      s += on ? '1' : '0';
+      from->sbumpc();
+    }
+    if (s.empty() && N) state |= 4;
+    else b = bitset<N>(s);
   }
-  if (s.empty() && N) is.setstate(ios_base::failbit);
-  else b = bitset<N>(s);
-  is.exceptions(ex);
+  if (state) is.setstate((ios_base::iostate)state);
   return is;
 }
 template <unsigned long N> unsigned long __ftl_hash(const bitset<N>& b) noexcept {
@@ -530,6 +539,9 @@ template <class... Ts> struct variant {
   template <unsigned long... I> void __swap_same(variant& o, index_sequence<I...>) {
     ((__i == I && (__ftl_adl_swap(__ftl_alt<I>(*this), __ftl_alt<I>(o)), true)) || ...);
   }
+  template <class F> constexpr auto visit(F&& f) & -> decltype(auto) { return ::visit(static_cast<F&&>(f), *this); }
+  template <class F> constexpr auto visit(F&& f) const& -> decltype(auto) { return ::visit(static_cast<F&&>(f), *this); }
+  template <class F> constexpr auto visit(F&& f) && -> decltype(auto) { return ::visit(static_cast<F&&>(f), static_cast<variant&&>(*this)); }
   void swap(variant& o) noexcept(((is_nothrow_move_constructible_v<Ts> && is_nothrow_swappable_v<Ts>) && ...)) {
     if (o.__i < 0) {
       if (__i >= 0) o.swap(*this);
@@ -1082,13 +1094,13 @@ template <class T, class E> class expected {
   __FTL_EXP_OPS(const&&, static_cast<const expected&&>(*this), )
   template <class T2, class E2> requires(!is_void_v<T2>)
   friend bool operator==(const expected& x, const expected<T2, E2>& y) {
-    return x.__has == y.__has && (x.__has ? x.__v == y.__v : x.__e == y.__e);
+    return x.__has != y.__has ? false : x.__has ? static_cast<bool>(x.__v == y.__v) : static_cast<bool>(x.__e == y.__e);
   }
   template <class T2> requires(!__ftl_is_expected<T2>)
   friend bool operator==(const expected& x, const T2& v) {
-    return x.__has && x.__v == v;
+    return x.__has ? static_cast<bool>(x.__v == v) : false;
   }
-  template <class G> friend bool operator==(const expected& x, const unexpected<G>& u) { return !x.__has && x.__e == u.__e; }
+  template <class G> friend bool operator==(const expected& x, const unexpected<G>& u) { return x.__has ? false : static_cast<bool>(x.__e == u.__e); }
 };
 template <class X, class F> auto __ftl_exp_and_then(X&& x, F&& f) {
   using R = remove_cvref_t<decltype(invoke(static_cast<F&&>(f), static_cast<X&&>(x).__v))>;
@@ -1115,7 +1127,7 @@ template <class X, class F> auto __ftl_exp_or_else(X&& x, F&& f) {
   return invoke(static_cast<F&&>(f), static_cast<X&&>(x).__e);
 }
 template <class X, class F> auto __ftl_exp_transform_error(X&& x, F&& f) {
-  using T = remove_cvref_t<decltype(x.__v)>;
+  using T = typename remove_cvref_t<X>::value_type;
   using G = remove_cvref_t<decltype(invoke(static_cast<F&&>(f), static_cast<X&&>(x).__e))>;
   if (x.__has) return expected<T, G>(in_place, static_cast<X&&>(x).__v);
   return expected<T, G>(__ftl_exp_err_fn{}, [&]() -> decltype(auto) { return invoke(static_cast<F&&>(f), static_cast<X&&>(x).__e); });
@@ -1242,9 +1254,9 @@ template <class E> class expected<void, E> {
 #undef __FTL_EXP_OPS
   template <class T2, class E2> requires is_void_v<T2>
   friend bool operator==(const expected& x, const expected<T2, E2>& y) {
-    return x.__has == y.__has && (x.__has || x.__e == y.__e);
+    return x.__has != y.__has ? false : x.__has ? true : static_cast<bool>(x.__e == y.__e);
   }
-  template <class G> friend bool operator==(const expected& x, const unexpected<G>& u) { return !x.__has && x.__e == u.__e; }
+  template <class G> friend bool operator==(const expected& x, const unexpected<G>& u) { return x.__has ? false : static_cast<bool>(x.__e == u.__e); }
 };
 template <class X, class F> auto __ftl_expv_and_then(X&& x, F&& f) {
   using R = remove_cvref_t<decltype(invoke(static_cast<F&&>(f)))>;
@@ -1280,7 +1292,7 @@ template <class E, bool = is_enum_v<E>> struct __ftl_underlying {};
 template <class E> struct __ftl_underlying<E, true> { using type = __underlying_type(E); };
 template <class E> struct underlying_type : __ftl_underlying<E> {};
 template <class E> using underlying_type_t = __underlying_type(E);
-template <class E> constexpr auto to_underlying(E e) { return static_cast<__underlying_type(E)>(e); }
+template <class E> requires is_enum_v<E> constexpr auto to_underlying(E e) { return static_cast<__underlying_type(E)>(e); }
 //@section type_traits functional
 template <class T> struct reference_wrapper;
 template <class T> struct unwrap_reference { using type = T; };

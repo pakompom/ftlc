@@ -3526,7 +3526,7 @@ using __ranges_identity = identity;
 template <class R> using __ftl_it_t = decltype(begin(declval<R&>()));
 template <class R> concept __ftl_rng = !is_pointer_v<R> && requires { typename __ftl_it_t<R>; };
 template <class S, class I> concept __ftl_sent = requires(const I& i, const S& s) { i == s; };
-template <class I, class S> concept __ftl_in_it = !__ftl_rng<I> && input_iterator<I> && sentinel_for<S, I>;
+template <class I, class S> concept __ftl_in_it = (!__ftl_rng<I> || same_as<I, S>) && input_iterator<I> && sentinel_for<S, I>;
 template <class R> using __ftl_se_t = decltype(end(declval<R&>()));
 template <class R> concept __ftl_in_rng = __ftl_rng<R> && __ftl_in_it<__ftl_it_t<R>, __ftl_se_t<R>>;
 template <class F, class I, class P> concept __ftl_ipred = indirect_unary_predicate<F, __ftl_pj<I, P>>;
@@ -4470,15 +4470,15 @@ template <class I, class S, class F, class P = identity> auto __ranges_for_each(
     if constexpr (is_same_v<P, identity>) invoke(f, *b);
     else invoke(f, invoke(p, *b));
   }
-  return __ranges_in_fun_result<I, F>{static_cast<I&&>(b), f};
+  return __ranges_in_fun_result<I, F>{static_cast<I&&>(b), static_cast<F&&>(f)};
 }
-template <class R, class F, class P = identity> auto __ranges_for_each(R&& r, F f, P p = {}) requires __ftl_in_rng<R> { return __ftl_dng<R>([&] { return __ranges_for_each(begin(r), end(r), f, p); }); }
+template <class R, class F, class P = identity> auto __ranges_for_each(R&& r, F f, P p = {}) requires __ftl_in_rng<R> { return __ftl_dng<R>([&] { return __ranges_for_each(begin(r), end(r), static_cast<F&&>(f), static_cast<P&&>(p)); }); }
 template <class I, class F, class P = identity> requires input_iterator<I> auto __ranges_for_each_n(I b, long n, F f, P p = {}) {
   for (; n > 0; --n, (void)++b) {
     if constexpr (is_same_v<P, identity>) invoke(f, *b);
     else invoke(f, invoke(p, *b));
   }
-  return __ranges_in_fun_result<I, F>{static_cast<I&&>(b), f};
+  return __ranges_in_fun_result<I, F>{static_cast<I&&>(b), static_cast<F&&>(f)};
 }
 template <class I1, class S1, class I2, class S2, class F = __ranges_equal_to, class P1 = identity, class P2 = identity>
 bool __ranges_equal(I1 i, S1 ie, I2 j, S2 je, F f = {}, P1 p1 = {}, P2 p2 = {})

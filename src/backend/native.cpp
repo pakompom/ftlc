@@ -45,8 +45,9 @@ namespace Ftl::Backend::Native {
 
 using namespace IR;
 
-// Never mix instruction sets or platform ABIs in a cache or archive.
-constexpr StringView magic = target_os_macos ? "FTLC-A12" : target_is_x64 ? "FTLC-X02" : "FTLC-L02";
+// Objects embed runtime code. Changes to shared runtime layouts also
+// require a new version, even if the serialized records stay the same.
+constexpr StringView magic = target_os_macos ? "FTLC-A13" : target_is_x64 ? "FTLC-X03" : "FTLC-L03";
 constexpr usize header_size = target_os_linux ? 32 : 28;
 constexpr usize note_size = 32 + 40; // mach_header_64 + LC_NOTE
 enum : u32 {

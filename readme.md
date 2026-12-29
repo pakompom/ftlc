@@ -1,6 +1,6 @@
 # pakompom/ftlc
 
-An experimental fork of [FTLC 0.5.4](https://github.com/rysana-os/ftlc/tree/0.5.4),
+An experimental fork of [FTLC 0.5.5](https://github.com/rysana-os/ftlc/tree/0.5.5),
 a C23 and C++23 compiler with its own runtime and standard libraries. FTLC
 optimizes all sources together at `-O3` by default.
 

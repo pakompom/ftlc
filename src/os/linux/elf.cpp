@@ -235,14 +235,15 @@ struct SymbolData {
     }
 }
 
-StartFixups start_fixups(const LinkImage& img, const IR::Module& m) {
+static StartFixups live_fixups(const IR::Module& m, const Vec<u8>& glob_live, bool hosted) {
     StartFixups need;
-    if (!img.pie) return need;
-    Vec<u8> glob_live(m.globals.size(), 0), str_live(m.strings.size(), 0);
-    mark_live(img, m, glob_live, str_live);
     for (usize i = 0; i < m.globals.size(); ++i) {
         const Global& g = m.globals[i];
-        if (g.zero || !glob_live[i]) continue;
+        if (!glob_live[i]) continue;
+        need.align = max(need.align, g.align);
+        // The dynamic loader applies hosted relocations. Live data still
+        // sets the load alignment, including zero-initialized globals.
+        if (hosted || g.zero) continue;
         need.words |= tls_info(g);
         if (g.relocs.empty()) continue;
         need.relro |= g.readonly && !g.tls;
@@ -250,6 +251,13 @@ StartFixups start_fixups(const LinkImage& img, const IR::Module& m) {
         need.words = true, need.odd |= !aligned || g.tls;
     }
     return need;
+}
+
+StartFixups start_fixups(const LinkImage& img, const IR::Module& m) {
+    if (!img.pie) return {};
+    Vec<u8> glob_live(m.globals.size(), 0), str_live(m.strings.size(), 0);
+    mark_live(img, m, glob_live, str_live);
+    return live_fixups(m, glob_live, false);
 }
 
 void write_executable(const char* path, LinkImage& img, IR::Module& m) {
@@ -272,7 +280,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
 #endif
     bool hosted = !interpreter.empty();
     const u64 image_base = img.pie ? 0 : fixed_image_base;
-    const StartFixups need = hosted ? StartFixups{} : start_fixups(img, m);
+    const StartFixups need = img.pie ? live_fixups(m, glob_live, hosted) : StartFixups{};
     // A hosted process always needs PHDR, INTERP, DYNAMIC and the
     // read-only-after-relocation segment pair, even without -pie.
     const u16 headers = u16(4 + (hosted ? 5 + host_tls : img.pie + need.relocates() + 2 * need.relro));
@@ -280,7 +288,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     usize interp_at = 64 + headers * 56;
     usize text_off = target_os_windows ? page : (interp_at + interpreter.size() + hosted + text_align - 1) & ~(text_align - 1);
     usize text_end = text_off + img.code_size + stubs;
-    const u64 segment_align = img.pie ? image_align(m) : page;
+    const u64 segment_align = img.pie ? need.image_align() : page;
     auto next_segment = [&](u64 prev_end, usize off) {
         return ((prev_end + segment_align - 1) & ~(segment_align - 1)) + (target_os_windows ? 0 : off & (segment_align - 1));
     };

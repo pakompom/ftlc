@@ -598,7 +598,8 @@ inline path weakly_canonical(const path& p, error_code& ec) {
     if (!e) {
       unsigned long i = head.__s.size();
       while (i < p.__s.size() && p.__s[i] == '/') i++;
-      return i == p.__s.size() ? c : (c / path(p.__s.substr(i))).lexically_normal();
+      if (i == p.__s.size()) return head.__s.size() == i ? c : c / path("");
+      return (c / path(p.__s.substr(i))).lexically_normal();
     }
     if (e != errc::no_such_file_or_directory && e != errc::not_a_directory) return ec = e, path();
     path up = head.parent_path();
@@ -714,15 +715,17 @@ inline void create_hard_link(const path& target, const path& link, error_code& e
 __FTL_FS_THROWING_VOID(create_hard_link, (const path& target, const path& link), (target, link, ec),
                        "cannot create hard link", target, link)
 inline path read_symlink(const path& p, error_code& ec) {
-  char buf[4096];
   ec.clear();
-  long n = ::readlink(p.c_str(), buf, sizeof buf - 1);
-  if (n < 0) {
-    __set_errno(ec);
-    return path();
+  string buf(255, char());
+  for (;;) {
+    long n = ::readlink(p.c_str(), buf.data(), buf.size());
+    if (n < 0) {
+      __set_errno(ec);
+      return path();
+    }
+    if ((unsigned long)n < buf.size()) return buf.resize((unsigned long)n), path(buf);
+    buf.resize(buf.size() * 4);
   }
-  buf[n] = 0;
-  return path(buf);
 }
 __FTL_FS_THROWING(path, read_symlink, (const path& p), (p, ec), "read_symlink", p)
 inline void copy_symlink(const path& from, const path& to, error_code& ec) noexcept {
@@ -758,7 +761,10 @@ class directory_entry {
   file_type __ty = file_type::none;
   directory_entry() noexcept {}
   explicit directory_entry(const path& p) : __p(p) { refresh(); }
-  directory_entry(const path& p, error_code& ec) : __p(p) { refresh(ec); }
+  directory_entry(const path& p, error_code& ec) : __p(p) {
+    refresh(ec);
+    if (ec) __p.clear();
+  }
   directory_entry(const path& p, file_type t, int) : __p(p), __ty(t) {}
   const path& path() const noexcept { return __p; }
   operator const filesystem::path&() const noexcept { return __p; }
@@ -788,9 +794,7 @@ class directory_entry {
   }
   bool exists() const { return filesystem::exists(__st(nullptr)); }
   bool exists(error_code& ec) const noexcept {
-    file_status s = __st(&ec);
-    if (s.type() != file_type::none) ec.clear();
-    return filesystem::exists(s);
+    return filesystem::exists(__st(&ec));
   }
 #define __FTL_DE_IS(name)                                                                     \
   bool name() const { return filesystem::name(__st(nullptr)); }                             \
@@ -1206,7 +1210,7 @@ __FTL_FS_THROWING(bool, copy_file, (const path& from, const path& to, copy_optio
                   (from, to, opts, ec), "cannot copy file", from, to)
 inline void copy(const path& from, const path& to, copy_options opts, error_code& ec) {
   ec.clear();
-  bool links = __has(opts, copy_options::copy_symlinks | copy_options::skip_symlinks);
+  bool links = __has(opts, copy_options::copy_symlinks | copy_options::skip_symlinks | copy_options::create_symlinks);
   file_status f = links ? symlink_status(from, ec) : status(from, ec);
   if (ec) return;
   error_code e2;
@@ -1217,6 +1221,7 @@ inline void copy(const path& from, const path& to, copy_options opts, error_code
   if (err) return ec.assign(err, generic_category());
   if (is_symlink(f)) {
     if (__has(opts, copy_options::skip_symlinks)) return;
+    if (exists(t) || !__has(opts, copy_options::copy_symlinks)) return ec.assign(22, generic_category());
     path target = read_symlink(from, ec);
     if (!ec) create_symlink(target, to, ec);
     return;

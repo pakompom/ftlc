@@ -332,11 +332,14 @@ struct ViewMaker {
         d->is_virtual = f->is_virtual;
         d->is_const_method = f->const_method;
         d->has_body = f->body || f->lazy;
-        for (usize k = f->hidden; k < f->params.size(); ++k) {
-            const Var* v = f->params[k];
+        for (usize k = f->hidden; k < f->ty->params.size(); ++k) {
+            const Var* v = k < f->params.size() ? f->params[k]
+                : !f->lazy ? nullptr : f->lazy->params.size() == f->ty->params.size() ? f->lazy->params[k]
+                : k - f->hidden < f->lazy->params.size() ? f->lazy->params[k - f->hidden] : nullptr;
+            Type* pt = f->ty->params[k];
             Plugin::Param q;
-            q.name = v->name ? name(v->name) : StringView();
-            q.type = type(v->ty);
+            q.name = v && v->name ? name(v->name) : StringView();
+            q.type = type(v ? v->ty : pt->kind == TypeKind::Ref && pt->copy_in ? pt->base : pt);
             usize di = k - f->hidden;
             if (di < f->defaults.size() && f->defaults[di]) q.default_arg = text(f->defaults[di], expr_end(f->defaults[di]));
             d->params.push_back(std::move(q));
@@ -484,7 +487,7 @@ void Parser::run_derive() {
         entity = t;
     } else if (outer) {
         for (Func* g : outer->sd->methods)
-            if (g->method == pa.target) consider(g);
+            if (pa.dtor ? g->method == S_dtor : g->method == pa.target) consider(g);
         if (!fn && overloads == 1) fn = only;
         if (fn) d = vm.func_decl(fn), d->pos = vm.pos(pa.target_at), entity = fn;
         for (const auto& [sym, var] : outer->sd->statics)

@@ -955,11 +955,6 @@ void setprogname(const char* name) {
 }
 int* _NSGetArgc(void) { return &__ftl_argc; }
 char*** _NSGetArgv(void) { return &__ftl_argv; }
-int futimes(int fd, const struct timeval* t) {
-  struct timespec to[2];
-  for (int i = 0; t && i < 2; i++) to[i].tv_sec = t[i].tv_sec, to[i].tv_nsec = t[i].tv_usec * 1000L;
-  return futimens(fd, t ? to : 0);
-}
 typedef unsigned char uuid_t[16];
 int gethostuuid(uuid_t id, const struct timespec* wait) { return (int)__ftl_sysret(__ftl_mac_ret(__darwin_gethostuuid(id, wait))); }
 int fsctl(const char* path, unsigned long what, void* arg, unsigned flags) {

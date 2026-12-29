@@ -244,6 +244,31 @@ template <class T> valarray(const __ftl_va_ref<T>&) -> valarray<T>;
 __FTL_VA_BINOP(+, +=) __FTL_VA_BINOP(-, -=) __FTL_VA_BINOP(*, *=) __FTL_VA_BINOP(/, /=)   __FTL_VA_BINOP(%, %=)
 __FTL_VA_BINOP(&, &=) __FTL_VA_BINOP(|, |=) __FTL_VA_BINOP(^, ^=) __FTL_VA_BINOP(<<, <<=) __FTL_VA_BINOP(>>, >>=)
 #undef __FTL_VA_BINOP
+#define __FTL_VA_REUSE(op)                                                                                            \
+  template <class T> valarray<T> operator op(valarray<T>&& a, const valarray<T>& b) {                                 \
+    T* pa = a.__v.data();                                                                                             \
+    const T* pb = b.__v.data();                                                                                       \
+    for (unsigned long i = 0, n = a.size(); i < n; i++) pa[i] = pa[i] op pb[i];                                       \
+    return static_cast<valarray<T>&&>(a);                                                                             \
+  }                                                                                                                   \
+  template <class T> valarray<T> operator op(const valarray<T>& a, valarray<T>&& b) {                                 \
+    const T* pa = a.__v.data();                                                                                       \
+    T* pb = b.__v.data();                                                                                             \
+    for (unsigned long i = 0, n = a.size(); i < n; i++) pb[i] = pa[i] op pb[i];                                       \
+    return static_cast<valarray<T>&&>(b);                                                                             \
+  }                                                                                                                   \
+  template <class T> valarray<T> operator op(valarray<T>&& a, valarray<T>&& b) {                                      \
+    return static_cast<valarray<T>&&>(a) op static_cast<const valarray<T>&>(b);                                       \
+  }                                                                                                                   \
+  template <class T> valarray<T> operator op(valarray<T>&& a, const typename valarray<T>::value_type& x) {            \
+    T* pa = a.__v.data();                                                                                             \
+    const T v = x;                                                                                                    \
+    for (unsigned long i = 0, n = a.size(); i < n; i++) pa[i] = pa[i] op v;                                           \
+    return static_cast<valarray<T>&&>(a);                                                                             \
+  }
+__FTL_VA_REUSE(+) __FTL_VA_REUSE(-) __FTL_VA_REUSE(*) __FTL_VA_REUSE(/) __FTL_VA_REUSE(%)
+__FTL_VA_REUSE(&) __FTL_VA_REUSE(|) __FTL_VA_REUSE(^) __FTL_VA_REUSE(<<) __FTL_VA_REUSE(>>)
+#undef __FTL_VA_REUSE
 #define __FTL_VA_CMP(op)                                                                                              \
   template <class T> valarray<bool> operator op(const valarray<T>& a, const valarray<T>& b) {                         \
     valarray<bool> r(a.size(), __ftl_va_uninit{});                                                                    \

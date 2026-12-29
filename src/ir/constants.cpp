@@ -1609,6 +1609,7 @@ bool image_before(Addressed& ad, const Inst* x, const Inst* at, const Inst* cons
     auto before = [&](const Inst* u, const Inst* end) {
         return u->block == b && ad.pos[u->id] < ad.pos[end->id] ? ad.pos[u->id] : b->insts.size();
     };
+    if (std::ranges::count_if(it->second, [&](const auto& u) { return u.first == consumer; }) > 1) return false;
     Vec<Pair<usize, Pair<Inst*, i64>>> events;
     bool consumed = false;
     for (auto [u, off] : it->second) {

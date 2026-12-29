@@ -167,6 +167,8 @@ Parser::SavedState Parser::enter_template(u32 ns) {
     push_floor_scope();
     fn_ = nullptr;
     cur_ns_ = ns;
+    decl_ns_ = -1;
+    qual_class_ = nullptr;
     return s;
 }
 
@@ -618,37 +620,44 @@ u32 Parser::ns_depth(u32 n) const {
 }
 
 bool Parser::using_visible(usize at) const {
-    if (at < tu_start_ && pos_ >= tu_start_ && !using_views_.empty() && !class_inst_depth_ && !(fn_ && fn_->inst_depth)
+    if (at < tu_start_ && !foreign_pos() && !using_views_.empty() && !class_inst_depth_ && !(fn_ && fn_->inst_depth)
         && tu_count_ < parse_setup.unit_reads->size())
         if (auto it = using_views_.find(at); it != using_views_.end() && it->second.first != tu_count_
             && !(it->second.second && reads_have((*parse_setup.unit_reads)[tu_count_], it->second.second)))
             return false;
-    // Instantiation replays tokens at the definition. Later using-directives
-    // cannot add ordinary candidates there, even for dependent calls.
-    return at <= pos_;
+    return at <= pos_ || in_runtime();
 }
 
 const Entry* Parser::lookup_in(u32 ns, u32 sym, bool via_using, NsSeen* seen) const {
+    return class_before_colons(sym, lookup_in_ns(ns, sym, via_using, seen));
+}
+const Entry* Parser::lookup_in_ns(u32 ns, u32 sym, bool via_using, NsSeen* seen) const {
     need_decl(sym);
     if (sym >= table_.size()) return nullptr;
     const auto& st = table_[sym];
-    const Entry* unnamed = nullptr;
+    const Entry *unnamed = nullptr, *unread = nullptr;
     for (usize i = st.size(); i-- > 0;) {
         if (st[i].depth != 0 || type_lookup_hides(st[i])) continue;
         if (view_filter_ && st[i].kind == EntryKind::Type && !st[i].rt && view_hides(st[i].p)) [[unlikely]]
             continue;
         if (st[i].member
             && (st[i].kind != EntryKind::Type || !static_cast<Type*>(st[i].p)->is_struct()
-                || static_cast<Type*>(st[i].p)->sd->outer))
+                || static_cast<Type*>(st[i].p)->sd->outer || static_cast<Type*>(st[i].p)->sd->name != sym))
             continue;
         u32 n = st[i].ns;
         bool via_unnamed = false;
         while (n != ns && n && nss_[n].inline_at(pos_)) via_unnamed |= nss_[n].sym == 0, n = nss_[n].parent;
-        if (n != ns) continue;
+        if (n != ns || (unread && st[i].kind != EntryKind::Type)) continue;
+        if (!unread && view_filter_ && !st[i].rt && (st[i].kind == EntryKind::Func || st[i].kind == EntryKind::Template)
+            && fn_name_hidden(sym, st[i])) [[unlikely]] {
+            unread = &st[i];
+            continue;
+        }
         if (!via_unnamed) return &st[i];
         if (!unnamed) unnamed = &st[i];
     }
     if (unnamed) return unnamed;
+    if (unread) return unread;
     if (via_using && !nss_[ns].usings.empty()) {
         NsSeen local;
         if (!seen) seen = &local, seen->visit(ns);
@@ -718,12 +727,10 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local) const
             if (x.depth < floor_) continue;
             return &x;
         }
-        // A using-directive can expose a namespace from another unit ahead
-        // of a visible type. Keep its identity for reopening in lookup_in.
-        if (view_filter_ && !x.rt) {
-            if (x.kind == EntryKind::Type && view_hides(x.p)) continue;
-            if (x.kind == EntryKind::Namespace && ns_view_hides(u64(x.value))) continue;
-        }
+        if (view_filter_ && !x.rt && (x.kind == EntryKind::Type || class_template_entry(x)) && view_hides(x.p)) [[unlikely]]
+            continue;
+        if (view_filter_ && !x.rt && x.kind == EntryKind::Namespace && ns_view_hides(u64(x.value))) [[unlikely]]
+            continue;
         int r = x.rt && !ns_effective(x.ns) ? lib_rank(sym) : ns_rank(x.ns);
         if (!x.rt && in_runtime() && r >= 0) r += 1 << 20;
         bool over_member = best && best->member && !x.member && !x.rt;
@@ -737,6 +744,10 @@ const Entry* Parser::lookup_ns(const Vec<Entry>& st, u32 sym, bool* local) const
             if (!r && x.ns == cur_ns_ && !x.member) break;
         }
     }
+    if (view_filter_ && best && st.size() > 1 && (best->kind == EntryKind::Func || best->kind == EntryKind::Template)
+        && fn_name_hidden(sym, *best)) [[unlikely]]
+        for (const Entry& x : st)
+            if (x.kind == EntryKind::Type && x.depth == 0 && x.ns == best->ns && !x.rt && !view_hides(x.p)) return &x;
     return best;
 }
 
@@ -812,9 +823,29 @@ Type* Parser::pattern_pack(usize from, usize to) {
     return nullptr;
 }
 
+u32 Parser::delete_reason() {
+    if (!is(Tok::LParen)) return 0;
+    if (!lex_options.cxx26) fatal(peek().loc(), "a deletion reason requires C++26");
+    next();
+    if (!is(Tok::StrLit) || (peek().suffix & (SufWide | u8(SufStr8))))
+        fatal(peek().loc(), "expected an ordinary string literal as the deletion reason");
+    if (peek().suffix & SufUnevalEscape)
+        fatal(peek().loc(), "numeric and conditional escapes are not allowed in a deletion reason");
+    u32 reason = next().str + 1;
+    expect(Tok::RParen);
+    return reason;
+}
+
 void Parser::note_deleted_template(TemplateDef* td, usize semi) {
-    if (semi >= 2 && toks_[semi - 2].kind == Tok::Assign && toks_[semi - 1].kind == Tok::Ident
-        && toks_[semi - 1].sym == S_delete) {
+    usize after = semi;
+    if (semi && toks_[semi - 1].kind == Tok::RParen && !td->static_data && !td->is_var)
+        after = opener(semi - 1);
+    if (after != SIZE_MAX && after >= 2 && toks_[after - 2].kind == Tok::Assign && toks_[after - 1].kind == Tok::Ident
+        && toks_[after - 1].sym == S_delete) {
+        if (after != semi) {
+            Override saved(pos_, after);
+            delete_reasons_[td] = delete_reason();
+        }
         td->deleted = deleted_templates_ = true;
         if (view_filter_) tu_view_decls_[td].push_back({static_cast<u32>(tu_count_), read_of_line(toks_[semi].loc().line)});
     }
@@ -831,7 +862,7 @@ bool Parser::hidden_friend(Func* m) const {
     fatal(peek().loc(), "expressions or statements nested deeper than %u levels", max_nest_depth);
 }
 
-u32 Parser::seq_at(usize pos) const {
+[[gnu::noinline]] u32 Parser::seq_at_search(usize pos) const {
     usize lo = 0, hi = decl_ranges_.size();
     while (lo < hi) {
         usize mid = (lo + hi) / 2;
@@ -839,6 +870,7 @@ u32 Parser::seq_at(usize pos) const {
         else hi = mid;
     }
     if (lo == 0 || pos >= decl_ranges_[lo - 1].end) return UINT32_MAX;
+    seq_hit_ = lo;
     return decl_ranges_[lo - 1].seq;
 }
 
@@ -916,6 +948,16 @@ bool Parser::class_scoped(u32 sym, EntryKind kind, void* p) const {
              && !static_cast<Type*>(p)->sd->outer);
 }
 
+[[gnu::noinline]] void Parser::type_below_function(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc loc) {
+    auto& stack = table_[sym];
+    if (!view_filter_ || depth() != 0 || class_body_depth_ || in_runtime() || !static_cast<Type*>(p)->is_struct()
+        || any_of(stack, [&](const Entry& x) { return x.kind == EntryKind::Type && x.p == p; }))
+        return;
+    tu_view_decls_[p].push_back({static_cast<u32>(tu_count_), read_of_line(loc.line ? loc.line : peek().loc().line)});
+    stack.insert(stack.end() - 1, {kind, 0, p, value, false, cur_ns_});
+    scopes_[0].push_back(sym);
+}
+
 void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc loc) {
     if (view_on_) [[unlikely]]
         note_decl(sym, kind, p, loc);
@@ -948,11 +990,12 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         && (stack.back().kind == EntryKind::EnumConst || stack.back().kind == EntryKind::Var
             || stack.back().kind == EntryKind::Func)
         && (static_cast<Type*>(p)->is_enum || static_cast<Type*>(p)->is_struct()) && !stack.back().rt)
-        return;
+        return type_below_function(sym, kind, p, value, loc);
     if (cxx() && kind == EntryKind::Type && !stack.empty() && stack.back().depth == depth() && depth() == 0
         && stack.back().ns == cur_ns_ && stack.back().kind == EntryKind::Template && !stack.back().rt
-        && !static_cast<TemplateDef*>(stack.back().p)->is_class && static_cast<Type*>(p)->is_struct())
-        return;
+        && !static_cast<TemplateDef*>(stack.back().p)->is_class && !static_cast<TemplateDef*>(stack.back().p)->is_alias
+        && static_cast<Type*>(p)->is_struct())
+        return type_below_function(sym, kind, p, value, loc);
     if (!cxx() && kind == EntryKind::Type && c_enum(static_cast<Type*>(p)) && !stack.empty()
         && stack.back().depth == depth() && !stack.back().rt
         && (stack.back().kind == EntryKind::Var || stack.back().kind == EntryKind::EnumConst
@@ -980,7 +1023,8 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
         && stack.back().kind != EntryKind::Func && !shadows_runtime && kind != EntryKind::Namespace
         && (cxx() || stack.back().kind != EntryKind::Namespace)
         && (depth() > 0 || stack.back().ns == cur_ns_)
-        && !(view_filter_ && stack.back().kind == EntryKind::Type && !stack.back().rt && view_hides(stack.back().p))
+        && !(view_filter_ && !stack.back().rt && (stack.back().kind == EntryKind::Type || class_template_entry(stack.back()))
+             && view_hides(stack.back().p))
         && !(
             (kind == EntryKind::Type || kind == EntryKind::Template || kind == EntryKind::EnumConst)
             && stack.back().kind == kind
@@ -1019,8 +1063,9 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
              && sym == sym_placeholder_))
         fatal(loc, "redefinition of '{}'", interner().name(sym));
     if (member_shadow) member_shadows_.push_back({sym, p});
-    if (view_filter_ && kind == EntryKind::Type && depth() == 0 && class_body_depth_ == 0 && !in_runtime() && cxx()
-        && static_cast<Type*>(p)->is_class())
+    if (view_filter_ && depth() == 0 && class_body_depth_ == 0 && !in_runtime() && cxx()
+        && (kind == EntryKind::Type ? static_cast<Type*>(p)->is_class()
+                                    : kind == EntryKind::Template && static_cast<TemplateDef*>(p)->is_class))
         tu_view_decls_[p].push_back({static_cast<u32>(tu_count_), read_of_line(loc.line ? loc.line : peek().loc().line)});
     if (tu_main_lines_ && depth() == 0 && class_body_depth_ == 0) {
         SrcLoc at = loc.line ? loc : peek().loc();
@@ -1063,11 +1108,47 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
     scopes_.back().push_back(sym);
 }
 
+const Entry* Parser::class_before_colons_slow(u32 sym, const Entry* e) const {
+    if (!e || (e->kind != EntryKind::Func && e->kind != EntryKind::Var) || !cxx() || e->rt || e->member || tags_.empty()
+        || toks_[pos_].kind != Tok::Ident || toks_[pos_].sym != sym || toks_[pos_ + 1].kind != Tok::ColonColon)
+        return e;
+    for (u32 ns = e->depth ? cur_ns_ : e->ns;; ns = nss_[ns].parent) {
+        auto it = tags_.find(ns ? interner().intern(ns_prefix(ns) + String(interner().name(sym))) : sym);
+        if (it != tags_.end() && it->second->is_struct()) return injected_entry(it->second, EntryKind::Type);
+        if (!ns || !e->depth) return e;
+    }
+}
+
 const Entry* Parser::lookup(u32 sym) const {
-    if (const Entry* e = lookup_scopes(sym)) return e;
+    if (const Entry* e = lookup_scopes(sym)) {
+        if (e->rt || e->member || !cxx() || (e->depth && toks_[pos_ + 1].kind != Tok::ColonColon)) [[likely]]
+            return e;
+        return lookup_program_name(sym, e);
+    }
     if (sym && sym == hook(HookId::lib_map_btree) && const_cast<Parser*>(this)->demand_hook(HookId::lib_map_btree))
         return lookup_scopes(sym);
     return cxx() ? base_class_name(sym) : nullptr;
+}
+
+[[gnu::noinline]] const Entry* Parser::lookup_program_name(u32 sym, const Entry* e) const {
+    e = class_before_colons(sym, e);
+    if (e->depth != 0 || e->rt || e->member) return e;
+    if (e->seq && pos_ < first_pass_end_ && table_[sym].size() > 1 && !in_runtime())
+        if (const u32 at = seq_at(pos_); at != UINT32_MAX && e->seq > at)
+            if (const Entry* before = declared_before(sym, e, at)) e = before;
+    if (e->kind == EntryKind::Type && (body_class_ || cur_class_) && e->depth == 0 && !e->rt && !e->member)
+        if (const Entry* b = base_hides_class(sym, e)) return b;
+    return e;
+}
+
+[[gnu::noinline]] const Entry* Parser::base_hides_class(u32 sym, const Entry* e) const {
+    for (Type* c : {body_class_, cur_class_})
+        if (c && c->is_struct() && c->sd && !c->sd->bases.empty() && c->sd->name != sym && !c->sd->nested_named(sym))
+            for (const BaseSpec& b : c->sd->bases)
+                if (b.ty != e->p && b.ty->is_struct() && b.ty->sd && b.ty->sd->name == sym && !b.ty->sd->tmpl
+                    && !b.ty->sd->spec_of && b.ty->sd != c->sd)
+                    return injected_entry(b.ty, EntryKind::Type);
+    return nullptr;
 }
 
 const Entry* Parser::lookup_here(u32 sym) const {
@@ -1079,6 +1160,30 @@ const Entry* Parser::lookup_here(u32 sym) const {
               interner().name(sym));
 #endif
     return m.e;
+}
+
+[[gnu::noinline]] const Entry* Parser::declared_before(u32 sym, const Entry* e, u32 at) const {
+    const Entry* best = nullptr;
+    int best_rank = 1 << 30;
+    for (const Entry& x : table_[sym]) {
+        if (x.depth != 0 || x.member || type_lookup_hides(x) || (x.seq > at && !x.rt)) continue;
+        if (!x.rt && ns_effective(x.ns) == ns_effective(e->ns)) return nullptr;
+        int r = x.rt && !ns_effective(x.ns) ? lib_rank(sym) : ns_rank(x.ns);
+        if (r >= 0 && r <= best_rank) best = &x, best_rank = r;
+    }
+    bool fn = e->kind == EntryKind::Func || (e->kind == EntryKind::Template && !static_cast<TemplateDef*>(e->p)->is_class
+                                             && !static_cast<TemplateDef*>(e->p)->is_alias && !static_cast<TemplateDef*>(e->p)->is_var);
+    if (fn && best && ((best->rt && !ns_effective(e->ns)) || interner().name(sym).starts_with("operator"))) return nullptr;
+    return best;
+}
+
+const Entry* Parser::class_entry(u32 sym) const {
+    const Entry* e = lookup(sym);
+    if (!e || e->kind != EntryKind::Template) return e;
+    for (Type* c : {body_class_, cur_class_})
+        for (; c && c->is_struct() && c->sd; c = c->sd->outer)
+            if (c->sd->tmpl == e->p || c->sd->spec_of == e->p) return injected_entry(c, EntryKind::Type);
+    return e;
 }
 
 const Entry* Parser::injected_entry(const void* p, EntryKind k) const {
@@ -1120,8 +1225,11 @@ const Entry* Parser::base_class_name(u32 sym) const {
         return nullptr;
     };
     for (Type* c0 : {cur_class_, body_class_})
-        for (Type* c = c0; c && c->is_struct() && c->sd; c = c->sd->outer)
+        for (Type* c = c0; c && c->is_struct() && c->sd; c = c->sd->outer) {
+            for (auto& [n, td] : c->sd->nested_templates)
+                if (n == sym && !td->is_alias) return injected_entry(td, EntryKind::Template);
             if (TemplateDef* td = in_bases(in_bases, c, true, 0)) return injected_entry(td, EntryKind::Template);
+        }
     return nullptr;
 }
 
@@ -1136,7 +1244,12 @@ const Entry* Parser::base_class_name(u32 sym) const {
         && std::less<const Entry*>()(e, st.data() + st.size());
     usize at = in_table ? usize(e - st.data()) : 0;
     const Entry* b = may_name_nested_type(sym) ? base_member_entry(sym, e->p) : nullptr;
-    if (!b && tmpl) b = base_member_template(sym);
+    if (!b && tmpl) {
+        if (e->kind == EntryKind::Type)
+            for (Type* c0 : {cur_class_, body_class_})
+                if (c0 && c0->is_struct() && c0->sd && c0->sd->nested_named(sym) == e->p) return in_table ? &table_[sym][at] : e;
+        b = base_member_template(sym);
+    }
     if (b) return b;
     return in_table ? &table_[sym][at] : e;
 }
@@ -1258,7 +1371,7 @@ u32 Parser::usings_before(usize pos) const {
 }
 
 const Entry* Parser::lookup_ns_memo(const Vec<Entry>& st, u32 sym) const {
-    if (pos_ < tu_start_ || pos_ >= demand_from_ || !block_usings_.empty() || view_filter_) [[unlikely]]
+    if (foreign_pos() || pos_ >= demand_from_ || !block_usings_.empty() || view_filter_) [[unlikely]]
         return lookup_ns(st, sym);
     u32 visible_usings = u32(user_using_pos_.size());
     if (visible_usings && user_using_pos_.back() > pos_ && !using_visible(user_using_pos_.back()))

@@ -372,6 +372,7 @@ template <class C> struct __ftl_str_members {
     return n;
   }
   template <class Op> void resize_and_overwrite(unsigned long n, Op op) {
+    if (n > __s().max_size()) throw length_error("basic_string::_M_create");
     if ((long)n > __ftl_slen(__r())) __ftl_str_reserve(__r(), (long)n);
     long k = (long)static_cast<Op&&>(op)(__ftl_sdata(__r()), static_cast<unsigned long&&>(n));
     if (__r()->cap < 0) __ftl_ssetlen(__r(), k);
@@ -612,6 +613,18 @@ inline void* __ftl_new_handled(unsigned long n, unsigned long a, bool nothrow) {
     else if (!__ftl_new_handler_nothrow()) return nullptr;
   }
 }
+inline void* __ftl_opnew(unsigned long n) { return __ftl_new_handled(n, 0, false); }
+inline void* __ftl_opnew(unsigned long n, const nothrow_t&) noexcept { return __ftl_new_handled(n, 0, true); }
+inline void* __ftl_opnew(unsigned long n, align_val_t a) { return __ftl_new_handled(n, (unsigned long)a, false); }
+inline void* __ftl_opnew(unsigned long n, align_val_t a, const nothrow_t&) noexcept { return __ftl_new_handled(n, (unsigned long)a, true); }
+inline void* __ftl_opnew(unsigned long, void* p) noexcept { return p; }
+inline void __ftl_opdel(void* p) noexcept { free(p); }
+inline void __ftl_opdel(void* p, unsigned long) noexcept { free(p); }
+inline void __ftl_opdel(void* p, const nothrow_t&) noexcept { free(p); }
+inline void __ftl_opdel(void* p, align_val_t) noexcept { free(p); }
+inline void __ftl_opdel(void* p, unsigned long, align_val_t) noexcept { free(p); }
+inline void __ftl_opdel(void* p, align_val_t, const nothrow_t&) noexcept { free(p); }
+inline void __ftl_opdel(void*, void*) noexcept {}
 template<class F, class... Args>
 inline void* __ftl_new_nothrow_via(F f, unsigned long n, Args... args) noexcept {
   try {
@@ -677,7 +690,9 @@ void __ftl_throw_bad_function_call() { throw bad_function_call(); }
 [[ftl::hooks(rt_callable_manage = __ftl_callable_manage)]];
 void* __ftl_callable_manage(long id, void* obj, int op);
 class type_info;
-[[ftl::hooks(fn_base = __ftl_function_base, fn_id = __id, fn_obj = __obj, fn_x = __x)]];
+[[ftl::hooks(fn_base = __ftl_function_base, fn_ttp = __ftl_function_ttp, fn_move_ttp = __ftl_move_function_ttp, fn_id = __id, fn_obj = __obj, fn_x = __x)]];
+template <class S> struct __ftl_function_ttp;
+template <class S> struct __ftl_move_function_ttp;
 template <class S> struct __ftl_function_base;
 template <class R, class... A> struct __ftl_function_base<R(A...)> {
   using __ftl_relocatable = void;

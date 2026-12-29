@@ -297,7 +297,8 @@ template <class C = char, class T> string __ftl_fmt_compound(const T& v, bool nb
       }
     }
     bool map = false, set = k == range_format::set;
-    if constexpr (__ftl_fmt_pair<E>) map = k == range_format::map || rt == 'm';
+    constexpr bool tup2 = !__ftl_fmt_pair<E> && !__ftl_fmt_rng<E> && !__ftl_fmt_text<E> && requires { requires tuple_size<E>::value == 2; };
+    if constexpr (__ftl_fmt_pair<E> || tup2) map = k == range_format::map || rt == 'm';
     r = map || set ? "{" : "[";
     bool first = true;
     for (auto i = w.begin(); i != w.end(); ++i) {
@@ -306,6 +307,12 @@ template <class C = char, class T> string __ftl_fmt_compound(const T& v, bool nb
       if constexpr (__ftl_fmt_pair<E>)
         if (map) {
           r += __ftl_fmt_elem<C>((*i).first) + ": " + __ftl_fmt_elem<C>((*i).second);
+          continue;
+        }
+      if constexpr (tup2)
+        if (map) {
+          const E e = *i;
+          r += __ftl_fmt_elem<C>(__builtin_ftl_field<0>(e)) + ": " + __ftl_fmt_elem<C>(__builtin_ftl_field<1>(e));
           continue;
         }
       r += __ftl_fmt_elem<C>(*i, ub, ue);
@@ -577,6 +584,7 @@ class range_formatter {
     const char *ub = nullptr, *ue = nullptr;
     const char* q = __ftl_fmt_rparse(pc.begin(), pc.end(), __s, __n, __t, ub, ue);
     if (__t == 'm') set_brackets("{", "}");
+    if (__n) set_brackets({}, {}), __n = false;
     format_parse_context up{ub ? ub : q, ub ? ue : q};
     up.__nargs = pc.__nargs, up.__next = pc.__next, up.__manual = pc.__manual;
     __u.parse(up);
@@ -910,23 +918,6 @@ template <class F, class... A> string __ftl_format_rt(const F& f, const A&... a)
 template <class F, class... A> requires __ftl_fmt_strlike<F> string format(const F& f, const A&... a) {
   return vformat(__ftl_fmt_sv(f), make_format_args(a...));
 }
-template <class F, class... A> requires __ftl_fmt_strlike<F> void print(const F& f, const A&... a) {
-  string s = vformat(__ftl_fmt_sv(f), make_format_args(a...));
-  __ftl_put_str(s.data(), (long)s.size());
-}
-template <class F, class... A> requires __ftl_fmt_strlike<F> void println(const F& f, const A&... a) {
-  string s = vformat(__ftl_fmt_sv(f), make_format_args(a...));
-  s.push_back('\n');
-  __ftl_put_str(s.data(), (long)s.size());
-}
-inline void println() { __ftl_put_str("\n", 1); }
-inline void println(FILE* fp) { fputc('\n', fp); }
-template <class F, class... A> requires __ftl_fmt_strlike<F> void print(FILE* fp, const F& f, const A&... a) {
-  __ftl_print_to(fp, vformat(__ftl_fmt_sv(f), make_format_args(a...)), 0);
-}
-template <class F, class... A> requires __ftl_fmt_strlike<F> void println(FILE* fp, const F& f, const A&... a) {
-  __ftl_print_to(fp, vformat(__ftl_fmt_sv(f), make_format_args(a...)), 1);
-}
 [[ftl::hooks(lib_print_os = __ftl_print_os)]];
 inline void __ftl_print_os(ostream& os, const string& s, int nl) {
   os.write(s.data(), (long)s.size());
@@ -968,13 +959,31 @@ template <class O> format_to_n_result<O> __ftl_fmt_n_result(O o, long n, long si
 }
 template <class O> O vformat_to(O o, string_view fmt, const format_args& args) { return __ftl_fmt_put(static_cast<O&&>(o), vformat(fmt, args)); }
 template <class O> O vformat_to(O o, const locale&, string_view fmt, const format_args& args) { return vformat_to(static_cast<O&&>(o), fmt, args); }
+[[noreturn]] inline void __ftl_print_error() {
+  throw system_error(error_code(errno, system_category()), "failed to write formatted output");
+}
+//@section print
+template <class F, class... A> requires __ftl_fmt_strlike<F> void print(const F& f, const A&... a) {
+  string s = vformat(__ftl_fmt_sv(f), make_format_args(a...));
+  __ftl_put_str(s.data(), (long)s.size());
+}
+template <class F, class... A> requires __ftl_fmt_strlike<F> void println(const F& f, const A&... a) {
+  string s = vformat(__ftl_fmt_sv(f), make_format_args(a...));
+  s.push_back('\n');
+  __ftl_put_str(s.data(), (long)s.size());
+}
+inline void println() { __ftl_put_str("\n", 1); }
+inline void println(FILE* fp) { fputc('\n', fp); }
+template <class F, class... A> requires __ftl_fmt_strlike<F> void print(FILE* fp, const F& f, const A&... a) {
+  __ftl_print_to(fp, vformat(__ftl_fmt_sv(f), make_format_args(a...)), 0);
+}
+template <class F, class... A> requires __ftl_fmt_strlike<F> void println(FILE* fp, const F& f, const A&... a) {
+  __ftl_print_to(fp, vformat(__ftl_fmt_sv(f), make_format_args(a...)), 1);
+}
 inline void vprint_unicode(FILE* fp, string_view fmt, const format_args& args) { __ftl_print_to(fp, vformat(fmt, args), 0); }
 inline void vprint_nonunicode(FILE* fp, string_view fmt, const format_args& args) { __ftl_print_to(fp, vformat(fmt, args), 0); }
 inline void vprint_unicode(string_view fmt, const format_args& args) { vprint_unicode(stdout, fmt, args); }
 inline void vprint_nonunicode(string_view fmt, const format_args& args) { vprint_nonunicode(stdout, fmt, args); }
-[[noreturn]] inline void __ftl_print_error() {
-  throw system_error(error_code(errno, system_category()), "failed to write formatted output");
-}
 //@section span spanstream mdspan ranges
 constexpr unsigned long dynamic_extent = (unsigned long)-1;
 template <unsigned long N> struct __ftl_span_n {
@@ -1037,6 +1046,8 @@ struct span {
   constexpr explicit(Extent != dynamic_extent) span(R&& r) : __p(to_address(std::begin(r))), __n(__ftl_span_size(r)) {}
   template <class U, unsigned long M> requires(__ftl_span_elem<U, T> && (Extent == dynamic_extent || M == dynamic_extent || Extent == M))
   constexpr explicit(Extent != dynamic_extent && M == dynamic_extent) span(const span<U, M>& s) noexcept : __p(s.data()), __n((long)s.size()) {}
+  constexpr explicit(Extent != dynamic_extent) span(initializer_list<value_type> l) requires(__builtin_ftl_cxx26() && is_const_v<T>)
+      : __p(l.begin()), __n((long)l.size()) {}
   T* begin() const noexcept { return __p; }
   T* end() const noexcept { return __p + __n; }
   __ftl_rev<T> rbegin() const noexcept { return __ftl_make_rev(__p + __n); }
@@ -1049,16 +1060,18 @@ struct span {
   size_type size_bytes() const noexcept { return (size_type)__n * sizeof(T); }
   bool empty() const noexcept { return __n == 0; }
   T* data() const noexcept { return __p; }
-  T& operator[](long i) const { return __p[i]; }
+  T& operator[](long i) const { return __p[(__builtin_ftl_hardened() ? __ftl_hard_index((long)i, (long)__n) : (long)i)]; }
   T& at(size_type i) const {
     if (i >= (size_type)__n) __ftl_sv_range("span::at(%lu) out-of-range for span of size %lu", i, (size_type)__n);
     return __p[i];
   }
-  T& front() const { return __p[0]; }
-  T& back() const { return __p[__n - 1]; }
-  span<T> first(long k) const noexcept { return span<T>(__p, k); }
-  span<T> last(long k) const noexcept { return span<T>(__p + __n - k, k); }
-  span<T> subspan(long off, long k = -1) const noexcept { return span<T>(__p + off, k < 0 ? __n - off : k); }
+  T& front() const { return __p[(__builtin_ftl_hardened() ? __ftl_hard_index((long)0, (long)__n) : (long)0)]; }
+  T& back() const { return __p[(__builtin_ftl_hardened() ? __ftl_hard_index((long)(__n - 1), (long)__n) : (long)(__n - 1))]; }
+  span<T> first(long k) const noexcept { return span<T>(__p, (__builtin_ftl_hardened() ? __ftl_hard_index((long)k, (long)(__n + 1)) : (long)k)); }
+  span<T> last(long k) const noexcept { return span<T>(__p + __n - (__builtin_ftl_hardened() ? __ftl_hard_index((long)k, (long)(__n + 1)) : (long)k), k); }
+  span<T> subspan(long off, long k = -1) const noexcept {
+    return span<T>(__p + (__builtin_ftl_hardened() ? __ftl_hard_index((long)off, (long)(__n + 1)) : (long)off), k < 0 ? __n - off : (__builtin_ftl_hardened() ? __ftl_hard_index((long)k, (long)(__n - off + 1)) : (long)k));
+  }
   template <unsigned long N> span<T, N> first() const noexcept { return span<T, N>(__p, (long)N); }
   template <unsigned long N> span<T, N> last() const noexcept { return span<T, N>(__p + __n - (long)N, (long)N); }
   template <unsigned long Off, unsigned long N = (unsigned long)-1>

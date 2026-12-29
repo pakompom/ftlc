@@ -693,7 +693,8 @@ struct Func {
     u8 fp_id = 0;
     u8 written_auto : 3 = 0, default_cmp_fn : 2 = 0, default_cmp_ok : 2 = 0;
     bool inline_read = false; // Its address identifies reads that supplied 'inline'.
-    u8 lib_nodiscard = 0;
+    u8 lib_nodiscard : 4 = 0;
+    bool address_used : 1 = false, fp_wide : 1 = false;
     bool may_throw = false, exc_checks = false;
     bool runtime : 1 = false, user_def : 1 = false, c_runtime : 1 = false, hides_rt : 1 = false;
     bool referenced : 1 = false, extern_c : 1 = false, body_errors : 1 = false, own_entry : 1 = false;
@@ -703,7 +704,7 @@ struct Func {
     bool replaceable : 1 = false;
     // Live updates retain the AST for lookup but import code from another unit.
     bool imported : 1 = false;
-    bool view_kept : 1 = false, view_exact : 1 = false, exact_older : 1 = false, probe_from : 1 = false;
+    bool view_kept : 1 = false, exact_older : 1 = false, probe_from : 1 = false;
     bool gated : 1 = false, is_static : 1 = false, is_virtual : 1 = false, is_pure : 1 = false;
     bool is_ctor : 1 = false, is_explicit : 1 = false, is_override : 1 = false, is_final : 1 = false;
     bool xobj : 1 = false, ret_by_auto : 1 = false, const_method : 1 = false, vol_method : 1 = false;
@@ -811,7 +812,9 @@ struct Program {
     Vec<Var*> global_aliases;
     Vec<Pair<Func*, Var*>> weak_addrs;
     Vec<Pair<Var*, u32>> section_vars;
-    i64 fn_ids = 0;
+    i64 fn_ids = 0, first_fn_id = 0;
+    Vec<Func*> fn_by_id;
+    UnorderedMap<const Func*, Vec<const Func*>> fn_takers;
     struct WeakInit {
         Var* obj;
         u32 off;

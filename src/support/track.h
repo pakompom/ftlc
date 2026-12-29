@@ -76,9 +76,9 @@ inline String probe_value(const char* path) {
 // The include expander uses file identity for #pragma once. One stat
 // answers both "was this found?" and "is this an earlier include?".
 // Track that same answer so aliases behave identically with caching on.
-inline String identity(const char* path, usize* size = nullptr) {
+inline String identity(const char* path, usize* size = nullptr, int at = -1, const char* rel = nullptr) {
     struct stat st;
-    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) return {};
+    if (at == -2 || (at >= 0 ? fstatat(at, rel, &st, 0) : stat(path, &st)) != 0 || S_ISDIR(st.st_mode)) return {};
     if (size && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < (i64{1} << 31)) *size = usize(st.st_size);
     return std::to_string(st.st_dev) + ':' + std::to_string(st.st_ino);
 }

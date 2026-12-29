@@ -9,28 +9,33 @@ does not support gives one error (the few noted below throw at run time instead)
 
 - The default build optimizes all inputs together. See [incremental builds](command-line.md#incremental-builds)
   for per-file machine code and [libraries](command-line.md#libraries) for supported link inputs.
-- A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty; `__has_include` gives 0.
+- A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty and `__has_include` gives 0.
+  On Linux it gives 1 for the kernel and glibc headers FTLC provides, including `<linux/input.h>`,
+  `<linux/netlink.h>` and `<sys/xattr.h>`.
 - `-f` options are a fixed list: an unknown one is an error. `-ffast-math` has no effect.
 - `-fno-rtti` has no effect. See [optimization options](command-line.md#speed) for floating-point contraction and exceptions.
 - Any `-mavx512*` flag enables AVX-512 F, BW, DQ and VL together.
 - Linux executables load at a fixed address unless linked with [`-pie`](command-line.md#linux-shared-libraries).
   Windows uses a fixed address and macOS is always position independent. On Linux the stack and heap are always
   randomized. With `-pie`, use RIP-relative x86-64 assembly (`sym(%rip)`) for global addresses.
-  `-D_FORTIFY_SOURCE` and `-D_GLIBCXX_ASSERTIONS` have no effect. `-fhardened` turns on heap checks and stack
-  canaries on x86-64 (not `-pie`); other targets warn and go without canaries.
+  `-D_FORTIFY_SOURCE` and `-D_GLIBCXX_ASSERTIONS` have no effect. `-fhardened` turns on heap checks, bounds checks
+  for `[]`, `front` and `back` of `std::vector`, `std::string`, `std::string_view`, `std::array` and `std::span` and
+  for `*` and `->` of an empty `std::optional`, and stack canaries on x86-64 (without `-pie`). Other targets warn
+  and go without canaries.
 - Without `-g` an executable has no symbol table and no unwind tables: `nm` and debuggers see no function names.
 - No OpenMP, no `--coverage`, no sanitizers except `-fsanitize=undefined`.
 
 ## Language
 
 - C is C23 with GNU extensions (`gnu23`) by default. C++ is C++23 (`__cplusplus` is `202302`); `-std=c++26`
-  (`202400`) adds contracts (experimental).
+  (`202400`) adds contracts and pack indexing (experimental).
 - Every `-std=c++` value below `c++26` compiles C++23: no `std::auto_ptr`, `register` or `throw(...)`.
 - C89 forms (implicit `int`, undeclared functions) are errors with every `-std`; GCC 14 accepts them with
   `-std=gnu89`.
 - Modules: only `import std;` and `import std.compat;`.
 - No decimal floats, nested functions, `.intel_syntax` or `ms_abi`.
 - No `ifunc`, `target` multiversioning, `weakref` or `#pragma weak`.
+- Clang-style `ext_vector_type` is available on [arm64](targets.md#arm-simd).
 - `_BitInt` is at most 128 bits.
 - No single object of 4 GiB or more (`malloc` has no limit).
 - In C++, `offsetof(S, a[n])` needs a constant `n`.
@@ -96,5 +101,6 @@ does not support gives one error (the few noted below throw at run time instead)
 - Time zones: `std::chrono` knows only UTC; on Linux `localtime` and `TZ` use the system's zone files.
 - No DNS on Linux: `getaddrinfo` takes numeric addresses, `localhost` and `/etc/hosts` names.
   On macOS and Windows it uses the system's resolver.
-- Threads cannot be canceled (`pthread_cancel` returns `ENOSYS`); robust mutexes behave as normal ones; no
-  `mq_notify` with `SIGEV_THREAD`.
+- Linux supports deferred thread cancellation at `pthread_testcancel` and condition variable waits.
+  Other targets return `ENOSYS` from `pthread_cancel`. Robust mutexes behave as normal ones.
+  `mq_notify` with `SIGEV_THREAD` is unsupported.

@@ -660,10 +660,19 @@ class Lowerer {
                 if (mod.strings[k].capacity() >= Program::large_string && !mod.string_used[k])
                     String().swap(mod.strings[k]);
         if (!undefined_vars.empty() && opts.link) report_undefined_vars(undefined_vars);
+        UnorderedSet<const Func*> uncallable;
+        // Only closed programs dispatch by numeric ID. Native addresses
+        // can escape through a different object or a shared library.
+        if (!mod.native_object && !undefined.empty()) uncallable = never_taken(sh, mod, seen, undefined);
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
+            if (uncallable.contains(g)) {
+                trap_body(irf);
+                mod.funcs.push_back(irf);
+                continue;
+            }
             irf->undefined = true;
-            if (mod.native_object) continue;
+            if (!opts.undefined) continue;
             if (g->runtime && target_host_function(irf->name)) continue;
             if (mod.host_imports.contains(irf)) continue;
             opts.undefined->push_back({g, u, irf});
@@ -736,7 +745,67 @@ class Lowerer {
             return l;
         return SrcLoc{l.line, u32(k + 1)};
     }
+    static bool calls_by_id(const Func* f) { return f->dispatcher || f->fp_thunk || f->fp_wide; }
+
+    static UnorderedSet<const Func*> never_taken(LowerShared& sh, const Module& mod, const Vec<u8>& seen,
+                                                 const Vec<Pair<Func*, Func*>>& undefined) {
+        UnorderedSet<const Func*> out;
+        UnorderedMap<i64, const Func*> ids;
+        const Program& prog = sh.prog;
+        for (auto [g, u] : undefined)
+            if (!g->runtime && !g->hidden && !(g->attrs & FnAttr::Weak) && u && calls_by_id(u))
+                out.insert(g);
+        if (out.empty()) return out;
+        UnorderedSet<const Func*> reached;
+        for (usize nd = 0; nd < seen.size(); ++nd)
+            if (const Func* f = sh.node[nd].f; seen[nd] && f->body && !calls_by_id(f)) {
+                reached.insert(f);
+                for (u32 to : sh.node[nd].refs->nodes) out.erase(sh.node[to].f);
+            }
+        auto idle = [&](const Func* g) {
+            auto it = prog.fn_takers.find(g);
+            return it != prog.fn_takers.end() && std::all_of(it->second.begin(), it->second.end(), [&](const Func* f) {
+                return f && f->body && !f->referenced && !f->address_used && !reached.contains(f);
+            });
+        };
+        for (usize k = 0; k < prog.fn_by_id.size(); ++k)
+            if (out.contains(prog.fn_by_id[k]) && !idle(prog.fn_by_id[k])) ids[prog.first_fn_id + i64(k)] = prog.fn_by_id[k];
+        auto taken = [&](i64 v) {
+            if (auto it = ids.find(v); it != ids.end()) out.erase(it->second), ids.erase(it);
+        };
+        for (const Function* f : mod.funcs) {
+            if (ids.empty()) break;
+            if (f->dispatch_arg >= 0 || f->fnptr_thunk) continue;
+            for (const Inst* i : insts_of(*f))
+                if (i->op == Op::Const) taken(i->imm);
+        }
+        auto scan = [&](const auto& data) {
+            for (usize at = 0; at + 4 <= data.size() && !ids.empty(); ++at) {
+                u32 v;
+                std::memcpy(&v, data.data() + at, 4);
+                taken(i64(v));
+            }
+        };
+        for (const Var* g : prog.globals) scan(g->cdata());
+        for (const auto& g : mod.globals) scan(g.data);
+        for (const String& s : mod.strings) scan(s);
+        return out;
+    }
+
+    static void trap_body(Function* f) {
+        Block* b = f->new_block();
+        auto add = [&](Op op, Ty ty) {
+            Inst* i = f->new_inst(op, ty);
+            i->block = b;
+            b->insts.push_back(i);
+            return i;
+        };
+        add(Op::Syscall, Ty::I64)->imm = asm_imm(AsmOp::Trap);
+        add(Op::Unreachable, Ty::None);
+    }
+
     [[noreturn]] static void report_undefined_vars(const Vec<Pair<const Var*, Func*>>& uses) {
+        if (undefined_vars_hook) undefined_vars_hook();
         UnorderedSet<const Var*> said;
         for (auto [v, user] : uses) {
             if (diag_error_limit_reached()) break;
@@ -3834,6 +3903,22 @@ u32 darwin_vararg_base(const Func& src) {
 void report_undefined(Program& prog, const Vec<UndefinedUse>& undefined, const Vec<String>* units) {
     for (const UndefinedUse& u : undefined) Lowerer::report_one_undefined(prog, u.fn, u.user, units);
     diag_finish();
+}
+
+int sysv_words(Type* t, char* w) {
+    using enum SysvClass;
+    if (!t->is_struct() || !t->size) return -1;
+    if (t->size > 16) return t->align > 16 ? -1 : 0;
+    SysvClass cls[2] = {None, None};
+    sysv_classify(t, 0, cls);
+    int n = t->size > 8 ? 2 : 1;
+    for (int k = 0; k < n; ++k)
+        if (cls[k] == Memory) return 0;
+    for (int k = 0; k < n; ++k) {
+        if (cls[k] != Integer && cls[k] != Sse) return -1;
+        w[k] = cls[k] == Integer ? 'i' : 's';
+    }
+    return n;
 }
 
 }

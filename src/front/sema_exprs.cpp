@@ -311,6 +311,14 @@ Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
     return e;
 }
 
+static bool never_escalates(const Func* f) {
+    if (!f || f->constexpr_kind == 1) return true;
+    if (f->tmpl_inst || f->runtime) return false;
+    if (f->constexpr_kind == 0) return !f->cls;
+    return f->constexpr_kind == 2 && f->def_loc.line && !f->implicit
+        && (!f->cls || (f->cls->sd && !f->cls->sd->tmpl && !f->cls->sd->outer && !f->cls->sd->is_closure));
+}
+
 Expr* Parser::immediate_construct(Type* cls, Expr* obj, Expr* c, const Vec<Expr*>& args, SrcLoc loc) {
     if (in_pattern_ || soft_depth > 0 || consteval_depth_ || (fn_ && fn_->constexpr_kind == 3) || unevaluated()) return c;
     if (cls->sd->polymorphic || !cls->sd->vbases.empty()) return c;
@@ -326,7 +334,7 @@ Expr* Parser::immediate_construct(Type* cls, Expr* obj, Expr* c, const Vec<Expr*
     Vec<Var::Reloc> relocs;
     if (!const_eval_into(v, init, img, &relocs)) {
         escalate();
-        if (ce_hard_ && (!fn_ || fn_->constexpr_kind == 1 || (fn_->constexpr_kind == 0 && !fn_->cls && !fn_->tmpl_inst))) {
+        if (ce_hard_ && never_escalates(fn_)) {
             explain_const_failure();
             fatal(
                 loc, "call to consteval constructor '{}' is not a constant expression", Types::display(cls));
@@ -357,7 +365,7 @@ void Parser::escalate() {
 Expr* Parser::immediate_call(Expr* e) {
     if (in_pattern_ || soft_depth > 0 || consteval_depth_ || unevaluated() || (fn_ && fn_->constexpr_kind == 3)) return e;
     Type* t = e->ty;
-    bool strict = !fn_ || fn_->constexpr_kind == 1 || (fn_->constexpr_kind == 0 && !fn_->cls && !fn_->tmpl_inst);
+    bool strict = never_escalates(fn_);
     if (!escalated_.empty() && escalated_.contains(e->fn)) {
         if (i64 v; (t->is_integer() || t->kind == TypeKind::Bool) && const_eval(e, &v))
             return int_lit(v, t, e->loc);
@@ -1046,7 +1054,9 @@ bool Parser::is_cxx_gvec(Type* t) const {
 }
 
 static void check_vector_shape(const Type* elem, i64 bytes, SrcLoc loc) {
-    if (!elem->is_arith() || elem->size == 0) fatal(loc, "invalid vector type: the element is not arithmetic");
+    bool wide = elem->is_struct() && elem->sd && (elem->sd->name == S___ftl_i128 || elem->sd->name == S___ftl_u128);
+    if ((!elem->is_arith() && !wide) || elem->size == 0)
+        fatal(loc, "invalid vector type: the element is not arithmetic");
     if (bytes <= 0 || bytes > UINT32_MAX) fatal(loc, "invalid vector size %lld", static_cast<long long>(bytes));
     if (bytes % elem->size) fatal(loc, "vector size %lld is not a multiple of the element size %lld",
                                   static_cast<long long>(bytes), static_cast<long long>(elem->size));
@@ -1499,12 +1509,13 @@ Expr* Parser::vec_binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     bool checked = (sanitize.checks & SanSignedOverflow) && !in_runtime() && et->is_integer()
         && !et->is_unsigned() && (op == ExprKind::Add || op == ExprKind::Sub || op == ExprKind::Mul);
     bool cmp = op >= ExprKind::Eq && op <= ExprKind::Ge;
-    Type* mask = et->size == 1 ? schar_type
+    Type* mask = is_i128(et)   ? int128_type(false)
+        : et->size == 1        ? schar_type
         : et->size == 2        ? short_type
         : et->size == 4        ? int_type
                                      : long_type;
     Type* rt = cmp ? vec_like(vt, mask, vn * mask->size, loc) : vt;
-    if (!checked)
+    if (!checked && !is_i128(et))
         if (Expr* v = vec_sse(op, vt, rt, a, b, seq, loc)) {
             if (cmp) vec_masks_.insert(v);
             return v;
@@ -2022,6 +2033,8 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
             Func* m = other->ty->is_ptr() ? operand_conversion(x, to_other) : nullptr;
             if (!m) m = arith_conversion(x, op >= ExprKind::Rem && op <= ExprKind::BitXor);
             if (!m) m = operand_conversion(x, scalar);
+            if (!m && obj_ptr)
+                m = operand_conversion(x, [](Type* r) { return r->kind == TypeKind::Ref && r->base->kind == TypeKind::Array; });
             return m ? conversion_call(m, x, loc) : x;
         };
         auto both = [&](Expr* x) {
@@ -2208,10 +2221,14 @@ Expr* Parser::static_member_template_ref(const Vec<TemplateDef*>& tds, const Vec
             return (!td->constraints() || check_constraints(td, targs)) && (fi = instantiate_func(td, targs)) != nullptr;
         };
         if (tds.size() > 1 ? !softly(inst) : !inst()) continue;
-        if (tds.size() == 1) return fn_ref(fi, loc);
+        if (tds.size() == 1) {
+            if (!is(Tok::LParen)) deduce_ret_now(fi);
+            return fn_ref(fi, loc);
+        }
         alts.push_back(fi);
     }
     if (alts.empty()) return nullptr;
+    if (alts.size() == 1 && !is(Tok::LParen)) deduce_ret_now(alts[0]);
     Expr* r = fn_ref(alts[0], loc);
     if (alts.size() > 1) overload_refs_[r] = std::move(alts);
     return r;
@@ -2847,6 +2864,11 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
         }
         if (vec_differs_in_sign(l->ty, r->ty) || vec_mask_to(l->ty, r))
             return copy_into(l, reinterpret128(r, unqual(l->ty)), l->loc);
+        if (cxx() && r->ty->is_struct() && r->ty->sd != l->ty->sd && !is_base_of(l->ty, r->ty, nullptr))
+            for (const auto& u : l->ty->sd->using_from)
+                if (u.first == S_assign && u.second->is_struct()
+                    && (u.second->sd == r->ty->sd || is_base_of(u.second, r->ty, nullptr)))
+                    return assign(deref(cast(addr_of(l), ptr(u.second)), l->loc), r);
         if (!r->ty->is_struct() || (r->ty->sd != l->ty->sd && !is_base_of(l->ty, r->ty, nullptr))) {
             Vec<Expr*> a{r};
             Var* t = new_temp(l->ty, r->loc);
@@ -3206,6 +3228,8 @@ Expr* Parser::index(Expr* base, Expr* idx, SrcLoc loc) {
         if (Func* m = operand_conversion(idx, [](Type* r) { return r->is_integer() || r->is_enum; }))
             idx = call_func(m, {idx}, loc);
     }
+    if (cxx() && (base->ty->is_vector() || base->ty->is_string()) && idx->ty->is_class())
+        if (Expr* c = user_conversion(idx, Types::ulong_type)) idx = c;
     if (cxx() && (base->ty->is_vector() || base->ty->is_string()) && idx->ty->is_arith() && !idx->ty->is_integer())
         idx = cast(rvalue(idx), Types::ulong_type);
     auto at_check = [&](const Expr* x) {
@@ -3224,6 +3248,21 @@ Expr* Parser::index(Expr* base, Expr* idx, SrcLoc loc) {
         Expr* b = comma(pre, base);
         b->lv_comma = true;
         return index(b, var_ref(t, loc), loc);
+    }
+    if (lex_options.hardened && cxx() && (base->ty->is_vector() || base->ty->is_string()) && !in_runtime() && !unevaluated()
+        && !at_check(idx)) {
+        Expr* pre;
+        Expr* o = once_lvalue(base, &pre);
+        bool str = base->ty->is_string();
+        Expr* n = cast(str ? str_size(o) : vec_size(o), long_type);
+        if (str) n = binary(ExprKind::Add, n, int_lit(1, long_type), loc);
+        idx = call(runtime_func("__ftl_hard_index"), {cast(rvalue(idx), long_type), n}, loc);
+        if (pre) {
+            Expr* r = comma(pre, deref(binary(ExprKind::Add, str ? str_data(o) : vec_data(o), idx, loc), loc));
+            r->lv_comma = true;
+            return r;
+        }
+        base = o;
     }
     if (base->ty->is_vector()) return deref(binary(ExprKind::Add, vec_data(base), idx, loc), loc);
     if (base->ty->is_string()) {

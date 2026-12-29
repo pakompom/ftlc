@@ -302,6 +302,12 @@ static Type* anon_at(const StructDef* sd, usize i) {
     return s == i ? g : anon_at(g->sd, i - s);
 }
 
+void Parser::drop_overlapped(Type* ty, Expr* r, usize i) {
+    if (cxx() || !ty->is_class() || !(ty->sd->is_union || ty->sd->fields[i].in_union)) return;
+    for (usize j = 0; j < r->args().size(); ++j)
+        if (j != i && shares_storage(ty->sd, i, j)) r->args()[j] = nullptr;
+}
+
 void Parser::fill_aggregate(Type* ty, Expr* r, Vec<Expr*>& L, usize& li, bool braced, usize start, bool paren) {
     usize cur = start;
     bool order_warned = false;
@@ -343,12 +349,14 @@ void Parser::fill_aggregate(Type* ty, Expr* r, Vec<Expr*>& L, usize& li, bool br
             return;
         }
         if (ty->is_class() && !ty->sd->pos_init.line) ty->sd->pos_init = e->loc;
+        drop_overlapped(ty, r, cur);
         if (Type* gt = ty->is_class() && e->kind == ExprKind::InitList && !wide_constant(e) ? anon_at(ty->sd, cur) : nullptr) {
             Expr* sub = mk(ExprKind::InitList, gt, e->loc);
             usize si = 0;
             fill_aggregate(gt, sub, e->args(), si, true);
+            sub->args().resize(gt->sd->fields.size(), nullptr);
             for (usize j = 0; j < sub->args().size(); ++j)
-                if (sub->args()[j]) set_slot(r, cur + j, sub->args()[j]);
+                if (sub->args()[j] || cur + j < r->args().size()) set_slot(r, cur + j, sub->args()[j]);
             cur += gt->sd->fields.size();
             ++li;
             continue;
@@ -465,10 +473,7 @@ void Parser::apply_desig(Type* ty, Expr* r, Expr* d, Vec<Expr*>* L, usize* li) {
         if (ty->count >= 0 && d->ival >= ty->count)
             fatal(d->loc, "array index in initializer exceeds array bounds");
     }
-    if (!cxx() && ty->is_class() && (ty->sd->is_union || ty->sd->fields[i].in_union)) {
-        for (usize j = 0; j < r->args().size(); ++j)
-            if (j != i && shares_storage(ty->sd, i, j)) r->args()[j] = nullptr;
-    }
+    drop_overlapped(ty, r, i);
     Type* st = slot_type(ty, i);
     if (d->a->kind == ExprKind::Desig) {
         Expr* old = i < r->args().size() ? r->args()[i] : nullptr;
@@ -556,7 +561,8 @@ bool Parser::converts_to_number_only(Type* cls) {
     } else {
         ok = f->is_vector() ? same_type(Types::unqual(f), Types::unqual(ty)) : f->is_class();
     }
-    if (ok || in_template_code()) return;
+    bool number = how == OwnInit::Copy && ty->is_string() && f->is_arith() && !in_pattern_ && !in_runtime();
+    if (ok || (in_template_code() && !number)) return;
     diag_kind(DiagKind::FailedConversion, {{DiagEntity::Type, f}, {DiagEntity::Type, ty}});
     if (how == OwnInit::Ref)
         fatal(e->loc, "invalid initialization of reference of type '{}' from expression of type '{}'",

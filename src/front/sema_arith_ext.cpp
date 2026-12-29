@@ -190,6 +190,7 @@ Expr* Parser::rt_fold(Func* f, Vec<Expr*> args, SrcLoc loc) {
         return r ? cast(r, res) : r;
     }
     Func scratch;
+    scratch.name = 0, scratch.ty = nullptr;
     Vec<u8> img;
     ConstVal v;
     Type* t;
@@ -529,7 +530,8 @@ bool Parser::bigint_const_limbs(Expr* e, Type* t, Vec<u64>* out) {
 }
 
 Expr* Parser::bigint_fold(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
-    if (l->ty->is_float() || r->ty->is_float() || op == ExprKind::LogAnd || op == ExprKind::LogOr) return nullptr;
+    auto floating = [](const Expr* e) { return e->ty->is_float() || is_sf(e->ty); };
+    if (floating(l) || floating(r) || op == ExprKind::LogAnd || op == ExprKind::LogOr) return nullptr;
     bool shift = op == ExprKind::Shl || op == ExprKind::Shr;
     if (shift && !is_i128(l->ty)) return nullptr;
     Type* t = shift ? l->ty : bitint_common(promote(l->ty), promote(r->ty));
@@ -1015,6 +1017,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
         Var* t = owned_temp(string_type, e->loc);
         return assign(var_ref(t, e->loc), e);
     }
+
     if (to->kind == TypeKind::Ptr && to->base && to->base->kind == TypeKind::Func && !to->mem_of && !in_runtime()
         && e->ty->kind == TypeKind::Ptr && e->ty->base && e->ty->base->kind == TypeKind::Func && e->ty->base != to->base)
         [[unlikely]] {
@@ -1179,7 +1182,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
             for (Func* d : it->second)
                 if (!d->cls && d->ns == e->fn->ns && !func_has_type(f, to->base) && func_has_type(d, to->base)) {
                     if (sfinae_fails()) return int_lit(0, to, e->loc);
-                    fatal(e->loc, "call to deleted function '{}'", Types::signature(d, true));
+                    deleted_call(d, e->loc);
                 }
         Expr* a = func_address(f, e->loc);
         if (a->kind == ExprKind::Int || a->kind == ExprKind::AddrOf) a->ty = to;
@@ -1361,6 +1364,8 @@ Expr* Parser::convert_arg(Expr* e, Type* to) {
         else if (is_sf(e->ty) && to->kind != TypeKind::Ref) return cast(e, to);
         else if (is_sf(e->ty) && const_ref && pt->is_arith()) e = cast(e, pt);
     }
+    if (to->kind == TypeKind::Ref && is_i128(e->ty) && to->base->is_arith() && ((to->pcv & Type::cv_const) || to->rref))
+        e = cast(e, to->base);
     if (Type* pt = unref(to); e->kind == ExprKind::FuncRef && pt->kind == TypeKind::Ptr && pt->base->kind == TypeKind::Func) {
         if (Func* f = target_overload(e, pt->base)) e = func_address(f, e->loc);
         else if (template_refs_.contains(e->fn)) template_ref_for(e->fn, pt->base, e->loc);

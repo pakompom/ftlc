@@ -54,7 +54,7 @@ Var* Parser::header_static_pick(Var* v) const {
         u32 r = read_of_line(w->loc.line);
         return r && reads_have((*parse_setup.exact_reads)[tu_count_], r);
     };
-    if (no_static_pick_ || pos_ < tu_start_ || tu_count_ >= parse_setup.exact_reads->size() || !read_of_line(v->loc.line) || read_in(v))
+    if (no_static_pick_ || foreign_pos() || tu_count_ >= parse_setup.exact_reads->size() || !read_of_line(v->loc.line) || read_in(v))
         return v;
     const auto& st = table_[v->name];
     auto at = std::ranges::find(st, static_cast<void*>(v), &Entry::p);
@@ -3346,6 +3346,8 @@ Expr* Parser::minmax_call(StringView name, bool adl, SrcLoc loc) {
                       Types::display(decl(x)).c_str());
     }
     if (!fast) {
+        if (adl && a[0]->kind != ExprKind::InitList && a[0]->ty->is_class() && a[0]->ty->sd && !a[0]->ty->sd->user_class
+            && ns_effective(a[0]->ty->sd->ns)) return back_out(at, n_temps);
         const Entry* e = explicit_t ? nullptr : lookup_q(qual_std, sym);
         if (!e || e->kind != EntryKind::Template) return back_out(at, n_temps);
         Entry copy = *e;
@@ -4738,6 +4740,30 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         auto a = call_args();
         return algorithm_call(name, a, loc);
     }
+    if (name == "__builtin_clear_padding") {
+        auto a = call_args();
+        Expr* p = rvalue(arg_at(a, 0));
+        if (!p->ty->is_ptr()) fatal(loc, "the argument of '__builtin_clear_padding' is not a pointer");
+        if (p->ty->const_pointee || (Types::pointee_cv(p->ty) & Type::cv_const))
+            fatal(loc, "the argument of '__builtin_clear_padding' points to a const object");
+        Type* t = Types::unqual(p->ty->base);
+        if (t->is_class()) complete_lazy(t);
+        Vec<u8> used(t->size, 0);
+        mark_value_bytes(t, 0, used);
+        Var* v = new_temp(ptr(uchar_type), loc);
+        Expr* seq = assign(var_ref(v, loc), cast(p, ptr(uchar_type)));
+        for (usize i = 0, j; i < used.size(); i = max(j, i + 1)) {
+            for (j = i; j < used.size() && !used[j]; ++j) {}
+            if (used[i] == 0xff) continue;
+            Expr* at = binary(ExprKind::Add, var_ref(v, loc), int_lit(i64(i), long_type), loc);
+            if (j == i) {
+                seq = comma(seq, assign(deref(at, loc), cast(binary(ExprKind::BitAnd, deref(at, loc), int_lit(used[i], int_type), loc), uchar_type)));
+                continue;
+            }
+            seq = comma(seq, rt_call("memset", {cast(at, ptr(void_type)), int_lit(0, int_type), int_lit(i64(j - i), long_type)}, loc));
+        }
+        return cast(seq, void_type);
+    }
     if (name == "sqrt") {
         auto a = call_args();
         Expr* x = rvalue(arg_at(a, 0));
@@ -4747,6 +4773,8 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
             return call_func(rt(StringView(is_cplx_f(x->ty) ? " csqrtf" : " csqrt").substr(1)), {x}, loc);
         if ((cxx() || tgmath()) && x->ty->kind == TypeKind::Float)
             return cast(un(ExprKind::Sqrt, double_type, cast(x, double_type)), float_type);
+        if ((cxx() || tgmath()) && x->ty->kind == TypeKind::Double && x->ty->alt == 1)
+            return cast(un(ExprKind::Sqrt, double_type, cast(x, double_type)), ldouble_type);
         return un(ExprKind::Sqrt, double_type, cast(x, double_type));
     }
     return nullptr;

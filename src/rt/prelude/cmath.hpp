@@ -808,6 +808,10 @@ template <class T> class complex {
   constexpr complex& operator-=(const T& x) { __re -= x; return *this; }
   constexpr complex& operator*=(const T& x) { __re *= x; __im *= x; return *this; }
   constexpr complex& operator/=(const T& x) { __re /= x; __im /= x; return *this; }
+  template <class X> requires(!is_same_v<X, T>) constexpr complex& operator+=(const complex<X>& z) { __re += (T)z.real(), __im += (T)z.imag(); return *this; }
+  template <class X> requires(!is_same_v<X, T>) constexpr complex& operator-=(const complex<X>& z) { __re -= (T)z.real(), __im -= (T)z.imag(); return *this; }
+  template <class X> requires(!is_same_v<X, T>) constexpr complex& operator*=(const complex<X>& z) { return *this *= complex((T)z.real(), (T)z.imag()); }
+  template <class X> requires(!is_same_v<X, T>) constexpr complex& operator/=(const complex<X>& z) { return *this /= complex((T)z.real(), (T)z.imag()); }
   constexpr complex& operator+=(const complex& z) { __re += z.__re; __im += z.__im; return *this; }
   constexpr complex& operator-=(const complex& z) { __re -= z.__re; __im -= z.__im; return *this; }
   constexpr complex& operator*=(const complex& z) {

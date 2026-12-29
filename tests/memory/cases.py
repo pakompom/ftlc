@@ -72,6 +72,9 @@ def test_allocation_replacements(compiler, work):
     subprocess.run(["ar", "rcs", "libops.a", "operators.o"], cwd=work, check=True)
     check(compiler, work, ["allocate.o"], 0, "0 0 5")
     check(compiler, work, ["allocate.o", "libops.a"], 0, "2 2 5")
+    # Explicit declarations and function pointers must resolve to the
+    # same replacement as a new-expression. Placement new stays local.
+    check(compiler, work, ["declared.cpp", "operators.cpp"], 1, "2 2")
 
     # A constructor may throw even when allocation uses std::nothrow.
     # Cleanup must use the matching tagged delete in the other unit.

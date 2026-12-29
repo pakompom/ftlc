@@ -95,10 +95,10 @@ static int __ftl_fclose(FILE* fp, int keep) {
     if (c < 0 && !err) errno = (int)-c;
     return c == 0 && !err ? 0 : -1;
   }
-  if (__ftl_mstream_hook && fd < 256) __ftl_mstream_hook(fd, 1);
-  int err = 0;
+  int full = __ftl_mstream_hook && fd < 256 && __ftl_mstream_hook(fd, 1);
+  int err = full ? (errno = 28, -1) : 0;
   if (fd < 256 && __ftl_files[fd].used) {
-    if (__ftl_files[fd].wn) err = __ftl_wflush(fd, &__ftl_files[fd]);
+    if (__ftl_files[fd].wn) err |= __ftl_wflush(fd, &__ftl_files[fd]);
     __ftl_fsync_input(fd);
     __ftl_files[fd].used = 0;
     __ftl_fbuf_free(&__ftl_files[fd]);
@@ -227,6 +227,7 @@ int fseek(FILE* fp, long off, int whence) {
   if (np < 0 || whence < 0 || whence > 2 || (cap >= 0 && np > cap)) { errno = 22; return -1; }
   r->pos = np;
   if (r->kown) r->kown = 2;
+  if (cap < 0) __builtin_syscall(__FTL_NR_lseek, (long)fp - 1, np, 0);
   r->eof = 0;
   if (r->ungot) r->len = 0;
   return 0;
@@ -490,6 +491,15 @@ int utimes(const char* path, const struct timeval* tv) {
   if (tv) ts[0].tv_sec = tv[0].tv_sec, ts[0].tv_nsec = tv[0].tv_usec * 1000, ts[1].tv_sec = tv[1].tv_sec, ts[1].tv_nsec = tv[1].tv_usec * 1000;
   return utimensat(-100, path, tv ? ts : 0, 0);
 }
+int futimens(int fd, const struct timespec* times);
+static int __ftl_utimes_at(int dir, const char* path, const struct timeval* tv, int flags) {
+  struct timespec ts[2];
+  if (tv) ts[0].tv_sec = tv[0].tv_sec, ts[0].tv_nsec = tv[0].tv_usec * 1000, ts[1].tv_sec = tv[1].tv_sec, ts[1].tv_nsec = tv[1].tv_usec * 1000;
+  return path ? utimensat(dir, path, tv ? ts : 0, flags) : futimens(dir, tv ? ts : 0);
+}
+int lutimes(const char* path, const struct timeval* tv) { return __ftl_utimes_at(-100, path, tv, 0x100); }
+int futimes(int fd, const struct timeval* tv) { return __ftl_utimes_at(fd, 0, tv, 0); }
+int futimesat(int dir, const char* path, const struct timeval* tv) { return __ftl_utimes_at(dir, path, tv, 0); }
 unsigned major(unsigned long dev) { return (unsigned)(((dev >> 8) & 0xfff) | ((dev >> 32) & ~0xfffUL)); }
 unsigned minor(unsigned long dev) { return (unsigned)((dev & 0xff) | ((dev >> 12) & ~0xffUL)); }
 unsigned long makedev(unsigned ma, unsigned mi) {
@@ -583,7 +593,9 @@ struct sockaddr_storage { sa_family_t ss_family; char __ss_padding[118]; unsigne
 struct in_addr { in_addr_t s_addr; };
 struct ip_mreq { struct in_addr imr_multiaddr; struct in_addr imr_interface; };
 struct sockaddr_in { sa_family_t sin_family; in_port_t sin_port; struct in_addr sin_addr; unsigned char sin_zero[8]; };
-struct in6_addr { unsigned char s6_addr[16]; };
+struct in6_addr {
+  union { unsigned char s6_addr[16]; unsigned short s6_addr16[8]; unsigned int s6_addr32[4]; };
+};
 struct ipv6_mreq { struct in6_addr ipv6mr_multiaddr; unsigned int ipv6mr_interface; };
 const struct in6_addr in6addr_any = {{0}};
 const struct in6_addr in6addr_loopback = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
@@ -595,6 +607,10 @@ int IN6_IS_ADDR_LOOPBACK(const struct in6_addr* a) {
 int IN6_IS_ADDR_LINKLOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xfe && (a->s6_addr[1] & 0xc0) == 0x80; }
 int IN6_IS_ADDR_SITELOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xfe && (a->s6_addr[1] & 0xc0) == 0xc0; }
 int IN6_IS_ADDR_MULTICAST(const struct in6_addr* a) { return a->s6_addr[0] == 0xff; }
+int IN6_IS_ADDR_V4COMPAT(const struct in6_addr* a) {
+  static const unsigned char z[12];
+  return !memcmp(a, z, 12) && (a->s6_addr[12] | a->s6_addr[13] | a->s6_addr[14] || a->s6_addr[15] > 1);
+}
 int IN6_IS_ADDR_V4MAPPED(const struct in6_addr* a) {
   static const unsigned char m[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
   return !memcmp(a, m, 12);
@@ -624,10 +640,25 @@ struct cmsghdr* __ftl_cmsg_nxthdr(struct msghdr* m, struct cmsghdr* c) {
 struct ucred { int pid; unsigned int uid; unsigned int gid; };
 struct ifaddrs {
   struct ifaddrs* ifa_next; char* ifa_name; unsigned int ifa_flags; struct sockaddr* ifa_addr;
-  struct sockaddr* ifa_netmask; struct sockaddr* ifa_ifu; void* ifa_data;
+  struct sockaddr* ifa_netmask;
+  union { struct sockaddr *ifa_broadaddr, *ifa_dstaddr, *ifa_ifu; };
+  void* ifa_data;
 };
 int getifaddrs(struct ifaddrs** out) { *out = 0; errno = 38; return -1; }
 void freeifaddrs(struct ifaddrs* a) { (void)a; }
+struct ifmap { unsigned long mem_start, mem_end; unsigned short base_addr; unsigned char irq, dma, port; };
+struct ifreq {
+  union { char ifr_name[16]; };
+  union {
+    struct sockaddr ifr_addr, ifr_dstaddr, ifr_broadaddr, ifr_netmask, ifr_hwaddr;
+    short ifr_flags;
+    int ifr_metric, ifr_ifindex, ifr_bandwidth, ifr_qlen, ifr_mtu;
+    struct ifmap ifr_map;
+    char ifr_slave[16], ifr_newname[16];
+    char* ifr_data;
+  };
+};
+struct ifconf { int ifc_len; union { char* ifc_buf; struct ifreq* ifc_req; }; };
 static long __ftl_ifreq(unsigned long req, char name[16], int* index) {
   struct { char name[16]; int index; char rest[20]; } r = {{0}, *index, {0}};
   for (int i = 0; i < 16 && name[i]; ++i) r.name[i] = name[i];
@@ -800,15 +831,100 @@ in_addr_t inet_addr(const char* s) {
   struct in_addr a;
   return inet_aton(s, &a) ? a.s_addr : 0xffffffffu;
 }
+static char* __ftl_etc_file(const char* path, long* len) {
+  int fd = open(path, 02000000);
+  char* buf = fd >= 0 ? (char*)malloc(65536) : 0;
+  long n = 0, r;
+  while (buf && n < 65535 && (r = read(fd, buf + n, (unsigned long)(65535 - n))) > 0) n += r;
+  if (fd >= 0) close(fd);
+  if (buf) buf[n] = 0;
+  *len = n;
+  return buf;
+}
+static char* __ftl_etc_word(char** at) {
+  char* p = *at;
+  while (*p == ' ' || *p == '\t' || *p == '\r') p++;
+  if (!*p || *p == '#') return 0;
+  char* t = p;
+  while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '#') p++;
+  if (*p == '#') *p = 0;
+  else if (*p) *p++ = 0;
+  *at = p;
+  return t;
+}
+int __ftl_find_service(const char* name, int port, const char* proto, char* name_out, char* proto_out) {
+  static const char known[8][7] = {"ftp", "ssh", "telnet", "smtp", "domain", "http", "pop3", "https"};
+  static const short ports[8] = {21, 22, 23, 25, 53, 80, 110, 443};
+  long len;
+  int found = -1;
+#if defined(__linux__)
+  char* buf = __ftl_etc_file("/etc/services", &len);
+  for (char* line = buf; buf && line < buf + len && found < 0;) {
+    char* eol = strchr(line, '\n');
+    if (!eol) eol = buf + len;
+    *eol = 0;
+    char *at = line, *official = __ftl_etc_word(&at), *num = official ? __ftl_etc_word(&at) : 0;
+    char* slash = num ? strchr(num, '/') : 0;
+    if (slash && (!proto || !strcmp(slash + 1, proto))) {
+      int here = atoi(num), hit = name ? !strcmp(official, name) : here == port;
+      for (char* alias; name && !hit && (alias = __ftl_etc_word(&at));) hit = !strcmp(alias, name);
+      if (hit) {
+        snprintf(name_out, 64, "%s", official);
+        snprintf(proto_out, 16, "%s", slash + 1);
+        found = here;
+      }
+    }
+    line = eol + 1;
+  }
+  free(buf);
+#endif
+  for (int i = 0; i < 8 && found < 0; i++)
+    if ((name ? !strcmp(name, known[i]) : port == ports[i])
+        && (!proto || !strcmp(proto, "tcp") || (!strcmp(proto, "udp") && (i == 4 || i == 7)))) {
+      snprintf(name_out, 64, "%s", known[i]);
+      snprintf(proto_out, 16, "%s", proto ? proto : "tcp");
+      found = ports[i];
+    }
+  return found;
+}
+static char __ftl_hosts_name[256];
+static int __ftl_hosts_reverse(const void* addr, int family) {
+  int hit = 0;
+#if defined(__linux__)
+  long len;
+  char* buf = __ftl_etc_file("/etc/hosts", &len);
+  for (char* line = buf; buf && line < buf + len && !hit;) {
+    char* eol = strchr(line, '\n');
+    if (!eol) eol = buf + len;
+    *eol = 0;
+    unsigned char a[16] = {0};
+    char *at = line, *num = __ftl_etc_word(&at), *official = num ? __ftl_etc_word(&at) : 0;
+    int fam = !official ? 0 : __ftl_pton4(num, a) ? 2 : __ftl_pton6(num, a) ? 10 : 0;
+    if (fam == family && !memcmp(a, addr, fam == 2 ? 4 : 16))
+      hit = 1, snprintf(__ftl_hosts_name, sizeof __ftl_hosts_name, "%s", official);
+    line = eol + 1;
+  }
+  free(buf);
+#endif
+  return hit;
+}
 int getnameinfo(const struct sockaddr* sa, socklen_t len, char* host, socklen_t hl, char* serv, socklen_t sl, int flags) {
   const struct sockaddr_in* a4 = (const struct sockaddr_in*)sa;
   const struct sockaddr_in6* a6 = (const struct sockaddr_in6*)sa;
   if (sa->sa_family != 2 && sa->sa_family != 10) return -6;
-  if (flags & 8) return -2;
-  if (host && hl && !inet_ntop(sa->sa_family, sa->sa_family == 2 ? (const void*)&a4->sin_addr : (const void*)&a6->sin6_addr, host, hl))
-    return -12;
+  const void* addr = sa->sa_family == 2 ? (const void*)&a4->sin_addr : (const void*)&a6->sin6_addr;
+  if (host && hl && !(flags & 1) && __ftl_hosts_reverse(addr, sa->sa_family)) {
+    if (snprintf(host, hl, "%s", __ftl_hosts_name) >= (int)hl) return -12;
+  } else {
+    if (flags & 8) return -2;
+    if (host && hl && !inet_ntop(sa->sa_family, addr, host, hl)) return -12;
+  }
   unsigned short port = sa->sa_family == 2 ? a4->sin_port : a6->sin6_port;
-  if (serv && sl && snprintf(serv, sl, "%d", (port >> 8 | port << 8) & 0xffff) >= (int)sl) return -12;
+  int p = (port >> 8 | port << 8) & 0xffff;
+  char name[64], proto[16];
+  if (serv && sl && !(flags & 2) && __ftl_find_service(0, p, flags & 16 ? "udp" : "tcp", name, proto) >= 0)
+    return snprintf(serv, sl, "%s", name) >= (int)sl ? -12 : 0;
+  if (serv && sl && snprintf(serv, sl, "%d", p) >= (int)sl) return -12;
   return 0;
 }
 #if defined(__ftl_host_os__)
@@ -826,7 +942,7 @@ static int __ftl_hosts(const char* name, int family, unsigned char (*out)[16], i
     *eol = 0;
     char* hash = strchr(line, '#');
     if (hash) *hash = 0;
-    char* tok[2] = {0, 0};
+    char *tok[2] = {0, 0}, *official = 0;
     unsigned char a[16];
     int fam = 0;
     for (char* p = line; *p;) {
@@ -839,7 +955,10 @@ static int __ftl_hosts(const char* name, int family, unsigned char (*out)[16], i
         tok[0] = t;
         memset(a, 0, 16);
         fam = __ftl_pton4(t, a) ? 2 : __ftl_pton6(t, a) ? 10 : 0;
-      } else if (fam && (!family || family == fam) && !strcasecmp(t, name)) {
+      } else if (!official) official = t;
+      if (t == tok[0]) continue;
+      if (fam && (!family || family == fam) && !strcasecmp(t, name)) {
+        if (!n) snprintf(__ftl_hosts_name, sizeof __ftl_hosts_name, "%s", official);
         memcpy(out[n], a, 16), fams[n++] = fam;
         break;
       }
@@ -859,43 +978,72 @@ static int __ftl_hosts(const char* name, int family, unsigned char (*out)[16], i
 }
 #endif
 void freeaddrinfo(struct addrinfo* ai);
-__attribute__((noinline)) static long __ftl_service(const char* s, int socktype, int* nt) {
-  static const char names[8][7] = {"ftp", "ssh", "telnet", "smtp", "domain", "http", "pop3", "https"};
-  static const short ports[8] = {21, 22, 23, 25, 53, 80, 110, 443};
-  int i = 0, k = 0;
-  while (i < 8)
-    if (s[k] != names[i][k]) i++, k = 0;
-    else if (!s[k++]) break;
-  int udp = i == 4 || i == 7;
-  if (i == 8 || socktype > 2 || (socktype == 2 && !udp)) return -1;
-  if (!socktype) *nt = udp ? 2 : 1;
-  return ports[i];
+__attribute__((noinline)) static void __ftl_service(const char* s, int socktype, long* p) {
+  char name[64], proto[16];
+  p[0] = socktype == 0 || socktype == 1 ? __ftl_find_service(s, 0, "tcp", name, proto) : -1;
+  p[1] = socktype == 0 || socktype == 2 ? __ftl_find_service(s, 0, "udp", name, proto) : -1;
 }
 int getaddrinfo(const char* node, const char* service, const struct addrinfo* hints, struct addrinfo** res) {
   int family = hints ? hints->ai_family : 0;
   if (!node && !service) return -2;
-  long port = 0;
+  if (family && family != 2 && family != 10) return -6;
   int socktype = hints ? hints->ai_socktype : 0, nt = socktype ? 1 : 3;
+  int types[3] = {socktype ? socktype : 1, 2, 3};
+  long ports[3] = {0, 0, 0};
   if (service) {
     char* end;
-    port = strtol(service, &end, 10);
+    long port = strtol(service, &end, 10);
     if ((end == service || *end) && hints && hints->ai_flags & 0x400) return -2;
-    if (end == service || *end) port = __ftl_service(service, socktype, &nt);
-    if (port < 0 || port > 65535) return -8;
+    if (end != service && !*end) {
+      if (port < 0 || port > 65535) return -8;
+      ports[0] = ports[1] = ports[2] = port;
+    } else {
+      long p[2];
+      __ftl_service(service, socktype, p);
+      nt = 0;
+      for (int t = 1; t <= 2; t++)
+        if (p[t - 1] >= 0 && p[t - 1] <= 65535) types[nt] = t, ports[nt++] = p[t - 1];
+      if (!nt) return -8;
+    }
   }
   unsigned char addrs[8][16];
   int fams[8], n = 0;
   int canon = hints && hints->ai_flags & 2;
   if (canon && !node) return -1;
-  if (!node) node = hints && (hints->ai_flags & 1) ? (family == 10 ? "::" : "0.0.0.0") : (family == 10 ? "::1" : "127.0.0.1");
-  memset(addrs[0], 0, 16);
-  if (family != 10 && __ftl_pton4(node, addrs[0])) fams[n++] = 2;
-  else if (family != 2 && __ftl_pton6(node, addrs[0])) fams[n++] = 10;
-  else if (!(hints && (hints->ai_flags & 4))) n = __ftl_hosts(node, family, addrs, fams, 8);
+  int gflags = hints ? hints->ai_flags : 0;
+  memset(addrs, 0, sizeof addrs);
+  if (!node) {
+    for (int k = 0; k < 2; k++) {
+      int f = (k == 0) == !!(gflags & 1) ? 2 : 10;
+      if (family && f != family) continue;
+      if (!(gflags & 1)) addrs[n][f == 2 ? 3 : 15] = 1;
+      if (!(gflags & 1) && f == 2) addrs[n][0] = 127;
+      fams[n++] = f;
+    }
+  } else {
+    snprintf(__ftl_hosts_name, sizeof __ftl_hosts_name, "%s", node);
+    if (family != 10 && __ftl_pton4(node, addrs[0])) fams[n++] = 2;
+    else if (family != 2 && __ftl_pton6(node, addrs[0])) fams[n++] = 10;
+    else if (!(gflags & 4)) n = __ftl_hosts(node, family, addrs, fams, 8);
+    if (family == 10 && (gflags & 8) && (!n || (gflags & 16))) {
+      int from = n;
+      if (__ftl_pton4(node, addrs[n])) fams[n++] = 2;
+      else if (!(gflags & 4) && n < 8) n += __ftl_hosts(node, 2, addrs + n, fams + n, 8 - n);
+      for (int k = from; k < n; k++) {
+        unsigned char v4[4];
+        memcpy(v4, addrs[k], 4);
+        memset(addrs[k], 0, 16);
+        addrs[k][10] = addrs[k][11] = 0xff;
+        memcpy(addrs[k] + 12, v4, 4);
+        fams[k] = 10;
+      }
+    }
+  }
   if (!n) return -2;
   struct addrinfo* head = 0;
   for (int j = n * nt; j-- > 0;) {
-    int i = j / nt, type = socktype ? socktype : j % nt + 1;
+    int i = j / nt, type = types[j % nt];
+    unsigned short port = (unsigned short)ports[j % nt];
     struct addrinfo* ai = (struct addrinfo*)calloc(1, sizeof(struct addrinfo) + sizeof(struct sockaddr_in6));
     if (!ai) {
       freeaddrinfo(head);
@@ -906,12 +1054,12 @@ int getaddrinfo(const char* node, const char* service, const struct addrinfo* hi
     struct sockaddr_in6* s6 = (struct sockaddr_in6*)sa;
     if (fams[i] == 2) {
       s4->sin_family = 2;
-      s4->sin_port = htons((unsigned short)port);
+      s4->sin_port = htons(port);
       memcpy(&s4->sin_addr, addrs[i], 4);
       ai->ai_addrlen = sizeof(struct sockaddr_in);
     } else {
       s6->sin6_family = 10;
-      s6->sin6_port = htons((unsigned short)port);
+      s6->sin6_port = htons(port);
       memcpy(s6->sin6_addr.s6_addr, addrs[i], 16);
       ai->ai_addrlen = sizeof(struct sockaddr_in6);
     }
@@ -922,7 +1070,7 @@ int getaddrinfo(const char* node, const char* service, const struct addrinfo* hi
     ai->ai_next = head;
     head = ai;
   }
-  if (canon && !(head->ai_canonname = strdup(node))) {
+  if (canon && !(head->ai_canonname = strdup(__ftl_hosts_name))) {
     freeaddrinfo(head);
     return -10;
   }
@@ -939,6 +1087,7 @@ struct hostent* gethostbyname(const char* name) {
   static char host[256];
   int fams[8], n = 0;
   memset(addrs[0], 0, 16);
+  snprintf(__ftl_hosts_name, sizeof __ftl_hosts_name, "%s", name);
   if (__ftl_pton4(name, addrs[0])) n = 1;
   else n = __ftl_hosts(name, 2, addrs, fams, 8);
   if (!n) {
@@ -947,8 +1096,35 @@ struct hostent* gethostbyname(const char* name) {
   }
   for (int i = 0; i < n; i++) list[i] = (char*)addrs[i];
   list[n] = 0;
-  snprintf(host, sizeof host, "%s", name);
+  snprintf(host, sizeof host, "%s", __ftl_hosts_name);
   h.h_name = host, h.h_aliases = aliases, h.h_addrtype = 2, h.h_length = 4, h.h_addr_list = list;
+  return &h;
+}
+const char* hstrerror(int e) {
+  static const char* const text[] = {"Resolver Error 0 (no error)", "Unknown host", "Host name lookup failure",
+                                     "Unknown server error", "No address associated with name"};
+  return e < 0 ? "Resolver internal error" : e < 5 ? text[e] : "Unknown resolver error";
+}
+struct hostent* gethostbyaddr(const void* addr, unsigned len, int type) {
+  static struct hostent h;
+  static unsigned char bytes[16];
+  static char *list[2], *aliases[1], host[256];
+  struct sockaddr_in6 a6;
+  struct sockaddr_in* a4 = (struct sockaddr_in*)&a6;
+  memset(&a6, 0, sizeof a6);
+  if (!(type == 2 && len == 4) && !(type == 10 && len == 16)) {
+    h_errno = 3;
+    return 0;
+  }
+  a6.sin6_family = (unsigned short)type;
+  memcpy(type == 2 ? (void*)&a4->sin_addr : (void*)&a6.sin6_addr, addr, len);
+  if (getnameinfo((const struct sockaddr*)&a6, type == 2 ? sizeof *a4 : sizeof a6, host, sizeof host, 0, 0, 8)) {
+    h_errno = 1;
+    return 0;
+  }
+  memcpy(bytes, addr, len);
+  list[0] = (char*)bytes, list[1] = 0;
+  h.h_name = host, h.h_aliases = aliases, h.h_addrtype = type, h.h_length = (int)len, h.h_addr_list = list;
   return &h;
 }
 void freeaddrinfo(struct addrinfo* ai) {
@@ -1116,6 +1292,69 @@ static int __ftl_statvfs_of(int r, const struct statfs* s, struct statvfs* v) {
 }
 int statvfs(const char* path, struct statvfs* buf) { struct statfs s; return __ftl_statvfs_of(statfs(path, &s), &s, buf); }
 int fstatvfs(int fd, struct statvfs* buf) { struct statfs s; return __ftl_statvfs_of(fstatfs(fd, &s), &s, buf); }
+struct stat64 {
+#if defined(__x86_64__)
+  unsigned long st_dev; unsigned long st_ino; unsigned long st_nlink; unsigned st_mode; unsigned st_uid;
+  unsigned st_gid; int __pad0; unsigned long st_rdev; long st_size; long st_blksize; long st_blocks;
+#else
+  unsigned long st_dev; unsigned long st_ino; unsigned st_mode; unsigned st_nlink; unsigned st_uid;
+  unsigned st_gid; unsigned long st_rdev; unsigned long __pad1; long st_size; int st_blksize; int __pad2;
+  long st_blocks;
+#endif
+  union { struct timespec st_atim; long st_atime; };
+  union { struct timespec st_mtim; long st_mtime; };
+  union { struct timespec st_ctim; long st_ctime; };
+#if defined(__x86_64__)
+  long __unused[3];
+#else
+  unsigned __unused[2];
+#endif
+};
+struct statfs64 {
+  long f_type, f_bsize;
+  unsigned long f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+  struct { int __val[2]; } f_fsid;
+  long f_namelen, f_frsize, f_flags, f_spare[4];
+};
+long lseek(int fd, long off, int whence);
+int ftruncate(int fd, long n);
+int truncate(const char* path, long n);
+long pread(int fd, void* p, unsigned long n, long off);
+long pwrite(int fd, const void* p, unsigned long n, long off);
+int openat(int dir, const char* path, int flags, ...);
+int fstatat(int dir, const char* path, struct stat* st, int flags);
+int fchmodat(int dir, const char* path, unsigned mode, int flags);
+long lseek64(int fd, long off, int whence) { return lseek(fd, off, whence); }
+int ftruncate64(int fd, long n) { return ftruncate(fd, n); }
+int truncate64(const char* path, long n) { return truncate(path, n); }
+long pread64(int fd, void* p, unsigned long n, long off) { return pread(fd, p, n, off); }
+long pwrite64(int fd, const void* p, unsigned long n, long off) { return pwrite(fd, p, n, off); }
+void* mmap64(void* a, unsigned long n, int prot, int flags, int fd, long off) { return mmap(a, n, prot, flags, fd, off); }
+int open64(const char* path, int flags, ...) {
+  va_list ap;
+  va_start(ap, flags);
+  int mode = va_arg(ap, int);
+  va_end(ap);
+  return open(path, flags, mode);
+}
+int openat64(int dir, const char* path, int flags, ...) {
+  va_list ap;
+  va_start(ap, flags);
+  int mode = va_arg(ap, int);
+  va_end(ap);
+  return openat(dir, path, flags, mode);
+}
+int stat64(const char* path, struct stat64* st) { return stat(path, (struct stat*)st); }
+int lstat64(const char* path, struct stat64* st) { return lstat(path, (struct stat*)st); }
+int fstat64(int fd, struct stat64* st) { return fstat(fd, (struct stat*)st); }
+int fstatat64(int dir, const char* path, struct stat64* st, int flags) { return fstatat(dir, path, (struct stat*)st, flags); }
+static int __ftl_statfs64(int r, const struct statfs* s, struct statfs64* out) {
+  if (!r) memcpy(out, s, sizeof *out);
+  return r;
+}
+int statfs64(const char* path, struct statfs64* buf) { struct statfs s; return __ftl_statfs64(statfs(path, &s), &s, buf); }
+int fstatfs64(int fd, struct statfs64* buf) { struct statfs s; return __ftl_statfs64(fstatfs(fd, &s), &s, buf); }
+int lchmod(const char* path, unsigned mode) { return fchmodat(-100, path, mode, 0x100); }
 typedef struct { unsigned long fds_bits[16]; } fd_set;
 void FD_ZERO(fd_set* s) { for (int i = 0; i < 16; i++) s->fds_bits[i] = 0; }
 void FD_SET(int fd, fd_set* s) { s->fds_bits[fd / 64] |= 1UL << (fd % 64); }
@@ -1123,9 +1362,12 @@ void FD_CLR(int fd, fd_set* s) { s->fds_bits[fd / 64] &= ~(1UL << (fd % 64)); }
 int FD_ISSET(int fd, const fd_set* s) { return (int)(s->fds_bits[fd / 64] >> (fd % 64) & 1); }
 struct winsize { unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel; };
 int lstat(const char* path, struct stat* st);
-static int __ftl_mktemp(char* tmpl, int dir, int flags) {
+static int __ftl_mktemps(char* tmpl, int suffix, int dir, int flags) {
   unsigned long n = strlen(tmpl);
-  if (n < 6 || strcmp(tmpl + n - 6, "XXXXXX") != 0) { errno = 22; return -1; }
+  if (suffix < 0 || n < 6 + (unsigned long)suffix || memcmp(tmpl + (n -= (unsigned long)suffix) - 6, "XXXXXX", 6)) {
+    errno = 22;
+    return -1;
+  }
   static const char chars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
   for (int attempt = 0; attempt < 100; attempt++) {
     for (int i = 0; i < 6; i++) tmpl[n - 6 + i] = chars[__ftl_getrandom32() % 62];
@@ -1136,6 +1378,7 @@ static int __ftl_mktemp(char* tmpl, int dir, int flags) {
   }
   return -1;
 }
+static int __ftl_mktemp(char* tmpl, int dir, int flags) { return __ftl_mktemps(tmpl, 0, dir, flags); }
 char* mkdtemp(char* tmpl) { return __ftl_mktemp(tmpl, 1, 0) ? 0 : tmpl; }
 int mkstemp(char* tmpl) { return __ftl_mktemp(tmpl, 0, 0); }
 char* mktemp(char* tmpl) {
@@ -1143,6 +1386,22 @@ char* mktemp(char* tmpl) {
   return tmpl;
 }
 int mkostemp(char* tmpl, int flags) { return __ftl_mktemp(tmpl, 0, flags); }
+int mkstemps(char* tmpl, int suffix) { return __ftl_mktemps(tmpl, suffix, 0, 0); }
+int mkostemps(char* tmpl, int suffix, int flags) { return __ftl_mktemps(tmpl, suffix, 0, flags); }
+int getsubopt(char** opt, char* const* tokens, char** value) {
+  char *s = *opt, *end = s;
+  if (!*s) return -1;
+  while (*end && *end != ',') end++;
+  char* eq = (char*)memchr(s, '=', (unsigned long)(end - s));
+  unsigned long n = (unsigned long)((eq ? eq : end) - s);
+  int r = -1;
+  for (int i = 0; tokens[i] && r < 0; i++)
+    if (!strncmp(tokens[i], s, n) && !tokens[i][n]) r = i;
+  *value = r < 0 ? s : eq ? eq + 1 : 0;
+  if (*end) *end++ = 0;
+  *opt = end;
+  return r;
+}
 typedef struct { unsigned long __bits[16]; } sigset_t;
 int sigaltstack(const struct stack_t* ss, struct stack_t* old);
 int sigemptyset(sigset_t* s) { memset(s, 0, sizeof *s); return 0; }
@@ -1267,6 +1526,8 @@ struct __ftl_spawn_args {
   char* const* envp;
   unsigned long mask;
   int err;
+  int (*fn)(void*);
+  void* fn_arg;
 };
 void __ftl_spawn_child(struct __ftl_spawn_args* a);
 int __ftl_spawn(int* pid, const char* path, const posix_spawn_file_actions_t* fa, const posix_spawnattr_t* at, char* const* argv, char* const* envp, int search);
@@ -1445,6 +1706,8 @@ void rewinddir(DIR* d) {
 }
 DIR* opendir(const char* path);
 struct dirent* readdir(DIR* d);
+struct dirent64 { unsigned long d_ino; long d_off; unsigned short d_reclen; unsigned char d_type; char d_name[256]; };
+struct dirent64* readdir64(DIR* d) { return (struct dirent64*)readdir(d); }
 int __ftl_scandir_cmp(const void* a, const void* b, void* f) {
   return (*(int (**)(const struct dirent**, const struct dirent**))f)(a, b);
 }

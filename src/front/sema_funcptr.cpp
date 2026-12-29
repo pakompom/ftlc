@@ -94,6 +94,12 @@ String Parser::wrap_key(Type* fty) {
 
 i64 Parser::func_id(Func* f, Type* sig) {
     f = same_entity(f);
+    if (!unevaluated()) f->address_used = true;
+    if (!f->body && !f->runtime) {
+        Vec<const Func*>& by = prog_.fn_takers[f];
+        const Func* taker = fn_ == global_init_ || static_init_ ? nullptr : fn_;
+        if (by.empty() || by.back() != taker) by.push_back(taker);
+    }
     Func* view = f;
     if (!c_view_first_.empty())
         if (auto it = c_view_first_.find(f); it != c_view_first_.end()) f = it->second;
@@ -137,13 +143,21 @@ Expr* Parser::function_pointer(Func* f, Type* ty, SrcLoc loc) {
     // Both member and free functions can appear in type-only expressions.
     // Registering their addresses would make them dispatcher candidates
     // and force instantiation of bodies that might not be well-formed.
-    if ((unevaluated() || (fn_ && requires_fn_ == fn_)) && !func_ids_.contains(f))
+    if (!no_gt_ && (unevaluated() || (fn_ && requires_fn_ == fn_)) && !func_ids_.contains(f))
         return int_lit(-1, ty, loc);
-    if (f->runtime && !in_runtime())
-        if (StringView n = interner().name(f->name); n == "setjmp" || n == "sigsetjmp")
+    if (f->runtime && !in_runtime()) {
+        StringView n = interner().name(f->name);
+        if (parse_setup.native_object && (n == "__ftl_opnew" || n == "__ftl_opdel"))
+            f = alloc_fallback(n == "__ftl_opnew" ? "operator new" : "operator delete", f);
+        else if (n == "setjmp" || n == "sigsetjmp")
             fatal(loc, "taking the address of '{}' (to call it through a pointer) is not supported by FTLC yet: call "
                        "it directly",
                   n);
+    }
+    if (!f->body && !f->use_pos && !unevaluated()) {
+        f->use_pos = u32(!in_runtime() ? user_tok_pos() : fn_ && fn_->use_pos ? fn_->use_pos : user_pos_);
+        f->used_from = fn_;
+    }
     if (parse_setup.native_object) {
         Var* symbol = function_symbol(f);
         // A C function pointer can escape into a library. Internal aliases
@@ -565,6 +579,11 @@ Expr* Parser::member_pointer_at(SrcLoc loc) {
     u32 off;
     const VBase* via = nullptr;
     if (const Field* fd = find_field(cls, m, &off, &via)) {
+        if (cls->sd->bases.size() > 1)
+            if (auto amb = ambiguous_field(cls, m); amb.first && ambiguous_member(cls, m, amb, loc)) {
+                pos_ += 2 + w;
+                return int_lit(0, int_type, loc);
+            }
         pos_ += 2 + w;
         check_member_access(cls, m, loc);
         if (via) {
@@ -1145,6 +1164,18 @@ Expr* Parser::call_through_pointer(Expr* fp, Type* fty, Vec<Expr*>& args, SrcLoc
     return r;
 }
 
+Type* Parser::undefined_function_wrapper(Type* arg, StringView name) {
+    String key = String(name) + "<" + Types::display(arg) + ">";
+    Type*& t = undefined_wrappers_[key];
+    if (t) return t;
+    t = arena().make<Type>();
+    t->kind = TypeKind::Struct;
+    t->align = 1;
+    t->sd = arena().make<StructDef>();
+    t->sd->name = interner().intern(key);
+    return t;
+}
+
 Type* Parser::function_wrapper(Type* fty, bool move_only) {
     String key = (move_only ? "M:" : "") + wrap_key(fty);
     Type*& t = fn_wrappers_[key];
@@ -1558,6 +1589,7 @@ Expr* Parser::fp_wide_call(Expr* id, const Vec<Expr*>& args, bool sse, SrcLoc lo
         w = internal_func(interner().intern(sse ? "__ftl_fnptr_wide_f" : "__ftl_fnptr_wide"),
                           sse ? double_type : long_type, ps);
         w->attrs = FnAttr::Cold;
+        w->fp_wide = true;
         fp_wide_built_ = SIZE_MAX;
     }
     Expr* c = mk(ExprKind::Call, w->ty->base, loc);
@@ -1844,7 +1876,7 @@ bool Parser::build_fn_dispatchers() {
             return upcast(v, cls);
         };
         auto& cls = wrapper_users_[info.wrapper ? wrap_key(info.fty) : sk];
-        bool from_data = fp_raw_.contains(sk);
+        bool from_data = asm_code_addrs_ || fp_raw_.contains(sk);
         bool data_other = data_in && any_of(fp_data_fns_, [&](Func* f) { return vt_key(visible_func_type(f)) != sk; });
         usize to_wide = open ? !fp_wide_fns_.empty() : data_other ? 2 + fp_data_fns_.size() : 0;
         if (info.built_fns == fns.size() && info.built_cls == cls.size() && info.built_raw == from_data

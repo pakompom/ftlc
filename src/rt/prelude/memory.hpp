@@ -26,7 +26,7 @@ class unique_ptr<T, default_delete<T>> {
   using deleter_type = default_delete<T>;
   deleter_type& get_deleter() noexcept { return *reinterpret_cast<deleter_type*>(this); }
   const deleter_type& get_deleter() const noexcept { return *reinterpret_cast<const deleter_type*>(this); }
-  template <class N> requires(is_same_v<N, decltype(nullptr)>) unique_ptr(N) noexcept : __p(nullptr) {}
+  unique_ptr(decltype(nullptr)) noexcept : __p(nullptr) {}
   unique_ptr(const unique_ptr&) = delete;
   unique_ptr& operator=(const unique_ptr&) = delete;
   unique_ptr& operator=(decltype(nullptr)) noexcept {
@@ -66,7 +66,7 @@ class unique_ptr<T[], default_delete<T[]>> {
   explicit unique_ptr(U* q) noexcept : __p(q) {}
   template <class U> requires(is_same_v<remove_cv_t<U>, remove_cv_t<T>> && is_convertible_v<U (*)[], T (*)[]>)
   unique_ptr(U* q, const default_delete<T[]>&) noexcept : __p(q) {}
-  template <class N> requires(is_same_v<N, decltype(nullptr)>) unique_ptr(N) noexcept : __p(nullptr) {}
+  unique_ptr(decltype(nullptr)) noexcept : __p(nullptr) {}
   unique_ptr(const unique_ptr&) = delete;
   unique_ptr& operator=(const unique_ptr&) = delete;
   unique_ptr& operator=(decltype(nullptr)) noexcept {

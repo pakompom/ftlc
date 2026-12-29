@@ -1,6 +1,16 @@
 # WebAssembly (WASI)
 
-Experimental: `ftlc-wasm64-wasi` (64-bit memory) and `ftlc-wasm32-wasi` (32-bit memory), WASI preview 1.
+Experimental: `wasm64-wasi` (64-bit memory) and `wasm32-wasi` (32-bit memory), WASI preview 1.
+
+The release's `ftlc-wasm64-wasi.wasm` and `ftlc-wasm32-wasi.wasm` are FTLC itself as a module: each runs in a WASI
+engine and compiles to a module of its own target, on one thread. With Wasmtime:
+
+```sh
+wasmtime run --dir . ftlc-wasm32-wasi.wasm hello.c -o hello.wasm
+wasmtime run hello.wasm
+```
+
+A compiler that runs on Linux and writes modules is [built from source](../build.md).
 
 - Output: one `.wasm` module.
 - No processes, pipes or sockets: using one is a compile error. No threads: `pthread_create` returns `EAGAIN` and

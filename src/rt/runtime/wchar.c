@@ -147,7 +147,7 @@ unsigned long wcrtomb(char* s, int wc, mbstate_t* st) {
   return (unsigned long)r;
 }
 int mblen(const char* s, unsigned long n) {
-  if (!s) return 0;
+  if (!s || !*s) return 0;
   unsigned v;
   long r = __ftl_mbdec(&v, s, n);
   if (r < 0) { errno = 84; return -1; }
@@ -155,6 +155,10 @@ int mblen(const char* s, unsigned long n) {
 }
 int mbtowc(int* pwc, const char* s, unsigned long n) {
   if (!s) return 0;
+  if (!*s) {
+    if (pwc) *pwc = 0;
+    return 0;
+  }
   unsigned v;
   long r = __ftl_mbdec(&v, s, n);
   if (r < 0) { errno = 84; return -1; }
@@ -443,6 +447,24 @@ unsigned long wcslcat(int* d, const int* s, unsigned long n) {
 }
 long long wcstoq(const int* s, int** end, int base) { return wcstol(s, end, base); }
 unsigned long long wcstouq(const int* s, int** end, int base) { return wcstoul(s, end, base); }
+int iswalnum_l(wint_t c, locale_t l) { return (void)l, iswalnum(c); }
+int iswalpha_l(wint_t c, locale_t l) { return (void)l, iswalpha(c); }
+int iswblank_l(wint_t c, locale_t l) { return (void)l, iswblank(c); }
+int iswcntrl_l(wint_t c, locale_t l) { return (void)l, iswcntrl(c); }
+int iswdigit_l(wint_t c, locale_t l) { return (void)l, iswdigit(c); }
+int iswgraph_l(wint_t c, locale_t l) { return (void)l, iswgraph(c); }
+int iswlower_l(wint_t c, locale_t l) { return (void)l, iswlower(c); }
+int iswprint_l(wint_t c, locale_t l) { return (void)l, iswprint(c); }
+int iswpunct_l(wint_t c, locale_t l) { return (void)l, iswpunct(c); }
+int iswspace_l(wint_t c, locale_t l) { return (void)l, iswspace(c); }
+int iswupper_l(wint_t c, locale_t l) { return (void)l, iswupper(c); }
+int iswxdigit_l(wint_t c, locale_t l) { return (void)l, iswxdigit(c); }
+wint_t towlower_l(wint_t c, locale_t l) { return (void)l, towlower(c); }
+wint_t towupper_l(wint_t c, locale_t l) { return (void)l, towupper(c); }
+wctype_t wctype_l(const char* name, locale_t l) { return (void)l, wctype(name); }
+int iswctype_l(wint_t c, wctype_t t, locale_t l) { return (void)l, iswctype(c, t); }
+wctrans_t wctrans_l(const char* name, locale_t l) { return (void)l, wctrans(name); }
+wint_t towctrans_l(wint_t c, wctrans_t t, locale_t l) { return (void)l, towctrans(c, t); }
 int wcscoll_l(const int* a, const int* b, locale_t l) { return (void)l, wcscmp(a, b); }
 unsigned long wcsxfrm_l(int* d, const int* s, unsigned long n, locale_t l) { return (void)l, wcsxfrm(d, s, n); }
 int wcscasecmp_l(const int* a, const int* b, locale_t l) { return (void)l, wcscasecmp(a, b); }

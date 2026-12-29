@@ -43,13 +43,23 @@ int main(int, char**, char** envp) {
     void* result = nullptr;
     ok = 0;
     static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+    // The system thread must use the supplied stack without a guard page.
+    alignas(4096) static unsigned char stack[1 << 20];
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) || pthread_attr_setstack(&attr, stack, sizeof stack)) return 8;
     pthread_mutex_lock(&gate);
-    if (pthread_create(&worker, nullptr, [](void* p) -> void* {
+    if (pthread_create(&worker, &attr, [](void* p) -> void* {
         pthread_mutex_lock(&gate);
         pthread_mutex_unlock(&gate);
+        if ((unsigned long)&p - (unsigned long)stack >= sizeof stack) return nullptr;
+        pthread_attr_t actual;
+        size_t guard;
+        if (pthread_getattr_np(pthread_self(), &actual) || pthread_attr_getguardsize(&actual, &guard) || guard) return nullptr;
+        pthread_attr_destroy(&actual);
         host_exit(visit(p));
         return nullptr;
     }, &ok)) return 8;
+    pthread_attr_destroy(&attr);
     timespec deadline{};
     if (pthread_tryjoin_np(worker, &result) != EBUSY ||
         pthread_clockjoin_np(worker, &result, CLOCK_MONOTONIC, &deadline) != ETIMEDOUT) return 9;

@@ -1,7 +1,7 @@
 import os
 import subprocess
 
-from separate_support import check
+from separate_support import check, macos
 
 
 def test_builtin_probes(compiler, work):
@@ -89,3 +89,17 @@ def test_archives(compiler, work):
     subprocess.run([compiler, "--separate", "-c", "root.c", "leaf.c", "middle.c", "unused.c"], cwd=work, check=True)
     subprocess.run(["ar", "rcs", "libtest.a", "leaf.o", "middle.o", "unused.o"], cwd=work, check=True)
     check(compiler, work, ["root.o", "-L.", "-ltest"], 0, "")
+
+
+def test_source_archive(compiler, work):
+    # The source scan sees neither main nor the names used by the header.
+    # Recover all three from ordinary -c members even on a hosted link.
+    (work / "root.c").write_text("int calc(void); int main(void) { return calc() != 42; }")
+    (work / "leaf.c").write_text("int base = 41;")
+    (work / "middle.c").write_text("int value(void) { return 1; }")
+    (work / "total.h").write_text("extern int base; int value(void); static inline int sum(void) { return value() + base; }")
+    (work / "calc.c").write_text('#include "total.h"\nint calc(void) { return sum(); }')
+    subprocess.run([compiler, "-c", "root.c", "leaf.c", "middle.c"], cwd=work, check=True)
+    subprocess.run(["ar", "rcS", "liball.a", "root.o", "leaf.o", "middle.o"], cwd=work, check=True)
+    subprocess.run([compiler, "calc.c", "liball.a", "-lz" if macos else "-ldl", "-o", "app"], cwd=work, check=True)
+    subprocess.run([work / "app"], cwd=work, check=True)

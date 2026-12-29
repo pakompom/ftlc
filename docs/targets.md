@@ -6,7 +6,7 @@
 | arm64 Linux | experimental; a released binary | [a64-linux](targets/a64-linux.md) |
 | macOS (Apple silicon) | experimental; a released binary | [a64-macos](targets/a64-macos.md) |
 | Windows (x64) | experimental; a released binary | [x64-windows](targets/x64-windows.md) |
-| WebAssembly (WASI) | experimental; built from `src/` | [wasm](targets/wasm.md) |
+| WebAssembly (WASI) | experimental; released as modules | [wasm](targets/wasm.md) |
 
 Each target has its own compiler binary. See [building from source](build.md)
 for this fork. Experimental targets have had less real-world use.

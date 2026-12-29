@@ -754,8 +754,10 @@ template <class K, class V, class X> void __ftl_flat_put(vector<K>& ks, vector<V
     if (i == (long)n) vs.push_back(static_cast<V&&>(v));
     else vs.insert(vs.begin() + i, static_cast<V&&>(v));
   } catch (...) {
-    if (is_nothrow_move_assignable_v<K> && ks.size() > n && vs.size() == n) ks.erase(ks.begin() + i);
-    else if (ks.size() != n || vs.size() != n) ks.clear(), vs.clear();
+    if (is_nothrow_move_assignable_v<K> && is_nothrow_move_constructible_v<K> && ks.size() > n && vs.size() == n) ks.erase(ks.begin() + i);
+    else if (ks.size() != n || vs.size() != n || !is_nothrow_move_constructible_v<K> || !is_nothrow_move_constructible_v<V>
+             || !is_nothrow_move_assignable_v<K> || !is_nothrow_move_assignable_v<V>)
+      ks.clear(), vs.clear();
     throw;
   }
 }
@@ -875,7 +877,7 @@ template <class K, class V, class C = less<K>> class flat_map {
     __c.keys.clear();
     __c.values.clear();
   }
-  void swap(flat_map& o) noexcept { __c.keys.swap(o.__c.keys), __c.values.swap(o.__c.values), __ftl_adl_swap(__cmp, o.__cmp); }
+  void swap(flat_map& o) noexcept(is_nothrow_swappable_v<C>) { __ftl_adl_swap(__cmp, o.__cmp), __c.keys.swap(o.__c.keys), __c.values.swap(o.__c.values); }
   template <class Q> iterator lower_bound(const Q& k) { return iterator(this, __ftl_flat_bound(__c.keys, __cmp, __ftl_flat_key<K, C>(k), false)); }
   template <class Q> const_iterator lower_bound(const Q& k) const { return const_iterator(this, __ftl_flat_bound(__c.keys, __cmp, __ftl_flat_key<K, C>(k), false)); }
   template <class Q> iterator upper_bound(const Q& k) { return iterator(this, __ftl_flat_bound(__c.keys, __cmp, __ftl_flat_key<K, C>(k), true)); }
@@ -955,15 +957,28 @@ template <class K, class V, class C = less<K>> class flat_map {
     if (it == end()) throw out_of_range("flat_map::at");
     return __c.values[it.__i];
   }
+  template <class F> void __together(F change) {
+    if constexpr (is_nothrow_move_assignable_v<K> && is_nothrow_move_assignable_v<V>) change();
+    else try {
+        change();
+      } catch (...) {
+        clear();
+        throw;
+      }
+  }
   iterator erase(const_iterator pos) {
-    __c.keys.erase(__c.keys.begin() + pos.__i);
-    __c.values.erase(__c.values.begin() + pos.__i);
+    __together([&] {
+      __c.keys.erase(__c.keys.begin() + pos.__i);
+      __c.values.erase(__c.values.begin() + pos.__i);
+    });
     return iterator(this, pos.__i);
   }
   iterator erase(iterator pos) { return erase(const_iterator(pos)); }
   iterator erase(const_iterator first, const_iterator last) {
-    __c.keys.erase(__c.keys.begin() + first.__i, __c.keys.begin() + last.__i);
-    __c.values.erase(__c.values.begin() + first.__i, __c.values.begin() + last.__i);
+    __together([&] {
+      __c.keys.erase(__c.keys.begin() + first.__i, __c.keys.begin() + last.__i);
+      __c.values.erase(__c.values.begin() + first.__i, __c.values.begin() + last.__i);
+    });
     return iterator(this, first.__i);
   }
   size_type erase(const K& k) {
@@ -1060,7 +1075,7 @@ template <class K, class C = less<K>> class flat_set {
   }
   void replace(vector<K>&& k) { __k = static_cast<vector<K>&&>(k); }
   void clear() noexcept { __k.clear(); }
-  void swap(flat_set& o) noexcept { __k.swap(o.__k), __ftl_adl_swap(__cmp, o.__cmp); }
+  void swap(flat_set& o) noexcept(is_nothrow_swappable_v<C>) { __ftl_adl_swap(__cmp, o.__cmp), __k.swap(o.__k); }
   template <class Q> const_iterator lower_bound(const Q& k) const { return __k.begin() + __ftl_flat_bound(__k, __cmp, __ftl_flat_key<K, C>(k), false); }
   template <class Q> const_iterator upper_bound(const Q& k) const { return __k.begin() + __ftl_flat_bound(__k, __cmp, __ftl_flat_key<K, C>(k), true); }
   template <class Q> pair<const_iterator, const_iterator> equal_range(const Q& k) const { return {lower_bound(k), upper_bound(k)}; }
@@ -1075,6 +1090,15 @@ template <class K, class C = less<K>> class flat_set {
     else return __ftl_flat_bound(__k, __cmp, __ftl_flat_key<K, C>(k), true) - __ftl_flat_bound(__k, __cmp, __ftl_flat_key<K, C>(k), false);
   }
   template <class X> pair<const_iterator, bool> __insert(X&& x) {
+    if constexpr (is_nothrow_move_constructible_v<K> && is_nothrow_move_assignable_v<K>) return __insert_at(static_cast<X&&>(x));
+    else try {
+        return __insert_at(static_cast<X&&>(x));
+      } catch (...) {
+        __k.clear();
+        throw;
+      }
+  }
+  template <class X> pair<const_iterator, bool> __insert_at(X&& x) {
     const long n = (long)__k.size();
     if (!n || __cmp(__k[n - 1], x)) {
       __k.push_back(static_cast<X&&>(x));

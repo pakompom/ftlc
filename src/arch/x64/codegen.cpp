@@ -5346,7 +5346,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     bool tail_frame_ok(const Inst* c) const {
         const String& name = c->callee->name;
-        if (f_.calls_setjmp || name.find("setjmp") != String::npos || name == "vfork") return false;
+        if (f_.calls_setjmp || IR::returns_twice(name)) return false;
         return !allocas_escape();
     }
     [[gnu::noinline]] static bool o0_tail(const Inst* c) { return c->musttail && !o0_dispatch(c); }
@@ -5360,7 +5360,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 const String* name = c->callee ? &c->callee->name : nullptr;
                 missed_tail(list, c, !name ? TailMiss::Other : !opt_ && o0_dispatch(c) ? TailMiss::PointerAtO0
                     : has_stack_args(c) ? TailMiss::StackArgs
-                    : f_.calls_setjmp || name->find("setjmp") != String::npos || *name == "vfork" ? TailMiss::Setjmp
+                    : f_.calls_setjmp || IR::returns_twice(*name) ? TailMiss::Setjmp
                     : !tail_frame_ok(c) ? TailMiss::LocalAddress : TailMiss::WorkAfter);
             }
     }
@@ -8654,7 +8654,7 @@ static usize emit_cpu_check(Asm& a, u64 isa, StringView& msg) {
 
 static void emit_relocate(Asm& a, LinkImage& link, const Module& m, u32 base) {
     const StartFixups need = start_fixups(link, m);
-    const u32 align = image_align(m);
+    const u32 align = need.image_align();
     if (!need.relocates() && align <= os_info.max_page) return;
     link.entry = base + u32(a.pos());
     static_assert(pie_align_message.size() < 90);

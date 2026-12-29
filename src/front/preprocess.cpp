@@ -4,6 +4,7 @@
 #pragma once
 #include <span>
 
+#include "version.h"
 #include "front/intarith.h"
 #include "front/lexer_raw.cpp"
 #include "front/ast.h"
@@ -283,7 +284,17 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
     {"__NR_getcpu", 309}, {"SYS_waitid", 247}, {"__NR_waitid", 247}, {"SYS_pidfd_send_signal", 424},
     {"__NR_pidfd_send_signal", 424}, {"__NR_clone", 56}, {"__NR_futex", 202},
     {"SYS_perf_event_open", 298}, {"__NR_perf_event_open", 298}, {"SYS_personality", 135}, {"__NR_personality", 135},
-    {"SYS_arch_prctl", 158}, {"__NR_arch_prctl", 158}, {"SYS_sched_getaffinity", 204}};
+    {"SYS_arch_prctl", 158}, {"__NR_arch_prctl", 158}, {"SYS_sched_getaffinity", 204},
+    {"SYS_renameat2", 316}, {"__NR_renameat2", 316}, {"SYS_dup3", 292}, {"__NR_dup3", 292},
+    {"SYS_copy_file_range", 326}, {"__NR_copy_file_range", 326}, {"SYS_preadv2", 327}, {"__NR_preadv2", 327},
+    {"SYS_pwritev2", 328}, {"__NR_pwritev2", 328}, {"SYS_setxattr", 188}, {"__NR_setxattr", 188},
+    {"SYS_getxattr", 191}, {"__NR_getxattr", 191}, {"SYS_capget", 125}, {"__NR_capget", 125}, {"SYS_capset", 126},
+    {"__NR_capset", 126}, {"SYS_setuid", 105}, {"__NR_setuid", 105}, {"SYS_setgid", 106}, {"__NR_setgid", 106},
+    {"SYS_setgroups", 116}, {"__NR_setgroups", 116}, {"SYS_get_mempolicy", 239}, {"__NR_get_mempolicy", 239},
+    {"SYS_set_mempolicy", 238}, {"__NR_set_mempolicy", 238}, {"SYS_mbind", 237}, {"__NR_mbind", 237},
+    {"SYS_io_setup", 206}, {"__NR_io_setup", 206}, {"SYS_io_destroy", 207}, {"__NR_io_destroy", 207},
+    {"SYS_io_getevents", 208}, {"__NR_io_getevents", 208}, {"SYS_io_submit", 209}, {"__NR_io_submit", 209},
+    {"SYS_io_cancel", 210}, {"__NR_io_cancel", 210}};
 #elif defined(FTL_ARCH_A64)
 static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZERO", 2}, {"FE_OVERFLOW", 4},
     {"FE_UNDERFLOW", 8}, {"FE_INEXACT", 16}, {"FE_ALL_EXCEPT", 31}, {"FE_TONEAREST", 0}, {"FE_DOWNWARD", 0x800000},
@@ -312,6 +323,15 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
     {"SYS_pidfd_send_signal", 424}, {"__NR_pidfd_send_signal", 424}, {"__NR_clone", 220}, {"__NR_futex", 98},
     {"SYS_perf_event_open", 241}, {"__NR_perf_event_open", 241}, {"SYS_personality", 92}, {"__NR_personality", 92},
     {"SYS_sched_getaffinity", 123},
+    {"SYS_renameat2", 276}, {"__NR_renameat2", 276}, {"SYS_dup3", 24}, {"__NR_dup3", 24}, {"SYS_copy_file_range", 285},
+    {"__NR_copy_file_range", 285}, {"SYS_preadv2", 286}, {"__NR_preadv2", 286}, {"SYS_pwritev2", 287},
+    {"__NR_pwritev2", 287}, {"SYS_setxattr", 5}, {"__NR_setxattr", 5}, {"SYS_getxattr", 8}, {"__NR_getxattr", 8},
+    {"SYS_capget", 90}, {"__NR_capget", 90}, {"SYS_capset", 91}, {"__NR_capset", 91}, {"SYS_setuid", 146},
+    {"__NR_setuid", 146}, {"SYS_setgid", 144}, {"__NR_setgid", 144}, {"SYS_setgroups", 159}, {"__NR_setgroups", 159},
+    {"SYS_get_mempolicy", 236}, {"__NR_get_mempolicy", 236}, {"SYS_set_mempolicy", 237}, {"__NR_set_mempolicy", 237},
+    {"SYS_mbind", 235}, {"__NR_mbind", 235}, {"SYS_io_setup", 0}, {"__NR_io_setup", 0}, {"SYS_io_destroy", 1},
+    {"__NR_io_destroy", 1}, {"SYS_io_getevents", 4}, {"__NR_io_getevents", 4}, {"SYS_io_submit", 2},
+    {"__NR_io_submit", 2}, {"SYS_io_cancel", 3}, {"__NR_io_cancel", 3},
 #if defined(FTL_OS_MACOS)
     {"MINSIGSTKSZ", 32768}, {"SIGSTKSZ", 131072}};
 #else
@@ -388,7 +408,7 @@ static bool cxx_standard_header(StringView n) {
 bool gnu_type_trait_name(StringView name) {
     static const char* gnu[] = {"__has_nothrow_assign", "__has_nothrow_constructor", "__has_nothrow_copy",
         "__has_trivial_assign", "__has_trivial_constructor", "__has_trivial_copy", "__has_trivial_destructor",
-        "__has_virtual_destructor", "__is_pod",
+        "__has_virtual_destructor", "__is_pod", "__is_literal_type",
         "__is_trivially_assignable", "__is_trivially_constructible", "__is_nothrow_assignable",
         "__is_nothrow_constructible", "__is_assignable", "__is_constructible", "__is_convertible",
         "__is_convertible_to", "__is_same", "__is_same_as"};
@@ -473,6 +493,18 @@ static bool atomic_builtin_name(StringView n) {
     return false;
 }
 
+static bool provided_linux_header(StringView n) {
+#if defined(FTL_OS_LINUX)
+    static constexpr StringView names = " linux/input.h linux/input-event-codes.h linux/hidraw.h linux/capability.h"
+        " linux/fiemap.h linux/aio_abi.h linux/mempolicy.h linux/taskstats.h linux/magic.h linux/netlink.h"
+        " linux/rtnetlink.h linux/if_link.h linux/if_addr.h linux/neighbour.h linux/if.h linux/openat2.h"
+        " linux/xattr.h linux/ioctl.h linux/types.h linux/version.h linux/landlock.h sys/xattr.h net/if.h ";
+    return listed_word(names, n);
+#else
+    (void)n;
+    return false;
+#endif
+}
 bool builtin_header(StringView name, bool cxx, bool angled) {
     if (name.find_first_of("./") == StringView::npos)
         return cxx
@@ -485,12 +517,393 @@ bool builtin_header(StringView name, bool cxx, bool angled) {
     if (linux_header(name)) return false;
     if (apple_header(name)) return true;
 #endif
-    if (known_system_header(name)) return true;
+    if (known_system_header(name) || provided_linux_header(name)) return true;
     if (!cxx) return false;
     static constexpr StringView names[] = {"bits/stdc++.h", "cxxabi.h", "ftl/debug.h", "ftl/sha256.h",
                                         "experimental/iterator", "experimental/propagate_const",
                                         "experimental/type_traits", "experimental/utility"};
     return any_of(names, [&](StringView h) { return name == h; });
+}
+static constexpr HeaderInt gated_header_ints[] = {
+        {"ABS_X", 0}, {"ABS_Y", 1}, {"ABS_Z", 2}, {"ABS_RX", 3}, {"ABS_RY", 4}, {"ABS_RZ", 5}, {"ABS_THROTTLE", 6},
+        {"ABS_RUDDER", 7}, {"ABS_WHEEL", 8}, {"ABS_GAS", 9}, {"ABS_BRAKE", 0xA}, {"ABS_HAT0X", 0x10},
+        {"ABS_HAT0Y", 0x11}, {"ABS_HAT1X", 0x12}, {"ABS_HAT1Y", 0x13}, {"ABS_HAT2X", 0x14}, {"ABS_HAT2Y", 0x15},
+        {"ABS_HAT3X", 0x16}, {"ABS_HAT3Y", 0x17}, {"ABS_PRESSURE", 0x18}, {"ABS_DISTANCE", 0x19}, {"ABS_TILT_X", 0x1A},
+        {"ABS_TILT_Y", 0x1B}, {"ABS_TOOL_WIDTH", 0x1C}, {"ABS_VOLUME", 0x20}, {"ABS_PROFILE", 0x21},
+        {"ABS_MISC", 0x28}, {"ABS_RESERVED", 0x2E}, {"ABS_MT_SLOT", 0x2F}, {"ABS_MT_TOUCH_MAJOR", 0x30},
+        {"ABS_MT_TOUCH_MINOR", 0x31}, {"ABS_MT_WIDTH_MAJOR", 0x32}, {"ABS_MT_WIDTH_MINOR", 0x33},
+        {"ABS_MT_ORIENTATION", 0x34}, {"ABS_MT_POSITION_X", 0x35}, {"ABS_MT_POSITION_Y", 0x36},
+        {"ABS_MT_TOOL_TYPE", 0x37}, {"ABS_MT_BLOB_ID", 0x38}, {"ABS_MT_TRACKING_ID", 0x39}, {"ABS_MT_PRESSURE", 0x3A},
+        {"ABS_MT_DISTANCE", 0x3B}, {"ABS_MT_TOOL_X", 0x3C}, {"ABS_MT_TOOL_Y", 0x3D}, {"ABS_MAX", 0x3F},
+        {"ABS_CNT", 0x40}, {"BTN_0", 0x100}, {"BTN_MISC", 0x100}, {"BTN_1", 0x101}, {"BTN_2", 0x102}, {"BTN_3", 0x103},
+        {"BTN_4", 0x104}, {"BTN_5", 0x105}, {"BTN_6", 0x106}, {"BTN_7", 0x107}, {"BTN_8", 0x108}, {"BTN_9", 0x109},
+        {"BTN_LEFT", 0x110}, {"BTN_MOUSE", 0x110}, {"BTN_RIGHT", 0x111}, {"BTN_MIDDLE", 0x112}, {"BTN_SIDE", 0x113},
+        {"BTN_EXTRA", 0x114}, {"BTN_FORWARD", 0x115}, {"BTN_BACK", 0x116}, {"BTN_TASK", 0x117},
+        {"BTN_JOYSTICK", 0x120}, {"BTN_TRIGGER", 0x120}, {"BTN_THUMB", 0x121}, {"BTN_THUMB2", 0x122},
+        {"BTN_TOP", 0x123}, {"BTN_TOP2", 0x124}, {"BTN_PINKIE", 0x125}, {"BTN_BASE", 0x126}, {"BTN_BASE2", 0x127},
+        {"BTN_BASE3", 0x128}, {"BTN_BASE4", 0x129}, {"BTN_BASE5", 0x12A}, {"BTN_BASE6", 0x12B}, {"BTN_DEAD", 0x12F},
+        {"BTN_A", 0x130}, {"BTN_GAMEPAD", 0x130}, {"BTN_SOUTH", 0x130}, {"BTN_B", 0x131}, {"BTN_EAST", 0x131},
+        {"BTN_C", 0x132}, {"BTN_NORTH", 0x133}, {"BTN_X", 0x133}, {"BTN_WEST", 0x134}, {"BTN_Y", 0x134},
+        {"BTN_Z", 0x135}, {"BTN_TL", 0x136}, {"BTN_TR", 0x137}, {"BTN_TL2", 0x138}, {"BTN_TR2", 0x139},
+        {"BTN_SELECT", 0x13A}, {"BTN_START", 0x13B}, {"BTN_MODE", 0x13C}, {"BTN_THUMBL", 0x13D}, {"BTN_THUMBR", 0x13E},
+        {"BTN_DIGI", 0x140}, {"BTN_TOOL_PEN", 0x140}, {"BTN_TOOL_RUBBER", 0x141}, {"BTN_TOOL_BRUSH", 0x142},
+        {"BTN_TOOL_PENCIL", 0x143}, {"BTN_TOOL_AIRBRUSH", 0x144}, {"BTN_TOOL_FINGER", 0x145},
+        {"BTN_TOOL_MOUSE", 0x146}, {"BTN_TOOL_LENS", 0x147}, {"BTN_TOOL_QUINTTAP", 0x148}, {"BTN_STYLUS3", 0x149},
+        {"BTN_TOUCH", 0x14A}, {"BTN_STYLUS", 0x14B}, {"BTN_STYLUS2", 0x14C}, {"BTN_TOOL_DOUBLETAP", 0x14D},
+        {"BTN_TOOL_TRIPLETAP", 0x14E}, {"BTN_TOOL_QUADTAP", 0x14F}, {"BTN_GEAR_DOWN", 0x150}, {"BTN_WHEEL", 0x150},
+        {"BTN_GEAR_UP", 0x151}, {"BTN_DPAD_UP", 0x220}, {"BTN_DPAD_DOWN", 0x221}, {"BTN_DPAD_LEFT", 0x222},
+        {"BTN_DPAD_RIGHT", 0x223}, {"BTN_TRIGGER_HAPPY", 0x2C0}, {"BTN_TRIGGER_HAPPY1", 0x2C0},
+        {"BTN_TRIGGER_HAPPY2", 0x2C1}, {"BTN_TRIGGER_HAPPY3", 0x2C2}, {"BTN_TRIGGER_HAPPY4", 0x2C3},
+        {"BTN_TRIGGER_HAPPY5", 0x2C4}, {"BTN_TRIGGER_HAPPY6", 0x2C5}, {"BTN_TRIGGER_HAPPY7", 0x2C6},
+        {"BTN_TRIGGER_HAPPY8", 0x2C7}, {"BTN_TRIGGER_HAPPY9", 0x2C8}, {"BTN_TRIGGER_HAPPY10", 0x2C9},
+        {"BTN_TRIGGER_HAPPY11", 0x2CA}, {"BTN_TRIGGER_HAPPY12", 0x2CB}, {"BTN_TRIGGER_HAPPY13", 0x2CC},
+        {"BTN_TRIGGER_HAPPY14", 0x2CD}, {"BTN_TRIGGER_HAPPY15", 0x2CE}, {"BTN_TRIGGER_HAPPY16", 0x2CF},
+        {"BTN_TRIGGER_HAPPY17", 0x2D0}, {"BTN_TRIGGER_HAPPY18", 0x2D1}, {"BTN_TRIGGER_HAPPY19", 0x2D2},
+        {"BTN_TRIGGER_HAPPY20", 0x2D3}, {"BTN_TRIGGER_HAPPY21", 0x2D4}, {"BTN_TRIGGER_HAPPY22", 0x2D5},
+        {"BTN_TRIGGER_HAPPY23", 0x2D6}, {"BTN_TRIGGER_HAPPY24", 0x2D7}, {"BTN_TRIGGER_HAPPY25", 0x2D8},
+        {"BTN_TRIGGER_HAPPY26", 0x2D9}, {"BTN_TRIGGER_HAPPY27", 0x2DA}, {"BTN_TRIGGER_HAPPY28", 0x2DB},
+        {"BTN_TRIGGER_HAPPY29", 0x2DC}, {"BTN_TRIGGER_HAPPY30", 0x2DD}, {"BTN_TRIGGER_HAPPY31", 0x2DE},
+        {"BTN_TRIGGER_HAPPY32", 0x2DF}, {"BTN_TRIGGER_HAPPY33", 0x2E0}, {"BTN_TRIGGER_HAPPY34", 0x2E1},
+        {"BTN_TRIGGER_HAPPY35", 0x2E2}, {"BTN_TRIGGER_HAPPY36", 0x2E3}, {"BTN_TRIGGER_HAPPY37", 0x2E4},
+        {"BTN_TRIGGER_HAPPY38", 0x2E5}, {"BTN_TRIGGER_HAPPY39", 0x2E6}, {"BTN_TRIGGER_HAPPY40", 0x2E7}, {"EV_SYN", 0},
+        {"EV_KEY", 1}, {"EV_REL", 2}, {"EV_ABS", 3}, {"EV_MSC", 4}, {"EV_SW", 5}, {"EV_LED", 0x11}, {"EV_SND", 0x12},
+        {"EV_REP", 0x14}, {"EV_FF", 0x15}, {"EV_PWR", 0x16}, {"EV_FF_STATUS", 0x17}, {"EV_MAX", 0x1F},
+        {"EV_CNT", 0x20}, {"EV_VERSION", 0x10001}, {"EVIOCGEFFECTS", 0x80044584, 'L'}, {"EVIOCGID", 0x80084502, 'L'},
+        {"EVIOCGKEYCODE", 0x80084504, 'L'}, {"EVIOCGKEYCODE_V2", 0x80284504, 'L'}, {"EVIOCGMASK", 0x80104592, 'L'},
+        {"EVIOCGRAB", 0x40044590, 'L'}, {"EVIOCGREP", 0x80084503, 'L'}, {"EVIOCGVERSION", 0x80044501, 'L'},
+        {"EVIOCREVOKE", 0x40044591, 'L'}, {"EVIOCRMFF", 0x40044581, 'L'}, {"EVIOCSCLOCKID", 0x400445A0, 'L'},
+        {"EVIOCSFF", 0x40304580, 'L'}, {"EVIOCSKEYCODE", 0x40084504, 'L'}, {"EVIOCSKEYCODE_V2", 0x40284504, 'L'},
+        {"EVIOCSMASK", 0x40104593, 'L'}, {"EVIOCSREP", 0x40084503, 'L'}, {"FF_STATUS_STOPPED", 0},
+        {"FF_STATUS_MAX", 1}, {"FF_STATUS_PLAYING", 1}, {"FF_EFFECT_MIN", 0x50}, {"FF_RUMBLE", 0x50},
+        {"FF_PERIODIC", 0x51}, {"FF_CONSTANT", 0x52}, {"FF_SPRING", 0x53}, {"FF_FRICTION", 0x54}, {"FF_DAMPER", 0x55},
+        {"FF_INERTIA", 0x56}, {"FF_EFFECT_MAX", 0x57}, {"FF_RAMP", 0x57}, {"FF_SQUARE", 0x58},
+        {"FF_WAVEFORM_MIN", 0x58}, {"FF_TRIANGLE", 0x59}, {"FF_SINE", 0x5A}, {"FF_SAW_UP", 0x5B},
+        {"FF_SAW_DOWN", 0x5C}, {"FF_CUSTOM", 0x5D}, {"FF_WAVEFORM_MAX", 0x5D}, {"FF_GAIN", 0x60},
+        {"FF_MAX_EFFECTS", 0x60}, {"FF_AUTOCENTER", 0x61}, {"FF_MAX", 0x7F}, {"FF_CNT", 0x80}, {"ID_BUS", 0},
+        {"ID_VENDOR", 1}, {"ID_PRODUCT", 2}, {"ID_VERSION", 3}, {"INPUT_PROP_POINTER", 0}, {"INPUT_PROP_DIRECT", 1},
+        {"INPUT_PROP_BUTTONPAD", 2}, {"INPUT_PROP_SEMI_MT", 3}, {"INPUT_PROP_TOPBUTTONPAD", 4},
+        {"INPUT_PROP_POINTING_STICK", 5}, {"INPUT_PROP_ACCELEROMETER", 6}, {"INPUT_PROP_MAX", 0x1F},
+        {"INPUT_PROP_CNT", 0x20}, {"KEY_RESERVED", 0}, {"KEY_ESC", 1}, {"KEY_1", 2}, {"KEY_2", 3}, {"KEY_3", 4},
+        {"KEY_4", 5}, {"KEY_5", 6}, {"KEY_6", 7}, {"KEY_7", 8}, {"KEY_8", 9}, {"KEY_9", 0xA}, {"KEY_0", 0xB},
+        {"KEY_MINUS", 0xC}, {"KEY_EQUAL", 0xD}, {"KEY_BACKSPACE", 0xE}, {"KEY_TAB", 0xF}, {"KEY_Q", 0x10},
+        {"KEY_W", 0x11}, {"KEY_E", 0x12}, {"KEY_R", 0x13}, {"KEY_T", 0x14}, {"KEY_Y", 0x15}, {"KEY_U", 0x16},
+        {"KEY_I", 0x17}, {"KEY_O", 0x18}, {"KEY_P", 0x19}, {"KEY_LEFTBRACE", 0x1A}, {"KEY_RIGHTBRACE", 0x1B},
+        {"KEY_ENTER", 0x1C}, {"KEY_LEFTCTRL", 0x1D}, {"KEY_A", 0x1E}, {"KEY_S", 0x1F}, {"KEY_D", 0x20},
+        {"KEY_F", 0x21}, {"KEY_G", 0x22}, {"KEY_H", 0x23}, {"KEY_J", 0x24}, {"KEY_K", 0x25}, {"KEY_L", 0x26},
+        {"KEY_SEMICOLON", 0x27}, {"KEY_APOSTROPHE", 0x28}, {"KEY_GRAVE", 0x29}, {"KEY_LEFTSHIFT", 0x2A},
+        {"KEY_BACKSLASH", 0x2B}, {"KEY_Z", 0x2C}, {"KEY_X", 0x2D}, {"KEY_C", 0x2E}, {"KEY_V", 0x2F}, {"KEY_B", 0x30},
+        {"KEY_N", 0x31}, {"KEY_M", 0x32}, {"KEY_COMMA", 0x33}, {"KEY_DOT", 0x34}, {"KEY_SLASH", 0x35},
+        {"KEY_RIGHTSHIFT", 0x36}, {"KEY_KPASTERISK", 0x37}, {"KEY_LEFTALT", 0x38}, {"KEY_SPACE", 0x39},
+        {"KEY_CAPSLOCK", 0x3A}, {"KEY_F1", 0x3B}, {"KEY_F2", 0x3C}, {"KEY_F3", 0x3D}, {"KEY_F4", 0x3E},
+        {"KEY_F5", 0x3F}, {"KEY_F6", 0x40}, {"KEY_F7", 0x41}, {"KEY_F8", 0x42}, {"KEY_F9", 0x43}, {"KEY_F10", 0x44},
+        {"KEY_NUMLOCK", 0x45}, {"KEY_SCROLLLOCK", 0x46}, {"KEY_KP7", 0x47}, {"KEY_KP8", 0x48}, {"KEY_KP9", 0x49},
+        {"KEY_KPMINUS", 0x4A}, {"KEY_KP4", 0x4B}, {"KEY_KP5", 0x4C}, {"KEY_KP6", 0x4D}, {"KEY_KPPLUS", 0x4E},
+        {"KEY_KP1", 0x4F}, {"KEY_KP2", 0x50}, {"KEY_KP3", 0x51}, {"KEY_KP0", 0x52}, {"KEY_KPDOT", 0x53},
+        {"KEY_ZENKAKUHANKAKU", 0x55}, {"KEY_102ND", 0x56}, {"KEY_F11", 0x57}, {"KEY_F12", 0x58}, {"KEY_RO", 0x59},
+        {"KEY_KATAKANA", 0x5A}, {"KEY_HIRAGANA", 0x5B}, {"KEY_HENKAN", 0x5C}, {"KEY_KATAKANAHIRAGANA", 0x5D},
+        {"KEY_MUHENKAN", 0x5E}, {"KEY_KPJPCOMMA", 0x5F}, {"KEY_KPENTER", 0x60}, {"KEY_RIGHTCTRL", 0x61},
+        {"KEY_KPSLASH", 0x62}, {"KEY_SYSRQ", 0x63}, {"KEY_RIGHTALT", 0x64}, {"KEY_LINEFEED", 0x65}, {"KEY_HOME", 0x66},
+        {"KEY_UP", 0x67}, {"KEY_PAGEUP", 0x68}, {"KEY_LEFT", 0x69}, {"KEY_RIGHT", 0x6A}, {"KEY_END", 0x6B},
+        {"KEY_DOWN", 0x6C}, {"KEY_PAGEDOWN", 0x6D}, {"KEY_INSERT", 0x6E}, {"KEY_DELETE", 0x6F}, {"KEY_MACRO", 0x70},
+        {"KEY_MIN_INTERESTING", 0x71}, {"KEY_MUTE", 0x71}, {"KEY_VOLUMEDOWN", 0x72}, {"KEY_VOLUMEUP", 0x73},
+        {"KEY_POWER", 0x74}, {"KEY_KPEQUAL", 0x75}, {"KEY_KPPLUSMINUS", 0x76}, {"KEY_PAUSE", 0x77},
+        {"KEY_SCALE", 0x78}, {"KEY_KPCOMMA", 0x79}, {"KEY_HANGEUL", 0x7A}, {"KEY_HANGUEL", 0x7A}, {"KEY_HANJA", 0x7B},
+        {"KEY_YEN", 0x7C}, {"KEY_LEFTMETA", 0x7D}, {"KEY_RIGHTMETA", 0x7E}, {"KEY_COMPOSE", 0x7F}, {"KEY_STOP", 0x80},
+        {"KEY_AGAIN", 0x81}, {"KEY_PROPS", 0x82}, {"KEY_UNDO", 0x83}, {"KEY_FRONT", 0x84}, {"KEY_COPY", 0x85},
+        {"KEY_OPEN", 0x86}, {"KEY_PASTE", 0x87}, {"KEY_FIND", 0x88}, {"KEY_CUT", 0x89}, {"KEY_HELP", 0x8A},
+        {"KEY_MENU", 0x8B}, {"KEY_CALC", 0x8C}, {"KEY_SETUP", 0x8D}, {"KEY_SLEEP", 0x8E}, {"KEY_WAKEUP", 0x8F},
+        {"KEY_FILE", 0x90}, {"KEY_SENDFILE", 0x91}, {"KEY_DELETEFILE", 0x92}, {"KEY_XFER", 0x93}, {"KEY_PROG1", 0x94},
+        {"KEY_PROG2", 0x95}, {"KEY_WWW", 0x96}, {"KEY_MSDOS", 0x97}, {"KEY_COFFEE", 0x98}, {"KEY_SCREENLOCK", 0x98},
+        {"KEY_DIRECTION", 0x99}, {"KEY_ROTATE_DISPLAY", 0x99}, {"KEY_CYCLEWINDOWS", 0x9A}, {"KEY_MAIL", 0x9B},
+        {"KEY_BOOKMARKS", 0x9C}, {"KEY_COMPUTER", 0x9D}, {"KEY_BACK", 0x9E}, {"KEY_FORWARD", 0x9F},
+        {"KEY_CLOSECD", 0xA0}, {"KEY_EJECTCD", 0xA1}, {"KEY_EJECTCLOSECD", 0xA2}, {"KEY_NEXTSONG", 0xA3},
+        {"KEY_PLAYPAUSE", 0xA4}, {"KEY_PREVIOUSSONG", 0xA5}, {"KEY_STOPCD", 0xA6}, {"KEY_RECORD", 0xA7},
+        {"KEY_REWIND", 0xA8}, {"KEY_PHONE", 0xA9}, {"KEY_ISO", 0xAA}, {"KEY_CONFIG", 0xAB}, {"KEY_HOMEPAGE", 0xAC},
+        {"KEY_REFRESH", 0xAD}, {"KEY_EXIT", 0xAE}, {"KEY_MOVE", 0xAF}, {"KEY_EDIT", 0xB0}, {"KEY_SCROLLUP", 0xB1},
+        {"KEY_SCROLLDOWN", 0xB2}, {"KEY_KPLEFTPAREN", 0xB3}, {"KEY_KPRIGHTPAREN", 0xB4}, {"KEY_NEW", 0xB5},
+        {"KEY_REDO", 0xB6}, {"KEY_F13", 0xB7}, {"KEY_F14", 0xB8}, {"KEY_F15", 0xB9}, {"KEY_F16", 0xBA},
+        {"KEY_F17", 0xBB}, {"KEY_F18", 0xBC}, {"KEY_F19", 0xBD}, {"KEY_F20", 0xBE}, {"KEY_F21", 0xBF},
+        {"KEY_F22", 0xC0}, {"KEY_F23", 0xC1}, {"KEY_F24", 0xC2}, {"KEY_PLAYCD", 0xC8}, {"KEY_PAUSECD", 0xC9},
+        {"KEY_PROG3", 0xCA}, {"KEY_PROG4", 0xCB}, {"KEY_ALL_APPLICATIONS", 0xCC}, {"KEY_DASHBOARD", 0xCC},
+        {"KEY_SUSPEND", 0xCD}, {"KEY_CLOSE", 0xCE}, {"KEY_PLAY", 0xCF}, {"KEY_FASTFORWARD", 0xD0},
+        {"KEY_BASSBOOST", 0xD1}, {"KEY_PRINT", 0xD2}, {"KEY_HP", 0xD3}, {"KEY_CAMERA", 0xD4}, {"KEY_SOUND", 0xD5},
+        {"KEY_QUESTION", 0xD6}, {"KEY_EMAIL", 0xD7}, {"KEY_CHAT", 0xD8}, {"KEY_SEARCH", 0xD9}, {"KEY_CONNECT", 0xDA},
+        {"KEY_FINANCE", 0xDB}, {"KEY_SPORT", 0xDC}, {"KEY_SHOP", 0xDD}, {"KEY_ALTERASE", 0xDE}, {"KEY_CANCEL", 0xDF},
+        {"KEY_BRIGHTNESSDOWN", 0xE0}, {"KEY_BRIGHTNESSUP", 0xE1}, {"KEY_MEDIA", 0xE2}, {"KEY_SWITCHVIDEOMODE", 0xE3},
+        {"KEY_KBDILLUMTOGGLE", 0xE4}, {"KEY_KBDILLUMDOWN", 0xE5}, {"KEY_KBDILLUMUP", 0xE6}, {"KEY_SEND", 0xE7},
+        {"KEY_REPLY", 0xE8}, {"KEY_FORWARDMAIL", 0xE9}, {"KEY_SAVE", 0xEA}, {"KEY_DOCUMENTS", 0xEB},
+        {"KEY_BATTERY", 0xEC}, {"KEY_BLUETOOTH", 0xED}, {"KEY_WLAN", 0xEE}, {"KEY_UWB", 0xEF}, {"KEY_UNKNOWN", 0xF0},
+        {"KEY_VIDEO_NEXT", 0xF1}, {"KEY_VIDEO_PREV", 0xF2}, {"KEY_BRIGHTNESS_CYCLE", 0xF3},
+        {"KEY_BRIGHTNESS_AUTO", 0xF4}, {"KEY_BRIGHTNESS_ZERO", 0xF4}, {"KEY_DISPLAY_OFF", 0xF5}, {"KEY_WIMAX", 0xF6},
+        {"KEY_WWAN", 0xF6}, {"KEY_RFKILL", 0xF7}, {"KEY_MICMUTE", 0xF8}, {"KEY_OK", 0x160}, {"KEY_SELECT", 0x161},
+        {"KEY_GOTO", 0x162}, {"KEY_CLEAR", 0x163}, {"KEY_POWER2", 0x164}, {"KEY_OPTION", 0x165}, {"KEY_INFO", 0x166},
+        {"KEY_TIME", 0x167}, {"KEY_VENDOR", 0x168}, {"KEY_ARCHIVE", 0x169}, {"KEY_PROGRAM", 0x16A},
+        {"KEY_CHANNEL", 0x16B}, {"KEY_FAVORITES", 0x16C}, {"KEY_EPG", 0x16D}, {"KEY_PVR", 0x16E}, {"KEY_MHP", 0x16F},
+        {"KEY_LANGUAGE", 0x170}, {"KEY_TITLE", 0x171}, {"KEY_SUBTITLE", 0x172}, {"KEY_ANGLE", 0x173},
+        {"KEY_FULL_SCREEN", 0x174}, {"KEY_ZOOM", 0x174}, {"KEY_MODE", 0x175}, {"KEY_KEYBOARD", 0x176},
+        {"KEY_ASPECT_RATIO", 0x177}, {"KEY_SCREEN", 0x177}, {"KEY_PC", 0x178}, {"KEY_TV", 0x179}, {"KEY_TV2", 0x17A},
+        {"KEY_VCR", 0x17B}, {"KEY_VCR2", 0x17C}, {"KEY_SAT", 0x17D}, {"KEY_SAT2", 0x17E}, {"KEY_CD", 0x17F},
+        {"KEY_TAPE", 0x180}, {"KEY_RADIO", 0x181}, {"KEY_TUNER", 0x182}, {"KEY_PLAYER", 0x183}, {"KEY_TEXT", 0x184},
+        {"KEY_DVD", 0x185}, {"KEY_AUX", 0x186}, {"KEY_MP3", 0x187}, {"KEY_AUDIO", 0x188}, {"KEY_VIDEO", 0x189},
+        {"KEY_DIRECTORY", 0x18A}, {"KEY_LIST", 0x18B}, {"KEY_MEMO", 0x18C}, {"KEY_CALENDAR", 0x18D},
+        {"KEY_RED", 0x18E}, {"KEY_GREEN", 0x18F}, {"KEY_YELLOW", 0x190}, {"KEY_BLUE", 0x191}, {"KEY_CHANNELUP", 0x192},
+        {"KEY_CHANNELDOWN", 0x193}, {"KEY_FIRST", 0x194}, {"KEY_LAST", 0x195}, {"KEY_AB", 0x196}, {"KEY_NEXT", 0x197},
+        {"KEY_RESTART", 0x198}, {"KEY_SLOW", 0x199}, {"KEY_SHUFFLE", 0x19A}, {"KEY_BREAK", 0x19B},
+        {"KEY_PREVIOUS", 0x19C}, {"KEY_DIGITS", 0x19D}, {"KEY_TEEN", 0x19E}, {"KEY_TWEN", 0x19F},
+        {"KEY_VIDEOPHONE", 0x1A0}, {"KEY_GAMES", 0x1A1}, {"KEY_ZOOMIN", 0x1A2}, {"KEY_ZOOMOUT", 0x1A3},
+        {"KEY_ZOOMRESET", 0x1A4}, {"KEY_WORDPROCESSOR", 0x1A5}, {"KEY_EDITOR", 0x1A6}, {"KEY_SPREADSHEET", 0x1A7},
+        {"KEY_GRAPHICSEDITOR", 0x1A8}, {"KEY_PRESENTATION", 0x1A9}, {"KEY_DATABASE", 0x1AA}, {"KEY_NEWS", 0x1AB},
+        {"KEY_VOICEMAIL", 0x1AC}, {"KEY_ADDRESSBOOK", 0x1AD}, {"KEY_MESSENGER", 0x1AE},
+        {"KEY_BRIGHTNESS_TOGGLE", 0x1AF}, {"KEY_DISPLAYTOGGLE", 0x1AF}, {"KEY_SPELLCHECK", 0x1B0},
+        {"KEY_LOGOFF", 0x1B1}, {"KEY_DOLLAR", 0x1B2}, {"KEY_EURO", 0x1B3}, {"KEY_FRAMEBACK", 0x1B4},
+        {"KEY_FRAMEFORWARD", 0x1B5}, {"KEY_CONTEXT_MENU", 0x1B6}, {"KEY_MEDIA_REPEAT", 0x1B7},
+        {"KEY_10CHANNELSUP", 0x1B8}, {"KEY_10CHANNELSDOWN", 0x1B9}, {"KEY_IMAGES", 0x1BA},
+        {"KEY_NOTIFICATION_CENTER", 0x1BC}, {"KEY_PICKUP_PHONE", 0x1BD}, {"KEY_HANGUP_PHONE", 0x1BE},
+        {"KEY_LINK_PHONE", 0x1BF}, {"KEY_DEL_EOL", 0x1C0}, {"KEY_DEL_EOS", 0x1C1}, {"KEY_INS_LINE", 0x1C2},
+        {"KEY_DEL_LINE", 0x1C3}, {"KEY_FN", 0x1D0}, {"KEY_FN_ESC", 0x1D1}, {"KEY_FN_F1", 0x1D2}, {"KEY_FN_F2", 0x1D3},
+        {"KEY_FN_F3", 0x1D4}, {"KEY_FN_F4", 0x1D5}, {"KEY_FN_F5", 0x1D6}, {"KEY_FN_F6", 0x1D7}, {"KEY_FN_F7", 0x1D8},
+        {"KEY_FN_F8", 0x1D9}, {"KEY_FN_F9", 0x1DA}, {"KEY_FN_F10", 0x1DB}, {"KEY_FN_F11", 0x1DC},
+        {"KEY_FN_F12", 0x1DD}, {"KEY_FN_1", 0x1DE}, {"KEY_FN_2", 0x1DF}, {"KEY_FN_D", 0x1E0}, {"KEY_FN_E", 0x1E1},
+        {"KEY_FN_F", 0x1E2}, {"KEY_FN_S", 0x1E3}, {"KEY_FN_B", 0x1E4}, {"KEY_FN_RIGHT_SHIFT", 0x1E5},
+        {"KEY_BRL_DOT1", 0x1F1}, {"KEY_BRL_DOT2", 0x1F2}, {"KEY_BRL_DOT3", 0x1F3}, {"KEY_BRL_DOT4", 0x1F4},
+        {"KEY_BRL_DOT5", 0x1F5}, {"KEY_BRL_DOT6", 0x1F6}, {"KEY_BRL_DOT7", 0x1F7}, {"KEY_BRL_DOT8", 0x1F8},
+        {"KEY_BRL_DOT9", 0x1F9}, {"KEY_BRL_DOT10", 0x1FA}, {"KEY_NUMERIC_0", 0x200}, {"KEY_NUMERIC_1", 0x201},
+        {"KEY_NUMERIC_2", 0x202}, {"KEY_NUMERIC_3", 0x203}, {"KEY_NUMERIC_4", 0x204}, {"KEY_NUMERIC_5", 0x205},
+        {"KEY_NUMERIC_6", 0x206}, {"KEY_NUMERIC_7", 0x207}, {"KEY_NUMERIC_8", 0x208}, {"KEY_NUMERIC_9", 0x209},
+        {"KEY_NUMERIC_STAR", 0x20A}, {"KEY_NUMERIC_POUND", 0x20B}, {"KEY_NUMERIC_A", 0x20C}, {"KEY_NUMERIC_B", 0x20D},
+        {"KEY_NUMERIC_C", 0x20E}, {"KEY_NUMERIC_D", 0x20F}, {"KEY_CAMERA_FOCUS", 0x210}, {"KEY_WPS_BUTTON", 0x211},
+        {"KEY_TOUCHPAD_TOGGLE", 0x212}, {"KEY_TOUCHPAD_ON", 0x213}, {"KEY_TOUCHPAD_OFF", 0x214},
+        {"KEY_CAMERA_ZOOMIN", 0x215}, {"KEY_CAMERA_ZOOMOUT", 0x216}, {"KEY_CAMERA_UP", 0x217},
+        {"KEY_CAMERA_DOWN", 0x218}, {"KEY_CAMERA_LEFT", 0x219}, {"KEY_CAMERA_RIGHT", 0x21A},
+        {"KEY_ATTENDANT_ON", 0x21B}, {"KEY_ATTENDANT_OFF", 0x21C}, {"KEY_ATTENDANT_TOGGLE", 0x21D},
+        {"KEY_LIGHTS_TOGGLE", 0x21E}, {"KEY_ALS_TOGGLE", 0x230}, {"KEY_ROTATE_LOCK_TOGGLE", 0x231},
+        {"KEY_REFRESH_RATE_TOGGLE", 0x232}, {"KEY_BUTTONCONFIG", 0x240}, {"KEY_TASKMANAGER", 0x241},
+        {"KEY_JOURNAL", 0x242}, {"KEY_CONTROLPANEL", 0x243}, {"KEY_APPSELECT", 0x244}, {"KEY_SCREENSAVER", 0x245},
+        {"KEY_VOICECOMMAND", 0x246}, {"KEY_ASSISTANT", 0x247}, {"KEY_KBD_LAYOUT_NEXT", 0x248},
+        {"KEY_EMOJI_PICKER", 0x249}, {"KEY_DICTATE", 0x24A}, {"KEY_CAMERA_ACCESS_ENABLE", 0x24B},
+        {"KEY_CAMERA_ACCESS_DISABLE", 0x24C}, {"KEY_CAMERA_ACCESS_TOGGLE", 0x24D}, {"KEY_ACCESSIBILITY", 0x24E},
+        {"KEY_DO_NOT_DISTURB", 0x24F}, {"KEY_BRIGHTNESS_MIN", 0x250}, {"KEY_BRIGHTNESS_MAX", 0x251},
+        {"KEY_KBDINPUTASSIST_PREV", 0x260}, {"KEY_KBDINPUTASSIST_NEXT", 0x261},
+        {"KEY_KBDINPUTASSIST_PREVGROUP", 0x262}, {"KEY_KBDINPUTASSIST_NEXTGROUP", 0x263},
+        {"KEY_KBDINPUTASSIST_ACCEPT", 0x264}, {"KEY_KBDINPUTASSIST_CANCEL", 0x265}, {"KEY_RIGHT_UP", 0x266},
+        {"KEY_RIGHT_DOWN", 0x267}, {"KEY_LEFT_UP", 0x268}, {"KEY_LEFT_DOWN", 0x269}, {"KEY_ROOT_MENU", 0x26A},
+        {"KEY_MEDIA_TOP_MENU", 0x26B}, {"KEY_NUMERIC_11", 0x26C}, {"KEY_NUMERIC_12", 0x26D}, {"KEY_AUDIO_DESC", 0x26E},
+        {"KEY_3D_MODE", 0x26F}, {"KEY_NEXT_FAVORITE", 0x270}, {"KEY_STOP_RECORD", 0x271}, {"KEY_PAUSE_RECORD", 0x272},
+        {"KEY_VOD", 0x273}, {"KEY_UNMUTE", 0x274}, {"KEY_FASTREVERSE", 0x275}, {"KEY_SLOWREVERSE", 0x276},
+        {"KEY_DATA", 0x277}, {"KEY_ONSCREEN_KEYBOARD", 0x278}, {"KEY_PRIVACY_SCREEN_TOGGLE", 0x279},
+        {"KEY_SELECTIVE_SCREENSHOT", 0x27A}, {"KEY_NEXT_ELEMENT", 0x27B}, {"KEY_PREVIOUS_ELEMENT", 0x27C},
+        {"KEY_AUTOPILOT_ENGAGE_TOGGLE", 0x27D}, {"KEY_MARK_WAYPOINT", 0x27E}, {"KEY_SOS", 0x27F},
+        {"KEY_NAV_CHART", 0x280}, {"KEY_FISHING_CHART", 0x281}, {"KEY_SINGLE_RANGE_RADAR", 0x282},
+        {"KEY_DUAL_RANGE_RADAR", 0x283}, {"KEY_RADAR_OVERLAY", 0x284}, {"KEY_TRADITIONAL_SONAR", 0x285},
+        {"KEY_CLEARVU_SONAR", 0x286}, {"KEY_SIDEVU_SONAR", 0x287}, {"KEY_NAV_INFO", 0x288},
+        {"KEY_BRIGHTNESS_MENU", 0x289}, {"KEY_MACRO1", 0x290}, {"KEY_MACRO2", 0x291}, {"KEY_MACRO3", 0x292},
+        {"KEY_MACRO4", 0x293}, {"KEY_MACRO5", 0x294}, {"KEY_MACRO6", 0x295}, {"KEY_MACRO7", 0x296},
+        {"KEY_MACRO8", 0x297}, {"KEY_MACRO9", 0x298}, {"KEY_MACRO10", 0x299}, {"KEY_MACRO11", 0x29A},
+        {"KEY_MACRO12", 0x29B}, {"KEY_MACRO13", 0x29C}, {"KEY_MACRO14", 0x29D}, {"KEY_MACRO15", 0x29E},
+        {"KEY_MACRO16", 0x29F}, {"KEY_MACRO17", 0x2A0}, {"KEY_MACRO18", 0x2A1}, {"KEY_MACRO19", 0x2A2},
+        {"KEY_MACRO20", 0x2A3}, {"KEY_MACRO21", 0x2A4}, {"KEY_MACRO22", 0x2A5}, {"KEY_MACRO23", 0x2A6},
+        {"KEY_MACRO24", 0x2A7}, {"KEY_MACRO25", 0x2A8}, {"KEY_MACRO26", 0x2A9}, {"KEY_MACRO27", 0x2AA},
+        {"KEY_MACRO28", 0x2AB}, {"KEY_MACRO29", 0x2AC}, {"KEY_MACRO30", 0x2AD}, {"KEY_MACRO_RECORD_START", 0x2B0},
+        {"KEY_MACRO_RECORD_STOP", 0x2B1}, {"KEY_MACRO_PRESET_CYCLE", 0x2B2}, {"KEY_MACRO_PRESET1", 0x2B3},
+        {"KEY_MACRO_PRESET2", 0x2B4}, {"KEY_MACRO_PRESET3", 0x2B5}, {"KEY_KBD_LCD_MENU1", 0x2B8},
+        {"KEY_KBD_LCD_MENU2", 0x2B9}, {"KEY_KBD_LCD_MENU3", 0x2BA}, {"KEY_KBD_LCD_MENU4", 0x2BB},
+        {"KEY_KBD_LCD_MENU5", 0x2BC}, {"KEY_MAX", 0x2FF}, {"KEY_CNT", 0x300}, {"LED_NUML", 0}, {"LED_CAPSL", 1},
+        {"LED_SCROLLL", 2}, {"LED_COMPOSE", 3}, {"LED_KANA", 4}, {"LED_SLEEP", 5}, {"LED_SUSPEND", 6}, {"LED_MUTE", 7},
+        {"LED_MISC", 8}, {"LED_MAIL", 9}, {"LED_CHARGING", 0xA}, {"LED_MAX", 0xF}, {"LED_CNT", 0x10},
+        {"MSC_SERIAL", 0}, {"MSC_PULSELED", 1}, {"MSC_GESTURE", 2}, {"MSC_RAW", 3}, {"MSC_SCAN", 4},
+        {"MSC_TIMESTAMP", 5}, {"MSC_MAX", 7}, {"MSC_CNT", 8}, {"MT_TOOL_FINGER", 0}, {"MT_TOOL_PEN", 1},
+        {"MT_TOOL_PALM", 2}, {"MT_TOOL_DIAL", 0xA}, {"MT_TOOL_MAX", 0xF}, {"REL_X", 0}, {"REL_Y", 1}, {"REL_Z", 2},
+        {"REL_RX", 3}, {"REL_RY", 4}, {"REL_RZ", 5}, {"REL_HWHEEL", 6}, {"REL_DIAL", 7}, {"REL_WHEEL", 8},
+        {"REL_MISC", 9}, {"REL_RESERVED", 0xA}, {"REL_WHEEL_HI_RES", 0xB}, {"REL_HWHEEL_HI_RES", 0xC},
+        {"REL_MAX", 0xF}, {"REL_CNT", 0x10}, {"REP_DELAY", 0}, {"REP_MAX", 1}, {"REP_PERIOD", 1}, {"REP_CNT", 2},
+        {"SND_CLICK", 0}, {"SND_BELL", 1}, {"SND_TONE", 2}, {"SND_MAX", 7}, {"SND_CNT", 8}, {"SW_LID", 0},
+        {"SW_TABLET_MODE", 1}, {"SW_HEADPHONE_INSERT", 2}, {"SW_RADIO", 3}, {"SW_RFKILL_ALL", 3},
+        {"SW_MICROPHONE_INSERT", 4}, {"SW_DOCK", 5}, {"SW_LINEOUT_INSERT", 6}, {"SW_JACK_PHYSICAL_INSERT", 7},
+        {"SW_VIDEOOUT_INSERT", 8}, {"SW_CAMERA_LENS_COVER", 9}, {"SW_KEYPAD_SLIDE", 0xA}, {"SW_FRONT_PROXIMITY", 0xB},
+        {"SW_ROTATE_LOCK", 0xC}, {"SW_LINEIN_INSERT", 0xD}, {"SW_MUTE_DEVICE", 0xE}, {"SW_PEN_INSERTED", 0xF},
+        {"SW_MACHINE_COVER", 0x10}, {"SW_MAX", 0x10}, {"SW_CNT", 0x11}, {"SYN_REPORT", 0}, {"SYN_CONFIG", 1},
+        {"SYN_MT_REPORT", 2}, {"SYN_DROPPED", 3}, {"SYN_MAX", 0xF}, {"SYN_CNT", 0x10},
+        {"HIDIOCGRAWINFO", 0x80084803, 'L'}, {"HIDIOCGRDESC", 0x90044802, 'L'}, {"HIDIOCGRDESCSIZE", 0x80044801, 'L'},
+        {"HID_MAX_DESCRIPTOR_SIZE", 0x1000},
+        {"BPF_FS_MAGIC", 0xCAFE4A11, 'u'}, {"BTRFS_SUPER_MAGIC", 0x9123683E, 'u'}, {"CGROUP_SUPER_MAGIC", 0x27E0EB},
+        {"CGROUP2_SUPER_MAGIC", 0x63677270}, {"CIFS_SUPER_MAGIC", 0xFF534D42, 'u'}, {"DEBUGFS_MAGIC", 0x64626720},
+        {"DEVPTS_SUPER_MAGIC", 0x1CD1}, {"EXFAT_SUPER_MAGIC", 0x2011BAB0}, {"EXT2_SUPER_MAGIC", 0xEF53},
+        {"EXT3_SUPER_MAGIC", 0xEF53}, {"EXT4_SUPER_MAGIC", 0xEF53}, {"F2FS_SUPER_MAGIC", 0xF2F52010, 'u'},
+        {"FUSE_SUPER_MAGIC", 0x65735546}, {"HUGETLBFS_MAGIC", 0x958458F6, 'u'}, {"MSDOS_SUPER_MAGIC", 0x4D44},
+        {"NFS_SUPER_MAGIC", 0x6969}, {"NSFS_MAGIC", 0x6E736673}, {"OVERLAYFS_SUPER_MAGIC", 0x794C7630},
+        {"PIPEFS_MAGIC", 0x50495045}, {"PROC_SUPER_MAGIC", 0x9FA0}, {"RAMFS_MAGIC", 0x858458F6, 'u'},
+        {"SECURITYFS_MAGIC", 0x73636673}, {"SELINUX_MAGIC", 0xF97CFF8C, 'u'}, {"SMB_SUPER_MAGIC", 0x517B},
+        {"SMB2_SUPER_MAGIC", 0xFE534D42, 'u'}, {"SOCKFS_MAGIC", 0x534F434B}, {"SQUASHFS_MAGIC", 0x73717368},
+        {"SYSFS_MAGIC", 0x62656572}, {"TMPFS_MAGIC", 0x1021994}, {"TRACEFS_MAGIC", 0x74726163},
+        {"XFS_SUPER_MAGIC", 0x58465342},
+        {"CAP_CHOWN", 0}, {"CAP_DAC_OVERRIDE", 1}, {"CAP_DAC_READ_SEARCH", 2}, {"CAP_FOWNER", 3}, {"CAP_FSETID", 4},
+        {"CAP_KILL", 5}, {"CAP_SETGID", 6}, {"CAP_SETUID", 7}, {"CAP_SETPCAP", 8}, {"CAP_LINUX_IMMUTABLE", 9},
+        {"CAP_NET_BIND_SERVICE", 0xA}, {"CAP_NET_BROADCAST", 0xB}, {"CAP_NET_ADMIN", 0xC}, {"CAP_NET_RAW", 0xD},
+        {"CAP_IPC_LOCK", 0xE}, {"CAP_IPC_OWNER", 0xF}, {"CAP_SYS_MODULE", 0x10}, {"CAP_SYS_RAWIO", 0x11},
+        {"CAP_SYS_CHROOT", 0x12}, {"CAP_SYS_PTRACE", 0x13}, {"CAP_SYS_PACCT", 0x14}, {"CAP_SYS_ADMIN", 0x15},
+        {"CAP_SYS_BOOT", 0x16}, {"CAP_SYS_NICE", 0x17}, {"CAP_SYS_RESOURCE", 0x18}, {"CAP_SYS_TIME", 0x19},
+        {"CAP_SYS_TTY_CONFIG", 0x1A}, {"CAP_MKNOD", 0x1B}, {"CAP_LEASE", 0x1C}, {"CAP_AUDIT_WRITE", 0x1D},
+        {"CAP_AUDIT_CONTROL", 0x1E}, {"CAP_SETFCAP", 0x1F}, {"CAP_MAC_OVERRIDE", 0x20}, {"CAP_MAC_ADMIN", 0x21},
+        {"CAP_SYSLOG", 0x22}, {"CAP_WAKE_ALARM", 0x23}, {"CAP_BLOCK_SUSPEND", 0x24}, {"CAP_AUDIT_READ", 0x25},
+        {"CAP_PERFMON", 0x26}, {"CAP_BPF", 0x27}, {"CAP_CHECKPOINT_RESTORE", 0x28}, {"CAP_LAST_CAP", 0x28},
+        {"_LINUX_CAPABILITY_U32S_3", 2}, {"_LINUX_CAPABILITY_VERSION_1", 0x19980330},
+        {"_LINUX_CAPABILITY_VERSION_2", 0x20071026}, {"_LINUX_CAPABILITY_VERSION_3", 0x20080522},
+        {"FIEMAP_EXTENT_DATA_ENCRYPTED", 0x80}, {"FIEMAP_EXTENT_DATA_INLINE", 0x200},
+        {"FIEMAP_EXTENT_DATA_TAIL", 0x400}, {"FIEMAP_EXTENT_DELALLOC", 4}, {"FIEMAP_EXTENT_ENCODED", 8},
+        {"FIEMAP_EXTENT_LAST", 1}, {"FIEMAP_EXTENT_MERGED", 0x1000}, {"FIEMAP_EXTENT_NOT_ALIGNED", 0x100},
+        {"FIEMAP_EXTENT_SHARED", 0x2000}, {"FIEMAP_EXTENT_UNKNOWN", 2}, {"FIEMAP_EXTENT_UNWRITTEN", 0x800},
+        {"FIEMAP_FLAGS_COMPAT", 3}, {"FIEMAP_FLAG_CACHE", 4}, {"FIEMAP_FLAG_SYNC", 1}, {"FIEMAP_FLAG_XATTR", 2},
+        {"FIEMAP_MAX_OFFSET", -1, 'y'}, {"IOCB_FLAG_IOPRIO", 2}, {"IOCB_FLAG_RESFD", 1}, {"MPOL_F_ADDR", 2},
+        {"MPOL_F_MEMS_ALLOWED", 4}, {"MPOL_F_NODE", 1}, {"MPOL_F_RELATIVE_NODES", 0x4000},
+        {"MPOL_F_STATIC_NODES", 0x8000}, {"MPOL_MF_MOVE", 2}, {"MPOL_MF_MOVE_ALL", 4}, {"MPOL_MF_STRICT", 1},
+        {"TASKSTATS_GENL_VERSION", 1}, {"TASKSTATS_VERSION", 0xF}, {"TS_COMM_LEN", 0x20}, {"XATTR_CREATE", 1},
+        {"XATTR_REPLACE", 2},
+        {"MAX_LINKS", 0x20}, {"NETLINK_ROUTE", 0}, {"NETLINK_ADD_MEMBERSHIP", 1}, {"NETLINK_UNUSED", 1},
+        {"NETLINK_DROP_MEMBERSHIP", 2}, {"NETLINK_USERSOCK", 2}, {"NETLINK_FIREWALL", 3}, {"NETLINK_PKTINFO", 3},
+        {"NETLINK_BROADCAST_ERROR", 4}, {"NETLINK_INET_DIAG", 4}, {"NETLINK_SOCK_DIAG", 4}, {"NETLINK_NFLOG", 5},
+        {"NETLINK_NO_ENOBUFS", 5}, {"NETLINK_RX_RING", 6}, {"NETLINK_XFRM", 6}, {"NETLINK_SELINUX", 7},
+        {"NETLINK_TX_RING", 7}, {"NETLINK_ISCSI", 8}, {"NETLINK_LISTEN_ALL_NSID", 8}, {"NETLINK_AUDIT", 9},
+        {"NETLINK_LIST_MEMBERSHIPS", 9}, {"NETLINK_CAP_ACK", 0xA}, {"NETLINK_FIB_LOOKUP", 0xA},
+        {"NETLINK_CONNECTOR", 0xB}, {"NETLINK_EXT_ACK", 0xB}, {"NETLINK_GET_STRICT_CHK", 0xC},
+        {"NETLINK_NETFILTER", 0xC}, {"NETLINK_IP6_FW", 0xD}, {"NETLINK_DNRTMSG", 0xE}, {"NETLINK_KOBJECT_UEVENT", 0xF},
+        {"NETLINK_GENERIC", 0x10}, {"NETLINK_SCSITRANSPORT", 0x12}, {"NETLINK_ECRYPTFS", 0x13}, {"NETLINK_RDMA", 0x14},
+        {"NETLINK_CRYPTO", 0x15}, {"NETLINK_SMC", 0x16}, {"NLA_TYPE_MASK", -49153}, {"NLA_ALIGNTO", 4},
+        {"NLA_HDRLEN", 4}, {"NLA_F_NET_BYTEORDER", 0x4000}, {"NLA_F_NESTED", 0x8000}, {"NLM_F_REQUEST", 1},
+        {"NLM_F_MULTI", 2}, {"NLM_F_ACK", 4}, {"NLM_F_ECHO", 8}, {"NLM_F_DUMP_INTR", 0x10},
+        {"NLM_F_DUMP_FILTERED", 0x20}, {"NLM_F_CAPPED", 0x100}, {"NLM_F_NONREC", 0x100}, {"NLM_F_REPLACE", 0x100},
+        {"NLM_F_ROOT", 0x100}, {"NLM_F_ACK_TLVS", 0x200}, {"NLM_F_BULK", 0x200}, {"NLM_F_EXCL", 0x200},
+        {"NLM_F_MATCH", 0x200}, {"NLM_F_DUMP", 0x300}, {"NLM_F_ATOMIC", 0x400}, {"NLM_F_CREATE", 0x400},
+        {"NLM_F_APPEND", 0x800}, {"NLMSG_NOOP", 1}, {"NLMSG_ERROR", 2}, {"NLMSG_DONE", 3}, {"NLMSG_ALIGNTO", 4, 'u'},
+        {"NLMSG_OVERRUN", 4}, {"NLMSG_HDRLEN", 0x10}, {"NLMSG_MIN_TYPE", 0x10},
+        {"RTA_ALIGNTO", 4, 'u'}, {"RTA_MAX", 0x1E}, {"RTEXT_FILTER_VF", 1}, {"RTEXT_FILTER_BRVLAN", 2},
+        {"RTEXT_FILTER_BRVLAN_COMPRESSED", 4}, {"RTEXT_FILTER_SKIP_STATS", 8}, {"RTM_BASE", 0x10},
+        {"RTM_NEWLINK", 0x10}, {"RTM_DELLINK", 0x11}, {"RTM_GETLINK", 0x12}, {"RTM_SETLINK", 0x13},
+        {"RTM_NEWADDR", 0x14}, {"RTM_DELADDR", 0x15}, {"RTM_GETADDR", 0x16}, {"RTM_NEWROUTE", 0x18},
+        {"RTM_DELROUTE", 0x19}, {"RTM_GETROUTE", 0x1A}, {"RTM_NEWNEIGH", 0x1C}, {"RTM_DELNEIGH", 0x1D},
+        {"RTM_GETNEIGH", 0x1E}, {"RTM_NEWRULE", 0x20}, {"RTM_DELRULE", 0x21}, {"RTM_GETRULE", 0x22},
+        {"RTM_NEWQDISC", 0x24}, {"RTM_DELQDISC", 0x25}, {"RTM_GETQDISC", 0x26}, {"RTM_NEWTCLASS", 0x28},
+        {"RTM_DELTCLASS", 0x29}, {"RTM_GETTCLASS", 0x2A}, {"RTM_NEWTFILTER", 0x2C}, {"RTM_DELTFILTER", 0x2D},
+        {"RTM_GETTFILTER", 0x2E}, {"RTM_NEWACTION", 0x30}, {"RTM_DELACTION", 0x31}, {"RTM_GETACTION", 0x32},
+        {"RTM_NEWPREFIX", 0x34}, {"RTM_GETMULTICAST", 0x3A}, {"RTM_GETANYCAST", 0x3E}, {"RTM_NEWNEIGHTBL", 0x40},
+        {"RTM_GETNEIGHTBL", 0x42}, {"RTM_SETNEIGHTBL", 0x43}, {"RTM_NEWNDUSEROPT", 0x44}, {"RTM_NEWNETCONF", 0x50},
+        {"RTM_DELNETCONF", 0x51}, {"RTM_GETNETCONF", 0x52}, {"RTM_NEWMDB", 0x54}, {"RTM_DELMDB", 0x55},
+        {"RTM_GETMDB", 0x56}, {"RTM_NEWNSID", 0x58}, {"RTM_DELNSID", 0x59}, {"RTM_GETNSID", 0x5A},
+        {"RTM_NEWSTATS", 0x5C}, {"RTM_GETSTATS", 0x5E}, {"RTM_SETSTATS", 0x5F}, {"RTM_NEWCHAIN", 0x64},
+        {"RTM_DELCHAIN", 0x65}, {"RTM_GETCHAIN", 0x66}, {"RTM_NEWNEXTHOP", 0x68}, {"RTM_DELNEXTHOP", 0x69},
+        {"RTM_GETNEXTHOP", 0x6A}, {"RTM_NEWLINKPROP", 0x6C}, {"RTM_DELLINKPROP", 0x6D}, {"RTM_GETLINKPROP", 0x6E},
+        {"RTM_NEWVLAN", 0x70}, {"RTM_DELVLAN", 0x71}, {"RTM_GETVLAN", 0x72}, {"RTM_F_NOTIFY", 0x100},
+        {"RTM_F_CLONED", 0x200}, {"RTM_F_EQUALIZE", 0x400}, {"RTM_F_PREFIX", 0x800}, {"RTM_F_LOOKUP_TABLE", 0x1000},
+        {"RTM_F_FIB_MATCH", 0x2000}, {"RTMGRP_LINK", 1}, {"RTMGRP_NOTIFY", 2}, {"RTMGRP_NEIGH", 4}, {"RTMGRP_TC", 8},
+        {"RTMGRP_IPV4_IFADDR", 0x10}, {"RTMGRP_IPV4_MROUTE", 0x20}, {"RTMGRP_IPV4_ROUTE", 0x40},
+        {"RTMGRP_IPV4_RULE", 0x80}, {"RTMGRP_IPV6_IFADDR", 0x100}, {"RTMGRP_IPV6_MROUTE", 0x200},
+        {"RTMGRP_IPV6_ROUTE", 0x400}, {"RTMGRP_IPV6_IFINFO", 0x800}, {"RTMGRP_IPV6_PREFIX", 0x20000}, {"RTN_MAX", 0xB},
+        {"RTNH_F_DEAD", 1}, {"RTNH_F_PERVASIVE", 2}, {"RTNH_ALIGNTO", 4}, {"RTNH_F_ONLINK", 4}, {"RTNH_F_OFFLOAD", 8},
+        {"RTNH_F_LINKDOWN", 0x10}, {"RTNH_F_UNRESOLVED", 0x20}, {"RTNH_F_TRAP", 0x40}, {"RTNLGRP_NONE", 0},
+        {"RTNLGRP_LINK", 1}, {"RTNLGRP_NOTIFY", 2}, {"RTNLGRP_NEIGH", 3}, {"RTNLGRP_TC", 4},
+        {"RTNLGRP_IPV4_IFADDR", 5}, {"RTNLGRP_IPV4_MROUTE", 6}, {"RTNLGRP_IPV4_ROUTE", 7}, {"RTNLGRP_IPV4_RULE", 8},
+        {"RTNLGRP_IPV6_IFADDR", 9}, {"RTNLGRP_IPV6_MROUTE", 0xA}, {"RTNLGRP_IPV6_ROUTE", 0xB},
+        {"RTNLGRP_IPV6_IFINFO", 0xC}, {"RTNLGRP_IPV6_PREFIX", 0x12}, {"RTNLGRP_IPV6_RULE", 0x13},
+        {"RTNLGRP_ND_USEROPT", 0x14}, {"RTNLGRP_PHONET_IFADDR", 0x15}, {"RTNLGRP_PHONET_ROUTE", 0x16},
+        {"RTNLGRP_DCB", 0x17}, {"RTNLGRP_IPV4_NETCONF", 0x18}, {"RTNLGRP_IPV6_NETCONF", 0x19}, {"RTNLGRP_MDB", 0x1A},
+        {"RTNLGRP_MPLS_ROUTE", 0x1B}, {"RTNLGRP_NSID", 0x1C}, {"RTNLGRP_MPLS_NETCONF", 0x1D},
+        {"RTNLGRP_IPV4_MROUTE_R", 0x1E}, {"RTNLGRP_IPV6_MROUTE_R", 0x1F}, {"RTNLGRP_NEXTHOP", 0x20},
+        {"RTNLGRP_BRVLAN", 0x21}, {"RTPROT_UNSPEC", 0}, {"RTPROT_REDIRECT", 1}, {"RTPROT_KERNEL", 2},
+        {"RTPROT_BOOT", 3}, {"RTPROT_STATIC", 4}, {"RTPROT_RA", 9}, {"RTPROT_ZEBRA", 0xB}, {"RTPROT_BIRD", 0xC},
+        {"RTPROT_DHCP", 0x10}, {"RTPROT_KEEPALIVED", 0x12}, {"RTPROT_BABEL", 0x2A}, {"RTPROT_BGP", 0xBA},
+        {"RTPROT_ISIS", 0xBB}, {"RTPROT_OSPF", 0xBC}, {"RTPROT_RIP", 0xBD}, {"RTPROT_EIGRP", 0xC0}, {"IFLA_MAX", 0x42},
+        {"IFA_F_SECONDARY", 1}, {"IFA_F_TEMPORARY", 1}, {"IFA_F_NODAD", 2}, {"IFA_F_OPTIMISTIC", 4},
+        {"IFA_F_DADFAILED", 8}, {"IFA_MAX", 0xB}, {"IFA_F_HOMEADDRESS", 0x10}, {"IFA_F_DEPRECATED", 0x20},
+        {"IFA_F_TENTATIVE", 0x40}, {"IFA_F_PERMANENT", 0x80}, {"IFA_F_MANAGETEMPADDR", 0x100},
+        {"IFA_F_NOPREFIXROUTE", 0x200}, {"IFA_F_MCAUTOJOIN", 0x400}, {"IFA_F_STABLE_PRIVACY", 0x800},
+        {"NDA_MAX", 0x11}, {"NTF_USE", 1}, {"NTF_SELF", 2}, {"NTF_MASTER", 4}, {"NTF_PROXY", 8},
+        {"NTF_EXT_LEARNED", 0x10}, {"NTF_ROUTER", 0x80}, {"NUD_NONE", 0}, {"NUD_INCOMPLETE", 1}, {"NUD_REACHABLE", 2},
+        {"NUD_STALE", 4}, {"NUD_DELAY", 8}, {"NUD_PROBE", 0x10}, {"NUD_FAILED", 0x20}, {"NUD_NOARP", 0x40},
+        {"NUD_PERMANENT", 0x80},
+        {"IFF_UP", 1}, {"IFF_BROADCAST", 2}, {"IFF_DEBUG", 4}, {"IFF_LOOPBACK", 8}, {"IFF_POINTOPOINT", 0x10},
+        {"IFF_NOTRAILERS", 0x20}, {"IFF_RUNNING", 0x40}, {"IFF_NOARP", 0x80}, {"IFF_PROMISC", 0x100},
+        {"IFF_ALLMULTI", 0x200}, {"IFF_MASTER", 0x400}, {"IFF_SLAVE", 0x800}, {"IFF_MULTICAST", 0x1000},
+        {"IFF_PORTSEL", 0x2000}, {"IFF_AUTOMEDIA", 0x4000}, {"IFF_DYNAMIC", 0x8000}, {"IFF_LOWER_UP", 0x10000},
+        {"IFF_DORMANT", 0x20000}, {"IFF_ECHO", 0x40000}, {"IFHWADDRLEN", 6}, {"SIOCETHTOOL", 0x8946},
+        {"SIOCGARP", 0x8954}, {"SIOCGIFADDR", 0x8915}, {"SIOCGIFBRDADDR", 0x8919}, {"SIOCGIFCONF", 0x8912},
+        {"SIOCGIFDSTADDR", 0x8917}, {"SIOCGIFFLAGS", 0x8913}, {"SIOCGIFHWADDR", 0x8927}, {"SIOCGIFINDEX", 0x8933},
+        {"SIOCGIFMETRIC", 0x891D}, {"SIOCGIFMTU", 0x8921}, {"SIOCGIFNAME", 0x8910}, {"SIOCGIFNETMASK", 0x891B},
+        {"SIOCGIFTXQLEN", 0x8942}, {"SIOCSIFADDR", 0x8916}, {"SIOCSIFBRDADDR", 0x891A}, {"SIOCSIFDSTADDR", 0x8918},
+        {"SIOCSIFFLAGS", 0x8914}, {"SIOCSIFHWADDR", 0x8924}, {"SIOCSIFMTU", 0x8922}, {"SIOCSIFNAME", 0x8923},
+        {"SIOCSIFNETMASK", 0x891C}
+};
+static constexpr HeaderInt gated_enumerators[] = {
+        {"__IFA_MAX", 0xC}, {"IFA_UNSPEC", 0}, {"IFA_ADDRESS", 1}, {"IFA_LOCAL", 2}, {"IFA_LABEL", 3},
+        {"IFA_BROADCAST", 4}, {"IFA_ANYCAST", 5}, {"IFA_CACHEINFO", 6}, {"IFA_MULTICAST", 7}, {"IFA_FLAGS", 8},
+        {"IFA_PROTO", 0xB}, {"IFA_RT_PRIORITY", 9}, {"IFA_TARGET_NETNSID", 0xA}, {"__IFLA_MAX", 0x43},
+        {"IFLA_UNSPEC", 0}, {"IFLA_ADDRESS", 1}, {"IFLA_BROADCAST", 2}, {"IFLA_IFNAME", 3}, {"IFLA_MTU", 4},
+        {"IFLA_LINK", 5}, {"IFLA_QDISC", 6}, {"IFLA_STATS", 7}, {"IFLA_COST", 8}, {"IFLA_PRIORITY", 9},
+        {"IFLA_MASTER", 0xA}, {"IFLA_WIRELESS", 0xB}, {"IFLA_PROTINFO", 0xC}, {"IFLA_TXQLEN", 0xD}, {"IFLA_MAP", 0xE},
+        {"IFLA_WEIGHT", 0xF}, {"IFLA_OPERSTATE", 0x10}, {"IFLA_LINKMODE", 0x11}, {"IFLA_LINKINFO", 0x12},
+        {"IFLA_IFALIAS", 0x14}, {"IFLA_STATS64", 0x17}, {"IFLA_GROUP", 0x1B}, {"IFLA_PROMISCUITY", 0x1E},
+        {"IFLA_CARRIER", 0x21}, {"IFLA_PAD", 0x2A}, {"IFLA_XDP", 0x2B}, {"IFLA_EVENT", 0x2C}, {"IFLA_ALLMULTI", 0x3D},
+        {"IFLA_AF_SPEC", 0x1A}, {"IFLA_ALT_IFNAME", 0x35}, {"IFLA_CARRIER_CHANGES", 0x23},
+        {"IFLA_CARRIER_DOWN_COUNT", 0x30}, {"IFLA_CARRIER_UP_COUNT", 0x2F}, {"IFLA_DEVLINK_PORT", 0x3E},
+        {"IFLA_DPLL_PIN", 0x41}, {"IFLA_EXT_MASK", 0x1D}, {"IFLA_GRO_IPV4_MAX_SIZE", 0x40},
+        {"IFLA_GRO_MAX_SIZE", 0x3A}, {"IFLA_GSO_IPV4_MAX_SIZE", 0x3F}, {"IFLA_GSO_MAX_SEGS", 0x28},
+        {"IFLA_GSO_MAX_SIZE", 0x29}, {"IFLA_IF_NETNSID", 0x2E}, {"IFLA_LINK_NETNSID", 0x25}, {"IFLA_MAX_MTU", 0x33},
+        {"IFLA_MIN_MTU", 0x32}, {"IFLA_NET_NS_PID", 0x13}, {"IFLA_NET_NS_FD", 0x1C}, {"IFLA_NEW_NETNSID", 0x2D},
+        {"IFLA_NEW_IFINDEX", 0x31}, {"IFLA_NUM_VF", 0x15}, {"IFLA_NUM_RX_QUEUES", 0x20}, {"IFLA_NUM_TX_QUEUES", 0x1F},
+        {"IFLA_PARENT_DEV_NAME", 0x38}, {"IFLA_PARENT_DEV_BUS_NAME", 0x39}, {"IFLA_PERM_ADDRESS", 0x36},
+        {"IFLA_PHYS_PORT_ID", 0x22}, {"IFLA_PHYS_PORT_NAME", 0x26}, {"IFLA_PHYS_SWITCH_ID", 0x24},
+        {"IFLA_PORT_SELF", 0x19}, {"IFLA_PROP_LIST", 0x34}, {"IFLA_PROTO_DOWN", 0x27},
+        {"IFLA_PROTO_DOWN_REASON", 0x37}, {"IFLA_TARGET_NETNSID", 0x2E}, {"IFLA_TSO_MAX_SIZE", 0x3B},
+        {"IFLA_TSO_MAX_SEGS", 0x3C}, {"IFLA_VF_PORTS", 0x18}, {"IFLA_VFINFO_LIST", 0x16}, {"IOCB_CMD_PREAD", 0},
+        {"IOCB_CMD_PWRITE", 1}, {"IOCB_CMD_FSYNC", 2}, {"IOCB_CMD_FDSYNC", 3}, {"IOCB_CMD_POLL", 5},
+        {"IOCB_CMD_NOOP", 6}, {"IOCB_CMD_PREADV", 7}, {"IOCB_CMD_PWRITEV", 8}, {"MPOL_DEFAULT", 0},
+        {"MPOL_PREFERRED", 1}, {"MPOL_BIND", 2}, {"MPOL_INTERLEAVE", 3}, {"MPOL_LOCAL", 4}, {"__NDA_MAX", 0x12},
+        {"NDA_UNSPEC", 0}, {"NDA_DST", 1}, {"NDA_LLADDR", 2}, {"NDA_CACHEINFO", 3}, {"NDA_PROBES", 4}, {"NDA_VLAN", 5},
+        {"NDA_PORT", 6}, {"NDA_VNI", 7}, {"NDA_IFINDEX", 8}, {"NDA_MASTER", 9}, {"NDA_PROTOCOL", 0xC},
+        {"NDA_FDB_EXT_ATTRS", 0xE}, {"NDA_FLAGS_EXT", 0xF}, {"NDA_LINK_NETNSID", 0xA}, {"NDA_NDM_FLAGS_MASK", 0x11},
+        {"NDA_NDM_STATE_MASK", 0x10}, {"NDA_NH_ID", 0xD}, {"NDA_SRC_VNI", 0xB}, {"NETLINK_UNCONNECTED", 0},
+        {"NETLINK_CONNECTED", 1}, {"NLMSGERR_ATTR_UNUSED", 0}, {"NLMSGERR_ATTR_MSG", 1}, {"NLMSGERR_ATTR_OFFS", 2},
+        {"NLMSGERR_ATTR_COOKIE", 3}, {"NLMSGERR_ATTR_POLICY", 4}, {"P_ALL", 0}, {"P_PID", 1}, {"P_PGID", 2},
+        {"P_PIDFD", 3}, {"__RTA_MAX", 0x1F}, {"RTA_UNSPEC", 0}, {"RTA_DST", 1}, {"RTA_SRC", 2}, {"RTA_IIF", 3},
+        {"RTA_OIF", 4}, {"RTA_GATEWAY", 5}, {"RTA_PRIORITY", 6}, {"RTA_PREFSRC", 7}, {"RTA_METRICS", 8},
+        {"RTA_MULTIPATH", 9}, {"RTA_PROTOINFO", 0xA}, {"RTA_FLOW", 0xB}, {"RTA_CACHEINFO", 0xC}, {"RTA_SESSION", 0xD},
+        {"RTA_TABLE", 0xF}, {"RTA_MARK", 0x10}, {"RTA_VIA", 0x12}, {"RTA_NEWDST", 0x13}, {"RTA_PREF", 0x14},
+        {"RTA_ENCAP", 0x16}, {"RTA_EXPIRES", 0x17}, {"RTA_PAD", 0x18}, {"RTA_UID", 0x19}, {"RTA_SPORT", 0x1C},
+        {"RTA_DPORT", 0x1D}, {"RTA_ENCAP_TYPE", 0x15}, {"RTA_IP_PROTO", 0x1B}, {"RTA_MFC_STATS", 0x11},
+        {"RTA_MP_ALGO", 0xE}, {"RTA_NH_ID", 0x1E}, {"RTA_TTL_PROPAGATE", 0x1A}, {"__RTN_MAX", 0xC}, {"RTN_UNSPEC", 0},
+        {"RTN_UNICAST", 1}, {"RTN_LOCAL", 2}, {"RTN_BROADCAST", 3}, {"RTN_ANYCAST", 4}, {"RTN_MULTICAST", 5},
+        {"RTN_BLACKHOLE", 6}, {"RTN_UNREACHABLE", 7}, {"RTN_PROHIBIT", 8}, {"RTN_THROW", 9}, {"RTN_NAT", 0xA},
+        {"RTN_XRESOLVE", 0xB}, {"RT_SCOPE_UNIVERSE", 0}, {"RT_SCOPE_SITE", 0xC8}, {"RT_SCOPE_LINK", 0xFD},
+        {"RT_SCOPE_HOST", 0xFE}, {"RT_SCOPE_NOWHERE", 0xFF}, {"RT_TABLE_UNSPEC", 0, 'u'},
+        {"RT_TABLE_COMPAT", 0xFC, 'u'}, {"RT_TABLE_DEFAULT", 0xFD, 'u'}, {"RT_TABLE_MAIN", 0xFE, 'u'},
+        {"RT_TABLE_LOCAL", 0xFF, 'u'}, {"RT_TABLE_MAX", 0xFFFFFFFF, 'u'}, {"TCP_ESTABLISHED", 1}, {"TCP_CLOSE", 7},
+        {"TCP_LISTEN", 0xA}, {"TCP_CLOSING", 0xB}, {"TCP_CLOSE_WAIT", 8}, {"TCP_FIN_WAIT1", 4}, {"TCP_FIN_WAIT2", 5},
+        {"TCP_LAST_ACK", 9}, {"TCP_SYN_SENT", 2}, {"TCP_SYN_RECV", 3}, {"TCP_TIME_WAIT", 6}
+};
+static const char* header_int_gate(const HeaderInt* c) {
+    if (c >= gated_enumerators && c < std::end(gated_enumerators)) return "";
+    if (c < gated_header_ints || c >= std::end(gated_header_ints)) return nullptr;
+    struct Gate {
+        StringView prefix;
+        const char* headers;
+    };
+    static constexpr const char* netlink
+        = " linux/netlink.h linux/rtnetlink.h linux/genetlink.h linux/if_link.h linux/if_addr.h linux/neighbour.h ";
+    static constexpr const char* input = " linux/input.h linux/uinput.h ";
+    static constexpr Gate gates[] = {{"HID", " linux/hidraw.h "}, {"CAP_", " linux/capability.h sys/capability.h "},
+        {"_LINUX_CAP", " linux/capability.h sys/capability.h "}, {"FIEMAP_", " linux/fiemap.h "},
+        {"IOCB_", " linux/aio_abi.h "}, {"MPOL_", " linux/mempolicy.h numaif.h "},
+        {"TASKSTATS_", " linux/taskstats.h "}, {"TS_COMM", " linux/taskstats.h "},
+        {"XATTR_", " sys/xattr.h linux/xattr.h "}, {"IFLA_", " linux/if_link.h linux/rtnetlink.h "},
+        {"IFA_", " linux/if_addr.h linux/rtnetlink.h "}, {"NDA_", " linux/neighbour.h linux/rtnetlink.h "},
+        {"NTF_", " linux/neighbour.h linux/rtnetlink.h "}, {"NUD_", " linux/neighbour.h linux/rtnetlink.h "},
+        {"IFF_LOWER_UP", " linux/if.h "}, {"IFF_DORMANT", " linux/if.h "}, {"IFF_ECHO", " linux/if.h "},
+        {"IFF_", " net/if.h linux/if.h "}, {"IFHWADDRLEN", " net/if.h linux/if.h "},
+        {"SIOCETHTOOL", " linux/sockios.h "}, {"SIOC", " sys/ioctl.h linux/sockios.h linux/input.h linux/uinput.h "},
+        {"RT", " linux/rtnetlink.h "}, {"NETLINK_", netlink}, {"NL", netlink}, {"MAX_LINKS", netlink}, {"EVIOC", input},
+        {"EV_VERSION", input}, {"FF_", input}, {"ID_", input}, {"MT_TOOL_", input}};
+    StringView n = c->n;
+    for (const Gate& g : gates)
+        if (n.starts_with(g.prefix)) return g.headers;
+    return n.ends_with("_MAGIC") ? " linux/magic.h " : " linux/input.h linux/input-event-codes.h linux/uinput.h ";
 }
 const HeaderInt* find_header_int(StringView name) {
     if (name == "CHAR_MIN" || name == "CHAR_MAX") {
@@ -688,7 +1101,11 @@ const HeaderInt* find_header_int(StringView name) {
         {"UTIME_OMIT", 0x3ffffffe, 'l'}, {"STDIN_FILENO", 0}, {"STDOUT_FILENO", 1}, {"STDERR_FILENO", 2}, {"F_OK", 0},
         {"X_OK", 1}, {"W_OK", 2}, {"R_OK", 4}, {"WNOHANG", 1}, {"WUNTRACED", 2}, {"S_IFMT", 0170000}, {"ST_RDONLY", 1},
         {"ST_NOSUID", 2}, {"S_IFDIR", 0040000}, {"S_IFREG", 0100000}, {"S_IFLNK", 0120000}, {"S_IFIFO", 0010000},
-        {"S_IFCHR", 0020000}, {"S_IFBLK", 0060000}, {"S_IFSOCK", 0140000}, {"S_IRWXU", 0700}, {"S_IRUSR", 0400},
+        {"S_IFCHR", 0020000}, {"S_IFBLK", 0060000}, {"S_IFSOCK", 0140000}, {"S_IRWXU", 0700}, {"S_IRUSR", 0400}, {"CLONE_IO", 0x80000000LL}, {"MS_RDONLY", 1}, {"MS_NOSUID", 2}, {"MS_NODEV", 4}, {"MS_NOEXEC", 8},
+        {"MS_SYNCHRONOUS", 16}, {"MS_REMOUNT", 32}, {"MS_MANDLOCK", 64}, {"MS_DIRSYNC", 128}, {"MS_NOATIME", 1024}, {"MS_NODIRATIME", 2048},
+        {"MS_BIND", 4096}, {"MS_MOVE", 8192}, {"MS_REC", 16384}, {"MS_SILENT", 32768}, {"MS_UNBINDABLE", 1 << 17}, {"MS_PRIVATE", 1 << 18},
+        {"MS_SLAVE", 1 << 19}, {"MS_SHARED", 1 << 20}, {"MS_RELATIME", 1 << 21}, {"MS_STRICTATIME", 1 << 24}, {"MNT_FORCE", 1},
+        {"MNT_DETACH", 2}, {"MNT_EXPIRE", 4}, {"UMOUNT_NOFOLLOW", 8},
         {"S_IWUSR", 0200}, {"S_IXUSR", 0100}, {"S_IRWXG", 070}, {"S_IRGRP", 040}, {"S_IWGRP", 020}, {"S_IXGRP", 010},
         {"S_IRWXO", 07}, {"S_IROTH", 04}, {"S_IWOTH", 02}, {"S_IXOTH", 01}, {"DT_UNKNOWN", 0}, {"DT_FIFO", 1},
         {"DT_CHR", 2}, {"DT_DIR", 4}, {"DT_BLK", 6}, {"DT_REG", 8}, {"DT_LNK", 10}, {"DT_SOCK", 12}, {"POLLIN", 1},
@@ -727,6 +1144,55 @@ const HeaderInt* find_header_int(StringView name) {
         {"TFD_TIMER_ABSTIME", 1}, {"TFD_TIMER_CANCEL_ON_SET", 2}, {"FIONREAD", 21531}, {"FIONBIO", 21537}, {"TIOCOUTQ", 21521},
         {"SIOCINQ", 21531}, {"SIOCOUTQ", 21521}, {"EPOLLET", 0x80000000u, 'u'}, {"SA_NOCLDSTOP", 1},
         {"SA_NOCLDWAIT", 2},
+#if defined(FTL_OS_LINUX)
+        {"AF_FILE", 1}, {"AF_AX25", 3}, {"AF_IPX", 4}, {"AF_APPLETALK", 5}, {"AF_NETROM", 6}, {"AF_BRIDGE", 7},
+        {"AF_ATMPVC", 8}, {"AF_X25", 9}, {"AF_ROSE", 11}, {"AF_DECnet", 12}, {"AF_NETBEUI", 13}, {"AF_SECURITY", 14},
+        {"AF_KEY", 15}, {"AF_ROUTE", 16}, {"AF_ASH", 18}, {"AF_ECONET", 19}, {"AF_ATMSVC", 20}, {"AF_RDS", 21},
+        {"AF_SNA", 22}, {"AF_IRDA", 23}, {"AF_PPPOX", 24}, {"AF_WANPIPE", 25}, {"AF_LLC", 26}, {"AF_IB", 27},
+        {"AF_MPLS", 28}, {"AF_CAN", 29}, {"AF_TIPC", 30}, {"AF_BLUETOOTH", 31}, {"AF_IUCV", 32}, {"AF_RXRPC", 33},
+        {"AF_ISDN", 34}, {"AF_PHONET", 35}, {"AF_IEEE802154", 36}, {"AF_CAIF", 37}, {"AF_ALG", 38}, {"AF_NFC", 39},
+        {"AF_VSOCK", 40}, {"AF_KCM", 41}, {"AF_QIPCRTR", 42}, {"AF_SMC", 43}, {"AF_XDP", 44}, {"AF_MCTP", 45},
+        {"AF_MAX", 46},
+        {"PF_FILE", 1}, {"PF_AX25", 3}, {"PF_IPX", 4}, {"PF_APPLETALK", 5}, {"PF_NETROM", 6}, {"PF_BRIDGE", 7},
+        {"PF_ATMPVC", 8}, {"PF_X25", 9}, {"PF_ROSE", 11}, {"PF_DECnet", 12}, {"PF_NETBEUI", 13}, {"PF_SECURITY", 14},
+        {"PF_KEY", 15}, {"PF_ROUTE", 16}, {"PF_ASH", 18}, {"PF_ECONET", 19}, {"PF_ATMSVC", 20}, {"PF_RDS", 21},
+        {"PF_SNA", 22}, {"PF_IRDA", 23}, {"PF_PPPOX", 24}, {"PF_WANPIPE", 25}, {"PF_LLC", 26}, {"PF_IB", 27},
+        {"PF_MPLS", 28}, {"PF_CAN", 29}, {"PF_TIPC", 30}, {"PF_BLUETOOTH", 31}, {"PF_IUCV", 32}, {"PF_RXRPC", 33},
+        {"PF_ISDN", 34}, {"PF_PHONET", 35}, {"PF_IEEE802154", 36}, {"PF_CAIF", 37}, {"PF_ALG", 38}, {"PF_NFC", 39},
+        {"PF_VSOCK", 40}, {"PF_KCM", 41}, {"PF_QIPCRTR", 42}, {"PF_SMC", 43}, {"PF_XDP", 44}, {"PF_MCTP", 45},
+        {"PF_MAX", 46},
+        {"SOCK_RDM", 4}, {"SOCK_DCCP", 6}, {"SOCK_PACKET", 10},
+        {"SOL_RAW", 255}, {"SOL_DECNET", 261}, {"SOL_X25", 262}, {"SOL_PACKET", 263}, {"SOL_ATM", 264},
+        {"SOL_AAL", 265}, {"SOL_IRDA", 266}, {"SOL_NETBEUI", 267}, {"SOL_LLC", 268}, {"SOL_DCCP", 269},
+        {"SOL_NETLINK", 270}, {"SOL_TIPC", 271}, {"SOL_RXRPC", 272}, {"SOL_PPPOL2TP", 273}, {"SOL_BLUETOOTH", 274},
+        {"SOL_PNPIPE", 275}, {"SOL_RDS", 276}, {"SOL_IUCV", 277}, {"SOL_CAIF", 278}, {"SOL_ALG", 279}, {"SOL_NFC", 280},
+        {"SOL_KCM", 281}, {"SOL_TLS", 282}, {"SOL_XDP", 283}, {"SOL_MPTCP", 284}, {"SOL_MCTP", 285}, {"SOL_SMC", 286},
+        {"SO_NO_CHECK", 11}, {"SO_PRIORITY", 12}, {"SO_BSDCOMPAT", 14}, {"SO_PASSCRED", 16}, {"SO_RCVTIMEO_OLD", 20},
+        {"SO_SNDTIMEO_OLD", 21}, {"SO_SECURITY_AUTHENTICATION", 22}, {"SO_SECURITY_ENCRYPTION_TRANSPORT", 23},
+        {"SO_SECURITY_ENCRYPTION_NETWORK", 24}, {"SO_BINDTODEVICE", 25}, {"SO_ATTACH_FILTER", 26},
+        {"SO_GET_FILTER", 26}, {"SO_DETACH_BPF", 27}, {"SO_DETACH_FILTER", 27}, {"SO_PEERNAME", 28},
+        {"SO_TIMESTAMP", 29}, {"SO_TIMESTAMP_OLD", 29}, {"SO_ACCEPTCONN", 30}, {"SO_PEERSEC", 31},
+        {"SO_SNDBUFFORCE", 32}, {"SO_RCVBUFFORCE", 33}, {"SO_PASSSEC", 34}, {"SO_TIMESTAMPNS", 35},
+        {"SO_TIMESTAMPNS_OLD", 35}, {"SO_MARK", 36}, {"SO_TIMESTAMPING", 37}, {"SO_TIMESTAMPING_OLD", 37},
+        {"SO_PROTOCOL", 38}, {"SO_DOMAIN", 39}, {"SO_RXQ_OVFL", 40}, {"SO_WIFI_STATUS", 41}, {"SO_PEEK_OFF", 42},
+        {"SO_NOFCS", 43}, {"SO_LOCK_FILTER", 44}, {"SO_SELECT_ERR_QUEUE", 45}, {"SO_MAX_PACING_RATE", 47},
+        {"SO_BPF_EXTENSIONS", 48}, {"SO_ATTACH_BPF", 50}, {"SO_ATTACH_REUSEPORT_CBPF", 51},
+        {"SO_ATTACH_REUSEPORT_EBPF", 52}, {"SO_CNX_ADVICE", 53}, {"SO_MEMINFO", 55}, {"SO_INCOMING_NAPI_ID", 56},
+        {"SO_COOKIE", 57}, {"SO_PEERGROUPS", 59}, {"SO_TXTIME", 61}, {"SO_BINDTOIFINDEX", 62}, {"SO_TIMESTAMP_NEW", 63},
+        {"SO_TIMESTAMPNS_NEW", 64}, {"SO_TIMESTAMPING_NEW", 65}, {"SO_RCVTIMEO_NEW", 66}, {"SO_SNDTIMEO_NEW", 67},
+        {"SO_DETACH_REUSEPORT_BPF", 68}, {"SO_PREFER_BUSY_POLL", 69}, {"SO_BUSY_POLL_BUDGET", 70},
+        {"SO_NETNS_COOKIE", 71}, {"SO_BUF_LOCK", 72}, {"SO_RESERVE_MEM", 73}, {"SO_TXREHASH", 74}, {"SO_RCVMARK", 75},
+        {"SO_PASSPIDFD", 76}, {"SO_PEERPIDFD", 77},
+        {"SCM_SECURITY", 3}, {"SCM_PIDFD", 4}, {"SCM_TIMESTAMP", 29}, {"SCM_TIMESTAMPNS", 35}, {"SCM_TIMESTAMPING", 37},
+        {"SCM_WIFI_STATUS", 41}, {"SCM_TIMESTAMPING_OPT_STATS", 54}, {"SCM_TIMESTAMPING_PKTINFO", 58},
+        {"SCM_TXTIME", 61},
+        {"MSG_TRYHARD", 0x4}, {"MSG_PROXY", 0x10}, {"MSG_FIN", 0x200}, {"MSG_SYN", 0x400}, {"MSG_CONFIRM", 0x800},
+        {"MSG_RST", 0x1000}, {"MSG_ERRQUEUE", 0x2000}, {"MSG_WAITFORONE", 0x10000}, {"MSG_BATCH", 0x40000},
+        {"MSG_FASTOPEN", 0x20000000},
+        {"FIOSETOWN", 0x8901}, {"FIOGETOWN", 0x8903},
+        {"SIOCSPGRP", 0x8902}, {"SIOCGPGRP", 0x8904}, {"SIOCATMARK", 0x8905}, {"SIOCGSTAMP_OLD", 0x8906},
+        {"SIOCGSTAMPNS_OLD", 0x8907},
+#endif
         {"FPE_INTDIV", 1}, {"FPE_INTOVF", 2}, {"FPE_FLTDIV", 3}, {"FPE_FLTOVF", 4}, {"FPE_FLTUND", 5},
         {"FPE_FLTRES", 6}, {"FPE_FLTINV", 7}, {"FPE_FLTSUB", 8}, {"SEGV_MAPERR", 1}, {"SEGV_ACCERR", 2},
         {"BUS_ADRALN", 1}, {"BUS_ADRERR", 2}, {"BUS_OBJERR", 3}, {"ILL_ILLOPC", 1}, {"ILL_ILLOPN", 2},
@@ -759,6 +1225,16 @@ const HeaderInt* find_header_int(StringView name) {
         {"RESOLVE_NO_XDEV", 0x01}, {"RESOLVE_NO_MAGICLINKS", 0x02}, {"RESOLVE_NO_SYMLINKS", 0x04},
         {"RESOLVE_BENEATH", 0x08}, {"RESOLVE_IN_ROOT", 0x10}, {"RESOLVE_CACHED", 0x20}, {"SYS_openat2", 437},
         {"__NR_openat2", 437},
+        {"CLONE_CHILD_CLEARTID", 0x200000}, {"CLONE_CHILD_SETTID", 0x1000000}, {"CLONE_FILES", 0x400},
+        {"CLONE_FS", 0x200}, {"CLONE_NEWCGROUP", 0x2000000}, {"CLONE_NEWIPC", 0x8000000}, {"CLONE_NEWNET", 0x40000000},
+        {"CLONE_NEWNS", 0x20000}, {"CLONE_NEWPID", 0x20000000}, {"CLONE_NEWUSER", 0x10000000},
+        {"CLONE_NEWUTS", 0x4000000}, {"CLONE_PARENT", 0x8000}, {"CLONE_PARENT_SETTID", 0x100000},
+        {"CLONE_PTRACE", 0x2000}, {"CLONE_SETTLS", 0x80000}, {"CLONE_SIGHAND", 0x800}, {"CLONE_SYSVSEM", 0x40000},
+        {"CLONE_THREAD", 0x10000}, {"CLONE_UNTRACED", 0x800000}, {"FUTEX_CMP_REQUEUE", 4}, {"FUTEX_LOCK_PI", 6},
+        {"FUTEX_REQUEUE", 3}, {"FUTEX_TRYLOCK_PI", 8}, {"FUTEX_UNLOCK_PI", 7}, {"FUTEX_WAKE_OP", 5},
+        {"POSIX_SPAWN_USEVFORK", 0x40}, {"SO_PASSCRED", 0x10}, {"ST_NOATIME", 0x400}, {"ST_NODEV", 4},
+        {"ST_NODIRATIME", 0x800}, {"ST_NOEXEC", 8}, {"ST_RELATIME", 0x1000}, {"ST_SYNCHRONOUS", 0x10},
+        {"TIMER_ABSTIME", 1},
 #if defined(FTL_OS_LINUX)
         {"SPLICE_F_MOVE", 1}, {"SPLICE_F_NONBLOCK", 2}, {"SPLICE_F_MORE", 4}, {"SPLICE_F_GIFT", 8},
 #endif
@@ -864,27 +1340,34 @@ const HeaderInt* find_header_int(StringView name) {
             if (name == c.n) return &c;
     }
     constexpr usize common = sizeof header_ints / sizeof header_ints[0];
-    constexpr usize count = common + sizeof arch_header_ints / sizeof arch_header_ints[0];
+    constexpr usize arch = common + sizeof arch_header_ints / sizeof arch_header_ints[0];
+    constexpr usize gated = arch + sizeof gated_header_ints / sizeof gated_header_ints[0];
+    constexpr usize count = gated + sizeof gated_enumerators / sizeof gated_enumerators[0];
+    static_assert(count < 65536);
     static constexpr auto entry = [](usize i) -> const HeaderInt& {
-        return i < common ? header_ints[i] : arch_header_ints[i - common];
+        return i < common ? header_ints[i]
+            : i < arch    ? arch_header_ints[i - common]
+            : i < gated   ? gated_header_ints[i - arch]
+                          : gated_enumerators[i - gated];
     };
-    static constexpr auto bucket = [](const char* p) {
-        return (u8(p[0]) * 131 + u8(p[1]) * 31 + u8(p[2])) & 511;
+    static constexpr auto bucket = [](StringView s) {
+        usize n = s.size();
+        return (u8(s[0]) * 131 + u8(s[1]) * 31 + u8(s[2]) + n * 73 + u8(s[n - 1]) * 7 + u8(s[n - 2]) * 3) & 2047;
     };
     struct Index {
-        u16 head[512] = {}, next[count] = {};
+        u16 head[2048] = {}, next[count] = {};
     };
     static constexpr Index idx = [] {
         Index x;
         for (usize i = count; i-- > 0;) {
-            usize b = bucket(entry(i).n);
+            usize b = bucket(StringView(entry(i).n));
             x.next[i] = x.head[b];
             x.head[b] = u16(i + 1);
         }
         return x;
     }();
     if (name.size() < 3) return nullptr;
-    for (u16 i = idx.head[bucket(name.data())]; i; i = idx.next[i - 1])
+    for (u16 i = idx.head[bucket(name)]; i; i = idx.next[i - 1])
         if (name == entry(i - 1).n) return &entry(i - 1);
     return nullptr;
 }
@@ -902,7 +1385,7 @@ const HeaderInt* pp_limit(u32 sym) {
     return c;
 }
 template <class I, class T, class F, class N>
-static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm) {
+static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool uapi) {
     if (included("libgen.h")) text("basename __xpg_basename\n");
     if (included("glob.h"))
         text("GLOB_ERR 1\nGLOB_MARK 2\nGLOB_NOSORT 4\nGLOB_DOOFFS 8\nGLOB_NOCHECK 16\nGLOB_APPEND 32\n"
@@ -991,14 +1474,14 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm) {
         intm("__PDP_ENDIAN", 3412);
         intm("__BYTE_ORDER", 1234);
     }
-    if (included("linux/version.h")) {
+    if (uapi && included("linux/version.h")) {
         fn("KERNEL_VERSION(a, b, c) (((a) << 16) + ((b) << 8) + ((c) > 255 ? 255 : (c)))\n");
         intm("LINUX_VERSION_CODE", 395276);
         intm("LINUX_VERSION_MAJOR", 6);
         intm("LINUX_VERSION_PATCHLEVEL", 8);
         intm("LINUX_VERSION_SUBLEVEL", 12);
     }
-    if (included("linux/landlock.h"))
+    if (uapi && included("linux/landlock.h"))
         text("LANDLOCK_CREATE_RULESET_VERSION (1U << 0)\nLANDLOCK_ACCESS_FS_EXECUTE (1ULL << 0)\n"
              "LANDLOCK_ACCESS_FS_WRITE_FILE (1ULL << 1)\nLANDLOCK_ACCESS_FS_READ_FILE (1ULL << 2)\n"
              "LANDLOCK_ACCESS_FS_READ_DIR (1ULL << 3)\nLANDLOCK_ACCESS_FS_REMOVE_DIR (1ULL << 4)\n"
@@ -1011,7 +1494,8 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm) {
              "LANDLOCK_ACCESS_NET_CONNECT_TCP (1ULL << 1)\nLANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET (1ULL << 0)\n"
              "LANDLOCK_SCOPE_SIGNAL (1ULL << 1)\n");
 #if !defined(FTL_OS_MACOS)
-    if (included("sys/ioctl.h")) {
+    bool input = uapi && included("linux/input.h"), hidraw = uapi && included("linux/hidraw.h");
+    if (included("sys/ioctl.h") || input || hidraw || (uapi && included("linux/ioctl.h"))) {
         text("_IOC_NONE 0U\n_IOC_WRITE 1U\n_IOC_READ 2U\n_IOC_NRBITS 8\n_IOC_TYPEBITS 8\n_IOC_SIZEBITS 14\n"
              "_IOC_DIRBITS 2\n_IOC_NRSHIFT 0\n_IOC_TYPESHIFT 8\n_IOC_SIZESHIFT 16\n_IOC_DIRSHIFT 30\n");
         fn("_IOC(d, t, n, s) (((d) << 30) | ((t) << 8) | ((n) << 0) | ((s) << 16))\n_IO(t, n) _IOC(0U, (t), (n), 0)\n"
@@ -1019,6 +1503,64 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm) {
            "_IOWR(t, n, s) _IOC(3U, (t), (n), sizeof(s))\n_IOC_DIR(r) (((r) >> 30) & 3)\n"
            "_IOC_TYPE(r) (((r) >> 8) & 0xFF)\n_IOC_NR(r) (((r) >> 0) & 0xFF)\n_IOC_SIZE(r) (((r) >> 16) & 0x3FFF)\n");
     }
+    if (input)
+        fn("EVIOCGNAME(len) _IOC(_IOC_READ, 'E', 0x06, len)\nEVIOCGPHYS(len) _IOC(_IOC_READ, 'E', 0x07, len)\n"
+           "EVIOCGUNIQ(len) _IOC(_IOC_READ, 'E', 0x08, len)\nEVIOCGPROP(len) _IOC(_IOC_READ, 'E', 0x09, len)\n"
+           "EVIOCGMTSLOTS(len) _IOC(_IOC_READ, 'E', 0x0a, len)\nEVIOCGKEY(len) _IOC(_IOC_READ, 'E', 0x18, len)\n"
+           "EVIOCGLED(len) _IOC(_IOC_READ, 'E', 0x19, len)\nEVIOCGSND(len) _IOC(_IOC_READ, 'E', 0x1a, len)\n"
+           "EVIOCGSW(len) _IOC(_IOC_READ, 'E', 0x1b, len)\nEVIOCGBIT(ev, len) _IOC(_IOC_READ, 'E', 0x20 + (ev), len)\n"
+           "EVIOCGABS(abs) _IOR('E', 0x40 + (abs), struct input_absinfo)\n"
+           "EVIOCSABS(abs) _IOW('E', 0xc0 + (abs), struct input_absinfo)\n");
+    if (hidraw)
+        fn("HIDIOCGRAWNAME(len) _IOC(_IOC_READ, 'H', 0x04, len)\nHIDIOCGRAWPHYS(len) _IOC(_IOC_READ, 'H', 0x05, len)\n"
+           "HIDIOCSFEATURE(len) _IOC(_IOC_WRITE | _IOC_READ, 'H', 0x06, len)\n"
+           "HIDIOCGFEATURE(len) _IOC(_IOC_WRITE | _IOC_READ, 'H', 0x07, len)\n"
+           "HIDIOCGRAWUNIQ(len) _IOC(_IOC_READ, 'H', 0x08, len)\n"
+           "HIDIOCSINPUT(len) _IOC(_IOC_WRITE | _IOC_READ, 'H', 0x09, len)\n"
+           "HIDIOCGINPUT(len) _IOC(_IOC_WRITE | _IOC_READ, 'H', 0x0A, len)\n"
+           "HIDIOCSOUTPUT(len) _IOC(_IOC_WRITE | _IOC_READ, 'H', 0x0B, len)\n"
+           "HIDIOCGOUTPUT(len) _IOC(_IOC_WRITE | _IOC_READ, 'H', 0x0C, len)\n");
+    bool rtnetlink = uapi && included("linux/rtnetlink.h"), if_link = uapi && included("linux/if_link.h"),
+         if_addr = uapi && included("linux/if_addr.h");
+    if (rtnetlink || if_link || if_addr || (uapi && (included("linux/netlink.h") || included("linux/neighbour.h")
+        || included("linux/genetlink.h"))))
+        fn("NLMSG_ALIGN(len) (((len) + NLMSG_ALIGNTO - 1) & ~(NLMSG_ALIGNTO - 1))\n"
+           "NLMSG_LENGTH(len) ((len) + NLMSG_HDRLEN)\nNLMSG_SPACE(len) NLMSG_ALIGN(NLMSG_LENGTH(len))\n"
+           "NLMSG_DATA(nlh) ((void*)(((char*)nlh) + NLMSG_HDRLEN))\n"
+           "NLMSG_NEXT(nlh, len) ((len) -= NLMSG_ALIGN((nlh)->nlmsg_len), "
+           "(struct nlmsghdr*)(((char*)(nlh)) + NLMSG_ALIGN((nlh)->nlmsg_len)))\n"
+           "NLMSG_OK(nlh, len) ((len) >= NLMSG_HDRLEN && (nlh)->nlmsg_len >= NLMSG_HDRLEN "
+           "&& (nlh)->nlmsg_len <= (len))\n"
+           "NLMSG_PAYLOAD(nlh, len) ((nlh)->nlmsg_len - NLMSG_SPACE((len)))\n"
+           "NLA_ALIGN(len) (((len) + NLA_ALIGNTO - 1) & ~(NLA_ALIGNTO - 1))\n");
+    if (rtnetlink)
+        fn("RTA_ALIGN(len) (((len) + RTA_ALIGNTO - 1) & ~(RTA_ALIGNTO - 1))\n"
+           "RTA_OK(rta, len) ((len) >= (int)RTA_LENGTH(0) && (rta)->rta_len >= RTA_LENGTH(0) "
+           "&& (rta)->rta_len <= (len))\n"
+           "RTA_NEXT(rta, attrlen) ((attrlen) -= RTA_ALIGN((rta)->rta_len), "
+           "(struct rtattr*)(((char*)(rta)) + RTA_ALIGN((rta)->rta_len)))\n"
+           "RTA_LENGTH(len) (RTA_ALIGN(sizeof(struct rtattr)) + (len))\nRTA_SPACE(len) RTA_ALIGN(RTA_LENGTH(len))\n"
+           "RTA_DATA(rta) ((void*)(((char*)(rta)) + RTA_LENGTH(0)))\n"
+           "RTA_PAYLOAD(rta) ((int)((rta)->rta_len) - RTA_LENGTH(0))\nRTM_FAM(cmd) (((cmd) - RTM_BASE) >> 2)\n"
+           "RTM_RTA(r) ((struct rtattr*)(((char*)(r)) + NLMSG_ALIGN(sizeof(struct rtmsg))))\n"
+           "RTM_PAYLOAD(n) NLMSG_PAYLOAD(n, sizeof(struct rtmsg))\n"
+           "RTNH_ALIGN(len) (((len) + RTNH_ALIGNTO - 1) & ~(RTNH_ALIGNTO - 1))\n"
+           "RTNH_OK(rtnh, len) ((rtnh)->rtnh_len >= RTNH_LENGTH(0) && ((int)(rtnh)->rtnh_len) <= (len))\n"
+           "RTNH_NEXT(rtnh) ((struct rtnexthop*)(((char*)(rtnh)) + RTNH_ALIGN((rtnh)->rtnh_len)))\n"
+           "RTNH_LENGTH(len) (RTNH_ALIGN(sizeof(struct rtnexthop)) + (len))\n"
+           "RTNH_SPACE(len) RTNH_ALIGN(RTNH_LENGTH(len))\n"
+           "RTNH_DATA(rtnh) ((struct rtattr*)(((char*)(rtnh)) + RTNH_LENGTH(0)))\n"
+           "TCA_RTA(r) ((struct rtattr*)(((char*)(r)) + NLMSG_ALIGN(sizeof(struct tcmsg))))\n"
+           "TCA_PAYLOAD(n) NLMSG_PAYLOAD(n, sizeof(struct tcmsg))\n");
+    if (rtnetlink || if_link)
+        fn("IFLA_RTA(r) ((struct rtattr*)(((char*)(r)) + NLMSG_ALIGN(sizeof(struct ifinfomsg))))\n"
+           "IFLA_PAYLOAD(n) NLMSG_PAYLOAD(n, sizeof(struct ifinfomsg))\n");
+    if (rtnetlink || if_addr)
+        fn("IFA_RTA(r) ((struct rtattr*)(((char*)(r)) + NLMSG_ALIGN(sizeof(struct ifaddrmsg))))\n"
+           "IFA_PAYLOAD(n) NLMSG_PAYLOAD(n, sizeof(struct ifaddrmsg))\n");
+    if ((uapi && included("linux/capability.h")) || included("sys/capability.h"))
+        fn("CAP_TO_INDEX(x) ((x) >> 5)\nCAP_TO_MASK(x) (1U << ((x) & 31))\n"
+           "cap_valid(x) ((x) >= 0 && (x) <= CAP_LAST_CAP)\n");
 #endif
 #if defined(FTL_OS_MACOS)
     // Darwin libc headers normally pull this declaration attribute from sys/cdefs.h.
@@ -1103,7 +1645,7 @@ bool pp_header_gated_name(StringView n) {
             }
         };
         header_gated_macros([](const char*) { return true; }, [&](const char* t) { lines(t, " "); },
-                            [&](StringView t) { lines(t, "("); }, [&](const char* m, i64) { s.insert(m); });
+                            [&](StringView t) { lines(t, "("); }, [&](const char* m, i64) { s.insert(m); }, true);
         for (const char* m : {"and", "and_eq", "bitand", "bitor", "compl", "not", "not_eq", "or", "or_eq", "xor",
                               "xor_eq", "h_addr", "IN6ADDR_ANY_INIT", "IN6ADDR_LOOPBACK_INIT", "noreturn", "_Atomic",
                               "__bool_true_false_are_defined"})
@@ -1127,7 +1669,7 @@ bool pp_header_name(StringView n) {
         " NULL HUGE_VAL HUGE_VALF HUGE_VALL INFINITY NAN DBL_MAX DBL_MIN DBL_EPSILON DBL_TRUE_MIN DBL_NORM_MAX"
         " FLT_MAX FLT_MIN FLT_EPSILON FLT_TRUE_MIN FLT_NORM_MAX LDBL_MAX LDBL_MIN LDBL_EPSILON LDBL_TRUE_MIN"
         " LDBL_NORM_MAX DBL_SNAN FLT_SNAN ONCE_FLAG_INIT ATOMIC_FLAG_INIT MB_CUR_MAX SIG_DFL SIG_IGN SIG_ERR"
-        " FE_DFL_ENV ";
+        " FE_DFL_ENV PTHREAD_CANCELED ";
     //@end
     return listed_word(names, n);
 }
@@ -1275,6 +1817,15 @@ String spell_text(const LexResult& lx, const Token& t) {
 
 constexpr bool is_keyword(Tok k) { return k >= Tok::KwInt && k <= Tok::KwNoexcept; }
 
+static const String& version_macros() {
+    static const String text = [] {
+        String v = ftlc_public_version, t = "__VERSION__ \"ftlc " + v + "\"\n";
+        usize a = v.find('.'), b = v.find('.', a + 1), e = v.find_first_not_of("0123456789", b + 1);
+        t += "__FTLC_MAJOR__ " + v.substr(0, a) + "\n__FTLC_MINOR__ " + v.substr(a + 1, b - a - 1) + "\n";
+        return t + "__FTLC_PATCHLEVEL__ " + v.substr(b + 1, e == String::npos ? e : e - b - 1) + "\n";
+    }();
+    return text;
+}
 struct Preprocessor {
     TokenSpan in;
     UnorderedMap<u32, u32> alt_spellings;
@@ -1324,7 +1875,7 @@ struct Preprocessor {
     }
     void give_seq() { --seq_depth; }
     usize i = 0;
-    u32 sym_va_args, sym_line, sym_file, sym_defined;
+    u32 sym_va_args, sym_va_opt, sym_line, sym_file, sym_defined;
     enum { BCounter, BDate, BTime, BAssert, BPragma, BBaseFile, BIncludeLevel, BHasCAttr, BHasCppAttr, BHasAttr,
            BHasBuiltin, BHasFeature, BHasExtension };
     static constexpr const char* builtin_names[] = {"__COUNTER__", "__DATE__", "__TIME__", "assert", "_Pragma",
@@ -1416,6 +1967,7 @@ struct Preprocessor {
           table(t ? t : initial_table(l)),
           macros(*table) {
         sym_va_args = interner().intern("__VA_ARGS__");
+        sym_va_opt = interner().intern("__VA_OPT__");
         sym_line = interner().intern("__LINE__");
         sym_file = interner().intern("__FILE__");
         sym_defined = interner().intern("defined");
@@ -1483,6 +2035,8 @@ struct Preprocessor {
         if (sym == eval && !lex_options.cxx && !std::ranges::contains(lx.includes, "float.h")) return nullptr;
         const HeaderInt* c = pp_limit(sym);
         if (!c) return c;
+        if (const char* headers = header_int_gate(c))
+            return any_of(lx.includes, [&](const String& h) { return listed_word(headers, h); }) ? c : nullptr;
         auto any_included = [&](InitList<StringView> hs) {
             return any_of(hs, [&](StringView h) { return std::ranges::contains(lx.includes, h); });
         };
@@ -1529,7 +2083,7 @@ struct Preprocessor {
                 "__SIZEOF_LONG_LONG__", "__SIZEOF_POINTER__", "__SIZEOF_SIZE_T__", "__SIZEOF_FLOAT__",
                 "__SIZEOF_DOUBLE__", "__SIZEOF_INT128__",
                 "__STDCPP_DEFAULT_NEW_ALIGNMENT__", "__STDCPP_FLOAT16_T__", "__STDCPP_FLOAT32_T__", "__STDCPP_FLOAT64_T__",
-                "__STDCPP_FLOAT128_T__", "__STDCPP_BFLOAT16_T__", "__STDCPP_THREADS__", "__cpp_exceptions", "__VERSION__", "__OPTIMIZE__", "__OPTIMIZE_SIZE__",
+                "__STDCPP_FLOAT128_T__", "__STDCPP_BFLOAT16_T__", "__STDCPP_THREADS__", "__cpp_exceptions", "__VERSION__", "__FTLC_MAJOR__", "__FTLC_MINOR__", "__FTLC_PATCHLEVEL__", "__OPTIMIZE__", "__OPTIMIZE_SIZE__",
                 "__ATOMIC_RELAXED", "__ATOMIC_CONSUME", "__ATOMIC_ACQUIRE", "__ATOMIC_RELEASE", "__ATOMIC_ACQ_REL",
                 "__ATOMIC_SEQ_CST", "__STDC_ENDIAN_LITTLE__", "__STDC_ENDIAN_BIG__", "__STDC_ENDIAN_NATIVE__"};
             for (const char* n : names) r.insert(interner().intern(n));
@@ -1563,8 +2117,15 @@ struct Preprocessor {
     }
     void gnu_source(u32 name) {
         static const u32 want = static_name("_GNU_SOURCE");
-        if (name == want && !lex_options.cxx && std::ranges::contains(lx.includes, "string.h"))
+        if (name == want) c_strerror_r();
+    }
+    void c_strerror_r() {
+        static const u32 gnu = interner().intern("_GNU_SOURCE");
+        if (lex_options.cxx) return;
+        if (macros.contains(gnu) && std::ranges::contains(lx.includes, "string.h"))
             text_macros("strerror_r __ftl_strerror_gnu\n", true);
+        else if (unit_langs && lib_cxx)
+            text_macros("strerror_r __ftl_strerror_xsi\n", true);
     }
     void floatn_limits(u32 name) {
         static const u32 want = static_name("__STDC_WANT_IEC_60559_TYPES_EXT__");
@@ -1757,6 +2318,7 @@ struct Preprocessor {
                 int_macro("__cpp_lib_replaceable_contract_violation_handler", 202603, true);
             }
             if (lex_options.cxx26) {
+                int_macro("__cpp_deleted_function", 202403, true);
                 int_macro("__cpp_lib_constrained_equality", 202403, true);
                 int_macro("__cpp_lib_saturation_arithmetic", 202603, true);
                 int_macro("__cpp_lib_tuple_like", 202311, true);
@@ -1765,7 +2327,7 @@ struct Preprocessor {
             }
         }
         if (lex_options.strict_std) int_macro("__FTL_STRICT_STD", 1);
-        text_macros("__VERSION__ \"ftlc\"\n");
+        text_macros(version_macros().c_str());
         for (const char* text : {gnu_type_macros, gnu_compiler_macros, arch_macros, os_macros, gnu_float_macros})
             text_macros(text);
         text_macros(gnu_double_c(lex_options.cxx));
@@ -1828,7 +2390,6 @@ struct Preprocessor {
         if (!lex_options.optimize) int_macro("__NO_INLINE__", 1);
         if (macros.ldbl != ldbl_kind()) text_macros(x87_long_double ? gnu_ldbl_x87 : gnu_ldbl_double());
         auto included = [&](const char* h) { return std::ranges::contains(lx.includes, h); };
-        if (!lex_options.cxx && included("iso646.h")) text_macros(alt_token_macros);
         if (lex_options.cxx && (included("stdbool.h") || included("cstdbool")))
             int_macro("__bool_true_false_are_defined", 1);
         if (lex_options.cxx && (included("signal.h") || included("csignal")))
@@ -1869,7 +2430,8 @@ struct Preprocessor {
                     "atomic_uint_fast32_t _Atomic unsigned long\n");
         }
         header_gated_macros(included, [&](const char* t) { text_macros(t); }, [&](StringView t) { fn_macros(t); },
-                            [&](const char* n, i64 v) { int_macro(n, v); });
+                            [&](const char* n, i64 v) { int_macro(n, v); },
+                            any_of(lx.includes, [](const String& h) { return h.starts_with("linux/"); }));
     }
 
     bool at_line_end() const { return in[i].kind == Tok::Eof || in[i].line_start; }
@@ -2024,7 +2586,7 @@ struct Preprocessor {
         return true;
     }
     Token paste(const Token& a, const Token& b) {
-        if (b.kind == Tok::StrLit && b.suffix == 0 && a.kind == Tok::Ident) {
+        if (b.kind == Tok::StrLit && !(b.suffix & ~SufUnevalEscape) && a.kind == Tok::Ident) {
             StringView n = interner().name(a.sym);
             if (n == "L" || n == "u" || n == "U" || n == "u8") {
                 Token t = b;
@@ -2336,7 +2898,9 @@ struct Preprocessor {
             r = arg == "__load" || arg == "__load_lax"
                 || (arg.starts_with("__builtin_") && supported_builtin(arg)
                     && (arg.starts_with("__builtin_ia32_") || (!fp_class_form(arg) && !unsupported_name(arg))))
-                || atomic_builtin_name(arg) || (lex_options.cxx && (arg == "__underlying_type" || gnu_type_trait_name(arg)));
+                || atomic_builtin_name(arg)
+                || (lex_options.cxx && (arg == "__underlying_type" || arg == "__remove_cv" || arg == "__remove_reference"
+                                        || arg == "__remove_cvref" || arg == "__remove_pointer" || gnu_type_trait_name(arg)));
         } else if (q == "__has_feature" || q == "__has_extension") {
             if (arg == "blocks") return target_os_macos && lex_options.blocks;
             static const char* const cxx_features[] = {"cxx_access_control_sfinae", "cxx_alias_templates",
@@ -2869,7 +3433,8 @@ struct Preprocessor {
             ++i;
             Macro m;
             bool kw_param = false;
-            if (in[i].kind == Tok::LParen && in[i].col == name_col + spelled_size(in[i - 1]) && !at_line_end()) {
+            if (in[i].kind == Tok::LParen && in[i].line == in[i - 1].line && in[i].col == name_col + spelled_size(in[i - 1])
+                && !at_line_end()) {
                 m.function_like = true;
                 ++i;
                 auto missing = [&] { fatal(in[at_line_end() ? i - 1 : i].loc(), "missing ')' in macro parameter list"); };
@@ -2910,7 +3475,7 @@ struct Preprocessor {
             i = body_end;
             for (usize k = 1; k < m.body.size(); ++k) m.body[k].space = gap_before(m.body, k);
             if (strict_directives && m.function_like) {
-                static const u32 sym_asm = static_name("__ASSEMBLER__"), sym_va_opt = static_name("__VA_OPT__");
+                static const u32 sym_asm = static_name("__ASSEMBLER__");
                 for (usize k = 0; k < m.body.size(); ++k) {
                     if (m.body[k].kind != Tok::Hash) continue;
                     if (hash_hash_at(m.body, k)) ++k;
@@ -2966,6 +3531,8 @@ struct Preprocessor {
                 if (share) note_define(name);
                 unit_change(name);
                 macros.erase(name);
+                static const u32 own_strerror_r = interner().intern("strerror_r");
+                if (name == own_strerror_r) c_strerror_r();
                 log_change(name);
             }
             skip_line();
@@ -3078,7 +3645,7 @@ struct Preprocessor {
             Vec<Token> ex = expand_tokens(raw);
             String name;
             bool angle = !ex.empty() && ex[0].kind == Tok::Lt;
-            bool quoted = ex.size() == 1 && ex[0].kind == Tok::StrLit && !ex[0].suffix;
+            bool quoted = ex.size() == 1 && ex[0].kind == Tok::StrLit && !(ex[0].suffix & ~SufUnevalEscape);
             if (quoted) name = lx.strings[ex[0].str];
             for (usize k = 1; angle && k < ex.size() && ex[k].kind != Tok::Gt; ++k) name += spell(ex[k]);
             if (name.empty() && !quoted)
@@ -3166,8 +3733,10 @@ struct Preprocessor {
     static constexpr int pre_max_params = 64;
     static constexpr usize plain_max_params = 16;
     void prepare(Macro& m) {
+        m.has_va_opt = m.variadic && std::ranges::any_of(m.body, [&](const Token& t) {
+            return t.kind == Tok::Ident && t.sym == sym_va_opt;
+        });
         if (m.params.size() >= info_max_params) return;
-        static const u32 sym_va_opt = static_name("__VA_OPT__");
         m.info.resize(m.body.size());
         u32 seen = 0;
         for (usize j = 0; j < m.body.size(); ++j) {
@@ -3175,7 +3744,6 @@ struct Preprocessor {
             int pi = t.kind == Tok::Ident ? param_index(m, t) : -1;
             m.info[j] = u8(pi + 1) | (t.kind == Tok::Hash && hash_hash_at(m.body, j) ? 0x80 : 0);
             m.has_paste |= (m.info[j] & 0x80) != 0;
-            m.has_va_opt |= t.kind == Tok::Ident && t.sym == sym_va_opt;
             m.has_hash |= t.kind == Tok::Hash;
             if (pi >= 0 && pi < int(plain_max_params)) (seen >> pi & 1 ? m.reused : seen) |= 1u << pi;
         }
@@ -3282,7 +3850,7 @@ struct Preprocessor {
             return;
         }
         if (!m.function_like && !m.has_paste && m.info.size() == m.body.size()) {
-            tail_space = rescan<false>(m.body, at);
+            tail_space = rescan(m.body, at);
             pop_active(name);
             return;
         }
@@ -3296,13 +3864,43 @@ struct Preprocessor {
             if (tail) pre_tail |= u64{1} << u;
             pre_done |= u64{1} << u;
         };
-        const Vec<Token>* bp = &m.body;
-        Vec<Token> va_opt;
-        bool carry = false, gnu_comma = false, va_tail = false;
-        auto subst = [&](const Vec<Token>& b, bool prepared, Vec<Token>& seq) {
+        bool va_present = m.has_va_opt && !args.empty() && !args.back().empty();
+        if (va_present) {
+            usize u = args.size() - 1;
+            pop_active(name);
+            if (u < usize(pre_max_params)) {
+                pre_expand(u);
+                va_present = !pre[u].empty();
+            } else {
+                Vec<Token>& x = take_seq();
+                expand_into(args.back(), x);
+                va_present = !x.empty();
+                give_seq();
+            }
+            push_active(name);
+        }
+        const Vec<Token>& b = m.body;
+        const bool prepared = m.info.size() == b.size();
+        bool carry = false, gnu_comma = false;
+        auto va_opt_at = [&](usize j) {
+            return m.has_va_opt && b[j].kind == Tok::Ident && b[j].sym == sym_va_opt && j + 1 < b.size()
+                && b[j + 1].kind == Tok::LParen;
+        };
+        auto subst = [&](auto& self, usize from, usize to, Vec<Token>& seq) -> void {
             Vec<usize> pastes;
             auto param_at = [&](usize j) { return prepared ? int{m.info[j] & 0x7f} - 1 : param_index(m, b[j]); };
-            for (usize j = 0; j < b.size(); ++j) {
+            auto placemarker = [&](const Token& t) {
+                seq.push_back(t);
+                seq.back().kind = Tok::Eof;
+            };
+            auto va_opt = [&](usize& j, Vec<Token>& out) {
+                usize open = j + 1;
+                for (int d = 0; j + 1 < to;)
+                    if (Tok k = b[++j].kind; k == Tok::LParen) ++d;
+                    else if (k == Tok::RParen && --d == 0) break;
+                if (va_present) self(self, open + 1, j, out);
+            };
+            for (usize j = from; j < to; ++j) {
                 if (prepared ? (m.info[j] & 0x80) != 0 : hash_hash_at(b, j)) {
                     if (m.variadic && !seq.empty() && seq.back().kind == Tok::Comma && j + 2 < b.size()
                         && param_at(j + 2) == int(m.params.size()) - 1) {
@@ -3313,6 +3911,33 @@ struct Preprocessor {
                     }
                     pastes.push_back(seq.size());
                     ++j;
+                    continue;
+                }
+                if (b[j].kind == Tok::Hash && j + 1 < to && va_opt_at(j + 1)) {
+                    const bool space = std::exchange(carry, false) || b[j].space;
+                    Vec<Token> content;
+                    va_opt(++j, content);
+                    std::erase_if(content, [](const Token& t) { return t.kind == Tok::Eof; });
+                    seq.push_back(stringify(content, at));
+                    seq.back().space = space;
+                    carry = false;
+                    continue;
+                }
+                if (va_opt_at(j)) {
+                    const Token& t = b[j];
+                    const usize first = seq.size();
+                    const bool paste_prev = !pastes.empty() && pastes.back() == first;
+                    const bool lead = t.space || carry;
+                    carry = false;
+                    va_opt(j, seq);
+                    usize text = first;
+                    while (text < seq.size() && seq[text].kind == Tok::Eof) ++text;
+                    if (text < seq.size()) {
+                        seq[text].space = lead || (text > first && seq[text].space);
+                    } else {
+                        carry |= lead;
+                        if (text == first && (paste_prev || hash_hash_at(b, j + 1))) placemarker(t);
+                    }
                     continue;
                 }
                 if (b[j].kind == Tok::Hash && m.function_like && j + 1 < b.size() && param_at(j + 1) >= 0) {
@@ -3329,11 +3954,7 @@ struct Preprocessor {
                     bool lead_empty = false, arg_tail_space = false;
                     if (paste_prev || paste_next || gnu_comma) {
                         seq.insert(seq.end(), args[pi].begin(), args[pi].end());
-                        if (args[pi].empty() && (paste_prev || paste_next)) {
-                            Token pm = b[j];
-                            pm.kind = Tok::Eof;
-                            seq.push_back(pm);
-                        }
+                        if (args[pi].empty() && (paste_prev || paste_next)) placemarker(b[j]);
                     } else if (pi < pre_max_params) {
                         usize u = usize(pi);
                         if (!(pre_done >> u & 1)) {
@@ -3359,6 +3980,7 @@ struct Preprocessor {
                         carry = arg_tail_space;
                     } else if (!paste_prev && !paste_next) {
                         carry |= b[j].space || arg_tail_space;
+                        if (to < b.size()) placemarker(b[j]);
                     }
                     continue;
                 }
@@ -3382,86 +4004,12 @@ struct Preprocessor {
                 seq.erase(seq.begin() + p);
                 ++removed;
             }
-            for (usize k = pastes.empty() ? 0 : seq.size(); k-- > 0;)
-                if (seq[k].kind == Tok::Eof) seq.erase(seq.begin() + k);
         };
-        if (m.variadic) {
-            static const u32 sym_va_opt = static_name("__VA_OPT__");
-            bool has = m.has_va_opt;
-            if (m.info.size() != m.body.size() || m.body.empty())
-                for (const Token& t : m.body) has |= t.kind == Tok::Ident && t.sym == sym_va_opt;
-            if (has) {
-                bool present = !args.empty() && !args.back().empty();
-                if (present) {
-                    usize u = args.size() - 1;
-                    pop_active(name);
-                    if (u < usize(pre_max_params)) {
-                        pre_expand(u);
-                        present = !pre[u].empty();
-                    } else {
-                        Vec<Token>& x = take_seq();
-                        expand_into(args.back(), x);
-                        present = !x.empty();
-                        give_seq();
-                    }
-                    push_active(name);
-                }
-                for (usize j = 0; j < m.body.size(); ++j) {
-                    const Token& t = m.body[j];
-                    if (t.kind == Tok::Ident && t.sym == sym_va_opt && j + 1 < m.body.size()
-                        && m.body[j + 1].kind == Tok::LParen) {
-                        usize e = j + 2;
-                        for (int d = 1; e < m.body.size(); ++e) {
-                            if (m.body[e].kind == Tok::LParen) ++d;
-                            else if (m.body[e].kind == Tok::RParen && --d == 0) break;
-                        }
-                        bool str = !va_opt.empty() && va_opt.back().kind == Tok::Hash
-                            && !(va_opt.size() >= 2 && va_opt[va_opt.size() - 2].kind == Tok::Hash);
-                        if (str) {
-                            bool space = va_opt.back().space;
-                            va_opt.pop_back();
-                            Vec<Token> content;
-                            if (present) {
-                                Vec<Token> x(m.body.begin() + (j + 2), m.body.begin() + e);
-                                bool c = carry, g = gnu_comma;
-                                carry = gnu_comma = false;
-                                subst(x, false, content);
-                                carry = c, gnu_comma = g;
-                            }
-                            va_opt.push_back(stringify(content, at));
-                            va_opt.back().space = space;
-                        } else if (present && e > j + 2) {
-                            usize first = va_opt.size();
-                            va_opt.insert(
-                                va_opt.end(), m.body.begin() + (j + 2),
-                                m.body.begin() + e
-                            );
-                            va_opt[first].space = t.space || carry;
-                            carry = false;
-                        } else {
-                            carry |= t.space;
-                            if ((va_opt.size() >= 2 && hash_hash_at(va_opt, va_opt.size() - 2))
-                                || hash_hash_at(m.body, e + 1)) {
-                                Token pm = t;
-                                pm.kind = Tok::Eof;
-                                va_opt.push_back(pm);
-                            }
-                        }
-                        j = e;
-                        continue;
-                    }
-                    va_opt.push_back(t);
-                    if (carry) va_opt.back().space = true, carry = false;
-                }
-                va_tail = carry;
-                carry = false;
-                bp = &va_opt;
-            }
-        }
         Vec<Token>& seq = take_seq();
-        subst(*bp, bp == &m.body && m.info.size() == bp->size(), seq);
-        bool body_tail = carry || va_tail;
-        carry = rescan<true>(seq, at);
+        subst(subst, 0, b.size(), seq);
+        std::erase_if(seq, [](const Token& t) { return t.kind == Tok::Eof; });
+        bool body_tail = carry;
+        carry = rescan(seq, at);
         tail_space = carry || body_tail;
         pop_active(name);
         give_seq();
@@ -3512,10 +4060,17 @@ struct Preprocessor {
                 carry |= b[j].space || s.tail_space;
             }
         }
-        tail_space = rescan<true>(seq, at) || carry;
+        tail_space = rescan(seq, at) || carry;
         give_seq();
     }
-    template <bool Built>
+    void put_unexpanded(const TokenSpan& s, usize from, const TokenPlace& place) {
+        for (usize k = from; k < s.n; ++k) {
+            Token& t = dst->emplace_back();
+            place.put(&t, s[k]);
+            if (t.kind == Tok::Ident && is_active(t.sym)) t.suffix |= SufPainted, painted = true;
+        }
+        open_dst = nullptr;
+    }
     bool rescan(const TokenList& s, const Token& at) {
         TokenPlace place(at);
         bool carry = false;
@@ -3546,12 +4101,8 @@ struct Preprocessor {
                 continue;
             }
             dst->push_back(t);
-            if (Built && incomplete_dst == dst && incomplete_at + 1 == dst->size()) {
-                for (++k; k < s.n; ++k) {
-                    place.put(&t, s[k]);
-                    dst->push_back(t);
-                }
-                open_dst = nullptr;
+            if (incomplete_dst == dst && incomplete_at + 1 == dst->size()) {
+                put_unexpanded(s, k + 1, place);
                 break;
             }
             open_dst = k + 1 == s.n ? dst : nullptr;
@@ -3915,30 +4466,35 @@ struct Preprocessor {
         usize before = dst->size();
         expand(t, m, t.sym, args);
         give_args();
-        if (incomplete_dst == dst && incomplete_at >= before && incomplete_at < dst->size()) {
+        while (incomplete_dst == dst && incomplete_at >= before && incomplete_at < dst->size()) {
             incomplete_dst = nullptr;
             usize at = incomplete_at, j = k + 1;
             Vec<Token> call(dst->begin() + at, dst->end());
             int depth = 0;
             for (const Token& c : call) depth += (c.kind == Tok::LParen) - (c.kind == Tok::RParen);
             for (; depth > 0 && j < seq.size() && seq[j].kind != Tok::Eof; ++j) {
+                if constexpr (std::is_same_v<Seq, TokenSpan>)
+                    if (seq[j].kind == Tok::Hash && seq[j].line_start && &seq[j] == &in[j]) {
+                        j = directive_in_args(j) - 1;
+                        continue;
+                    }
                 call.push_back(seq[j]);
                 if constexpr (std::is_same_v<Seq, TokenSpan>)
                     call.back().space = gap_before(seq, j);
                 depth += (seq[j].kind == Tok::LParen) - (seq[j].kind == Tok::RParen);
             }
-            if (depth == 0) {
-                dst->resize(at);
-                usize h = 0;
-                if (try_expand_from(call[0], TokenList(call), h)) {
-                    for (++h; h < call.size(); ++h) dst->push_back(call[h]);
-                    k = j - 1;
-                    return true;
-                }
-                dst->insert(dst->end(), call.begin(), call.end());
-                return true;
+            if (depth > 0) {
+                if constexpr (std::is_same_v<Seq, TokenSpan>)
+                    fatal(t.loc(), "unterminated argument list invoking macro '{}'", interner().name(name_sym(call[0])));
+                incomplete_dst = dst;
+                put_unexpanded(seq, k + 1, TokenPlace(t));
+                k = seq.size() - 1;
+                break;
             }
-            incomplete_dst = dst;
+            dst->resize(at);
+            usize h = 0;
+            if (!try_expand_from(call[0], TokenList(call), h)) dst->insert(dst->end(), call.begin(), call.end());
+            k = j - 1;
         }
         if (dst->size() > before && (dst->back().kind == Tok::Ident || (kw_macros && is_keyword(dst->back().kind)))
             && k + 1 < seq.size() && seq[k + 1].kind == Tok::LParen && open_dst == dst && open_at + 1 == dst->size()) {
@@ -3961,6 +4517,15 @@ struct Preprocessor {
     usize incomplete_at = 0;
     Vec<Token>* open_dst = nullptr;
     usize open_at = 0;
+    usize directive_in_args(usize k) {
+        usize was = std::exchange(i, k);
+        in_args = true;
+        u32 line_was = expansion_line;
+        directive();
+        expansion_line = line_was;
+        in_args = false;
+        return std::exchange(i, was);
+    }
     template <class Seq>
     void collect_args(const Seq& seq, usize& k, MacroArgs& args, bool commas = false) {
         constexpr bool source = std::is_same_v<Seq, TokenSpan>;
@@ -3976,15 +4541,7 @@ struct Preprocessor {
             if (kind == Tok::Eof) break;
             if constexpr (source)
                 if (kind == Tok::Hash && t.line_start && &t == &in[k]) {
-                    usize was = i;
-                    i = k;
-                    in_args = true;
-                    u32 line_was = expansion_line;
-                    directive();
-                    expansion_line = line_was;
-                    in_args = false;
-                    k = i - 1;
-                    i = was;
+                    k = directive_in_args(k) - 1;
                     continue;
                 }
             if (kind == Tok::LParen) ++depth;
@@ -4304,6 +4861,7 @@ struct Preprocessor {
             diag_set_unit_lines(&program_files->unit_lines);
         }
         macros.show_text(u.intrinsics);
+        if (unit_langs) c_strerror_r();
         if (u.intrinsics && macros.text_at)
             for (const MacroTable::Lazy& e : macros.lazy)
                 if (e.src == MacroTable::text_src) user_macros.insert(e.sym);
@@ -4960,6 +5518,8 @@ struct Preprocessor {
     Vec<Vec<u32>> read_order;
     Vec<u32> walked_at;
     UnorderedSet<u32> unit_files, unit_reads_all;
+    UnorderedMap<u32, u32> read_after;
+    usize unit_out_from = 0;
     Vec<u8> pragma_once;
     Vec<u32> ns_open;
     u32 ns_pending = 0, ns_line = 0;
@@ -5233,12 +5793,26 @@ struct Preprocessor {
         }
         return true;
     }
+    u32 unit_out_line() const {
+        static const u32 mark = static_name("__ftl_support");
+        auto is_mark = [&](usize k) { return (*dst)[k].kind == Tok::Ident && (*dst)[k].sym == mark; };
+        usize k = dst->size();
+        while (k > unit_out_from) {
+            if (!is_mark(k - 1)) return (*dst)[k - 1].line;
+            for (--k; k > unit_out_from && !is_mark(k - 1);) --k;
+            if (k > unit_out_from) --k;
+        }
+        return 0;
+    }
     void have_read(u32 n) {
         Vec<u32> work{n};
+        u32 line = ~0u;
         while (!work.empty()) {
             u32 m = take_back(work);
             if (u32 u = unit_read_of.of(read_file[m]); m != n && u && u != m) continue;
             if (!unit_reads_all.insert(m).second) continue;
+            if (line == ~0u) line = unit_out_line();
+            if (line) read_after[m] = line;
             if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
         }
     }
@@ -5458,6 +6032,12 @@ struct Preprocessor {
             if (files.contains(read_file[r])) s.push_back(r);
         Vec<u32>& x = program_files->unit_exact_reads.emplace_back(unit_reads_all.begin(), unit_reads_all.end());
         sort(x);
+        Vec<u32>& after = program_files->unit_read_after.emplace_back();
+        for (u32 r : x) {
+            auto it = read_after.find(r);
+            after.push_back(it == read_after.end() ? 0 : it->second);
+        }
+        read_after.clear(), unit_out_from = dst->size();
         unit_reads_all.clear(), unit_files.clear(), unit_read_of.clear(), shadows.clear(), shadowed.clear();
         open_reads.clear(), unit_reads.clear();
     }

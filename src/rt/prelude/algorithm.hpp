@@ -214,6 +214,10 @@ template <class I> decltype(auto) __ftl_imove(const I& i) noexcept(__ftl_imove_n
   if constexpr (__ftl_adl_imove<I>) return iter_move(i);
   else return __ftl_deref_move(i);
 }
+template <class I> requires(is_class_v<I> && !requires(const I& c) { *c; }) decltype(auto) __ftl_imove(I& i) {
+  if constexpr (__builtin_ftl_lvalue(*i)) return static_cast<remove_reference_t<decltype(*i)>&&>(*i);
+  else return *i;
+}
 template <class T, unsigned long N> T&& __ftl_imove(T (&a)[N]) noexcept { return static_cast<T&&>(*a); }
 template <class I> using iter_rvalue_reference_t =
     conditional_t<__builtin_ftl_xvalue(__ftl_imove(declval<I&>())),

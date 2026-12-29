@@ -22,10 +22,10 @@ template <class It, class It2, class P = __ftl_eq_pred> It find_end(It f, It l, 
   if constexpr (__ftl_rand_it<It> && __ftl_rand_it<It2>) {
     long n = sl - sf;
     for (It at = l; at - f >= n; --at) {
-      It a = at - n;
-      It2 b = sf;
-      while (b != sl && p(*a, *b)) ++a, (void)++b;
-      if (b == sl) return at - n;
+      It a = at;
+      It2 b = sl;
+      while (b != sf && p(*(a - 1), *(b - 1))) --a, (void)--b;
+      if (b == sf) return at - n;
     }
     return l;
   }

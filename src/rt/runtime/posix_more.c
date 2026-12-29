@@ -3,13 +3,14 @@
 
 struct __ftl_mstream { char** bufp; unsigned long* sizep; char* buf; unsigned long size; int own, writable, wide; };
 struct __ftl_mstream* __ftl_mstreams[256];
-void __ftl_mstream_sync(long fd, int closing) {
+int __ftl_mstream_sync(long fd, int closing) {
   if (fd < 0) {
     for (long i = 3; i < 256; i++) if (__ftl_mstreams[i]) __ftl_mstream_sync(i, 0);
-    return;
+    return 0;
   }
   struct __ftl_mstream* m = fd < 256 ? __ftl_mstreams[fd] : 0;
-  if (!m) return;
+  if (!m) return 0;
+  int full = 0;
   struct __ftl_stream* r = &__ftl_files[fd];
   if (r->wn) __ftl_wflush(fd, r);
   long len = __builtin_syscall(__FTL_NR_lseek, fd, 0, 2);
@@ -24,6 +25,7 @@ void __ftl_mstream_sync(long fd, int closing) {
     if (closing) memset(d + n, 0, m->wide ? 4 : 1);
   } else if (m->writable && m->size) {
     long n = len < (long)m->size ? len : (long)m->size;
+    full = len > (long)m->size;
     long k = n ? __builtin_syscall(__FTL_NR_pread64, fd, (long)m->buf, n, 0) : 0;
     if (k >= 0 && k < (long)m->size) m->buf[k] = 0;
     else if (k == (long)m->size && m->writable == 2 && m->buf[k - 1]) m->buf[k - 1] = 0;
@@ -33,6 +35,7 @@ void __ftl_mstream_sync(long fd, int closing) {
     free(m);
     __ftl_mstreams[fd] = 0;
   }
+  return full;
 }
 extern long (*__ftl_mstream_size)(long fd);
 static long __ftl_mstream_cap(long fd) {
@@ -163,7 +166,14 @@ struct mntent* getmntent(FILE* f) {
 }
 int addmntent(FILE* f, const struct mntent* m) {
   fseek(f, 0, 2);
-  return fprintf(f, "%s %s %s %s %d %d\n", m->mnt_fsname, m->mnt_dir, m->mnt_type, m->mnt_opts, m->mnt_freq, m->mnt_passno) < 0;
+  const char* fields[4] = {m->mnt_fsname, m->mnt_dir, m->mnt_type, m->mnt_opts};
+  for (int i = 0; i < 4; i++) {
+    for (const char* p = fields[i]; *p; p++)
+      if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\\') fprintf(f, "\\%03o", *p);
+      else fputc(*p, f);
+    fputc(' ', f);
+  }
+  return fprintf(f, "%d %d\n", m->mnt_freq, m->mnt_passno) < 0;
 }
 char* hasmntopt(const struct mntent* m, const char* opt) {
   unsigned long n = strlen(opt);

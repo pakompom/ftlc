@@ -287,6 +287,7 @@ struct Options {
     Tri x87_long_double = Tri::Default;
     u8 pic = 0, pie = 0;
     bool reactor = false;
+    bool strip = false;
     bool c_before_c23 = false;
     bool gnu89_inline = false;
     bool compile_only = false;
@@ -842,7 +843,7 @@ struct AcceptedOption {
 };
 constexpr AcceptedOption accepted_f_options[] = {
     {"-flto"}, {"-flto=*"}, {"-fno-lto"}, {"-f[no-]fat-lto-objects"}, {"-fuse-linker-plugin"}, {"-f[no-]PIC"},
-    {"-f[no-]pic"}, {"-f[no-]PIE"}, {"-f[no-]pie"}, {"-fvisibility=*"}, {"-fvisibility-inlines-hidden"}, {"-fno-plt"},
+    {"-f[no-]pic"}, {"-f[no-]PIE"}, {"-f[no-]pie"}, {"-fvisibility=*"}, {"-fvisibility-inlines-hidden"}, {"-f[no-]keep-inline-dllexport"}, {"-fno-plt"},
     {"-f[no-]semantic-interposition"}, {"-f[no-]function-sections"}, {"-f[no-]data-sections"}, {"-fuse-ld=*"},
     {"-flto-partition=*"}, {"-fno-gnu-unique"},
     {"-funroll-loops"}, {"-funroll-all-loops"}, {"-f[no-]tree-vectorize"}, {"-f[no-]tree-loop-vectorize"},
@@ -1313,7 +1314,7 @@ Options parse_args(int argc, char** argv) {
             o.strict_ansi = cxx ? (o.strict_ansi & 1) | (strict ? 2 : 0) : (o.strict_ansi & 2) | (strict ? 1 : 0);
             (cxx ? cxx_year : o.c_stdc_version) = std_version(a.substr(5));
             o.c_before_c23 = o.c_stdc_version < 202311;
-        } else if (a == "-s") continue;
+        } else if (a == "-s") o.strip = true;
         else if (a == "-pthread") o.predefs.insert(0, "#define _REENTRANT 1\n");
         else if (Ftl::target_is_x64 && a == "-mfpmath=sse") continue;
         else if (takes_value(a) && i + 1 == argc)
@@ -2069,6 +2070,10 @@ bool runtime_library(StringView n) {
                          "pthread_nonshared", "stdc++", "supc++", "stdc++fs", "stdc++exp", "c++", "c++abi", "atomic",
                          "gcc", "gcc_s", "gcc_eh", "ssp", "ssp_nonshared", "gcov", "ubsan"})
         if (n == r) return true;
+    if (Ftl::target_name().ends_with("-windows"))
+        for (StringView r : {"kernel32", "user32", "gdi32", "winspool", "shell32", "ole32", "oleaut32", "uuid", "comdlg32",
+                             "advapi32"})
+            if (n == r) return true;
     return false;
 }
 
@@ -2365,11 +2370,82 @@ void lines(StringView t, auto&& each) {
     for (usize a = 0, b; a < t.size(); a = b + 1) b = min(t.find('\n', a), t.size()), each(t.substr(a, b - a));
 }
 
+void source_names(StringView t, UnorderedSet<StringView>& names) {
+    auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$'; };
+    bool strings = t.find("asm") != StringView::npos;
+    auto words_in = [&](StringView s) {
+        for (usize i = 0; i < s.size();) {
+            usize b = i;
+            while (i < s.size() && word(s[i])) ++i;
+            if (i > b && !std::isdigit(static_cast<unsigned char>(s[b]))) names.insert(s.substr(b, i - b));
+            i += i == b;
+        }
+    };
+    UnorderedSet<StringView> own;
+    for (usize i = 0; i < t.size();) {
+        char c = t[i];
+        if (c == '/' && i + 1 < t.size() && (t[i + 1] == '/' || t[i + 1] == '*')) {
+            usize e = t[i + 1] == '/' ? t.find('\n', i) : t.find("*/", i + 2);
+            i = e == StringView::npos ? t.size() : e + (t[i + 1] == '/' ? 0 : 2);
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            usize b = i;
+            for (++i; i < t.size() && t[i] != c && t[i] != '\n'; ++i)
+                if (t[i] == '\\') ++i;
+            if (c == '"' && strings) words_in(t.substr(b, i - b));
+            i = min(i + 1, t.size());
+            continue;
+        }
+        if (!word(c)) {
+            ++i;
+            continue;
+        }
+        usize b = i;
+        if (std::isdigit(static_cast<unsigned char>(c))) {
+            for (++i; i < t.size(); ++i)
+                if (!word(t[i]) && t[i] != '.' && !(t[i] == '\'' && i + 1 < t.size() && word(t[i + 1]))
+                    && !((t[i] == '+' || t[i] == '-') && std::strchr("eEpP", t[i - 1])))
+                    break;
+            continue;
+        }
+        while (i < t.size() && word(t[i])) ++i;
+        StringView n = t.substr(b, i - b);
+        if (i < t.size() && t[i] == '"' && (n == "R" || n == "LR" || n == "uR" || n == "UR" || n == "u8R")) {
+            usize open = t.find('(', i);
+            usize close = open == StringView::npos ? open : t.find(")" + String(t.substr(i + 1, open - i - 1)) + "\"", open);
+            usize end = close == StringView::npos ? t.size() : close + (open - i) + 1;
+            if (strings) words_in(t.substr(i, end - i));
+            i = end;
+            continue;
+        }
+        names.insert(n);
+        usize k = i;
+        while (k < t.size() && (t[k] == ' ' || t[k] == '\n')) ++k;
+        if (k >= t.size() || t[k] != '(' || n == "if" || n == "while" || n == "for" || n == "switch") continue;
+        for (usize d = 0, limit = min(t.size(), k + 4096); k < limit; ++k)
+            if (t[k] == '(') ++d;
+            else if (t[k] == ')' && --d == 0) break;
+        for (++k; k < t.size() && std::isspace(static_cast<unsigned char>(t[k]));) ++k;
+        if (k < t.size() && t[k] == '{') own.insert(n);
+    }
+    for (StringView n : own) names.erase(n);
+}
+
 void select_members(Vec<Unit>& units) {
     if (none_of(units, &Unit::member)
-        || any_of(units, [](const Unit& u) { return !u.summarized; }))
+        || any_of(units, [](const Unit& u) { return !u.summarized && !u.fresh; }))
         return;
-    UnorderedSet<StringView> defined, wanted;
+    UnorderedSet<StringView> defined, wanted, in_source;
+    for (const Unit& u : units)
+        if (!u.summarized) source_names(u.src, in_source);
+    auto plain = [](StringView n) {
+        n = n.substr(0, n.find('('));
+        for (int d = 0; !n.empty() && (n.back() == '>' || d); n.remove_suffix(1)) d += n.back() == '>' ? 1 : n.back() == '<' ? -1 : 0;
+        for (usize i = n.size(); i-- > 0;)
+            if (n[i] == ':' || n[i] == ' ' || n[i] == '~') return n.substr(i + 1);
+        return n;
+    };
     Vec<u8> taken(units.size());
     auto take = [&](usize k) {
         taken[k] = 1;
@@ -2380,7 +2456,7 @@ void select_members(Vec<Unit>& units) {
     };
     for (usize k = 0; k < units.size(); ++k)
         if (!units[k].member) take(k);
-    if (!defined.contains("main")) wanted.insert("main");
+    if (!defined.contains("main") && none_of(units, [](const Unit& u) { return !u.summarized; })) wanted.insert("main");
     for (const String& w : link_want)
         if (!defined.contains(w)) wanted.insert(w);
     for (bool more = true; more;) {
@@ -2388,7 +2464,9 @@ void select_members(Vec<Unit>& units) {
         for (usize k = 0; k < units.size(); ++k) {
             if (taken[k]) continue;
             bool needed = false;
-            lines(units[k].defs, [&](StringView n) { needed |= wanted.contains(n); });
+            lines(units[k].defs, [&](StringView n) {
+                needed |= wanted.contains(n) || (!in_source.empty() && !defined.contains(n) && in_source.contains(plain(n)));
+            });
             if (needed) take(k), more = true;
         }
     }
@@ -3051,7 +3129,7 @@ struct CacheSession {
 };
 CacheSession* cache_session = nullptr;
 
-void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& undefined) {
+void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& undefined, StringView entry = {}) {
     if (dropped_members.empty()) return;
     UnorderedMap<StringView, usize> member_of;
     for (usize m = 0; m < dropped_members.size(); ++m)
@@ -3068,8 +3146,11 @@ void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& unde
         if (pulled.insert(it->second).second)
             args.push_back(String(link_want_flag) + String(k)), work.push_back(it->second);
     };
+    if (!entry.empty()) want(entry);
     for (const Ftl::IR::UndefinedUse& u : undefined)
         want(Ftl::interner().name(u.fn->name)), want(Ftl::Types::signature(u.fn));
+    for (const Ftl::Var* g : prog.globals)
+        if (g->undefined) want(Ftl::interner().name(g->name));
     while (!work.empty()) lines(dropped_members[take_back(work)].second, want);
     if (args.empty()) return;
     Vec<char*> argv(main_argv, main_argv + main_argc);
@@ -3230,6 +3311,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             parse_setup.line_reads = &plan.line_reads;
             parse_setup.unit_reads = &plan.unit_read_sets;
             parse_setup.exact_reads = &plan.unit_exact_reads;
+            parse_setup.read_after = &plan.unit_read_after;
             if (!spliced_known) spliced = scan_text(src), spliced_known = true;
             u32 line = 1;
             usize at = 0;
@@ -3553,10 +3635,20 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             prog.host_names[*it][2] = interner().intern(name) + 1;
             if (!contains(prog.roots, *it)) prog.roots.push_back(*it);
         }
-    if (!prog.main && !opt.assembly && !opt.reactor && !prog.native_object) fatal("undefined reference to 'main'");
-    if (!prog.main && !prog.native_object)
+    if (!prog.main && !parse_setup.main_optional) {
+        link_again(prog, {}, "main");
+        fatal("undefined reference to 'main'");
+    }
+    if (!prog.main && !prog.native_object) {
+        auto exported = [&](const Func* f) {
+            auto it = prog.host_names.find(const_cast<Func*>(f));
+            return it != prog.host_names.end() && it->second[2];
+        };
+        bool by_name = opt.reactor && any_of(prog.funcs, [&](const Func* f) { return f->body && exported(f); });
         for (Func* f : prog.funcs)
-            if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit) prog.roots.push_back(f);
+            if (f->body && !f->runtime && !f->lazy && !f->dispatcher && !f->implicit && (!by_name || exported(f)))
+                prog.roots.push_back(f);
+    }
     Vec<Plugin::Emitted> emitted;
     if (!emitters.empty() && !opt.emit_ir) {
         bool lift = Plugin::link_warnings && diag_no_warnings();
@@ -3587,7 +3679,6 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     UnorderedSet<const Func*> reached;
     if (warn_on(Warn::UnusedFunction)) lo.reached = &reached;
     Vec<IR::UndefinedUse> undefined_uses;
-    lo.undefined = &undefined_uses;
     lo.link = !opt.assembly && !native_object;
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
     if (Edit::active()) {
@@ -3595,7 +3686,19 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         lo.link = false;
     }
 #endif
+    // Live editing also partitions the program into native objects.
+    if (!prog.native_object || !dropped_members.empty()) lo.undefined = &undefined_uses;
+    static const Program* linked = nullptr;
+    linked = &prog;
+    if (!dropped_members.empty()) IR::undefined_vars_hook = [] { link_again(*linked, {}); };
     IR::Module mod = IR::lower(prog, lo);
+    // A whole-program link against shared libraries also uses native
+    // addresses. Give skipped archive members a chance to satisfy names
+    // revealed by preprocessing before passing imports to the native linker.
+    if (prog.native_object && !dropped_members.empty()) {
+        link_again(prog, undefined_uses);
+        undefined_uses.clear();
+    }
     mod.dylib_entry = parse_setup.dylib_entry;
     mod.darwin_blocks = opt.link.blocks;
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
@@ -3638,6 +3741,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
 
     mod.avx2 = (opt.isa & Avx2) != 0;
     mod.reactor = opt.reactor;
+    mod.strip = opt.strip;
     mod.max_memory = opt.max_memory;
     mod.null_checks = !opt.link.delete_null_checks || (Ftl::sanitize.checks & Ftl::SanNull);
     mod.zmm = opt.zmm && (opt.isa & Avx512);

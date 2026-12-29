@@ -4055,7 +4055,7 @@ static bool flatten_loop(Block* h, FlatLoop& fl, Vec<u8>& arm, usize n_ids) {
     if ((cmp->op != Op::Slt && cmp->op != Op::Ult && cmp->op != Op::Ne) || cmp->block != j
         || cmp->ops[0]->op != Op::Add || cmp->ops[0]->ops[0]->op != Op::Phi || cmp->ops[0]->ops[0]->block != h)
         return false;
-    bool fp = c->op >= Op::FEq;
+    bool fp = c->op >= Op::FEq, small = false;
     Ty lane = Ty::None;
     for (Block* x : {h, t, e, j}) {
         if (!x) continue;
@@ -4065,10 +4065,15 @@ static bool flatten_loop(Block* h, FlatLoop& fl, Vec<u8>& arm, usize n_ids) {
                 if (has_side_effects(i->op) && !is_terminator(i->op)) return false;
                 continue;
             }
+            if (!fp && i->op == Op::Load && i->ty == Ty::I32 && (i->mem == Ty::I8 || i->mem == Ty::I16) && (x == h || x == j)) {
+                small = true;
+                continue;
+            }
             if (lane == Ty::None) lane = i->mem;
             if (i->mem != lane || (fp ? lane != Ty::F64 && lane != Ty::F32 : lane != Ty::I32 && lane != Ty::I64)) return false;
         }
     }
+    if (small && lane != Ty::I32) return false;
     usize kt = pred_index(j, t ? t : h), ke = pred_index(j, e ? e : h);
     if (kt == SIZE_MAX || ke == SIZE_MAX || kt == ke) return false;
     fl = FlatLoop{};
@@ -5512,6 +5517,10 @@ static void narrow_truncated_arith(Function& f, Vec<Narrowed>& done) {
         if (!op || o->ty != Ty::I64 || o->block != i->block || o->ops.size() != 2) return nullptr;
         for (const Inst* x : o->ops)
             if (x->is_const() || ((x->op == Op::ZExt || x->op == Op::SExt) && x->ops[0]->ty == Ty::I32)) return at;
+        for (int k = 0; k < 2; ++k)
+            if (o->ops[k]->op == Op::Phi && o->ops[k]->block == i->block && o->ops[1 - k]->block != i->block
+                && o->ops[1 - k]->block->terminator())
+                return at;
         return nullptr;
     };
     auto has_self_edge = [](const Block* b) { return contains(b->succs, b); };
@@ -5536,7 +5545,9 @@ static void narrow_truncated_arith(Function& f, Vec<Narrowed>& done) {
                 Inst* v = o->ops[j];
                 x[j] = v->is_const() ? ib.constant(Ty::I32, v->imm)
                      : (v->op == Op::ZExt || v->op == Op::SExt) && v->ops[0]->ty == Ty::I32 ? v->ops[0]
-                                                                                           : ib.make(Op::Trunc, Ty::I32, {v});
+                     : v->block != b && v->block->terminator()
+                         ? IRBuilder(f).before_terminator(v->block).make(Op::Trunc, Ty::I32, {v})
+                         : ib.make(Op::Trunc, Ty::I32, {v});
             }
             if (t->op == Op::Trunc) {
                 t->op = o->op;

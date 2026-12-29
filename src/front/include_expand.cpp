@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #pragma once
-#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -161,11 +160,11 @@ String canonical_path(const String& path) {
     return s;
 }
 
-String file_id(const String& path, usize* size = nullptr) {
+String file_id(const String& path, usize* size = nullptr, int at = -1, const char* rel = nullptr) {
     auto* r = Ftl::Track::recorder;
-    if (!r) return Ftl::Track::identity(path.c_str(), size);
+    if (!r) return Ftl::Track::identity(path.c_str(), size, at, rel);
     auto it = r->identities.find(path);
-    String id = it == r->identities.end() ? Ftl::Track::identity(path.c_str(), size) : String(it->second);
+    String id = it == r->identities.end() ? Ftl::Track::identity(path.c_str(), size, at, rel) : String(it->second);
     Ftl::Track::add(Ftl::Track::Identity, path, id);
     return id;
 }
@@ -221,33 +220,51 @@ struct IncludeFiles {
     const DarwinHeaders* darwin = nullptr;
 #endif
     UnorderedMap<String, usize> sizes{};
-    struct DirNames {
-        u32 lookups = 0;
-        bool listed = false;
-        StringSet names{};
-    };
-    UnorderedMap<String, DirNames> dir_names{};
-    static String folded(StringView s) {
-        String r(s);
-        for (char& c : r) c = c >= 'A' && c <= 'Z' ? char(c + 32) : c;
-        return r;
-    }
-    bool absent(const String& dir, const String& first) {
-        constexpr u32 worth_listing = 128;
-        if (first.empty()) return false;
-        DirNames& d = dir_names[dir];
-        if (++d.lookups < worth_listing) return false;
-        if (d.lookups == worth_listing) {
-            DIR* o = opendir(dir.c_str());
-            d.listed = o || errno == ENOENT;
-            if (o) {
-                errno = 0;
-                while (struct dirent* e = readdir(o)) d.names.insert(folded(e->d_name));
-                d.listed = errno == 0;
-                closedir(o);
-            }
+    struct DirFds {
+        Vec<int> fd{};
+        Vec<String> of{};
+        DirFds() = default;
+        DirFds(const DirFds&) = delete;
+        DirFds& operator=(const DirFds&) = delete;
+        ~DirFds() {
+            for (int f : fd)
+                if (f >= 0) close(f);
         }
-        return d.listed && !d.names.contains(first);
+    } dir_fds{};
+    int dir_fd(usize k) {
+#ifdef O_PATH
+        const auto& dirs = include.dirs;
+        if (dir_fds.fd.size() < dirs.size()) dir_fds.fd.resize(dirs.size(), -1), dir_fds.of.resize(dirs.size());
+        int& f = dir_fds.fd[k];
+        if (dir_fds.of[k] != dirs[k]) {
+            if (f >= 0) close(f);
+            dir_fds.of[k] = dirs[k];
+            if ((f = open(dirs[k].c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
+                f = errno == ENOENT || errno == ENOTDIR ? -2 : -1;
+        }
+        return f;
+#else
+        (void)k;
+        return -1;
+#endif
+    }
+    UnorderedMap<String, bool> subdirs{};
+    bool absent(usize k, StringView name) {
+        usize slash = name.find('/');
+        if (slash == StringView::npos) return false;
+        String a(name.substr(0, slash));
+        auto [it, fresh] = subdirs.try_emplace(include.dirs[k] + "/" + a);
+        if (fresh) {
+            struct stat st;
+            int at = dir_fd(k);
+            it->second = at != -2 && (at >= 0 ? fstatat(at, a.c_str(), &st, 0) : stat(it->first.c_str(), &st)) == 0
+                && S_ISDIR(st.st_mode);
+        }
+        return !it->second;
+    }
+    usize search_end(StringView name) const {
+        return include.builtin_from < include.dirs.size() && Ftl::builtin_header(name, true, true)
+            ? include.builtin_from : include.dirs.size();
     }
     String resolve_include(StringView name, bool angle, const String& dir, int from = -1, int* at = nullptr) {
         const auto& [dirs, quote_dirs, builtin_from] = include;
@@ -257,13 +274,10 @@ struct IncludeFiles {
         if (n[0] == '/') return exists(n) ? n : "";
         if (!angle && from < 0)
             if (String path = dir + n; exists(path)) return path;
-        usize end = dirs.size();
-        if (builtin_from < end && Ftl::builtin_header(n, true, true)) end = builtin_from;
-        String first;
-        if (end > 1 && !Ftl::Track::on() && none_of(n, [](char c) { return u8(c) >= 0x80; }))
-            first = folded(name.substr(0, name.find('/')));
+        usize end = search_end(n);
+        bool skip = end > 1 && !Ftl::Track::on();
         for (usize k = max(usize(max(from, 0)), angle ? quote_dirs : 0); k < end; ++k)
-            if (String path = dirs[k] + "/" + n; !absent(dirs[k], first) && exists(path)) {
+            if (String path = dirs[k] + "/" + n; !(skip && absent(k, n)) && !id_of(path, k, n.c_str()).empty()) {
                 if (at) *at = int(k);
                 return path;
             }
@@ -285,10 +299,51 @@ struct IncludeFiles {
 #endif
         return "";
     }
-    const String& id_of(const String& p) {
+    struct Probe {
+        String path;
+        usize k, rel;
+        String id{};
+        usize size = 0;
+        bool done = false;
+    };
+    void chain(Vec<Probe>& probes, Vec<u32>& chains, StringView name, bool angle, const String& dir, int from) {
+        if (name.empty() || name.find('/') != StringView::npos) return;
+        const auto& [dirs, quote_dirs, builtin_from] = include;
+        usize end = search_end(name);
+        chains.push_back(u32(probes.size()));
+        if (!angle && from < 0) probes.push_back({dir + String(name), 0, String::npos});
+        for (usize k = max(usize(max(from, 0)), angle ? quote_dirs : 0); k < end; ++k)
+            probes.push_back({dirs[k] + "/" + String(name), k, dirs[k].size() + 1});
+    }
+    void prefetch(Vec<Probe>& probes, const Vec<u32>& chains) {
+        StringSet claimed;
+        Vec<u32> from;
+        Vec<usize> to;
+        for (usize c = 0; c < chains.size(); ++c) {
+            usize e = c + 1 < chains.size() ? chains[c + 1] : probes.size(), a = chains[c], z = a;
+            while (z < e && !exists_cache.contains(probes[z].path) && claimed.insert(probes[z].path).second) ++z;
+            if (z > a) from.push_back(u32(a)), to.push_back(z);
+        }
+        Vec<int> fds(include.dirs.size());
+        for (usize k = 0; k < fds.size(); ++k) fds[k] = dir_fd(k);
+        Ftl::parallel_for(Ftl::iota_order(from.size()), u64(claimed.size()) * 15 * Ftl::work_ns, [&](u32 c) {
+            for (usize i = from[c]; i < to[c]; ++i) {
+                Probe& p = probes[i];
+                bool by_path = p.rel == String::npos;
+                p.id = file_id(p.path, &p.size, by_path ? -1 : fds[p.k], by_path ? nullptr : p.path.c_str() + p.rel);
+                p.done = true;
+                if (!p.id.empty()) break;
+            }
+        });
+        for (Probe& p : probes)
+            if (p.done && exists_cache.try_emplace(p.path, std::move(p.id)).second && p.size)
+                sizes.emplace(p.path, p.size);
+    }
+    const String& id_of(const String& p, usize k = 0, const char* rel = nullptr) {
         auto [it, fresh] = exists_cache.try_emplace(p);
         if (fresh)
-            if (usize n = 0; !(it->second = file_id(p, &n)).empty() && n) sizes.emplace(p, n);
+            if (usize n = 0; !(it->second = file_id(p, &n, rel ? dir_fd(k) : -1, rel)).empty() && n)
+                sizes.emplace(p, n);
         return it->second;
     }
     usize size_of(const String& p) const {
@@ -1318,6 +1373,34 @@ struct IncludePlan : Ftl::ProgramFiles {
         const Ftl::Track::Recorder::Header* cached = nullptr;
     };
     Vec<Pending> pending;
+    void prefetch(u32 f, u32 end) {
+        if (files->include.dirs.size() >= 2) [[unlikely]]
+            prefetch_lines(f, end);
+    }
+    [[gnu::noinline]] void prefetch_lines(u32 f, u32 end) {
+        if (Ftl::jobs() < 2 || Ftl::Track::on() || searches.size() > 1) return;
+        usize lines = 0;
+        for (u32 i = f; i < end; ++i)
+            for (const Mark& m : marks[i].list) lines += m.kind == MarkInclude;
+        if (lines * files->include.dirs.size() < 512) return;
+        Vec<IncludeFiles::Probe> probes;
+        Vec<u32> chains;
+        for (u32 i = f; i < end; ++i) {
+            String d = dir(i);
+            for (const Mark& m : marks[i].list) {
+                if (m.kind != MarkInclude) continue;
+                StringView rest(text.data() + begin[i] + m.at, m.size);
+                bool next = rest.starts_with("include_next");
+                usize q = next ? 12 : 7;
+                while (q < rest.size() && blank_char(rest[q])) ++q;
+                if (q >= rest.size() || (rest[q] != '"' && rest[q] != '<')) continue;
+                usize c = rest.find(rest[q] == '<' ? '>' : '"', q + 1);
+                if (c != StringView::npos)
+                    files->chain(probes, chains, rest.substr(q + 1, c - q - 1), rest[q] == '<', d, next_from(i, next));
+            }
+        }
+        files->prefetch(probes, chains);
+    }
     void read_pending() {
         if (pending.empty()) return;
         usize n = pending.size(), base = text.size(), total = 0;
@@ -1389,6 +1472,7 @@ struct IncludePlan : Ftl::ProgramFiles {
             marks.resize(paths.size());
             auto end = u32(paths.size());
             mark_files(f, end);
+            prefetch(f, end);
             for (; f < end; ++f) line = scan_file(f, line);
             read_pending();
         }

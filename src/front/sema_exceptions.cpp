@@ -83,6 +83,11 @@ Expr* Parser::exc_count(Var* o, i64 by, SrcLoc loc) {
     return asm_expr(AsmOp::AtomicXadd, 8, {int_lit(0, long_type, loc), at, int_lit(by, long_type, loc)}, loc);
 }
 
+Expr* Parser::throw_handled(SrcLoc loc) {
+    Expr* a = comma(assign(var_ref(exc_obj_, loc), var_ref(exc_hobj_, loc)), assign(var_ref(exc_type_, loc), var_ref(exc_htype_, loc)));
+    return comma(a, exc_pin(var_ref(exc_obj_, loc), loc));
+}
+
 Expr* Parser::exc_pin(Expr* obj, SrcLoc loc) {
     Var* o = new_temp(long_type, loc);
     Expr* c = when(bin(ExprKind::Ne, int_type, var_ref(o, loc), int_lit(0, long_type)), exc_count(o, 1, loc), loc);
@@ -241,7 +246,7 @@ Expr* Parser::throw_expr(SrcLoc loc) {
                            assign(var_ref(exc_active_, loc), int_lit(1, int_type, loc)));
         term = comma(comma(term, call(rt(HookId::rt_uncaught), {}, loc)), int_lit(0, int_type));
         seq = cast(bin(ExprKind::LogAnd, int_type, none, term), void_type);
-        seq = comma(seq, exc_pin(var_ref(exc_obj_, loc), loc));
+        seq = comma(seq, throw_handled(loc));
     }
     seq = comma(seq, assign(var_ref(exc_active_, loc), int_lit(1, int_type, loc)));
     Expr* point = call(throw_point_, {}, loc);
@@ -427,7 +432,7 @@ Stmt* Parser::try_stmt(SrcLoc loc, Vec<Stmt*>* prefix, bool rethrow, const TryPa
         }
         if (rethrow) {
             h->body = block_of({h->body, expr_stmt(
-                comma(comma(exc_pin(var_ref(exc_obj_, hl), hl), assign(var_ref(exc_active_, hl), int_lit(1, int_type, hl))),
+                comma(comma(throw_handled(hl), assign(var_ref(exc_active_, hl), int_lit(1, int_type, hl))),
                       call(throw_point_, {}, hl)), hl
             )}, hl);
         }
@@ -716,6 +721,7 @@ void Parser::finish_exceptions() {
             if (f->name == co_destroy && !f->body) f->exc_checks = true;
         }
     }
+    for (Func* f : asm_calls_out_) f->may_throw |= !f->is_noexcept;
     Vec<Pair<Func*, Vec<Func*>>> graph;
     Vec<Pair<u32, Vec<TryCalls>>> tries;
     auto collect = [&](u32 i, const ThrowFilter& filter) {

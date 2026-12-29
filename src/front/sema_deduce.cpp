@@ -377,6 +377,8 @@ struct Deduction {
             TemplateDef* t = nullptr;
             return ps.builtin_ttp_view(a, &t, as) && view(t, as);
         }
+        if (p->tmpl->ttp_index >= 0 && a->base && ps.is_function_wrapper(a))
+            return view(ps.hook_template(ps.move_only_wrappers_.contains(a->sd) ? HookId::fn_move_ttp : HookId::fn_ttp), {a->base});
         if (a->kind == TypeKind::Dep && a->tmpl) {
             if (a->count != p->count) return false;
             *tt = a->tmpl;
@@ -479,7 +481,7 @@ struct Deduction {
             }
         if (!template_args(p, a, expands ? SIZE_MAX : p->params.size(), &tt, al, own)) return false;
         if (p->tmpl->ttp_index >= 0) {
-            if (a->kind == TypeKind::Struct && !a->is_string()) {
+            if (a->kind == TypeKind::Struct && !a->is_string() && !ps.is_function_wrapper(a)) {
                 grow(usize(p->tmpl->ttp_index));
                 if (!ps.bind_ttp(p, a, out, bound)) return false;
             } else if (!bind_tt(p->tmpl, tt)) {
