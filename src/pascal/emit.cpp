@@ -274,10 +274,19 @@ Translation Compiler::build(bool separate) {
     Translation& result = groups.output;
     // Each body has an independent scope and a known end. Resume there
     // after a diagnostic instead of guessing how to resynchronize tokens.
-    for (auto* r : functions) {
-        try { groups.routine(r); }
-        catch (const Error&) { continue; }
-    }
+    // Binding may append methods of a new specialization. Keep a cursor,
+    // since any such append can invalidate iterators into functions.
+    usize emitted = 0;
+    auto emit_pending = [&]() {
+        while (emitted < functions.size()) {
+            auto* r = functions[emitted++];
+            method_depth = r->specialization_depth;
+            try { groups.routine(r); }
+            catch (const Error&) { continue; }
+        }
+        method_depth = 0;
+    };
+    emit_pending();
     String startup;
     for (auto* m : order) {
         auto block = [&](Range range, const String& name) {
@@ -311,6 +320,7 @@ Translation Compiler::build(bool separate) {
         }
         if (!m->program) startup += finish;
     }
+    emit_pending();
     if (diag_errors()) diag_finish();
     if (heap_stats) result.header += "#define PS_TRACK_HEAP 1\n";
     result.header += runtime();

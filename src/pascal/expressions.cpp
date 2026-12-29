@@ -536,6 +536,10 @@ Expr Parser::lookup(At at) {
     if (!sym && (!qualified || where == &c.system) && is_intrinsic(id))
         sym = c.define(&c.system, nullptr, Role::Intrinsic, b.nothing, id);
     if (!sym) where->unknown(at, nullptr, qualified, binding_limit);
+    if (constant_context && c.generic_owner &&
+        ((sym->role == Role::Type && sym->type->generic_owner && sym->type->kind != Kind::Generic && !is("<")) ||
+         (sym->routine && sym->routine->owner && sym->routine->owner->generic_owner)))
+        error(*at, "dependent declaration expressions in generic types are unsupported");
     if (sym->scope->owner && (sym->role == Role::Field || sym->role == Role::Property || sym->role == Role::Routine)) {
         Scope* frame = scope;
         while (frame && !frame->owner) frame = frame->parent;
@@ -728,7 +732,9 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
     bool address = e.address;
     e.address = false;
     for (;;) {
-        if (e.is_type && e.type->kind == Kind::Generic) {
+        if (e.is_type && (e.type->kind == Kind::Generic ||
+            (e.type->generic_owner && e.type->generic_owner->body == e.type && is("<")) ||
+            (e.type->generic && e.origin && e.type->generic->at->text() == e.origin->text() && is("<")))) {
             e.type = specialization(e.type, e.origin ? e.origin : pos);
             e.code = e.type->kind == Kind::Class ? "&" + e.type->tag + "_vmt" : e.type->cpp;
             e.sym = nullptr;

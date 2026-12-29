@@ -43,6 +43,14 @@ without running the frontend. A changed input still causes a pass over
 the Pascal program. Object reuse and reuse of a bound Pascal unit are
 different milestones.
 
+Generic record, class and array declarations bind their type parameters in
+Pascal scopes. Specializations substitute bound types and members, sharing one
+type identity per declaration and argument list across units. Method bodies
+retain the declaration's lexical scope and name visibility. Type constraints,
+nested generic declarations, type-dependent declaration expressions and
+absolute locals are unsupported in generic types. Ordinary expressions
+in method bodies are resolved for each specialization.
+
 ## Design priorities
 
 1. **Resolve meaning before emission.** Bind names at their declaration

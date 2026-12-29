@@ -6,6 +6,14 @@ namespace Ftl::Pascal {
 
 String display_type(const Type* t) {
     if (!t) return "untyped";
+    if (t->generic && t->kind != Kind::Generic) {
+        String name = t->generic->at->spelling() + "<";
+        for (usize i = 0; i < t->arguments.size(); ++i) {
+            if (i) name += ", ";
+            name += display_type(t->arguments[i]);
+        }
+        return name + ">";
+    }
     if (!t->name.empty()) {
         if (t->at && t->at->text() == t->name) return t->at->spelling();
         return t->name;
@@ -564,7 +572,7 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
             r->owner->methods.push_back(r);
         }
         if (r->nested) s->routine->children.push_back(r);
-        else functions.push_back(r);
+        else if (!generic_owner) functions.push_back(r);
     }
     if (r->external) {
         if (r->external_name.empty()) r->external_name = r->at->spelling();
@@ -575,6 +583,11 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
 
     Scope* body = r->scope = scope(s);
     body->routine = r;
+    if (generic_owner) {
+        body->names[generic_owner->at->text()] = generic_owner->scope->local(generic_owner->at->text());
+        for (auto* parameter : generic_owner->parameters)
+            body->names[parameter->name] = generic_owner->scope->local(parameter->name);
+    }
     for (auto& p : r->params) {
         auto* param = define(body, p.at, Role::Var, p.type, p.name);
         param->readonly = p.pass == Pass::Const || p.pass == Pass::ConstRef;

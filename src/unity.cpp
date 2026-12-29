@@ -151,6 +151,7 @@
 #include "pascal/expressions.cpp"
 #include "pascal/rtl/zlib.cpp"
 #include "pascal/bind.cpp"
+#include "pascal/generics.cpp"
 #include "pascal/declarations.cpp"
 #include "pascal/types.cpp"
 #include "pascal/operators.cpp"

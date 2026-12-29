@@ -133,6 +133,7 @@ static Layout fields(Type* t, int depth, bool delphi) {
 }
 
 static Layout layout(Type* t, int depth, bool delphi) {
+    if (t->kind == Kind::Parameter) error(*t->at, "layout depends on a generic type parameter");
     if (depth > 256) {
         if (t->at) error(*t->at, "recursive type requires a pointer");
         fatal("recursive type requires a pointer");
@@ -312,6 +313,7 @@ i64 type_bytes(Type* t) { return objects::layout(t, 0, false).size; }
 i64 delphi_stride(Type* t) { return objects::layout(t, 0, true).size; }
 
 void Compiler::prepare_types() {
+    prepare_generics();
     // A routine body can introduce more specializations. Existing layouts
     // are closed by then, so only new types need lifetime propagation.
     for (usize i = prepared_types; i < types.size(); ++i) {

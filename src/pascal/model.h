@@ -15,6 +15,7 @@ struct Compiler;
 struct Parser;
 struct DefaultArgument;
 struct Generic;
+namespace generic { struct Instance; }
 using At = const Token*;
 struct Range {
     At begin = nullptr;
@@ -232,12 +233,13 @@ struct Type {
 };
 
 struct Generic {
+    Generic();
+    ~Generic();
     At at;
     Scope* scope;
     Type* body = nullptr;
     Vec<Type*> parameters;
-    struct Instance { Vec<Type*> arguments; Type* type; };
-    Vec<Instance> instances;
+    Vec<Unique<generic::Instance>> instances;
 };
 
 inline bool Expr::writable_argument(Type* formal) const {
@@ -314,6 +316,7 @@ struct Routine {
     bool inline_hint = false, no_inline = false, initializer_ref = false;
     bool implementation_only = false;
     bool saved_selector = false;
+    unsigned specialization_depth = 0;
     unsigned locals = 0;
     Vec<Routine*> children;
     Routine* parent = nullptr;
@@ -382,8 +385,10 @@ struct Compiler {
     Vec<Unique<Vec<Symbol*>>> overload_sets;
     Vec<Unique<Type>> types;
     Vec<Unique<Generic>> generics;
+    Vec<generic::Instance*> pending_generics;
     Generic* generic_owner = nullptr;
     unsigned specialization_depth = 0;
+    unsigned method_depth = 0;
     usize prepared_types = 0;
     Vec<Unique<Symbol>> symbols;
     u32 binding_limit() const { return u32(symbols.size()); }
@@ -433,6 +438,7 @@ struct Compiler {
     void setup_objects();
     void setup_platform();
     void prepare_types();
+    void prepare_generics();
     void number_classes();
     String emit_types(const UnorderedSet<Type*>* selected = nullptr, const UnorderedSet<Type*>* prior = nullptr);
     String emit_vtables();
