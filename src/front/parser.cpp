@@ -1806,8 +1806,16 @@ void Parser::end_translation_unit() {
                 Func* kept = nullptr;
                 bool fn = st[i].kind == EntryKind::Func;
                 if (fn || st[i].kind == EntryKind::Template) {
+                    Func* head = fn ? static_cast<Func*>(p) : static_cast<TemplateDef*>(p)->plain;
+                    // A local template can borrow the whole overload chain
+                    // from an earlier entry. Pruning it in place at a hidden
+                    // friend would also unlink the shared header's functions.
+                    if (!fn && head && any_of(st.begin(), st.begin() + i, [&](const Entry& e) {
+                            return e.kind == EntryKind::Func ? e.p == head
+                                : e.kind == EntryKind::Template && static_cast<TemplateDef*>(e.p)->plain == head;
+                        })) head = nullptr;
                     Func** tail = &kept;
-                    for (Func* f = fn ? static_cast<Func*>(p) : static_cast<TemplateDef*>(p)->plain; f; f = f->next_overload)
+                    for (Func* f = head; f; f = f->next_overload)
                         if (f->hidden_in || (fn && !(f->attrs & FnAttr::Internal) && !f->runtime))
                             *tail = f, tail = &f->next_overload;
                     *tail = nullptr;
