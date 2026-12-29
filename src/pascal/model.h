@@ -305,6 +305,7 @@ struct Type {
     String tag; // C++ struct tag
     String objc_name;
     String guid;
+    String interface_id() const { return tag + "_id"; } // the text that identifies it
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
     bool real() const { return kind == Kind::Float; }
     bool str() const { return kind == Kind::String || kind == Kind::ShortString; }

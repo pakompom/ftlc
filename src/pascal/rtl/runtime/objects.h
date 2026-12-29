@@ -166,12 +166,22 @@ struct PsInterface {
     operator PsObject*() const { return object; }
     explicit operator uintptr_t() const { return (uintptr_t)object; }
 };
-inline const PsInterfaceTable* ps_find_interface(PsObject* obj, const char* id) {
-    for (auto* v = obj ? obj->vmt : nullptr; v; v = v->parent)
+// Interfaces are equal if they have the same GUID. Nearly always both sides
+// come from one declaration though, and share the address of its text.
+__attribute__((noinline)) inline const PsInterfaceTable* ps_find_guid(PsVmt* v, const char* id) {
+    for (; v; v = v->parent)
         if (auto* i = v->interfaces)
             for (; i->id; ++i)
                 if (strcmp(i->id, id) == 0) return i;
     return nullptr;
+}
+inline const PsInterfaceTable* ps_find_interface(PsObject* obj, const char* id) {
+    if (!obj) return nullptr;
+    for (auto* v = obj->vmt; v; v = v->parent)
+        if (auto* i = v->interfaces)
+            for (; i->id; ++i)
+                if (i->id == id) return i;
+    return ps_find_guid(obj->vmt, id);
 }
 inline bool ps_supports(PsObject* obj, const char* id) {
     return ps_find_interface(obj, id) != nullptr;

@@ -333,7 +333,7 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         if (left.is_type) invalid();
         if (l->kind != Kind::Class && l->kind != Kind::Nil && l->kind != Kind::Interface) invalid();
         if (r->kind == Kind::Interface && right.is_type) {
-            String iid = quoted(r->guid.empty() ? r->tag : r->guid);
+            String iid = r->interface_id();
             String args = "((PsObject*)(" + left.code + ")," + iid + ")";
             if (op == "is") return result(b.boolean, "ps_supports" + args);
             effect = true;

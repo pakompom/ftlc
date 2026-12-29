@@ -227,7 +227,6 @@ static void prepare_class(Type* t) {
     }
 }
 
-static String iid(Type* t) { return quoted(t->guid.empty() ? t->tag : t->guid); }
 
 static String interface_tables(Compiler& c, Type* t, const String& linkage) {
     if (t->interfaces.empty()) return {};
@@ -260,7 +259,7 @@ static String interface_tables(Compiler& c, Type* t, const String& linkage) {
             }
             if (i->methods.empty()) tables += "{nullptr,-1}";
             tables += "};\n";
-            entries += "{" + iid(i) + "," + table + "},";
+            entries += "{" + i->interface_id() + "," + table + "},";
         }
     }
     return tables + linkage + "PsInterfaceTable " + t->tag + "_interfaces[] = {" + entries + "{nullptr,nullptr}};\n";
@@ -416,6 +415,8 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
         auto* t = types[i].get();
         if (selected && !selected->contains(t)) continue;
         if (t->kind == Kind::Record || t->kind == Kind::Class) out += "struct " + t->tag + ";\n";
+        if (t->kind == Kind::Interface)
+            out += "inline const char " + t->interface_id() + "[] = " + quoted(t->guid.empty() ? t->tag : t->guid) + ";\n";
         if ((t->kind == Kind::Class || t->has_vmt) && i < known) out += "extern PsVmt " + t->tag + "_vmt;\n";
         if (!t->objc_name.empty()) objc = true;
     }
@@ -524,7 +525,7 @@ String Parser::emit_call(Routine* r, Expr callee, const Vec<String>& args) {
     if (r->owner->kind == Kind::Interface && !r->external) {
         String sig = r->result->cpp + "(*)(PsObject*";
         for (auto& p : r->params) sig += "," + param_type(p);
-        return "ps_interface_call<" + sig + ")>(" + self + "," + objects::iid(r->owner) + ","
+        return "ps_interface_call<" + sig + ")>(" + self + "," + r->owner->interface_id() + ","
             + std::to_string(r->slot) + list + ")";
     }
     if (!r->owner->objc_name.empty()) {
