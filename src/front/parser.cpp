@@ -1788,9 +1788,8 @@ void Parser::end_translation_unit() {
     if (!contracts_.empty()) check_undefined_contracts();
     finish_noproto_calls(false);
     bool group_end = unit_langs_ ? lang_at(pos_ - 1) != lang_at(pos_) || !lang_at(pos_ - 1) : !cxx();
-    if (group_end) header_statics_.clear();
-    else unit_header_statics();
     if (group_end) {
+        header_statics_.clear();
         tu_local_.insert(tu_local_.end(), group_local_.begin(), group_local_.end());
         tu_tags_.insert(tu_tags_.end(), group_tags_.begin(), group_tags_.end());
         group_local_.clear();
@@ -1825,8 +1824,11 @@ void Parser::end_translation_unit() {
                 break;
             }
     }
+    // Drop file-local using-declarations while their undo records still
+    // point at the current unit's variables, before cloning header statics.
     undo_unit_edits(unit_undo_);
     if (group_end) undo_unit_edits(group_undo_);
+    else unit_header_statics();
     for (const HdrExtern& h : tu_hdr_externs_)
         if (!any_of(table_[h.sym], [&](const Entry& e) {
                 return e.depth == 0 && e.kind == EntryKind::Var && e.ns == h.ns;
@@ -2054,7 +2056,10 @@ void Parser::unit_header_statics() {
         c->id = -1;
         c->referenced = c->addr_taken = false;
         prog_.globals.push_back(c);
-        st[i - 1].p = c;
+        // A using-declaration in a shared header and the original name
+        // must continue to denote the same object in the next unit.
+        while (i-- > 0)
+            if (st[i].depth == 0 && st[i].p == v) st[i].p = c;
         copies[v] = c;
         v = c;
     }
