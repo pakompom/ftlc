@@ -112,6 +112,228 @@ struct Control {
     }
 };
 
+// Track possible assignments. A warning means no reachable predecessor
+// supplies a value, including at a join reached via a backwards goto.
+// Taking an address is a possible write. Escaping aliases and captured
+// storage are left out where a local graph cannot see the writer.
+struct Initialization {
+    static constexpr u32 none = UINT32_MAX;
+    struct Targets {
+        u32 leave = 0, stop = none, again = none, handler = none;
+    };
+    struct Edge {
+        u32 to;
+        u32 when = none;
+    };
+    struct Block {
+        const Statement* statement = nullptr;
+        SmallVec<Edge, 2> next;
+        u32 resume = none;
+        u64 assigned = 0, in = 0;
+        bool reached = false, queued = false;
+    };
+    Vec<Block> blocks;
+    UnorderedMap<const Statement*, u32> labels;
+    Vec<u32> pending;
+    Vec<Symbol*> locals;
+    UnorderedMap<Symbol*, u32> index;
+    Symbol* result = nullptr;
+
+    u32 block(const Statement* s = nullptr) {
+        u32 i = blocks.size();
+        blocks.emplace_back().statement = s;
+        return i;
+    }
+
+    void edge(u32 i, u32 to, u32 when = none) {
+        if (to != none) blocks[i].next.push_back({to, when});
+    }
+
+    u32 build(const Statement& s, u32 next, Targets target) {
+        if (s.op == Op::Block || s.op == Op::List || s.op == Op::Handler || s.op == Op::Arm) {
+            for (usize n = s.parts.size(); n; --n)
+                next = build(s.parts[n - 1], next, target);
+            return next;
+        }
+        u32 i = block(&s);
+        auto branch = [&](u32 yes, u32 no) {
+            auto& cond = s.args[0];
+            if (!cond.constant || cond.value) edge(i, yes);
+            if (!cond.constant || !cond.value) edge(i, no);
+        };
+        switch (s.op) {
+        case Op::Label:
+            labels[&s] = i;
+            edge(i, build(s.parts[0], next, target));
+            break;
+        case Op::Goto: pending.push_back(i); break;
+        case Op::Exit: edge(i, target.leave); break;
+        case Op::Break: edge(i, target.stop); break;
+        case Op::Continue: edge(i, target.again); break;
+        case Op::Raise: case Op::Reraise: edge(i, target.handler); break;
+        case Op::If: {
+            u32 yes = build(s.parts[0], next, target);
+            u32 no = s.parts.size() == 1 ? next : build(s.parts[1], next, target);
+            branch(yes, no);
+            break;
+        }
+        case Op::While: case Op::Repeat: {
+            target.stop = next;
+            target.again = i;
+            u32 body = build(s.parts[0], i, target);
+            if (s.op == Op::While) branch(body, next);
+            else {
+                branch(next, body);
+                return body;
+            }
+            break;
+        }
+        case Op::Counted: case Op::Elements: case Op::Enumerator: {
+            // Neither bound nor the enumerable is evaluated on a back edge.
+            target.stop = next;
+            target.again = block();
+            edge(i, target.again);
+            edge(target.again, next);
+            edge(target.again, build(s.parts[0], target.again, target));
+            break;
+        }
+        case Op::With: edge(i, build(s.parts[0], next, target)); break;
+        case Op::Case:
+            for (auto& arm : s.parts) edge(i, build(arm, next, target));
+            if (!s.exhaustive) edge(i, next);
+            break;
+        case Op::Except: {
+            u32 dispatch = block();
+            for (usize j = 1; j < s.parts.size(); ++j) edge(dispatch, build(s.parts[j], next, target));
+            if (s.parts.back().match) edge(dispatch, target.handler);
+            target.handler = dispatch;
+            edge(i, build(s.parts[0], next, target));
+            break;
+        }
+        case Op::Finally: {
+            // Share the cleanup graph, including nested finally blocks.
+            // Only activate a continuation when its entry was reached.
+            // In particular, rethrowing must not create a normal return.
+            u32 resume = block();
+            u32 clean = build(s.parts[1], resume, target);
+            auto route = [&](u32 destination) {
+                if (destination == none) return clean;
+                u32 entry = block();
+                blocks[entry].resume = resume;
+                edge(entry, clean);
+                edge(resume, destination, entry);
+                return entry;
+            };
+            if (s.transfers & transfer_bit(Op::Exit)) target.leave = route(target.leave);
+            if (s.transfers & transfer_bit(Op::Break)) target.stop = route(target.stop);
+            if (s.transfers & transfer_bit(Op::Continue)) target.again = route(target.again);
+            target.handler = route(target.handler);
+            edge(i, build(s.parts[0], route(next), target));
+            break;
+        }
+        default:
+            if (s.op != Op::Call || !s.args[0].terminates) edge(i, next);
+            break;
+        }
+        if (target.handler != none && !s.protected_block() &&
+            (s.op == Op::Call || s.store || any_of(s.args, [](const Expr& e) { return e.effect; })))
+            edge(i, target.handler);
+        return i;
+    }
+
+    void solve(u32 entry, u32 first) {
+        auto bit = [&](Symbol* sym) -> u64 {
+            auto it = index.find(sym);
+            if (it == index.end() || it->second - first >= 64) return 0;
+            return u64{1} << (it->second - first);
+        };
+        for (auto& b : blocks) {
+            b.in = b.assigned = 0;
+            b.reached = false;
+            if (auto* s = b.statement) {
+                for (auto& use : s->uses)
+                    if (use.mode == Access::Write || use.mode == Access::Update || use.mode == Access::Address)
+                        b.assigned |= bit(use.symbol);
+                if (s->op == Op::Exit && s->store) b.assigned |= bit(result);
+            }
+        }
+        Vec<u32> work{entry};
+        blocks[entry].reached = blocks[entry].queued = true;
+        auto enqueue = [&](u32 i) {
+            if (!blocks[i].queued) work.push_back(i);
+            blocks[i].queued = true;
+        };
+        while (!work.empty()) {
+            auto& from = blocks[take_back(work)];
+            from.queued = false;
+            u64 out = from.in | from.assigned;
+            for (auto dest : from.next) {
+                if (dest.when != none && !blocks[dest.when].reached) continue;
+                auto& to = blocks[dest.to];
+                if (to.reached && !(out & ~to.in)) continue;
+                if (!to.reached && to.resume != none && blocks[to.resume].reached) enqueue(to.resume);
+                to.in |= out;
+                to.reached = true;
+                enqueue(dest.to);
+            }
+        }
+        u64 warned = 0;
+        // Blocks need not be numbered in source order. The tokens of one
+        // routine, including any included source, form a single sequence.
+        At first_read[64]{};
+        if (warn_on(Warn::Uninitialized)) for (auto& b : blocks) {
+            if (!b.reached || !b.statement) continue;
+            u64 available = b.in;
+            for (auto& use : b.statement->uses) {
+                if (use.mode == Access::Unevaluated) continue;
+                u64 mask = bit(use.symbol);
+                if (!mask || (mask & available)) continue;
+                if (use.mode == Access::Read || use.mode == Access::Update) {
+                    At& location = first_read[std::countr_zero(mask)];
+                    if (!location || use.at < location) location = use.at;
+                    warned |= mask;
+                }
+                if (use.mode != Access::Read) available |= mask;
+            }
+        }
+        for (u64 bits = warned; bits; bits &= bits - 1) {
+            unsigned n = std::countr_zero(bits);
+            auto* sym = locals[first + n];
+            String name = sym == result ? "function result" :
+                "local variable '" + sym->at->spelling() + "'";
+            warn_at(Warn::Uninitialized, *first_read[n], name + " is read before assignment");
+        }
+        auto& end = blocks[0];
+        if (end.reached && (bit(result) & ~(end.in | warned)))
+            warn_at(Warn::ReturnType, *result->at, "function '" + result->at->spelling() + "' returns without setting its result");
+    }
+
+    void run(const Statement& root, Routine* proc) {
+        if (!proc || proc->main || !proc->at->file || proc->at->file->starts_with('<')) return;
+        bool reads = warn_on(Warn::Uninitialized);
+        if (!reads && !warn_on(Warn::ReturnType)) return;
+        auto add = [&](Symbol* sym) {
+            if (!sym || !sym->init.empty() || sym->absolute) return;
+            Type* t = sym->type;
+            if (!t->ordinal() && !t->real() && !t->pointer() && t->kind != Kind::Proc) return;
+            if (contains(proc->captures, sym)) return;
+            index[sym] = locals.size();
+            locals.push_back(sym);
+        };
+        if (reads) for (auto* v : proc->scope->vars)
+            if (v->role == Role::Var && v->referenced) add(v);
+        result = proc->scope->local("result");
+        if (result && result->role == Role::Result && !proc->no_return) add(result);
+        else result = nullptr;
+        if (locals.empty()) return;
+        for (auto* v : proc->scope->vars) if (v->absolute) index.erase(v->absolute_target);
+        block(); // ordinary return
+        u32 entry = build(root, 0, {});
+        for (auto i : pending) edge(i, labels.at(blocks[i].statement->target));
+        for (u32 first = 0; first < locals.size(); first += 64) solve(entry, first);
+    }
+};
+
 // A scalar inline whose alternatives both assign the result has a saved
 // result slot in the caller's Delphi argument preparation. Inspect the
 // actual branches rather than just counting writes in the routine.
@@ -138,6 +360,7 @@ void analyze(Statement& root, Routine* proc) {
     Control control{proc};
     control.visit(root);
     control.resolve_gotos();
+    Initialization{}.run(root, proc);
     if (proc && proc->inline_hint && !proc->no_inline && !proc->owner &&
         (proc->result->ordinal() || proc->result->real()))
         proc->saved_selector = selector(root, proc->scope->local("result"));
