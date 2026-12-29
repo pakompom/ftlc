@@ -150,8 +150,9 @@ def test_invalid_generic_types(compiler, work):
         ("TBox<T> = record Value: T end;", "TBox", "generic type requires type arguments"),
         ("TBox = Integer;", "TBox<Integer>", "type is not generic"),
         ("TBox<T, T> = record Value: T end;", "Integer", "duplicate identifier"),
-        ("TBox<T> = record Value: Missing end;", "Integer", "unknown type 'Missing'"),
-        ("TBox<T: class> = class end;", "Integer", "generic type constraints are unsupported"),
+        ("TBox<T> = record Value: Missing end;", "TBox<Integer>", "unknown type 'Missing'"),
+        ("TBox<T: class> = class end;", "TBox<Integer>", "does not satisfy the constraint of 'T', expected a class"),
+        ("TBox<const N: Integer> = class end;", "TBox<Integer>", "expected a constant generic argument"),
     ):
         reject(compiler, work, f"program Invalid; type {declaration} var X: {use}; begin end.", diagnostic)
     reject(compiler, work, """
@@ -316,19 +317,13 @@ type TBox<T> = class
 end;
 var B: TBox<Integer>;
 begin end.
-""", "generic specialization produces duplicate method signatures")
+""", "duplicate routine 'put'")
     reject(compiler, work, """
 program Invalid;
 type TBox<T> = class procedure Put(X: T); end;
 var B: TBox<Integer>;
 begin end.
 """, "missing body of 'put'")
-    reject(compiler, work, """
-program Invalid;
-type TBox<T> = record Value: T end;
-     TOuter<T> = record Bytes: array[0..SizeOf(TBox<T>)] of Byte end;
-begin end.
-""", "layout depends on a generic type parameter")
 
 
 def test_generic_record_operator(compiler, work):
@@ -407,3 +402,213 @@ program Pointer;
 type generic TBox<T> = record end; PBox = ^TBox;
 begin end.
 """, "generic type requires type arguments")
+
+
+def test_dependent_members_and_routines(compiler, work):
+    # Nested types, constants, class variables and layouts depend on the
+    # arguments. Methods can have parameters of their own.
+    source = """
+program Collections;
+{$mode delphi}
+type
+  TList<T> = class
+  public type
+    TItems = array of T;
+    TEnum = record
+      List: TList<T>; Pos: Integer;
+      function MoveNext: Boolean;
+      function GetCurrent: T;
+      property Current: T read GetCurrent;
+    end;
+    PItem = ^T;
+  private
+    FItems: TItems;
+    class var Made: Integer;
+    const Width = SizeOf(T);
+    var FCount: Integer;
+  public
+    constructor Create;
+    function Add(const X: T): Integer;
+    function GetEnumerator: TEnum;
+    function Map<U>(F: Integer; const X: U): U;
+    property Items: TItems read FItems;
+  end;
+  TPair<K, V> = record Key: K; Value: V end;
+  TMap<K, V: class> = class
+    Pairs: TList<TPair<K, V>>;
+  end;
+  TBuf<T; const N: Integer> = record
+    Data: array[0..N-1] of T;
+    function Len: Integer;
+  end;
+  TUtil = class
+    class function Max<T>(A, B: T): T; static;
+    function Id<T>(A: T): T;
+  end;
+constructor TList<T>.Create; begin Inc(Made) end;
+function TList<T>.Add(const X: T): Integer;
+const Zero: T = Default(T);
+begin SetLength(FItems, FCount + 1); FItems[FCount] := X; Result := FCount; Inc(FCount) end;
+function TList<T>.GetEnumerator: TEnum; begin Result.List := Self; Result.Pos := -1 end;
+function TList<T>.Map<U>(F: Integer; const X: U): U; begin WriteLn(F, ' ', SizeOf(T), SizeOf(U)); Result := X end;
+function TList<T>.TEnum.MoveNext: Boolean; begin Inc(Pos); Result := Pos < List.FCount end;
+function TList<T>.TEnum.GetCurrent: T; begin Result := List.FItems[Pos] end;
+function TBuf<T, N>.Len: Integer; begin Result := N end;
+class function TUtil.Max<T>(A, B: T): T; begin if A > B then Result := A else Result := B end;
+function TUtil.Id<T>(A: T): T; begin Result := A end;
+procedure Swap<T>(var A, B: T); var C: T; begin C := A; A := B; B := C end;
+function Sum<T>(const A: array of T): T; var X: T; begin Result := Default(T); for X in A do Result := Result + X end;
+var L: TList<string>; S: string; B: TBuf<Word, 5>; I, J: Integer; U: TUtil; LI: TList<Integer>; P: TPair<Integer, string>;
+begin
+  L := TList<string>.Create; L.Add('a'); L.Add('bc');
+  for S in L do Write(S, ';'); WriteLn(TList<string>.Made, TList<Integer>.Made, L.Width);
+  WriteLn(L.Map<Byte>(4, 7));
+  WriteLn(B.Len, SizeOf(B));
+  I := 1; J := 2; Swap<Integer>(I, J); WriteLn(I, J); Swap(I, J); WriteLn(I, J);
+  WriteLn(TUtil.Max<Double>(1.5, 2.5):0:1, TUtil.Max(4, 9), TUtil.Max('a', 'c'));
+  WriteLn(U.Id<string>('x'), U.Id(12));
+  WriteLn(Sum<Integer>([1,2,3]), Sum<string>(['q','w']));
+  LI := TList<Integer>.Create; LI.Add(5); for I in LI do WriteLn(I);
+  P.Key := 1; P.Value := 'v'; WriteLn(P.Key, P.Value)
+end.
+"""
+    expected = ("a;bc;108\n4 81\n7\n510\n21\n12\n2.59c\nx12\n6qw\n5\n1v\n")
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, expected, flags=flags)
+
+
+def test_objfpc_generic_routines(compiler, work):
+    source = """
+program Routines;
+{$mode objfpc}
+{$modeswitch implicitfunctionspecialization}
+type
+  generic TBox<T: class> = class
+    V: T;
+    generic function Conv<U>(X: U): U;
+  end;
+  TO1 = class(TObject) end;
+  TOB = specialize TBox<TO1>;
+generic function Max<T>(A, B: T): T;
+begin if A > B then Exit(A); Result := B end;
+generic procedure Show<T>(X: T); forward;
+generic procedure Show<T>(X: T);
+begin WriteLn(X) end;
+generic function TBox.Conv<U>(X: U): U;
+begin Result := X end;
+var B: TOB;
+begin
+  WriteLn(specialize Max<Integer>(3, 4), Max(7, 6));
+  specialize Show<string>('s'); Show(True);
+  B := TOB.Create; WriteLn(B.specialize Conv<Integer>(8)); B.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "47\ns\nTRUE\n8\n", flags=flags)
+
+
+def test_specializations_requested_by_bodies(compiler, work):
+    # Several objects ask for the same types without a common declaration.
+    # They must share class variables, class constructors and identity.
+    boxes = """
+unit boxes;
+{$mode delphi}
+interface
+type
+  TBox<T> = class
+    type TNode = record V: T; N: Integer; end;
+    class var Made: Integer; Last: T; Log: string;
+    var Node: TNode;
+    class constructor Create;
+    class destructor Destroy;
+    constructor Create(const V: T);
+    function Show: string; virtual;
+  end;
+implementation
+function Mark(N: Integer): string; begin Str(N, Result); Result := '#' + Result end;
+class constructor TBox<T>.Create; begin Made := 100; Log := 'log' end;
+class destructor TBox<T>.Destroy; begin WriteLn('closed ', Made, Log) end;
+constructor TBox<T>.Create(const V: T); begin Node.V := V; Inc(Made); Last := V; Node.N := Made end;
+function TBox<T>.Show: string; begin Result := Mark(Node.N) + Log end;
+end.
+"""
+    left = """
+unit left;
+{$mode delphi}
+interface
+function Make(N: Integer): TObject;
+implementation
+uses boxes;
+function Make(N: Integer): TObject; begin Result := TBox<Integer>.Create(N) end;
+end.
+"""
+    right = """
+unit right;
+{$mode delphi}
+interface
+procedure Use(O: TObject);
+implementation
+uses boxes;
+procedure Use(O: TObject);
+var S: TBox<string>;
+begin
+  WriteLn(O is TBox<Integer>, ' ', O is TBox<string>, ' ', TBox<Integer>(O).Show, ' ', TBox<Integer>.Made, ' ', TBox<Integer>.Last);
+  S := TBox<string>.Create('q'); WriteLn(S.Show, S.Last); S.Free
+end;
+end.
+"""
+    source = """
+program main;
+{$mode delphi}
+uses left, right, boxes;
+var O: TObject; B: TBox<Integer>;
+  P: reference to procedure(X: Integer);
+begin
+  O := Make(5); Use(O); O.Free;
+  P := procedure(X: Integer)
+    type TPair = record A, B: Integer; end;
+    var R: TPair; L: TBox<TPair>;
+    begin R.A := X; R.B := X * 2; L := TBox<TPair>.Create(R); WriteLn(L.Node.V.B, L.Made); L.Free end;
+  P(4);
+  B := TBox<Integer>.Create(8); WriteLn(B.Show, B.Made); B.Free
+end.
+"""
+    expected = """\
+TRUE FALSE #101log 101 5
+#101logq
+8101
+#102log102
+closed 101log
+closed 102log
+closed 101log
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, expected, files={"boxes.pas": boxes, "left.pas": left, "right.pas": right}, flags=flags)
+    # An edited generic body reaches every object holding a copy.
+    boxes = boxes.replace("'#' + Result", "'@' + Result")
+    check(compiler, work, source, expected.replace("#", "@"),
+          files={"boxes.pas": boxes, "left.pas": left, "right.pas": right}, flags=("--separate",))
+
+
+def test_interface_types_before_implementation_uses(compiler, work):
+    check(compiler, work, """
+program Main;
+uses Handles;
+begin WriteLn(SizeOf(Open(3)), ' ', Open(3)) end.
+""", "8 4\n", files={"Handles.pas": """
+unit Handles;
+interface
+type THandle = Int64;
+function Open(Value: THandle): THandle;
+implementation
+uses Narrow;
+function Open(Value: THandle): THandle;
+begin Result := Value + SizeOf(Narrow.THandle) div 2 end;
+end.
+""", "Narrow.pas": """
+unit Narrow;
+interface
+type THandle = Word;
+implementation
+end.
+"""})

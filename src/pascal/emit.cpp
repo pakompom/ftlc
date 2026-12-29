@@ -14,11 +14,17 @@ String param_type(const Param& p) {
     return cpp;
 }
 
+// The pointer through which a method reaches its object.
+static String self_type(Routine* r) {
+    if (r->class_method) return "PsVmt*";
+    if (r->owner->kind != Kind::Helper) return r->owner->tag + "*";
+    return r->owner->base->cpp + (r->owner->record_receiver() ? "*" : "");
+}
+
 static String parameter_list(Routine* r, bool names) {
     String args;
     if (r->owner && !r->is_static) {
-        args = r->class_method ? "PsVmt*" : r->owner->kind == Kind::Helper
-            ? r->owner->base->cpp + "*" : r->owner->tag + "*";
+        args = self_type(r);
         if (names) args += " ps_self";
     }
     for (auto& p : r->params) {
@@ -64,6 +70,18 @@ String Compiler::prototype(Routine* r) {
     return "extern \"C\" " + signature(r, false) + ";\n";
 }
 
+static String storage(const Symbol* v) {
+    String out = v->threadvar ? "thread_local " : "";
+    return out + v->type->cpp + " " + v->cpp;
+}
+
+static String global_value(const Symbol* v) {
+    if (v->init.empty()) return "{};\n";
+    // Captures by reference are not allowed outside a function.
+    if (v->init.find("[&]") != String::npos) return " = [](){return " + v->init + ";}();\n";
+    return " = " + v->init + ";\n";
+}
+
 String Compiler::import_scope(Scope* s, const Mentions& used) {
     String out;
     for (auto* v : s->vars) {
@@ -71,8 +89,7 @@ String Compiler::import_scope(Scope* s, const Mentions& used) {
         if (!v->external_name.empty()) {
             validate_external(v->at, v->external_name);
             out += "extern \"C\" " + v->type->cpp + " " + v->cpp + ";\n";
-        } else if (used.contains(v->cpp))
-            out += String("extern ") + (v->threadvar ? "thread_local " : "") + v->type->cpp + " " + v->cpp + ";\n";
+        } else if (used.contains(v->cpp)) out += "extern " + storage(v) + ";\n";
     }
     return out;
 }
@@ -87,20 +104,32 @@ String Compiler::emit_scope(Scope* s, bool global) {
             continue;
         }
         if (v->absolute) continue;
-        if (v->threadvar) out += "thread_local ";
-        else if (!global && v->typed_const) out += "static ";
-        out += v->type->cpp + " " + v->cpp;
-        if (!v->init.empty()) {
-            if (global && v->init.find("[&]") != String::npos) out += " = [](){return " + v->init + ";}()";
-            else out += " = " + v->init;
-        } else out += "{}";
-        out += ";\n";
+        if (v->boxed) {
+            out += v->box_reference() + "\n";
+            if (!v->init.empty()) out += v->cpp + "=" + v->init + ";\n";
+            continue;
+        }
+        if (!global && v->typed_const) out += "static ";
+        out += storage(v);
+        if (global) out += global_value(v);
+        else out += v->init.empty() ? "{};\n" : " = " + v->init + ";\n";
     }
     return out;
 }
 
+// Class variables, typed constants and class constructors of specializations
+// that only a routine body asked for. The linker joins identical copies.
+String Compiler::emit_late_storage() {
+    String out;
+    for (auto* v : late_variables)
+        if (!v->absolute) out += "inline " + storage(v) + global_value(v);
+    for (auto* r : late_class_inits)
+        out += "inline PsLateClass " + r->cpp + "_late{&" + r->cpp + "," + (r->destructor ? "true" : "false") + "};\n";
+    return out;
+}
+
 bool owns_storage(const Symbol* v) {
-    return v->type->managed && !v->threadvar && !v->absolute && v->external_name.empty()
+    return v->type->managed && !v->boxed && !v->threadvar && !v->absolute && v->external_name.empty()
         && (v->role == Role::Var || v->typed_const);
 }
 
@@ -125,9 +154,82 @@ static String local_cleanup(Routine* r) {
     }
     for (usize i = r->params.size(); i; --i) {
         auto& p = r->params[i - 1];
-        if (p.pass == Pass::Value && p.type->managed) guard(r->scope->local(p.name));
+        if (p.pass == Pass::Value && p.type->managed && !r->scope->local(p.name)->boxed) guard(r->scope->local(p.name));
     }
     return out;
+}
+
+static bool is_self(Symbol* s) { return s->scope->owner && s->name == "self"; }
+
+// Storage shared by a call and the closures it creates.
+String Compiler::box_type(Routine* r) {
+    String out = "struct " + r->cpp + "_boxed{int ps_refs=1;\n";
+    for (auto* s : r->boxed) {
+        if (is_self(s)) out += self_type(s->frame()) + " ps_self;\n";
+        else if (s->typed_const) out += s->type->cpp + "* " + s->cpp + "_static;\n";
+        else out += s->type->cpp + " " + s->cpp + "{};\n";
+    }
+    return out + "};\n";
+}
+
+// Rebind the names of boxed storage at the start of a closure's body.
+// Other nested routines reach it through the frame of their parent.
+static String unbox(Routine* r) {
+    String out;
+    if (!r->anonymous) return out;
+    for (auto* s : r->outer) {
+        String box = s->frame()->cpp + "_box->";
+        if (is_self(s)) out += "auto ps_self=" + box + "ps_self;\n";
+        else if (s->typed_const) out += "auto& " + s->cpp + "=*" + box + s->cpp + "_static;\n";
+        else out += s->box_reference() + "\n";
+    }
+    return out;
+}
+
+// Every closure is a local class holding the boxes of the calls around it.
+// Its definition stays inside the expression that creates it.
+String Compiler::closure(Routine* r, Type* t, bool plain) {
+    Vec<Routine*> owners;
+    if (plain && !r->outer.empty())
+        error(*r->at, "an anonymous routine that uses enclosing variables needs a function reference type");
+    String text = emit_routine(r);
+    for (auto* s : r->outer) {
+        Routine* owner = s->frame();
+        s->boxed = true;
+        if (!contains(owner->boxed, s)) owner->boxed.push_back(s);
+        if (!contains(owners, owner)) owners.push_back(owner);
+        for (const auto& p : owner->params)
+            if (p.name == s->name && (p.pass == Pass::Var || p.pass == Pass::Out || p.type->kind == Kind::Open || p.type == b.untyped))
+                error(*r->at, "an anonymous routine cannot capture parameter '" + s->name + "'", p.at, "declared here");
+    }
+    for (auto* owner : owners)
+        for (auto* q = r->parent; q != owner; q = q->parent)
+            if (!contains(q->boxes, owner)) q->boxes.push_back(owner);
+    String args, names, fields, init;
+    for (usize i = 0; i < r->params.size(); ++i) {
+        String name = "a" + std::to_string(i);
+        args += "," + param_type(r->params[i]) + " " + name;
+        names += (i ? "," : "") + name;
+    }
+    String base = "PsClosure<" + r->result->cpp;
+    for (const Param& p : r->params) base += "," + param_type(p);
+    base += ">";
+    String name = r->cpp + "_closure";
+    for (auto* owner : owners) {
+        String box = owner->cpp + "_box";
+        fields += "PsBox<" + owner->cpp + "_boxed> " + box + ";\n";
+        init += "," + box;
+    }
+    String out = "([&]{struct " + name + ":" + base + "{\n" + fields + text;
+    if (plain) {
+        // Without any captured state a call only needs an empty closure.
+        out += "static " + r->result->cpp + " plain(" + (args.empty() ? args : args.substr(1)) + "){" + name +
+               " self{};return self." + r->cpp + "(" + names + ");}\n";
+        return out + "};return &" + name + "::plain;}())";
+    }
+    out += "static " + r->result->cpp + " enter(" + base + "* self" + args + "){return ((" + name + "*)self)->" + r->cpp + "(" + names + ");}\n";
+    out += "static void destroy(" + base + "* self){delete (" + name + "*)self;}\n";
+    return out + "};return " + t->cpp + "(new " + name + "{{&" + name + "::enter,&" + name + "::destroy}" + init + "});}())";
 }
 
 String Compiler::emit_routine(Routine* r) {
@@ -135,9 +237,36 @@ String Compiler::emit_routine(Routine* r) {
         if (r->external || r->abstract || (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface))) return {};
         error(*r->at, "missing body of '" + r->name + "'");
     }
-    String out;
+    // Bind children first to discover their captures, then the statements,
+    // which can still move storage of this frame into its box.
+    String methods, body;
+    for (auto* child : r->children) methods += emit_routine(child);
+    {
+        Parser p(*this, r->scope, r->body);
+        p.binding_limit = r->binding_limit;
+        body = p.routine_body();
+        if (!p.done()) p.fail("unexpected input in routine body");
+    }
+    String out = unbox(r);
     String cell = r->cpp + "_result";
-    if (r->result != b.nothing) out += r->result->cpp + " " + cell + "{};\n";
+    if (!r->boxed.empty()) {
+        out += box_type(r) + "PsBox<" + r->cpp + "_boxed> " + r->cpp + "_box(new " + r->cpp + "_boxed);\n";
+        String shadow;
+        for (auto* s : r->boxed) {
+            String place = r->cpp + "_box->";
+            if (is_self(s)) out += place + "ps_self=ps_self;\n";
+            else for (const auto& p : r->params) if (p.name == s->name) {
+                out += place + s->cpp + "=" + s->cpp + ";\n";
+                shadow += s->box_reference() + "\n";
+            }
+        }
+        // References to boxed parameters hide the originals.
+        out += "{\n" + shadow;
+    }
+    if (r->result != b.nothing) {
+        auto* result = r->scope->local("result");
+        out += result && result->boxed ? result->box_reference() + "\n" : r->result->cpp + " " + cell + "{};\n";
+    }
     for (auto& p : r->params) {
         auto name = r->scope->local(p.name)->cpp;
         if (p.type->kind == Kind::Open && p.pass == Pass::Value) {
@@ -149,32 +278,33 @@ String Compiler::emit_routine(Routine* r) {
         }
     }
     out += emit_scope(r->scope, false);
+    for (auto* s : r->boxed)
+        if (s->typed_const) out += r->cpp + "_box->" + s->cpp + "_static=&" + s->cpp + ";\n";
     out += local_cleanup(r);
     if (!r->children.empty()) {
-        // Bind children first to discover their captures. One stack frame
-        // per invocation shares references across all sibling methods.
-        String methods;
-        for (auto* child : r->children) methods += emit_routine(child);
+        // One stack frame per invocation shares references across all
+        // sibling methods.
         out += "struct " + r->cpp + "_frame{\n";
         String init;
-        if (r->needs_parent) {
-            out += r->parent->cpp + "_frame& ps_parent;\n";
-            init = "*this";
-        }
+        auto field = [&](const String& decl, const String& value) {
+            out += decl + ";\n";
+            if (!init.empty()) init += ",";
+            init += value;
+        };
+        if (r->needs_parent) field(r->parent->cpp + "_frame& ps_parent", "*this");
         for (auto* s : r->captures) {
             // A record's Pascal Self is (*ps_self); capture the parameter
             // itself. decltype also preserves const and reference parameters.
-            String name = s->scope->owner && s->name == "self" ? "ps_self" : s->cpp;
-            out += "decltype(" + name + ")& " + name + ";\n";
-            if (!init.empty()) init += ",";
-            init += name;
+            String name = is_self(s) ? "ps_self" : s->cpp;
+            field("decltype(" + name + ")& " + name, name);
         }
+        Vec<Routine*> boxes;
+        for (auto* child : r->children) for (auto* owner : child->boxes)
+            if (!contains(boxes, owner)) boxes.push_back(owner);
+        for (auto* owner : boxes) field("PsBox<" + owner->cpp + "_boxed>& " + owner->cpp + "_box", owner->cpp + "_box");
         out += methods + "} " + r->cpp + "_env{" + init + "};\n";
     }
-    Parser p(*this, r->scope, r->body);
-    p.binding_limit = r->binding_limit;
-    out += p.routine_body();
-    if (!p.done()) p.fail("unexpected input in routine body");
+    out += body;
     // A reference can come from an inner routine as well as this body.
     for (auto* v : r->scope->vars)
         if (v->role == Role::Var && !v->referenced && !v->absolute && v->external_name.empty())
@@ -185,6 +315,7 @@ String Compiler::emit_routine(Routine* r) {
     if (never_returns(r))
         out += "fprintf(stderr,\"noreturn routine %s returned\\n\"," + quoted(r->at->spelling()) + ");exit(255);\n}";
     else out += r->result == b.nothing ? "return;\n}" : "return " + cell + ";\n}";
+    if (!r->boxed.empty()) out += "}";
     String prefix;
     if (r->at->file) prefix += "\n#line " + std::to_string(r->at->line) + " " + quoted(*r->at->file) + "\n";
     return prefix + signature(r) + "{\n" + out + "\n";
@@ -236,9 +367,9 @@ static void* ps_resource_data(const PsStr& type, const PsStr& name, int64_t& siz
 
 void Compiler::emit_startup(String& out, const String& run) {
     out += "\n#line 1 \"<Pascal startup>\"\nint main(int argc,char** argv){\nps_argc=argc;ps_argv=argv;\n";
-    out += "void (*ps_finish[" + std::to_string(order.size()) + "])();int ps_count=0;\n";
-    out += "try { try {\n" + run + "} catch (...) { while(ps_count)ps_finish[--ps_count](); throw; }\n";
-    out += "while(ps_count)ps_finish[--ps_count]();\n} catch (PsException& ex) {\n";
+    out += "static void (*finishers[" + std::to_string(order.size()) + "])();ps_finish=finishers;\n";
+    out += "try { try {\nps_run_late_classes(false);\n" + run + "} catch (...) { ps_shutdown(); throw; }\n";
+    out += "ps_shutdown();\n} catch (PsException& ex) {\n";
     out += "fprintf(stderr,\"Unhandled exception %s\",ex.object->vmt->name);\n";
     if (auto it = units.find("sysutils"); it != units.end()) {
         auto* exc = it->second->exports->local("exception");

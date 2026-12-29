@@ -48,7 +48,8 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
     Compiler& c = p.c;
     Type* a = argument_type(c, arg);
     if (ref && !arg.writable_argument(t)) return Invalid;
-    if (arg.sym && arg.sym->routine && t->kind == Kind::Proc)
+    if (arg.sym && arg.sym->routine && t->kind == Kind::Proc &&
+        (arg.sym->routine->result->kind != Kind::Proc || callback_target(arg, t)))
         return callback_target(arg, t) ? (arg.untyped_address ? Convert1 : Equivalent) : Invalid;
     if (arg.bare_routine()) {
         Overloads choices(arg);
@@ -59,6 +60,10 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
         }
         return Invalid;
     }
+    if (arg.closure && t->kind == Kind::Proc)
+        return !t->of_object && !t->nested && matching(t->params, a->params) && same_storage(t->result, a->result) ? Equivalent : Invalid;
+    if (t->kind == Kind::Proc && t->reference && a->kind == Kind::Proc && matching(t->params, a->params) &&
+        same_storage(t->result, a->result)) return a->reference ? Equivalent : Convert1;
     if (a == t) return Exact;
     if (a->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped) {
         if (!a->params.empty() && !a->params[0].def) return Invalid;
@@ -84,6 +89,7 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
         return Invalid;
     }
     if (same_storage(a, t)) return Equivalent;
+    if (object_upcast(a, t)) return Convert1;
     if (ref) return Invalid;
     if (a->kind == Kind::Int && t->kind == Kind::Int) {
         if (a->low < t->low || u64(a->high) > u64(t->high)) return Convert3;
@@ -128,7 +134,7 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
         Type* element = a == c.b.set ? arg.set_element : a->base;
         return !element || compatible_ordinal(t->base, element) ? Convert1 : Invalid;
     }
-    if (a == c.b.ptr && t->kind == Kind::Proc && !t->of_object) return Convert1;
+    if (a == c.b.ptr && t->kind == Kind::Proc && t->plain_code()) return Convert1;
     if (t->kind == Kind::Char && arg.literal && a->str() && utf16_literal(arg.text).size() == 1) return Convert1;
     if (t->kind == Kind::Interface && (a->kind == Kind::Class || a->kind == Kind::Interface) && inherits(a, t, p.binding_limit)) return Convert1;
     return Invalid;
@@ -177,7 +183,13 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
     // declared the name, even when the implementation adds more choices.
     bool operation = !sym->routine->operation.empty();
     bool method = sym->routine->owner && !operation;
-    Scope* nearest = method ? nullptr : sym->scope;
+    // Each specialization has its own scope. For overloading it belongs to
+    // the scope of its declaration.
+    auto home = [](Symbol* item) {
+        auto* instance = item->routine->instance;
+        return instance ? instance->declaration->scope : item->scope;
+    };
+    Scope* nearest = method ? nullptr : home(sym);
     if (!method && callee.candidates) {
         Module* unit = nearest->module;
         if (unit && nearest == unit->impl && unit->exports->local(sym->name, p.binding_limit))
@@ -196,8 +208,8 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
         if (!multiple) return r;
         // The nearest class is the first with a visible candidate of the
         // right arity. Suppress redeclarations only after both checks.
-        if (!nearest) nearest = item->scope;
-        if (method && item->scope != nearest) {
+        if (!nearest) nearest = home(item);
+        if (method && home(item) != nearest) {
             Overloads earlier(callee);
             bool hidden = false;
             while (auto* x = earlier.next()) {
@@ -216,7 +228,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
             // reporting failures in discarded candidates. A conversion's
             // own argument must be accepted without another user conversion.
             if (level == Invalid && !ref && !probe &&
-                (param.type->operator_operand() || args[i].type->operator_operand()) &&
+                p.overloadable(param.type, args[i].type) &&
                 r->operation != ":=" && r->operation != "explicit" &&
                 find_operator(p, at, ":=", {args[i]}, param.type, true))
                 level = UserConversion;
@@ -227,7 +239,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
         // FPC adds one unit of ordinal distance outside the scope that
         // supplied the name. An outer value parameter can still win when
         // a nearer var parameter cannot accept the actual.
-        if (!operation && (method || callee.candidates) && item->scope != nearest) rank.add(1);
+        if (!operation && (method || callee.candidates) && home(item) != nearest) rank.add(1);
         int how = found ? rank.compare(best) : -1;
         if (how < 0) {
             best = rank;
@@ -289,7 +301,8 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
         return {e, t, pass, e.type->kind == Kind::Dynamic ? Actual::Dynamic : Actual::Array};
     }
     if (ref) {
-        if (same_storage(e.type, t)) return {e, t, pass, Actual::Variable};
+        if (same_storage(e.type, t) || (t->object_type && object_upcast(e.type, t)))
+            return {e, t, pass, Actual::Variable};
         if (e.type->kind == Kind::Untyped) return {e, t, pass, Actual::Reinterpret};
         error(*at, "wrong variable type for '" + param->name + "', expected '" + display_type(t) +
               "' but got '" + display_type(e.type) + "'", param->at, "parameter declared here");
@@ -451,17 +464,19 @@ String Parser::sequenced(const String& prefix, const String& code) const {
     return proc ? "({" + prefix + code + ";})" : "([&](){" + prefix + "return " + code + ";}())";
 }
 
-static String nested_name(Routine* caller, Routine* target, At at) {
-    if (caller == target->parent) return caller->cpp + "_env." + target->cpp;
+String nested_frame(Routine* caller, Routine* target, At at) {
+    if (caller == target->parent) return caller->cpp + "_env";
     // Siblings (including mutually recursive routines) are methods on the
     // same frame. Only calls further out need explicit links between frames.
     String path;
-    for (auto* frame = caller ? caller->parent : nullptr; frame != target->parent; frame = frame->parent) {
-        if (!frame || !frame->parent) error(*at, "nested routine is outside its enclosing scope");
-        frame->needs_parent = true;
-        path += "ps_parent.";
+    for (auto* r = caller; ; r = r->parent) {
+        if (!r || !r->parent) error(*at, "nested routine is outside its enclosing scope");
+        // A closure can outlive the frame that owns the routine.
+        if (r->anonymous) error(*at, "an anonymous routine cannot use a nested routine of its enclosing routine");
+        if (r->parent == target->parent) return path.empty() ? "(*this)" : path;
+        r->parent->needs_parent = true;
+        path += path.empty() ? "ps_parent" : ".ps_parent";
     }
-    return path + target->cpp;
 }
 
 Expr Parser::call(Expr callee, Vec<Expr> args) {
@@ -516,7 +531,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     bool selector = r && (r->saved_selector ||
         (unit && unit->builtin && unit->name == "math" && (r->name == "min" || r->name == "max")));
     unsigned reserved = r && r->owner && !r->is_static ? (r->constructor ? 2 : 1) : 0;
-    bool bound = !r && callee.type->of_object;
+    bool bound = !r && (callee.type->of_object || callee.type->nested);
     if (bound) reserved = 1;
     Vec<Argument> info;
     Vec<calls::Actual> actual;
@@ -676,10 +691,12 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     if (r && r->owner) {
         if (r->constructor && callee.owner && callee.owner->kind == Kind::ClassRef && !callee.inherited)
             ret = callee.owner->base;
+        else if (r->constructor && !callee.inherited && !r->owner->object_type && callee.owner->kind == Kind::Record &&
+                 callee.receiver != "(*ps_self)") ret = callee.owner;
         code = emit_call(r, callee, actuals);
     } else {
         String name = r ? r->cpp : "(" + callee.code + ")";
-        if (r && r->nested && !r->external) name = nested_name(proc, r, call_at);
+        if (r && r->nested && !r->external) name = nested_frame(proc, r, call_at) + "." + name;
         if (name == "ps_power" || name == "ps_intpower" || name == "ps_acos" || name == "ps_asin" ||
             name == "ps_acos_single" || name == "ps_asin_single") {
             bool pc24_math = call_at->mode.pc24;

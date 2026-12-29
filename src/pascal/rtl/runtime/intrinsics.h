@@ -2,12 +2,45 @@
 #include <unistd.h>
 
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
-extern int ps_argc, ps_exitcode;
+extern int ps_argc, ps_exitcode, ps_finish_count;
 extern char** ps_argv;
+extern void (**ps_finish)();
+extern void* ps_exitproc;
+extern struct PsLateClass* ps_late_class;
 #else
-int ps_argc, ps_exitcode;
+int ps_argc, ps_exitcode, ps_finish_count;
 char** ps_argv;
+void (**ps_finish)();
+void* ps_exitproc;
+struct PsLateClass* ps_late_class;
 #endif
+// The class constructor or destructor of a specialization that the startup
+// code does not know. Constructors run before all units.
+struct PsLateClass {
+    void (*run)();
+    bool finish;
+    PsLateClass* next;
+    PsLateClass(void (*f)(), bool end) : run(f), finish(end), next(ps_late_class) { ps_late_class = this; }
+};
+PS_RTL void ps_run_late_classes(bool finish) {
+    for (auto* p = ps_late_class; p; p = p->next)
+        if (p->finish == finish) p->run();
+}
+// Units started so far, in order. Each entry leaves the list before it runs,
+// so Halt inside a finalization section continues with the remaining ones.
+PS_RTL void ps_shutdown() {
+    while (void* p = ps_exitproc) {
+        ps_exitproc = nullptr;
+        ((void(*)())p)();
+    }
+    while (ps_finish_count) ps_finish[--ps_finish_count]();
+    ps_run_late_classes(true);
+}
+[[noreturn]] PS_RTL void ps_halt(int code) {
+    ps_exitcode = code;
+    ps_shutdown();
+    exit(ps_exitcode);
+}
 PS_RTL PsStr ps_param(int i) { return i >= 0 && i < ps_argc ? PsStr(ps_argv[i]) : PsStr(); }
 [[noreturn]] void ps_assertion_failed(const PsStr& message);
 [[noreturn]] void ps_io_failed(int status, const PsStr& message);

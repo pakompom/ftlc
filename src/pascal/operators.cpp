@@ -142,7 +142,7 @@ Expr Parser::unary(At at, Expr e) {
     Type* t = e.type;
     if (e.prepared_call) return prepared_unary(std::move(e), [&](Expr v) { return unary(at, std::move(v)); });
     if (e.is_type || !t) error(*at, "expected operand of '" + at->text() + "'");
-    if (t->operator_operand())
+    if (overloadable(t, t))
         if (auto overloaded = operator_call(at, at->text(), {e})) return std::move(*overloaded);
     if (e.borrow) {
         Expr source = e;
@@ -255,7 +255,7 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     String cpp = operator_text(op);
     Type *l = left.type, *r = right.type;
     if (!l || !r) error(*at, "missing operand for '" + op + "'");
-    if (l->operator_operand() || r->operator_operand())
+    if (overloadable(l, r))
         if (auto overloaded = operator_call(at, op, {left, right})) return std::move(*overloaded);
     bool cmp = relation(op);
     bool boolean = l->kind == Kind::Bool && r->kind == Kind::Bool;
@@ -460,7 +460,8 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     };
     auto raw_pointer = [&](const Expr& e) { return e.type == b.ptr || e.type == b.nil || e.untyped_address; };
     auto check_pointers = [&](bool ordered) {
-        if (raw_pointer(left) || raw_pointer(right) || same_storage(l, r)) return;
+        if (raw_pointer(left) || raw_pointer(right) || same_storage(l, r) ||
+            object_upcast(l, r) || object_upcast(r, l)) return;
         // Only Delphi ordering accepts unrelated targets. Equality and
         // subtraction always require matching targets or a raw address.
         if (ordered && mode.delphi && (mode.pointer_math || (l->pointer_math && r->pointer_math))) return;
@@ -489,9 +490,10 @@ Expr Parser::binary(At at, Expr left, Expr right) {
             u64 a = left.value, z = right.value;
             return ordinal_value(b.boolean, constant_compare(op, a == z, a < z, a > z), false);
         }
-        if (l->of_object || r->of_object) {
+        auto fat = [](Type* t) { return t->kind == Kind::Proc && !t->plain_code(); };
+        if (fat(l) || fat(r)) {
             if (op != "=" && op != "<>") invalid();
-            if (!l->of_object) swap(left, right);
+            if (!fat(l)) swap(left, right);
             cpp = "==";
             String eq = infix(left.code, right.code);
             return result(b.boolean, op == "=" ? eq : "!" + eq);

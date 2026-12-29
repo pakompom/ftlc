@@ -113,6 +113,8 @@ inline PsObject* ps_as(PsObject* obj, PsVmt* c) {
 }
 // Abstract slots hold a routine that raises, so a call needs no test.
 inline PsCode ps_method(PsVmt* cls, int slot) { return cls->slots[slot]; }
+template<class T> PsVmt* ps_table(T* p) { return p->vmt; }
+inline PsVmt* ps_table(PsVmt* c) { return c; }
 inline PsCode ps_method(PsObject* p, int slot) { return ps_method(p->vmt, slot); }
 
 // The managed interface value has a single owning object pointer. Each
@@ -192,33 +194,34 @@ decltype(auto) ps_interface_call(PsObject* obj, const char* id, int slot, A&&...
     return fn(obj, (A&&)args...);
 }
 
-// Destroys the instance unless its construction ran to completion.
-struct PsConstruction {
-    PsObject* object;
+// A destructor that raises replaces the exception that stopped the
+// construction. That is only possible once a handler has caught it.
+[[noreturn]] __attribute__((noinline, cold)) inline void ps_abandon(PsObject* p, bool constructed) {
+    ps_destroy(p, constructed);
+    throw;
+}
+template<class T, class F, class... A> T* ps_construct(PsVmt* cls, F fn, int slot, A&&... args) {
+    auto* p = ((PsAllocator)cls->slots[1])(cls);
     bool constructed = false;
-    explicit PsConstruction(PsVmt* cls) : object(((PsAllocator)cls->slots[1])(cls)) {}
-    PsConstruction(const PsConstruction&) = delete;
-    PsObject* finish() {
+    try {
+        if (slot >= 0) fn = (F)ps_method(cls, slot);
+        fn((T*)p, (A&&)args...);
         // AfterConstruction may raise, but its object is fully constructed
         // and must receive BeforeDestruction during unwinding.
         constructed = true;
-        auto* p = object;
         ((PsLife)p->vmt->slots[3])(p);
-        object = nullptr;
-        return p;
-    }
-    __attribute__((noinline, cold)) void abandon() { ps_destroy(object, constructed); }
-    ~PsConstruction() { if (object) abandon(); }
-};
-template<class T, class F, class... A> T* ps_construct(PsVmt* cls, F fn, int slot, A&&... args) {
-    PsConstruction made(cls);
-    if (slot >= 0) fn = (F)ps_method(cls, slot);
-    fn((T*)made.object, (A&&)args...);
-    return (T*)made.finish();
+    } catch (...) { ps_abandon(p, constructed); }
+    return (T*)p;
 }
 template<class F, class T, class... A> decltype(auto) ps_virtual(T* p, int slot, A&&... args) {
-    F fn = (F)ps_method(p, slot);
+    F fn = (F)ps_method(ps_table(p), slot);
     return fn(p, (A&&)args...);
+}
+// An old-style object holds its table wherever its first virtual method,
+// constructor or destructor was declared.
+template<class T, class F, class... A> void ps_object_init(T& p, PsVmt* cls, F fn, A&&... args) {
+    p.vmt = cls;
+    fn(&p, (A&&)args...);
 }
 
 template<class F> struct PsMethod {
@@ -232,5 +235,63 @@ template<class F> struct PsMethod {
     explicit operator uintptr_t() const { return (uintptr_t)code; }
     template<class... A> decltype(auto) operator()(A&&... args) const {
         return code(data, (A&&)args...);
+    }
+};
+
+// Storage of a call that its closures share by reference.
+template<class T> struct PsBox {
+    T* cell;
+    explicit PsBox(T* p) : cell(p) {}
+    PsBox(const PsBox& x) : cell(x.cell) { __atomic_fetch_add(&cell->ps_refs, 1, __ATOMIC_RELAXED); }
+    PsBox& operator=(const PsBox&) = delete;
+    ~PsBox() { if (__atomic_fetch_sub(&cell->ps_refs, 1, __ATOMIC_ACQ_REL) == 1) delete cell; }
+    T* operator->() const { return cell; }
+};
+
+template<class R, class... A> struct PsClosure {
+    R (*enter)(PsClosure*, A...);
+    void (*destroy)(PsClosure*);
+    int refs = 1;
+};
+
+// "reference to function": one counted pointer to a closure. A routine or
+// method pointer converts through a closure that stores it.
+template<class R, class... A> struct PsReference {
+    using Closure = PsClosure<R, A...>;
+    Closure* target = nullptr;
+    template<class F> struct Bound : Closure { F code; };
+    template<class F> static Closure* bind(F code) {
+        if (!code) return nullptr;
+        return new Bound<F>{{[](Closure* c, A... a) -> R { return ((Bound<F>*)c)->code(a...); },
+                             [](Closure* c) { delete (Bound<F>*)c; }}, code};
+    }
+    PsReference(decltype(nullptr) = nullptr) {}
+    explicit PsReference(Closure* c) : target(c) {}
+    explicit PsReference(R (*code)(A...)) : target(bind(code)) {}
+    explicit PsReference(const PsMethod<R(*)(void*, A...)>& code) : target(bind(code)) {}
+    PsReference(const PsReference& x) : target(x.target) {
+        if (target) __atomic_fetch_add(&target->refs, 1, __ATOMIC_RELAXED);
+    }
+    void ps_clear() {
+        Closure* old = target;
+        target = nullptr;
+        if (old && __atomic_fetch_sub(&old->refs, 1, __ATOMIC_ACQ_REL) == 1) old->destroy(old);
+    }
+    ~PsReference() { ps_clear(); }
+    PsReference& operator=(const PsReference& x) {
+        PsReference copy(x);
+        Closure* old = target;
+        target = copy.target;
+        copy.target = old;
+        return *this;
+    }
+    bool operator==(const PsReference& x) const { return target == x.target; }
+    bool operator==(decltype(nullptr)) const { return !target; }
+    explicit operator bool() const { return target != nullptr; }
+    explicit operator uintptr_t() const { return (uintptr_t)target; }
+    R operator()(A... a) const {
+        // The callee can replace the variable that holds its own closure.
+        PsReference keep(*this);
+        return target->enter(target, a...);
     }
 };

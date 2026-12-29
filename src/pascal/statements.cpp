@@ -168,10 +168,10 @@ struct Binder {
         p.expect(":=");
         Symbol* counter = var.sym;
         if (!counter || (counter->role != Role::Var && counter->role != Role::Result) || counter->threadvar ||
-            (counter->scope->routine && counter->scope->routine != p.proc))
+            (counter->frame() && counter->frame() != p.proc))
             error(*at, "for loop requires a simple local or global variable");
-        if (counter->scope->routine)
-            for (const auto& param : counter->scope->routine->params)
+        if (counter->frame())
+            for (const auto& param : counter->frame()->params)
                 if (param.name == counter->name && param.pass != Pass::Value)
                     error(*at, "a reference parameter cannot be a for loop counter");
         if (!var.type->ordinal()) error(*at, "for loop counter must have an ordinal type");

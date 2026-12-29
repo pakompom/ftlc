@@ -13,11 +13,12 @@ void Symbol::warn_deprecated(At use) const {
 
 String display_type(const Type* t) {
     if (!t) return "untyped";
-    if (t->generic && t->kind != Kind::Generic) {
+    if (t->instance) {
         String name = t->generic->at->spelling() + "<";
-        for (usize i = 0; i < t->arguments.size(); ++i) {
-            if (i) name += ", ";
-            name += display_type(t->arguments[i]);
+        for (const auto& argument : t->instance->arguments) {
+            if (&argument != &t->instance->arguments[0]) name += ", ";
+            if (!argument.constant) name += display_type(argument.type);
+            else name += argument.value.constant ? std::to_string(argument.value.value) : argument.value.code;
         }
         return name + ">";
     }
@@ -54,10 +55,7 @@ String display_type(const Type* t) {
                 suggest.consider(name.data(), name.size());
     };
     if (receiver) {
-        for (auto* t = receiver; t; t = t->base) {
-            consider(t->members);
-            if (t->kind != Kind::Class && t->kind != Kind::ClassRef && t->kind != Kind::Interface) break;
-        }
+        for (auto* t = receiver; t; t = t->ancestor()) consider(t->members);
     } else {
         for (auto* s = this; s; s = s->parent) {
             consider(s);
@@ -102,6 +100,33 @@ Symbol* Scope::local(const String& name, u32 limit) const {
     Symbol* sym = it->second;
     while (sym && sym->declared_at > limit) sym = sym->overload;
     return sym;
+}
+
+// Type names overload by the number of generic arguments. A declaration
+// with another arity does not hide one from an enclosing scope or unit.
+Symbol* Scope::type(const String& name, usize arity, u32 limit, bool qualified) const {
+    Symbol* nearest = nullptr;
+    auto visit = [&](Symbol* sym) -> Symbol* {
+        if (!sym || sym->role != Role::Type) return nullptr;
+        if (!nearest) nearest = sym;
+        for (auto* s = sym; s; s = s->overload)
+            if ((s->type->kind == Kind::Generic ? s->type->generic->parameters.size() : 0) == arity) return s;
+        // Inside a specialization the plain name also stands for the generic.
+        return sym->type->instance && sym->type->instance->self == sym &&
+               sym->type->instance->arguments.size() == arity ? sym : nullptr;
+    };
+    for (auto* s = this; s; s = s->parent) {
+        if (auto* found = visit(s->local(name, limit))) return found;
+        if (!qualified && s->owner) if (auto* found = visit(visible_member(s->owner, name))) return found;
+        // The unit's own interface comes before what its implementation uses.
+        bool implementation = s->module && s == s->module->impl;
+        if (implementation)
+            if (auto* found = visit(s->module->exports->local(name, limit))) return found;
+        if (qualified) break;
+        for (usize i = s->uses.size(); i; --i)
+            if (auto* found = visit(s->uses[i - 1]->exports->local(name, limit))) return found;
+    }
+    return nearest;
 }
 
 // The compiler's module table includes transitive dependencies and units
@@ -160,12 +185,10 @@ void Scope::require_access(Symbol* sym, At at, Type* accessor, Type* receiver) c
 Symbol* Scope::visible_member(Type* receiver, const String& name) const {
     // Inaccessible declarations do not hide visible ancestors, enclosing
     // variables in a with statement, or a public overload of the same name.
-    for (auto* t = receiver; t; t = t->base) {
+    for (auto* t = receiver; t; t = t->ancestor())
         if (t->members)
             for (auto* s = t->members->local(name); s; s = s->overload)
                 if (accessible(s, receiver)) return s;
-        if (t->kind != Kind::Class && t->kind != Kind::ClassRef && t->kind != Kind::Interface && t->kind != Kind::Helper) break;
-    }
     return nullptr;
 }
 
@@ -193,7 +216,7 @@ Symbol* Scope::lookup(const String& name, u32 limit, Vec<Symbol*>* candidates, b
     for (auto* s = this; s; s = s->parent) {
         const Scope* api = s->module && s == s->module->impl ? s->module->exports : nullptr;
         if (s != visited && visit(s->local(name, limit), api != nullptr)) break;
-        if (!qualified && s->owner && visit(visible_member(s->owner, name))) break;
+        if (!qualified && s->owner && visit(member(s->owner, name, limit))) break;
         // The interface and implementation are one declaration group.
         // Search both before imports, then skip the interface's locals.
         if (api) {
@@ -209,36 +232,46 @@ Symbol* Scope::lookup(const String& name, u32 limit, Vec<Symbol*>* candidates, b
 }
 
 Symbol* Type::member(const String& name) const {
-    for (auto* t = this; t; t = t->base) {
+    for (auto* t = this; t; t = t->ancestor())
         if (t->members)
             if (auto* sym = t->members->local(name)) return sym;
-        if (t->kind != Kind::Class && t->kind != Kind::ClassRef && t->kind != Kind::Interface && t->kind != Kind::Helper) break;
-    }
     return nullptr;
 }
 
 // A helper extends lookup in the scopes where it is visible. Only the
-// nearest applicable helper participates, even if another defines the name.
+// nearest applicable helper of a type participates, even if another defines
+// the name. Helpers of an ancestor class come after the class itself.
+Type* Scope::helper(Type* extended, u32 limit) const {
+    if (!extended->has_helpers) return nullptr;
+    auto active = [&](const Scope* s) -> Type* {
+        for (usize i = s->helpers.size(); i; --i) {
+            const auto& helper = s->helpers[i - 1];
+            if (helper.declared_at <= limit && helper.type->base == extended) return helper.type;
+        }
+        return nullptr;
+    };
+    for (auto* s = this; s; s = s->parent) {
+        if (Type* t = active(s)) return t;
+        if (s->module && s == s->module->impl)
+            if (Type* t = active(s->module->exports)) return t;
+        for (usize i = s->uses.size(); i; --i)
+            if (Type* t = active(s->uses[i-1]->exports)) return t;
+    }
+    return nullptr;
+}
+
 Symbol* Scope::member(Type* receiver, const String& name, u32 limit) const {
     Type* instance = receiver->kind == Kind::ClassRef ? receiver->base : receiver;
     if (instance->completed_at > limit) return nullptr;
-    if (receiver->has_helpers) {
-        auto active = [&](const Scope* s) -> Type* {
-            for (usize i = s->helpers.size(); i; --i) {
-                const auto& helper = s->helpers[i - 1];
-                if (helper.declared_at <= limit && helper.type->base == receiver) return helper.type;
-            }
-            return nullptr;
-        };
-        for (auto* s = this; s; s = s->parent) {
-            if (Type* t = active(s)) return visible_member(t, name);
-            if (s->module && s == s->module->impl)
-                if (Type* t = active(s->module->exports)) return visible_member(t, name);
-            for (usize i = s->uses.size(); i; --i)
-                if (Type* t = active(s->uses[i-1]->exports)) return visible_member(t, name);
-        }
+    for (auto* t = receiver; t; t = t->ancestor()) {
+        for (auto* h = helper(t, limit); h; h = h->parent_helper)
+            for (auto* s = h->members->local(name); s; s = s->overload)
+                if (accessible(s, h)) return s;
+        if (t->members)
+            for (auto* s = t->members->local(name); s; s = s->overload)
+                if (accessible(s, receiver)) return s;
     }
-    return visible_member(receiver, name);
+    return nullptr;
 }
 
 At Compiler::synthetic(String name) {
@@ -277,18 +310,19 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     }
     if (prev && (role != Role::Routine || prev->role != Role::Routine)) {
         Symbol* conflict = prev;
-        if (role == Role::Type && prev->role == Role::Type && prev->scope == s && at->mode.delphi) {
+        if (role == Role::Type && prev->role == Role::Type && prev->scope == s) {
             auto arity = [](Type* type) -> usize {
                 return type->kind == Kind::Generic ? type->generic->parameters.size() : 0;
             };
             while (conflict && arity(conflict->type) != arity(t)) conflict = conflict->overload;
         }
+        if (t->kind == Kind::Generic && t->generic->routine) conflict = nullptr;
         if (conflict)
             error(*at, "duplicate identifier '" + at->spelling() + "'", conflict->at, "previous declaration here");
     }
     Symbol* sym = new Symbol;
     symbols.emplace_back(sym);
-    ++declaration_order;
+    if (!frozen_order) ++declaration_order;
     if (s != &system) sym->declared_at = binding_limit();
     sym->at = at;
     sym->name = name;
@@ -299,9 +333,10 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     if (!split_units || role != Role::Routine) {
         if (s->routine && role != Role::Field)
             sym->cpp = s->routine->cpp + "_v" + std::to_string(++s->routine->locals);
-        else if (split_units && s->module)
-            sym->cpp = s->module->prefix + (role == Role::Field ? "m" : "v")
-                + std::to_string(++s->module->symbol_count);
+        else if (split_units && s->module) {
+            Names& own = names ? *names : *s->module;
+            sym->cpp = own.prefix + (role == Role::Field ? "m" : "v") + std::to_string(++own.symbols);
+        }
         else sym->cpp = fresh(role == Role::Field ? "f" : "v");
     }
     sym->role = role;
@@ -319,16 +354,17 @@ Type* Compiler::type(Kind k, At at, String cpp) {
     types.emplace_back(t);
     t->kind = k;
     t->module = active_module;
-    t->generic_owner = generic_owner;
+    t->late = groups != nullptr;
     t->at = at;
     if (at) t->name = at->text();
     if (!split_units || !active_module) t->tag = "PsT" + std::to_string(types.size());
     else {
         // Only a repeated or missing name needs a number. Local types can
         // repeat the names of others without affecting them.
-        t->tag = local_types ? local_types->cpp + "_T" : active_module->prefix + "T";
+        Names& own = names ? *names : *active_module;
+        t->tag = own.prefix + "T";
         if (at && at->kind == TK::Id) t->tag += at->text();
-        unsigned& used = active_module->type_names[t->tag];
+        unsigned& used = own.types[t->tag];
         if (used++ || !at || at->kind != TK::Id) t->tag += "_" + std::to_string(used);
     }
     t->cpp = std::move(cpp);
@@ -522,8 +558,8 @@ static String routine_name(const String& prefix, const Symbol* sym) {
 // in the complete hierarchy after the name itself has been resolved.
 static void link_methods(Routine* r) {
     Type* owner = r->owner;
-    if (!owner->base) return;
-    Symbol* parent = owner->base->member(r->name);
+    if (!owner->ancestor()) return;
+    Symbol* parent = owner->ancestor()->member(r->name);
     if (!parent || !parent->routine) return;
     Symbol* tail = r->sym;
     while (tail->overload) tail = tail->overload;
@@ -541,7 +577,7 @@ static void link_methods(Routine* r) {
 
 Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_result) {
     bool conversion_operator = r->operation == ":=" || r->operation == "explicit";
-    Scope* dest = r->owner ? r->owner->members : s;
+    Scope* dest = r->instance ? r->instance->scope : r->owner ? r->owner->members : s;
     Symbol* old = dest->local(r->name);
     if (old && old->composed) error(*r->at, "duplicate composed member '" + r->name + "'");
     Symbol* exported = !r->owner && s->module && s == s->module->impl
@@ -632,29 +668,31 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
             r->implementation_only = !r->owner && !r->nested && s == m->impl && !m->program && !m->builtin;
             if (r->nested) r->cpp = s->routine->cpp + "_n" + std::to_string(s->routine->children.size());
             else if (r->owner) r->cpp = routine_name(r->owner->tag + "_f", r->sym);
-            else r->cpp = routine_name(m->prefix + (r->implementation_only ? "p" : "f"), r->sym);
+            else r->cpp = routine_name((names ? names->prefix : m->prefix) + (r->implementation_only ? "p" : "f"), r->sym);
         }
-        if (r->owner) {
+        r->specialization_depth = method_depth + specialization_depth;
+        if (r->instance) r->instance->routine = r;
+        else if (r->owner) {
             link_methods(r);
             r->owner->methods.push_back(r);
         }
         if (r->nested) s->routine->children.push_back(r);
-        else if (!generic_owner) functions.push_back(r);
+        else functions.push_back(r);
+        if (r->class_init) (groups ? late_class_inits : s->module->class_inits).push_back(r);
     }
     if (r->external) {
         if (r->external_name.empty()) r->external_name = r->at->spelling();
         r->cpp = r->external_name;
     }
     r->sym->cpp = r->cpp;
-    if (header) return r;
+    if (!header) open_routine(s, r);
+    return r;
+}
 
+// Create the scope of a routine's body with its parameters, Result and Self.
+void Compiler::open_routine(Scope* s, Routine* r) {
     Scope* body = r->scope = scope(s);
     body->routine = r;
-    if (generic_owner) {
-        body->names[generic_owner->at->text()] = generic_owner->scope->local(generic_owner->at->text());
-        for (auto* parameter : generic_owner->parameters)
-            body->names[parameter->name] = generic_owner->scope->local(parameter->name);
-    }
     for (auto& p : r->params) {
         auto* param = define(body, p.at, Role::Var, p.type, p.name);
         param->readonly = p.pass == Pass::Const || p.pass == Pass::ConstRef;
@@ -673,7 +711,7 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
         }
     }
     if (r->owner && !r->is_static) {
-        bool record = r->owner->record_receiver();
+        bool record = r->owner->record_receiver() && !r->class_method;
         Type* receiver = r->owner->kind == Kind::Helper ? r->owner->base : r->owner;
         auto* self = define(body, r->at, Role::Var, r->class_method ? meta(receiver) : receiver, "self");
         body->vars.pop_back();
@@ -682,7 +720,6 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
     // Parameters were checked against the members visible at the method
     // declaration. Locals must see the completed class, including later fields.
     body->owner = r->owner;
-    return r;
 }
 
 void Compiler::setup() {
@@ -780,6 +817,7 @@ void Compiler::setup() {
     };
     var("randseed", b.u32, "ps_randseed");
     var("exitcode", b.i32, "ps_exitcode");
+    var("exitproc", b.ptr, "ps_exitproc");
     var("filemode", b.u8, "ps_filemode");
     var("defaultsystemcodepage", b.u16, "ps_default_codepage");
     for (auto* name : {"input","stdin"}) var(name, b.text_file, "ps_input");

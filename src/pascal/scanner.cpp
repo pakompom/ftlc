@@ -123,6 +123,7 @@ const Lexeme* Words::identifier(StringView name) {
         word->nesting = word->folded->nesting;
     } else if (name == "begin" || name == "case" || name == "try" || name == "asm") word->nesting = 1;
     else if (name == "end") word->nesting = -1;
+    else if (name == "record") word->nesting = Lexeme::record;
     return insert(bucket, word, seen, [&](auto* a, auto* b) { return find(a, b, h, name); });
 }
 
@@ -778,6 +779,7 @@ struct State {
         mode.statement_expressions = mode.delphi;
         mode.type_inquiry = name == "objfpc";
         mode.type_helpers = false;
+        mode.implicit_generics = mode.anonymous = mode.references = mode.delphi;
         mode.record_composition = false;
         mode.long_strings = mode.delphi;
         mode.pointer_math = !mode.delphi;
@@ -1006,6 +1008,10 @@ struct State {
             if (!enabled || arg.ends_with('+')) arg.pop_back();
             if (arg == "typeinquiry") mode.type_inquiry = enabled;
             else if (arg == "typehelpers") mode.type_helpers = enabled;
+            else if (arg == "anonymousfunctions") mode.anonymous = enabled;
+            else if (arg == "functionreferences") mode.references = enabled;
+            else if (arg == "nestedprocvars") mode.nested_procvars = enabled;
+            else if (arg == "implicitfunctionspecialization") mode.implicit_generics = enabled;
             else if (arg == "autoderef") mode.auto_deref = enabled;
             else if (arg == "pointermath")
                 warn_at(Warn::Cpp, at, "unknown mode switch 'pointermath', use the {$POINTERMATH ON} directive");

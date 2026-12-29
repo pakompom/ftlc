@@ -114,6 +114,7 @@ void Groups::bind(Routine* r, Body& out) {
     c.active_module = module_of(r);
     c.method_depth = r->specialization_depth;
     c.current_order = r->order;
+    LocalNames names(c, r->cpp + "_b");
     // Whether a routine is cheap enough to import is only known afterwards.
     Body body;
     c.inline_uses = &body.calls;
@@ -149,7 +150,7 @@ namespace groups {
 struct Types {
     UnorderedSet<Type*> seen;
     void add(Type* t) {
-        if (!t || t->generic_owner || !seen.insert(t).second) return;
+        if (!t || !seen.insert(t).second) return;
         add(t->base);
         add(t->index);
         add(t->meta);
@@ -196,6 +197,7 @@ static String unit_block(Compiler& compiler, Module* m, Range range, const Strin
     main.result = compiler.b.nothing;
     main.scope = m->impl;
     p.proc = &main;
+    LocalNames names(compiler, name + "_");
     String body = p.statement_list();
     if (!p.done()) p.fail("unexpected input in unit or program body");
     return "void " + name + "(){\n{\n" + body + "}\nps_return:return;\n}\n";
@@ -229,6 +231,10 @@ String Groups::startup(usize group, Body& out) {
         // finalization, before shutting down dependencies. The program's
         // globals are already live when its main block starts.
         String cleanup;
+        for (auto* r : m->class_inits)
+            if (r->destructor) cleanup = r->cpp + "();\n" + cleanup;
+            else run += r->cpp + "();\n";
+        if (group) cleanup.clear();
         if (!group)
             for (Scope* scope : {m->exports, m->impl})
                 for (auto* v : scope->vars)
@@ -238,7 +244,7 @@ String Groups::startup(usize group, Body& out) {
             finish = m->prefix + "_clear";
             out.text += "static void " + finish + "(){\n" + cleanup + "}\n";
         }
-        if (!finish.empty()) finish = "ps_finish[ps_count++] = &" + finish + ";\n";
+        if (!finish.empty()) finish = "ps_finish[ps_finish_count++] = &" + finish + ";\n";
         if (m->program) run += finish;
         if (m->initialization) {
             block(m->initialization, m->prefix + "_init");
@@ -384,8 +390,9 @@ Program::Group Groups::translate(usize group) {
             for (auto* t : m->class_tests)
                 if (tested.insert(t).second) late_tables += c.class_test(t);
     String storage;
+    if (!group) storage = root().storage;
+    storage += c.emit_late_storage();
     if (!group) {
-        storage = root().storage;
         c.emit_startup(body.text, run);
         metadata += c.emit_resources();
     }
@@ -595,7 +602,7 @@ String Groups::key(usize group, const String& imports) {
     // Methods of a specialization live with the generic declaration, but
     // depend on type arguments that its unit might not import.
     bool everything = false;
-    for (auto* r : members[group]) everything |= r->owner && r->owner->generic;
+    for (auto* r : members[group]) everything |= r->specialization_depth != 0;
     for (auto* m : c.order) {
         const auto& unit = hashes(m);
         if (m->group == group) {
@@ -618,7 +625,10 @@ String Groups::key(usize group, const String& imports) {
         // Code of this group mentions its other callees by name.
         Mentions used;
         for (StringView text : {StringView(types), StringView(root().metadata), StringView(root().storage)}) used.scan(text);
-        for (auto* m : c.order) h.field(m->name).add_u64(bool(m->initialization) + 2 * bool(m->finalization));
+        for (auto* m : c.order) {
+            h.field(m->name).add_u64(bool(m->initialization) + 2 * bool(m->finalization));
+            for (auto* r : m->class_inits) h.field(r->cpp);
+        }
         for (auto* r : c.functions)
             if (!local_prototype(r) && used.contains(r->cpp)) h.field(c.prototype(r));
         for (const auto& r : c.resources) h.field(r.type).field(r.name).add_u64(r.language).field(r.data);

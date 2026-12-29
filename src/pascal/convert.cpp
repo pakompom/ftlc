@@ -8,7 +8,7 @@ bool same_storage(Type* a, Type* b) {
     if (a == b) return true;
     if (a->kind != b->kind) return false;
     if (a->kind == Kind::Proc)
-        return a->of_object == b->of_object && procedure_abi(a->convention) == procedure_abi(b->convention) &&
+        return a->of_object == b->of_object && a->nested == b->nested && a->reference == b->reference && procedure_abi(a->convention) == procedure_abi(b->convention) &&
                matching(a->params, b->params) && same_storage(a->result, b->result);
     if (a->kind == Kind::Pointer || a->kind == Kind::ClassRef) return a->base == b->base;
     if (a->kind == Kind::Open || a->kind == Kind::Dynamic) return a->base == b->base;
@@ -58,8 +58,19 @@ Routine* callback_target(const Expr& arg, Type* t) {
         if (procedure_abi(t->convention) == procedure_abi(r->convention) &&
             matching(t->params, r->params) && same_storage(t->result, r->result)) return r;
     }
+    if (t->reference) {
+        // A reference holds either kind of routine. Compare the signature
+        // alone and bind the receiver of a method when it is converted.
+        Type plain = *t;
+        plain.reference = false;
+        for (bool object : {true, false}) {
+            plain.of_object = object;
+            if (auto* r = callback_target(arg, &plain)) return r;
+        }
+        return nullptr;
+    }
     // An explicit @ of a single free routine yields an untyped code pointer.
-    if (arg.untyped_address && !multiple && !t->of_object) {
+    if (arg.untyped_address && !multiple && t->plain_code()) {
         Routine* r = arg.sym->routine;
         if (!r->owner || r->is_static) return r;
     }
@@ -115,6 +126,7 @@ static bool pointer_assignment(Type* source, Type* target, u32 limit) {
     if (source->kind != target->kind) return false;
     if (target->kind == Kind::Class) return inherits(source, target, limit);
     if (target->kind == Kind::ClassRef) return inherits(source->base, target->base, limit);
+    if (object_upcast(source, target)) return true;
     return same_storage(source, target);
 }
 
@@ -146,6 +158,7 @@ static String typed_string(Compiler& c, Expr& e, bool wide) {
 static String method_value(Routine* r, const Expr& e, Type* t) {
     String self = e.receiver.empty() ? "ps_self" : e.receiver;
     if (r->class_method && e.owner && e.owner->kind == Kind::Class) self = "ps_class(" + self + ")";
+    else if (!r->class_method && r->owner->record_receiver() && self != "ps_self") self = "ps_record_self(" + self + ")";
     String fn = "(PsCode)&" + r->cpp;
     if (r->slot >= 0 && !e.inherited) {
         String get = "ps_method(" + self + "," + std::to_string(r->slot) + ")";
@@ -154,6 +167,23 @@ static String method_value(Routine* r, const Expr& e, Type* t) {
         fn = get;
     }
     return t->cpp + "(" + fn + "," + self + ")";
+}
+
+// A small adapter enters the routine through its frame. Routines outside
+// any frame ignore the pointer.
+static String nested_value(Routine* r, Routine* caller, Type* t, At at) {
+    String params = "void* ps_env", args, frame, target = r->cpp;
+    for (usize i = 0; i < r->params.size(); ++i) {
+        String name = "a" + std::to_string(i);
+        params += "," + param_type(r->params[i]) + " " + name;
+        args += (i ? "," : "") + name;
+    }
+    if (r->nested) {
+        frame = nested_frame(caller, r, at);
+        target = "((" + r->parent->cpp + "_frame*)ps_env)->" + target;
+    }
+    return t->cpp + "((PsCode)+[](" + params + ")->" + r->result->cpp + "{return " + target + "(" + args + ");}," +
+           (frame.empty() ? "nullptr" : "(void*)&" + frame) + ")";
 }
 
 } // namespace convert_impl
@@ -193,18 +223,53 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         }
         return r;
     };
+    if (t->kind != Kind::Proc && e.address && e.sym && e.sym->routine && e.sym->routine->nested && !e.sym->routine->external)
+        error(*(e.origin ? e.origin : pos), "the address of a nested routine needs a nested procedural type");
     auto invalid = [&]() -> void {
         error(*(e.origin ? e.origin : pos), "incompatible types, expected '" + display_type(t) +
               "' but got '" + display_type(from) + "'");
     };
     if (!cast && !e.is_type && from->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped)
         return convert(call(std::move(e), {}), t);
+    if (e.closure && t->kind == Kind::Proc) {
+        if (!matching(t->params, from->params) || !same_storage(t->result, from->result) ||
+            procedure_abi(t->convention) != procedure_abi(from->convention)) invalid();
+        if (t->reference) {
+            e.type = t;
+            e.closure = nullptr;
+            return e;
+        }
+        if (t->of_object || t->nested) error(*e.origin, "an anonymous routine needs a function reference type");
+        return result("((" + t->cpp + ")" + c.closure(e.closure, t, true) + ")");
+    }
     if (t->kind == Kind::Proc && e.sym && e.sym->routine) {
         Routine* r = callback_target(e, t);
+        // A function without arguments can produce the callable itself.
+        if (!r && e.bare_routine() && e.sym->routine->result->kind == Kind::Proc) {
+            e.address = false;
+            e.type = e.sym->type;
+            return convert(call(std::move(e), {}), t);
+        }
         if (!r) error(*(e.origin ? e.origin : pos), "incompatible signature for routine '" + e.sym->name + "'",
                       e.sym->at, "routine declared here");
+        if (t->nested) {
+            if (!r->nested) c.reference(r);
+            return result(convert_impl::nested_value(r, proc, t, e.origin ? e.origin : pos));
+        }
         if (r->nested) fail("nested routine cannot escape its enclosing routine");
         c.reference(r);
+        if (t->reference) {
+            Type plain = *t;
+            plain.reference = false;
+            plain.of_object = r->owner && !r->is_static;
+            String args = plain.of_object ? "void*" : "";
+            for (const Param& p : t->params) args += (args.empty() ? "" : ",") + param_type(p);
+            plain.cpp = t->result->cpp + "(*)(" + args + ")";
+            if (plain.of_object) plain.cpp = "PsMethod<" + plain.cpp + ">";
+            Expr r2 = result(t->cpp + "(" + (plain.of_object ? convert_impl::method_value(r, e, &plain) : "((" + plain.cpp + ")&" + r->cpp + ")") + ")");
+            r2.effect = true;
+            return r2;
+        }
         if (t->of_object) return result(convert_impl::method_value(r, e, t));
         Expr proc = result("((" + t->cpp + ")&" + r->cpp + ")");
         proc.storage = r->sym;
@@ -221,7 +286,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             error(*(e.origin ? e.origin : pos), "expected a value, got a type name '" + display_type(from) + "'");
         invalid();
     }
-    if (from != t && (from->operator_operand() || t->operator_operand())) {
+    if (from != t && overloadable(from, t)) {
         At at = e.origin ? e.origin : pos;
         if (cast)
             if (auto overloaded = operator_call(at, "explicit", {e}, t)) return std::move(*overloaded);
@@ -253,6 +318,12 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return e;
     }
     if (from->kind == Kind::Void) invalid();
+    if (from->object_type && object_upcast(from, t)) {
+        // Only the ancestor's part takes part in an assignment.
+        Expr r = result("static_cast<const " + t->cpp + "&>(" + e.code + ")");
+        r.borrow = e.borrow;
+        return r;
+    }
     if (t == b.vararg) return result("PsVarArg(" + e.code + ")");
     if (t->kind == Kind::Interface) {
         if (from == b.nil) return result("PsInterface{}");
@@ -261,7 +332,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return result("ps_interface((PsObject*)(" + e.code + ")," + quoted(t->guid.empty() ? t->tag : t->guid) + ")");
     }
     if (from == b.nil) {
-        if (t->kind == Kind::Dynamic || (t->kind == Kind::Proc && t->of_object)) return result(t->cpp + "{}");
+        if (t->kind == Kind::Dynamic || (t->kind == Kind::Proc && !t->plain_code())) return result(t->cpp + "{}");
         if (t->pointer() || t->kind == Kind::Proc || (cast && t->ordinal())) return result("((" + t->cpp + ")nullptr)");
         invalid();
     }
@@ -395,8 +466,11 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     if (!cast && t->pointer() && from->pointer() && from != b.ptr && t != b.ptr &&
         !e.untyped_address && !convert_impl::pointer_assignment(from, t, binding_limit)) invalid();
     if (!cast && t->kind == Kind::Class && from->kind == Kind::Interface) invalid();
+    if (t->kind == Kind::Proc && t->reference && from->kind == Kind::Proc && !from->reference &&
+        matching(t->params, from->params) && same_storage(t->result, from->result))
+        return result(t->cpp + "(" + e.code + ")");
     if (!cast && t->kind == Kind::Proc && !same_storage(t, from) &&
-        (t->of_object || (from != b.ptr && !e.untyped_address))) invalid();
+        (!t->plain_code() || (from != b.ptr && !e.untyped_address))) invalid();
     if (t->cpp == from->cpp) {
         e.type = t;
         if (cast) e.untyped_address = false;
@@ -404,7 +478,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     }
     if (t->kind == Kind::Class && from->kind == Kind::Interface)
         return result("((" + t->cpp + ")(PsObject*)(" + e.code + "))");
-    if (t->kind == Kind::Proc && from->kind == Kind::Proc && t->of_object && from->of_object) {
+    if (t->kind == Kind::Proc && from->kind == Kind::Proc && ((t->of_object && from->of_object) || (t->nested && from->nested))) {
         return result(t->cpp + "((PsCode)(" + e.code + ").code,(" + e.code + ").data)");
     }
     if (((t->ordinal() || t->real()) && (from->ordinal() || from->real())) ||
@@ -435,7 +509,7 @@ Expr Parser::constant_value(Type* expected) {
     // untyped constant must be usable as a compile-time value at every use.
     Symbol* s = value.storage;
     bool fixed = s && (s->typed_const || (s->routine && !s->routine->nested) ||
-        (s->role == Role::Var && !s->threadvar && s->scope && !s->scope->routine));
+        (s->role == Role::Var && !s->threadvar && !s->frame()));
     bool address = expected && !value.lvalue &&
         ((fixed && (expected->pointer() || expected->kind == Kind::Proc)) ||
          (value.is_type && value.type->kind == Kind::Class && expected->kind == Kind::ClassRef));

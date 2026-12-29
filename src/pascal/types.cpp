@@ -113,36 +113,44 @@ struct Layout {
 
 static Layout layout(Type*, int, bool);
 
-static Layout fields(Type* t, int depth, bool delphi) {
-    Layout main, variants;
-    if (t->kind == Kind::Class) {
-        if (t->base) main = fields(t->base, depth + 1, delphi);
-        else main = delphi ? Layout{4, 4} : Layout{8, 8};
-        main.size = main.rounded();
-    }
+// The arm directly inside an enclosing one that leads to a nested arm.
+static int outer_arm(Type* t, int arm, int enclosing) {
+    while (arm >= 0 && t->arms[arm] != enclosing) arm = t->arms[arm];
+    return arm;
+}
+
+// Fields are stored in declaration order. A variant part always ends its
+// record or arm, so the fields of nested arms are contiguous.
+static Layout arm_fields(Type* t, usize& i, int arm, Layout main, int depth, bool delphi) {
     int limit = t->packed ? 1 : t->alignment ? t->alignment : 8;
-    usize i = 0;
+    Layout variants;
     while (i < t->fields.size()) {
         auto* field = t->fields[i];
-        if (field->variant < 0) {
+        if (field->variant == arm) {
             main.append(layout(field->type, depth + 1, delphi), limit);
             ++i;
             continue;
         }
-        Layout arm;
-        while (i < t->fields.size() && t->fields[i]->variant == field->variant) {
-            arm.append(layout(t->fields[i]->type, depth + 1, delphi), limit);
-            ++i;
-        }
-        variants.size = max(variants.size, arm.rounded());
-        variants.align = max(variants.align, arm.align);
+        int inner = outer_arm(t, field->variant, arm);
+        if (inner < 0) break;
+        Layout part = arm_fields(t, i, inner, {}, depth, delphi);
+        variants.size = max(variants.size, part.rounded());
+        variants.align = max(variants.align, part.align);
     }
     if (variants.size) main.append({variants.rounded(), variants.align}, limit);
     return main;
 }
 
+static Layout fields(Type* t, int depth, bool delphi) {
+    Layout main;
+    if (t->base) main = fields(t->base, depth + 1, delphi);
+    else if (t->kind == Kind::Class) main = delphi ? Layout{4, 4} : Layout{8, 8};
+    main.size = main.rounded();
+    usize i = 0;
+    return arm_fields(t, i, -1, main, depth, delphi);
+}
+
 static Layout layout(Type* t, int depth, bool delphi) {
-    if (t->kind == Kind::Parameter) error(*t->at, "layout depends on a generic type parameter");
     if (depth > 256) {
         if (t->at) error(*t->at, "recursive type requires a pointer");
         fatal("recursive type requires a pointer");
@@ -158,9 +166,9 @@ static Layout layout(Type* t, int depth, bool delphi) {
         }
     }
     switch (t->kind) {
-        case Kind::Class: case Kind::Interface: case Kind::String: case Kind::ClassRef:
+        case Kind::Class: case Kind::Interface: case Kind::String: case Kind::ClassRef: case Kind::Helper:
         case Kind::Pointer: case Kind::Nil: case Kind::Dynamic: return {word, word};
-        case Kind::Proc: return {t->of_object ? 2 * word : word, word};
+        case Kind::Proc: return {t->of_object || t->nested ? 2 * word : word, word};
         case Kind::Open: return {2 * word, word};
         case Kind::ShortString: return {t->bytes, 1};
         case Kind::Set: return {t->bytes, t->bytes >= 5 ? 8 : int(t->bytes)};
@@ -192,12 +200,14 @@ static bool overrides(Routine* r, Routine* parent) {
 static void prepare_class(Type* t) {
     if (!t->slots.empty()) return;
     if (t->base) {
-        if (t->base->kind != Kind::Class) error(*t->at, "expected a parent class");
+        if (t->base->kind != t->kind) error(*t->at, "expected a parent class");
         prepare_class(t->base);
         t->slots = t->base->slots;
     }
     for (Routine* method : t->methods) {
-        if (method->is_override) {
+        if (!method->is_virtual) continue;
+        // An object overrides a virtual method by redeclaring it.
+        if (method->is_override || t->object_type) {
             for (auto i = t->slots.size(); i;) {
                 Routine* parent = t->slots[--i];
                 if (!overrides(method, parent) || !t->members->accessible(parent->sym, t)) continue;
@@ -209,11 +219,11 @@ static void prepare_class(Type* t) {
                 t->slots[i] = method;
                 break;
             }
-            if (method->slot < 0) error(*method->at, "no matching virtual method to override '" + method->name + "'");
-        } else if (method->is_virtual) {
-            method->slot = int(t->slots.size());
-            t->slots.push_back(method);
+            if (method->slot >= 0) continue;
+            if (method->is_override) error(*method->at, "no matching virtual method to override '" + method->name + "'");
         }
+        method->slot = int(t->slots.size());
+        t->slots.push_back(method);
     }
 }
 
@@ -257,13 +267,15 @@ static String interface_tables(Compiler& c, Type* t, const String& linkage) {
 }
 
 static String proc_alias(Type* t) {
-    String args = t->of_object ? "void*" : "";
+    bool bound = t->of_object || t->nested;
+    String args = bound ? "void*" : "";
     for (const Param& p : t->params) {
         if (!args.empty()) args += ",";
         args += param_type(p);
     }
     String expr = t->result->cpp + "(*)(" + args + ")";
-    if (t->of_object) expr = "PsMethod<" + expr + ">";
+    if (bound) expr = "PsMethod<" + expr + ">";
+    if (t->reference) expr = "PsReference<" + t->result->cpp + (args.empty() ? "" : ",") + args + ">";
     return "using " + t->tag + " = " + expr + ";\n";
 }
 
@@ -274,13 +286,21 @@ static String emit_struct(Type* t) {
     out += "struct " + t->tag;
     if (t->base) out += " : " + t->base->tag;
     out += " {\n";
-    int arm = -1;
-    for (auto* f : t->fields) {
+    auto members = [&](auto& self, usize& i, int arm) -> void {
+    bool variants = false;
+    for (; i < t->fields.size();) {
+        auto* f = t->fields[i];
         if (f->variant != arm) {
-            out += arm < 0 ? "union {\n" : "};\n";
+            int inner = outer_arm(t, f->variant, arm);
+            if (inner < 0) break;
+            if (!variants) out += "union {\n";
+            variants = true;
             out += "struct {\n";
-            arm = f->variant;
+            self(self, i, inner);
+            out += "};\n";
+            continue;
         }
+        ++i;
         // A five-byte set (or an array of such sets) still starts at a
         // word boundary. Raising the alignment of its type would change
         // the array stride, so apply it only to the enclosing field.
@@ -290,7 +310,10 @@ static String emit_struct(Type* t) {
             out += "alignas(8) ";
         out += f->type->cpp + " " + f->cpp + ";\n";
     }
-    if (arm >= 0) out += "};\n};\n";
+    if (variants) out += "};\n";
+    };
+    usize next = 0;
+    members(members, next, -1);
     // Clear only the managed slots. Pascal leaves the ordinary fields of
     // an out parameter untouched, including padding and variant storage.
     String clear;
@@ -300,12 +323,12 @@ static String emit_struct(Type* t) {
         order.add(f->type);
     }
     if (!clear.empty()) {
-        if (t->kind == Kind::Record) out += "void ps_clear(){" + clear + "}\n";
+        if (t->kind == Kind::Record) out += "void ps_clear(){" + clear + (t->base && t->base->managed ? t->base->tag + "::ps_clear();" : "") + "}\n";
         // A class releases the fields of the most derived class first.
         // C++ already handles that part, but reverses the order within it.
         if (order.required()) out += "~" + t->tag + "(){" + (t->kind == Kind::Record ? "ps_clear();" : clear) + "}\n";
     }
-    if (t->kind == Kind::Class) {
+    if (t->kind == Kind::Class || t->object_type) {
         // C++ may store the first derived field in a base object's tail padding.
         // In Pascal an ancestor reserves its entire rounded instance size.
         Layout l = fields(t, 0, false);
@@ -327,10 +350,9 @@ void Compiler::prepare_types() {
     // are closed by then, so only new types need lifetime propagation.
     for (usize i = prepared_types; i < types.size(); ++i) {
         Type* t = types[i].get();
-        if (t->generic_owner) continue;
         if ((t->kind == Kind::Class || t->kind == Kind::Interface) && !t->members)
             error(*t->at, "unresolved forward declaration of '" + t->name + "'");
-        if (t->kind == Kind::Class) objects::prepare_class(t);
+        if (t->kind == Kind::Class || t->object_type) objects::prepare_class(t);
         if (t->kind == Kind::Interface) {
             if (t->base && t->base->kind != Kind::Interface) error(*t->at, "expected a parent interface");
             int slot = 0;
@@ -338,7 +360,7 @@ void Compiler::prepare_types() {
         }
         if (t->kind == Kind::Record || t->kind == Kind::Array || t->kind == Kind::Proc) t->bytes = type_bytes(t);
         t->releases_interfaces = t->kind == Kind::Interface;
-        t->managed = t->releases_interfaces || t->kind == Kind::String || t->kind == Kind::Dynamic;
+        t->managed = t->releases_interfaces || t->reference || t->kind == Kind::String || t->kind == Kind::Dynamic;
     }
     // Inline fields and array elements propagate lifetime requirements,
     // including across cycles such as a record with a dynamic array of Self.
@@ -348,19 +370,21 @@ void Compiler::prepare_types() {
         changed = false;
         for (usize i = prepared_types; i < types.size(); ++i) {
             Type* t = types[i].get();
-            if (t->generic_owner) continue;
-            if (t->releases_interfaces) continue;
+                if (t->releases_interfaces) continue;
             auto inherit = [&](Type* slot) {
                 if (slot->managed && !t->managed) t->managed = changed = true;
                 if (slot->releases_interfaces) t->releases_interfaces = changed = true;
             };
             if (t->array()) inherit(t->base);
-            if (t->kind == Kind::Record) for (auto* f : t->fields) inherit(f->type);
+            if (t->kind == Kind::Record) {
+                if (t->base) inherit(t->base);
+                for (auto* f : t->fields) inherit(f->type);
+            }
         }
     }
     for (usize i = prepared_types; i < types.size(); ++i) {
         Type* t = types[i].get();
-        if (!t->generic_owner && (t->kind == Kind::Record || t->kind == Kind::Class))
+        if (t->kind == Kind::Record || t->kind == Kind::Class)
             for (auto* f : t->fields)
                 if (f->variant >= 0 && f->type->managed)
                     error(*f->at, "a variant arm cannot contain managed fields");
@@ -373,7 +397,7 @@ void Compiler::number_classes() {
     // one contiguous interval, independent of the depth of the object's class.
     UnorderedMap<Type*, Vec<Type*>> subclasses;
     for (auto& t : types)
-        if (!t->generic_owner && t->kind == Kind::Class) subclasses[t->base].push_back(t.get());
+        if (t->kind == Kind::Class) subclasses[t->base].push_back(t.get());
     u32 next = 0;
     auto visit = [&](auto& self, Type* t) -> void {
         t->class_id = next++;
@@ -391,9 +415,8 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
     for (usize i = 0; i < types.size(); ++i) {
         auto* t = types[i].get();
         if (selected && !selected->contains(t)) continue;
-        if (t->generic_owner) continue;
         if (t->kind == Kind::Record || t->kind == Kind::Class) out += "struct " + t->tag + ";\n";
-        if (t->kind == Kind::Class && i < known) out += "extern PsVmt " + t->tag + "_vmt;\n";
+        if ((t->kind == Kind::Class || t->has_vmt) && i < known) out += "extern PsVmt " + t->tag + "_vmt;\n";
         if (!t->objc_name.empty()) objc = true;
     }
     if (objc) out += "extern \"C\" void* objc_getClass(const char*);\n"
@@ -401,9 +424,11 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
                      "extern \"C\" void objc_msgSend(void*,void*);\n";
     // All records and class tags are known here. A field by value requires a
     // complete type. References and pointer parameters may name a later class.
+    // Binding a body again repeats the types that were declared inside it.
     UnorderedSet<Type*> emitted;
+    UnorderedSet<StringView> repeated;
     auto emit = [&](auto&& self, Type* t) -> void {
-        if (!t || t->generic_owner || !emitted.insert(t).second || t == b.object || t->tag == "PsInterfacedObject") return;
+        if (!t || !emitted.insert(t).second || (t->late && !repeated.insert(t->tag).second) || t == b.object || t->tag == "PsInterfacedObject") return;
         if (t->kind == Kind::Proc) {
             if (t->result->kind == Kind::Proc) self(self, t->result);
             for (auto& p : t->params) if (p.type->kind == Kind::Proc) self(self, p.type);
@@ -439,20 +464,22 @@ String Compiler::emit_vtables(usize begin, usize end) {
     const char* linkage = late ? "inline " : "";
     for (usize i = begin; i < end; ++i) {
         auto* t = types[i].get();
-        if (t->generic_owner) continue;
-        if (t->kind != Kind::Class) continue;
+        if (t->kind != Kind::Class && !t->has_vmt) continue;
         String tag = t->tag;
         out += objects::interface_tables(*this, t, linkage);
         out += linkage;
         out += "PsCode " + tag + "_slots[] = {";
         for (Routine* method : t->slots)
             out += method->abstract ? "(PsCode)&ps_abstract_error," : "(PsCode)&" + method->cpp + ",";
+        if (t->slots.empty()) out += "nullptr";
         out += "};\n";
         out += linkage;
         out += "PsVmt " + tag + "_vmt = {";
-        out += t->base ? "&" + t->base->tag + "_vmt," : "nullptr,";
-        out += quoted(t->at->spelling()) + ",sizeof(" + tag + "),ps_initialize<" + tag + ">,ps_finalize<"
-            + tag + ">," + tag + "_slots," + (t->interfaces.empty() ? "nullptr" : tag + "_interfaces")
+        out += t->base && (t->base->has_vmt || !t->object_type) ? "&" + t->base->tag + "_vmt," : "nullptr,";
+        // The owner of an old-style object manages its storage.
+        out += quoted(t->at->spelling()) + ",sizeof(" + tag + ")," +
+               (t->object_type ? "nullptr,nullptr" : "ps_initialize<" + tag + ">,ps_finalize<" + tag + ">")
+            + "," + tag + "_slots," + (t->interfaces.empty() ? "nullptr" : tag + "_interfaces")
             + "," + (late ? "PS_UNNUMBERED" : std::to_string(t->class_id)) + "," + std::to_string(t->class_count) + "};\n";
     }
     if (late) return out;
@@ -507,14 +534,29 @@ String Parser::emit_call(Routine* r, Expr callee, const Vec<String>& args) {
             + quoted(r->external_name) + "))";
     }
     if (r->is_static) return r->cpp + "(" + (list.empty() ? list : list.substr(1)) + ")";
+    if (r->constructor && callee.type_receiver && callee.owner->kind == Kind::Record) {
+        // An advanced record's constructor names the value it initializes.
+        String cell = fresh("record");
+        return sequenced(callee.owner->cpp + " " + cell + "{};" + r->cpp + "(&" + cell + list + ");", cell);
+    }
+    if (r->constructor && r->owner->object_type && !callee.inherited && self != "(*ps_self)")
+        return "ps_object_init(" + self + ",&" + callee.owner->tag + "_vmt,&" + r->cpp + list + ")";
     if (r->constructor && meta && !callee.inherited) {
         String tag = callee.owner->base->tag;
         return "ps_construct<" + tag + ">(" + self + ",&" + r->cpp + "," + std::to_string(r->slot) + list + ")";
     }
-    if (r->class_method && !meta) self = "ps_class(" + self + ")";
+    if (r->constructor && !callee.inherited && !r->owner->object_type && callee.owner->kind == Kind::Record &&
+        self != "ps_self" && self != "(*ps_self)") {
+        String cell = fresh("record");
+        return sequenced("auto& " + cell + "=(" + self + ");" + r->cpp + "(&" + cell + list + ");", cell);
+    }
+    if (r->class_method && !meta) self = callee.owner->object_type ? "(" + self + ").vmt" : "ps_class(" + self + ")";
+    if (r->class_method) return r->slot >= 0 && !callee.inherited
+        ? "ps_virtual<decltype(&" + r->cpp + ")>(" + self + "," + std::to_string(r->slot) + list + ")"
+        : r->cpp + "(" + self + list + ")";
     if (r->owner->record_receiver() && self != "ps_self") self = "ps_record_self(" + self + ")";
-    if (r->destructor && !callee.inherited) return "ps_free(" + self + ")";
-    if (r->slot >= 0 && !callee.inherited && r->owner->kind == Kind::Class)
+    if (r->destructor && !callee.inherited && !r->owner->object_type) return "ps_free(" + self + ")";
+    if (r->slot >= 0 && !callee.inherited && r->owner->kind != Kind::Interface)
         return "ps_virtual<decltype(&" + r->cpp + ")>(" + self + "," + std::to_string(r->slot) + list + ")";
     return r->cpp + "(" + self + list + ")";
 }
