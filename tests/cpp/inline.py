@@ -36,3 +36,12 @@ def test_friend_visibility(compiler, work):
     result = subprocess.run([compiler, "--cache=off", "-DFORWARD", *sources, "-o", "invalid"],
                             cwd=work, text=True, capture_output=True)
     assert result.returncode and "multiple definition of 'scale" in result.stderr, result.stderr
+
+
+def test_library_cleanup(compiler, work):
+    # Linking a library must not make free look as if it could throw. The
+    # cleanup paths then have no pending exception to put aside.
+    check(compiler, work, ["main.cpp", "-lz"], 1, "3\ncaught 1\n9\n12\ncaught 6\ncaught 6\n")
+    ir = subprocess.check_output([compiler, "-O3", "--emit-ir", "main.cpp", "-lz"], cwd=work, text=True)
+    chain = ir.split("func chain(", 1)[1].split("\n}", 1)[0]
+    assert chain.count(" = GlobalAddr ") == 1, chain

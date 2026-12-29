@@ -724,7 +724,13 @@ void Parser::finish_exceptions() {
     for (Func* f : asm_calls_out_) f->may_throw |= !f->is_noexcept;
     Vec<Pair<Func*, Vec<Func*>>> graph;
     Vec<Pair<u32, Vec<TryCalls>>> tries;
+    // The system enters these functions. A call from the runtime only asks for
+    // their address, and their bodies merely keep the real targets alive.
+    // Without this, free and abort would seem to run a signal handler that
+    // throws, and every cleanup would save the pending exception around them.
+    const u32 entry_points[] = {interner().intern("__ftl_host_entry"), interner().intern("__ftl_sig_tramp")};
     auto collect = [&](u32 i, const ThrowFilter& filter) {
+        if (graph[i].first->runtime && contains(entry_points, graph[i].first->name)) return;
         Vec<TryCalls> t;
         collect_calls(graph[i].first->body, graph[i].second, filter, has_coro_ ? nullptr : &t);
         if (!t.empty()) tries.push_back({i, std::move(t)});
