@@ -2,6 +2,7 @@ from separate_support import Program, check
 
 
 test_constructor_alias = Program("alias.cpp")
+test_constructor_guide = Program("a.cpp", "b.cpp", "c.cpp")
 test_constructor_reference_binding = Program("binding.cpp")
 test_destructor_id = Program("handle.cpp")
 test_auto_variable = Program("-std=c++20", "main.cpp", "other.cpp")

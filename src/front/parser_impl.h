@@ -3355,8 +3355,10 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool view_hides(const void* p, bool enums = false, bool exact = false) const;
     bool fn_hidden(Func* f) { return f->view_kept && fn_view_hides(f); }
     bool template_hidden(TemplateDef* td) const {
-        if (!view_filter_ || !tu_main_lines_ || program_end_ || td->runtime || td->owner || td->is_class || td->pos >= tu_start_
-            || in_runtime() || (pattern_lambda_ && pattern_lambda_->tmpl == td))
+        // Implicit deduction guides belong to the visible class. Only an
+        // explicitly declared guide has a separate declaration to look up.
+        if (!view_filter_ || !tu_main_lines_ || program_end_ || td->runtime || td->owner || td->is_class
+            || (td->is_ctor && !td->guide_ret) || td->pos >= tu_start_ || in_runtime() || (pattern_lambda_ && pattern_lambda_->tmpl == td))
             return false;
         if (td->view_unit != tu_count_ + 1) {
             auto sees = [&](const TemplateDef* t) {
