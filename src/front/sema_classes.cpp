@@ -5594,7 +5594,11 @@ Expr* Parser::list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k
     };
     auto elems_fit = [&](Type* p, int* worst) {
         bool viable = true;
-        if (Type* et = p->sd->bindings.at(0).second.ty; !et->is_struct() || et->sd)
+        // A nonempty list already needs the element's constructors here,
+        // before make_init_list creates the backing array.
+        Type* et = p->sd->bindings.at(0).second.ty;
+        if (!list->args().empty()) complete_lazy(et);
+        if (!et->is_struct() || et->sd)
             for (Expr* a : list->args()) {
                 viable = viable
                     && !(a->ty && a->ty->is_struct() && a->ty->sd && a->kind != ExprKind::InitList
