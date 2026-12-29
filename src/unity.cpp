@@ -147,6 +147,8 @@
 #include "pascal/bind.cpp"
 #include "pascal/generics.cpp"
 #include "pascal/declarations.cpp"
+#include "pascal/members.cpp"
+#include "pascal/routines.cpp"
 #include "pascal/types.cpp"
 #include "pascal/operators.cpp"
 #include "pascal/intrinsics.cpp"
