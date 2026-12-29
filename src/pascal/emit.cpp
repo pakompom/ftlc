@@ -82,15 +82,25 @@ static String global_value(const Symbol* v) {
     return " = " + v->init + ";\n";
 }
 
-String Compiler::emit_scope(Scope* s, bool global, String* imports) {
+String Compiler::import_scope(Scope* s, const Mentions& used) {
+    String out;
+    for (auto* v : s->vars) {
+        if ((v->role == Role::Const && !v->typed_const) || v->absolute) continue;
+        if (!v->external_name.empty()) {
+            validate_external(v->at, v->external_name);
+            out += "extern \"C\" " + v->type->cpp + " " + v->cpp + ";\n";
+        } else if (used.contains(v->cpp)) out += "extern " + storage(v) + ";\n";
+    }
+    return out;
+}
+
+String Compiler::emit_scope(Scope* s, bool global) {
     String out;
     for (auto* v : s->vars) {
         if (v->role == Role::Const && !v->typed_const) continue;
         if (!v->external_name.empty()) {
             validate_external(v->at, v->external_name);
-            String decl = "extern \"C\" " + v->type->cpp + " " + v->cpp + ";\n";
-            out += decl;
-            if (imports) *imports += decl;
+            out += "extern \"C\" " + v->type->cpp + " " + v->cpp + ";\n";
             continue;
         }
         if (v->absolute) continue;
@@ -99,7 +109,6 @@ String Compiler::emit_scope(Scope* s, bool global, String* imports) {
             if (!v->init.empty()) out += v->cpp + "=" + v->init + ";\n";
             continue;
         }
-        if (imports) *imports += "extern " + storage(v) + ";\n";
         if (!global && v->typed_const) out += "static ";
         out += storage(v);
         if (global) out += global_value(v);

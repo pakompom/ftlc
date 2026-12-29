@@ -7,6 +7,7 @@ namespace Ftl::Pascal::body {
 // spelling table or advances a Pascal token stream.
 struct Writer {
     String out;
+    const String* file = nullptr; // of the last line marker
 
     const String& preparation(const Statement& s, usize i = 0) {
         static const String empty;
@@ -121,8 +122,13 @@ struct Writer {
     }
 
     void emit(const Statement& s) {
-        if (s.at && s.at->file)
-            out += "\n#line " + std::to_string(s.at->line) + " " + quoted(*s.at->file) + "\n";
+        if (s.at && s.at->file) {
+            if (!out.empty() && out.back() != '\n') out += '\n';
+            out += "#line " + std::to_string(s.at->line);
+            if (file != s.at->file) out += " " + quoted(*s.at->file);
+            file = s.at->file;
+            out += '\n';
+        }
         switch (s.op) {
         case Op::Empty: out += ";\n"; break;
         case Op::List: case Op::Arm: case Op::Block: case Op::Handler:
