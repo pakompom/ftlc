@@ -15,6 +15,7 @@ type
 procedure TTool.DoRun;
 var Args: TStringArray; Message: string; I: Integer;
 begin
+  if ExeName <> ExpandFileName(System.ParamStr(0)) then Halt(1);
   Message := CheckOptions('qn:', 'quiet name:');
   if Message <> '' then WriteLn(Message)
   else begin
@@ -96,6 +97,35 @@ begin
   M.Free
 end.
 """, "5 3 2 3\n5 TRUE\n")
+
+
+def test_stream_bytes(compiler, work):
+    check(compiler, work, """
+program StreamBytes;
+{$mode objfpc}{$H+}
+uses Classes, SysUtils;
+var S: TStream; B: Byte;
+begin
+  S := TMemoryStream.Create;
+  try
+    S.WriteByte(0);
+    S.WriteByte($FF);
+    S.Position := 0;
+    WriteLn(S.ReadByte, ' ', S.ReadByte);
+    try
+      B := S.ReadByte;
+      WriteLn(B)
+    except
+      on EReadError do WriteLn('end of stream')
+    end
+  finally S.Free end;
+  try
+    raise ENotImplemented.Create('unsupported')
+  except
+    on E: ENotImplemented do WriteLn(E.Message)
+  end
+end.
+""", "0 255\nend of stream\nunsupported\n")
 
 
 def test_enum_metadata(compiler, work):

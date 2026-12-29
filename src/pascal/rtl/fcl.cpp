@@ -91,6 +91,7 @@ type
   TCustomApplication = class(TComponent)
   private
     FTerminated: Boolean;
+    function GetExeName: string;
     function FindOption(const Name: string; out Value: string): Boolean;
     function ParseOptions(const ShortOpts: string; const LongOpts: array of string;
                           AllErrors: Boolean; out Args: TStringArray): string;
@@ -116,6 +117,7 @@ type
     function CheckOptions(const ShortOpts: string; const LongOpts: array of string;
                           AllErrors: Boolean = False): string; overload;
     function GetNonOptions(const ShortOpts: string; const LongOpts: array of string): TStringArray;
+    property ExeName: string read GetExeName;
     property Terminated: Boolean read FTerminated;
     property ParamCount: Integer read GetParamCount;
     property Params[Index: Integer]: string read GetParams;
@@ -146,6 +148,8 @@ procedure TCustomApplication.Terminate;
 begin FTerminated := True end;
 procedure TCustomApplication.Terminate(Code: Integer);
 begin ExitCode := Code; FTerminated := True end;
+function TCustomApplication.GetExeName: string;
+begin Result := ExpandFileName(System.ParamStr(0)) end;
 function TCustomApplication.GetParams(Index: Integer): string;
 begin Result := System.ParamStr(Index) end;
 function TCustomApplication.GetParamCount: Integer;

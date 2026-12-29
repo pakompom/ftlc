@@ -405,6 +405,7 @@ type
   EConvertError = class(Exception) end;
   EInvalidCast = class(Exception) end;
   EAbstractError = class(Exception) end;
+  ENotImplemented = class(Exception) end;
   EAssertionFailed = class(Exception) end;
   EExternal = class(Exception) end;
   EIntError = class(EExternal) end;
@@ -1006,6 +1007,8 @@ type
     function Seek(Offset: Int64; Origin: Integer): Int64; virtual; abstract;
     procedure ReadBuffer(var Buffer; Count: Integer);
     procedure WriteBuffer(const Buffer; Count: Integer);
+    function ReadByte: Byte;
+    procedure WriteByte(B: Byte);
     function CopyFrom(Source: TStream; Count: Int64): Int64;
     property Position: Int64 read GetPosition write SetPosition;
     property Size: Int64 read GetSize;
@@ -1391,6 +1394,10 @@ procedure TStream.WriteBuffer(const Buffer; Count: Integer);
 begin
   if (Count > 0) and (Write(Buffer,Count) <> Count) then raise EWriteError.Create('Stream write error')
 end;
+function TStream.ReadByte: Byte;
+begin ReadBuffer(Result,1) end;
+procedure TStream.WriteByte(B: Byte);
+begin WriteBuffer(B,1) end;
 function TStream.CopyFrom(Source: TStream; Count: Int64): Int64;
 var Buffer: array[0..8191] of Byte; Chunk: Integer;
 begin
