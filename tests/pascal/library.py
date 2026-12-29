@@ -25,6 +25,32 @@ end.
 """, "4 5 4 4\n5 -5 1\n")
 
 
+def test_math_transcendentals(compiler, work):
+    check(compiler, work, """
+program Hyperbolic;
+uses Math;
+var S: Single; D, Small: Double; Bits: QWord;
+begin
+  S := 0.75;
+  D := S;
+  WriteLn(SizeOf(Sinh(S)), SizeOf(Cosh(S)), SizeOf(Tanh(S)),
+          SizeOf(Sinh(D)), SizeOf(Cosh(D)), SizeOf(Tanh(D)));
+  WriteLn(Round(Sinh(S)*1000), ' ', Round(Cosh(S)*1000), ' ', Round(Tanh(S)*1000));
+  WriteLn(Round(ArSinh(Sinh(D))*100), ' ', Round(ArcCosh(Cosh(D))*100), ' ', Round(ArTanh(Tanh(D))*100));
+  if (ArcSinh(D)<>ArSinh(D)) or (ArcTanh(D)<>ArTanh(D)) or (ArcCosh(D+1)<>ArCosh(D+1)) then Halt(1);
+  if (Cot(D)<>Cotan(D)) or (Sec(D)<>Secant(D)) or (Csc(D)<>Cosecant(D)) then Halt(2);
+  WriteLn(Round(Cotan(Pi/4)*100), ' ', Round(Secant(Pi/3)), ' ', Round(Cosecant(Pi/6)), ' ', Round(LogN(3,81)));
+  Small := 1e-20;
+  if (LnXP1(Small)<>Small) or (ExpM1(Small)<>Small) then Halt(3);
+  Bits := QWord(1) shl 63;
+  Move(Bits,D,8);
+  D := Sinh(D);
+  Move(D,Bits,8);
+  WriteLn(Bits shr 63)
+end.
+""", "444888\n822 1295 635\n75 75 75\n100 2 2 4\n1\n")
+
+
 def test_math_modes(compiler, work):
     check(compiler, work, """
 program MathModes;

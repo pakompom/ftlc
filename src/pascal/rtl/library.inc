@@ -38,8 +38,19 @@ PS_RTL double ps_acos(double x) { return std::acos(x); }
 PS_RTL double ps_asin(double x) { return std::asin(x); }
 PS_RTL double ps_atan2(double y, double x) { return std::atan2(y,x); }
 PS_RTL double ps_tan(double x) { return std::tan(x); }
+PS_RTL float ps_sinh_single(float x) { return std::sinh(x); }
+PS_RTL float ps_cosh_single(float x) { return std::cosh(x); }
+PS_RTL float ps_tanh_single(float x) { return std::tanh(x); }
+PS_RTL double ps_sinh(double x) { return std::sinh(x); }
+PS_RTL double ps_cosh(double x) { return std::cosh(x); }
+PS_RTL double ps_tanh(double x) { return std::tanh(x); }
+PS_RTL double ps_asinh(double x) { return std::asinh(x); }
+PS_RTL double ps_acosh(double x) { return std::acosh(x); }
+PS_RTL double ps_atanh(double x) { return std::atanh(x); }
 PS_RTL double ps_log2(double x) { return std::log2(x); }
 PS_RTL double ps_log10(double x) { return std::log10(x); }
+PS_RTL double ps_log1p(double x) { return std::log1p(x); }
+PS_RTL double ps_expm1(double x) { return std::expm1(x); }
 PS_RTL double ps_round_to(double v,int digits) {
     double factor=std::pow(10.0,-digits);
     return std::nearbyint(v*factor)/factor;
