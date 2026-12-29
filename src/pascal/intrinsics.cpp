@@ -297,7 +297,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     // Type inquiries are special forms. In a value position a type's C++
     // spelling must never be treated as an expression by a runtime helper.
     bool inquiry = name == "sizeof" || name == "typeinfo" || name == "default" ||
-                   name == "low" || name == "high" || name == "length";
+                   name == "low" || name == "high" || name == "length" || name == "new";
     if (!inquiry) for (usize i = 0; i < n; ++i) {
         if (args[i].is_type && args[i].type->kind != Kind::Class)
             error(site(i), "expected a value for '" + name + "', got a type");
@@ -306,7 +306,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     }
     if (name == "write" || name == "writeln" || name == "read" || name == "readln")
         return action(intr::io(*this, name, args, ck));
-    if (name == "halt") { count(0, 1); return action("exit(" + (n ? as(0, b.i32) : "ps_exitcode") + ")"); }
+    if (name == "halt") { count(0, 1); return action("ps_halt(" + (n ? as(0, b.i32) : "ps_exitcode") + ")"); }
     if (name == "ioresult") { exact(0); return result(b.u16, "ps_ioresult()"); }
     if (name == "eof" || name == "eoln" || name == "seekeof" || name == "seekeoln") {
         count(0, 1);
@@ -697,9 +697,21 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         return pure(b.extended, fn + "((double)(" + x + ")" + tail + ")", 1);
     }
     if (name == "new" || name == "dispose") {
-        exact(1);
+        count(1, 2);
         if (name == "dispose" && t == b.ptr) return action("ps_dealloc(" + x + ")");
         if (t->kind != Kind::Pointer || !t->base || t == b.ptr) error(site(0), "typed pointer expected");
+        if (name == "new" && (a.is_type || n == 2)) {
+            String create = "ps_new<" + t->base->cpp + ">()";
+            if (n == 1) return result(t, create);
+            const String& object = args[1].receiver;
+            create = "auto " + object + "=" + create + ";" + args[1].code + ";";
+            if (a.is_type) return result(t, "([&](){" + create + "return " + object + ";}())");
+            return action("([&](){" + create + var(0) + "=" + object + ";}())");
+        }
+        if (n == 2) {
+            const String& object = args[1].receiver;
+            return action("([&](){auto " + object + "=(" + x + ");" + args[1].code + ";ps_dispose(" + object + ");}())");
+        }
         if (name == "new") return action("(" + var(0) + "=ps_new<" + t->base->cpp + ">())");
         if (t->base->kind == Kind::Array && t->base->releases_interfaces)
             return action("ps_dispose_ordered(" + x + ")");

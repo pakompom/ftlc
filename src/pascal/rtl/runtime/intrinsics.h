@@ -2,12 +2,30 @@
 #include <unistd.h>
 
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
-extern int ps_argc, ps_exitcode;
+extern int ps_argc, ps_exitcode, ps_finish_count;
 extern char** ps_argv;
+extern void (**ps_finish)();
+extern void* ps_exitproc;
 #else
-int ps_argc, ps_exitcode;
+int ps_argc, ps_exitcode, ps_finish_count;
 char** ps_argv;
+void (**ps_finish)();
+void* ps_exitproc;
 #endif
+// Units started so far, in order. Each entry leaves the list before it runs,
+// so Halt inside a finalization section continues with the remaining ones.
+PS_RTL void ps_shutdown() {
+    while (void* p = ps_exitproc) {
+        ps_exitproc = nullptr;
+        ((void(*)())p)();
+    }
+    while (ps_finish_count) ps_finish[--ps_finish_count]();
+}
+[[noreturn]] PS_RTL void ps_halt(int code) {
+    ps_exitcode = code;
+    ps_shutdown();
+    exit(ps_exitcode);
+}
 PS_RTL PsStr ps_param(int i) { return i >= 0 && i < ps_argc ? PsStr(ps_argv[i]) : PsStr(); }
 [[noreturn]] void ps_assertion_failed(const PsStr& message);
 [[noreturn]] void ps_io_failed(int status, const PsStr& message);

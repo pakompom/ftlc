@@ -127,12 +127,18 @@ static void capture_storage(Routine* proc, Symbol* s, At at) {
     // An absolute alias has no cell. Its expression names the original
     // storage, possibly through a chain of record or array aliases.
     while (s && s->absolute) s = s->absolute_target;
-    if (!s || !s->scope || !s->scope->routine) return;
-    for (auto* r = proc; r != s->scope->routine; r = r->parent) {
+    if (!s || !s->frame()) return;
+    for (auto* r = proc; r != s->frame(); r = r->parent) {
         if (!r->parent) error(*at, "variable belongs to an unrelated routine");
         auto& captures = r->parent->captures;
         if (std::find(captures.begin(), captures.end(), s) == captures.end()) captures.push_back(s);
     }
+}
+
+// A class or class reference type can also stand for its metaclass value.
+static String type_code(const Type* t) {
+    const Type* cls = t->kind == Kind::ClassRef ? t->base : t;
+    return cls->kind == Kind::Class ? "&" + cls->tag + "_vmt" : t->cpp;
 }
 
 static Expr symbol(Parser& p, Symbol* s, At at) {
@@ -158,14 +164,14 @@ static Expr symbol(Parser& p, Symbol* s, At at) {
     if (e.lvalue) {
         e.storage = s;
         e.accessor_cost = 1;
-        e.accessor_projection = !s->scope->routine;
+        e.accessor_projection = !s->frame();
     }
     if (p.uses_in_statement && (s->role == Role::Var || s->role == Role::Result) &&
-        s->scope->routine && s->scope->routine == p.proc) {
+        s->frame() && s->frame() == p.proc) {
         p.uses_in_statement->push_back({s, at, Access::Read});
         e.use = p.uses_in_statement->size();
     }
-    if (e.is_type) e.code = e.type->kind == Kind::Class ? "&" + e.type->tag + "_vmt" : e.type->cpp;
+    if (e.is_type) e.code = type_code(e.type);
     if (e.lvalue && !e.type->real()) e.demand.score = 0x40;
     e.demand.extended = e.type->extended;
     return e;
@@ -179,7 +185,7 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
         Expr child = member(p, std::move(base), sym->composed, at, sym->scope->owner);
         return member(p, std::move(child), sym->composed->type->member(sym->name), at);
     }
-    if (sym->role == Role::Type || sym->role == Role::Const) return symbol(p, sym, at);
+    if (sym->role == Role::Type || sym->role == Role::Const || sym->role == Role::Var) return symbol(p, sym, at);
     Type* owner = base.type;
     if (base.is_type && owner->kind == Kind::Class) owner = p.c.meta(owner);
     Expr e = symbol(p, sym, at);
@@ -194,7 +200,7 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
     if (owner->kind == Kind::Record && base.readonly) e.readonly = true;
     if (base.is_type || owner->kind == Kind::ClassRef) {
         if (sym->role == Role::Field) error(*at, "instance field requires an object");
-        if (sym->role == Role::Property) error(*at, "instance property requires an object");
+        if (sym->role == Role::Property && !sym->class_member) error(*at, "instance property requires an object");
     }
     if (sym->role == Role::Field) {
         bool retained = owner->kind == Kind::Record && (!base.lvalue || base.borrow);
@@ -369,6 +375,19 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
     Vec<Expr> args;
     if (p.take(close)) return args;
     do {
+        // New(P, Init(...)) and Dispose(P, Done) name a method of P^.
+        if (args.size() == 1 && callee && callee->sym && callee->sym->role == Role::Intrinsic &&
+            (callee->sym->name == "new" || callee->sym->name == "dispose") &&
+            args[0].type->kind == Kind::Pointer && args[0].type->base->object_type) {
+            Expr object(args[0].type, p.fresh("object"));
+            Expr place = dereference(p, object);
+            Expr method = p.postfix(p.field(std::move(place), p.ident()));
+            if (!method.invoked) p.fail("expected a constructor or destructor call");
+            method.receiver = object.code;
+            method.type = p.b.boolean; // whether construction succeeded, never a plain procedure
+            args.push_back(std::move(method));
+            continue;
+        }
         Type* hint = nullptr;
         if (callee) {
             auto* s = callee->sym;
@@ -598,8 +617,8 @@ Expr Parser::lookup(At at) {
     }
     // A direct floating load occupies no address register. Reaching an
     // enclosing frame or a by-reference argument does.
-    if (e.lvalue && e.type->real() && sym->scope->routine) {
-        if (sym->scope->routine != proc) e.demand.score |= 0x40;
+    if (e.lvalue && e.type->real() && sym->frame()) {
+        if (sym->frame() != proc) e.demand.score |= 0x40;
         else for (const Param& p : proc->params)
             if (p.name == id && (p.pass == Pass::Var || p.pass == Pass::Out || p.pass == Pass::ConstRef))
                 e.demand.score |= 0x40;
@@ -649,7 +668,7 @@ Expr Parser::primary(Type* expected) {
         while (name.is_type && name.type->kind != Kind::Generic && take(".")) name = field(name, ident());
         if (!name.is_type) error(*id, "expected a generic type");
         Type* t = specialization(name.type, id, true);
-        Expr e(t, t->kind == Kind::Class ? "&" + t->tag + "_vmt" : t->cpp);
+        Expr e(t, expr::type_code(t));
         e.is_type = true;
         return e;
     }
@@ -732,10 +751,16 @@ Expr Parser::primary(Type* expected) {
         Routine* current = frame->routine;
         bool named = pos->kind == TK::Id && !is("end") && !is("else") && !is("until");
         String id = named ? ident()->text() : current->name;
-        Symbol* s = scope->visible_member(owner, id);
+        bool helper = frame->owner->kind == Kind::Helper;
+        // The extended type takes precedence over a parent helper.
+        Symbol* s = helper ? scope->visible_member(owner, id) : scope->member(owner, id, binding_limit);
+        if (!s && helper && frame->owner->parent_helper) s = scope->visible_member(frame->owner->parent_helper, id);
         if (!s) error(*at, "unknown inherited method '" + id + "'");
+        if (s->role == Role::Field) error(*at, "inherited requires a method or property");
         Expr e = expr::member(*this, expr::symbol(*this, frame->local("self"), at), s, at);
-        e.inherited = true;
+        // A helper extends the class itself, so its inherited call is an
+        // ordinary one and still reaches an override in the instance.
+        e.inherited = !helper || (s->routine && s->routine->owner->kind == Kind::Helper);
         if (named) return e;
         Vec<Expr> args;
         for (auto& param : current->params) args.push_back(expr::symbol(*this, frame->local(param.name), at));
@@ -780,7 +805,7 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             (e.type->generic_owner && e.type->generic_owner->body == e.type && is("<")) ||
             (e.type->generic && e.origin && e.type->generic->at->text() == e.origin->text() && is("<")))) {
             e.type = specialization(e.type, e.origin ? e.origin : pos);
-            e.code = e.type->kind == Kind::Class ? "&" + e.type->tag + "_vmt" : e.type->cpp;
+            e.code = expr::type_code(e.type);
             e.sym = nullptr;
         }
         bool routine = e.sym && (e.sym->role == Role::Routine || e.sym->role == Role::Intrinsic);
@@ -845,11 +870,17 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
         }
         if (is("[")) {
             Type* t = e.type;
-            while (t && t->kind == Kind::Class && !t->default_prop) t = t->base;
-            if (t && t->default_prop) {
+            Symbol* implicit = nullptr;
+            if (t && t->members)
+                for (; t && !implicit; t = t->ancestor()) {
+                    implicit = t->default_prop;
+                    for (auto* h = scope->helper(t, binding_limit); h; h = h->parent_helper)
+                        if (h->default_prop) { implicit = h->default_prop; break; }
+                }
+            if (implicit) {
                 // FPC permits the implicit [] accessor independently of
                 // whether the property name is visible at this site.
-                e = expr::member(*this, e, t->default_prop, pos, t);
+                e = expr::member(*this, e, implicit, pos, implicit->scope->owner);
                 continue;
             }
             At bracket = next();

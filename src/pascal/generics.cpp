@@ -103,6 +103,7 @@ struct Instance {
         result->children.clear();
         for (auto* child : source->children) result->children.push_back(routine(child));
         if (!c.generic_owner && !result->nested) c.functions.push_back(result);
+        if (!c.generic_owner && result->class_init) declaration->scope->module->class_inits.push_back(result);
         return result;
     }
 

@@ -193,7 +193,11 @@ struct Symbol {
     Vec<Param> indices;
     Unique<Expr> fixed_index; // index directive, independent of explicit [] parameters
     bool default_property = false, extends_overloads = false;
-    int variant = -1; // union arm, -1 for regular fields
+    int variant = -1; // index into the type's arms, -1 for regular fields
+    bool class_member = false; // class property, usable without an instance
+    // The routine whose frame holds this name. Static members of a type
+    // declared inside a routine still have a single global instance.
+    Routine* frame() const;
 };
 
 // Most names use the declaration chain directly. A use site can also
@@ -232,6 +236,13 @@ struct Type {
     bool pointer_math = false; // retained from the ^T declaration, independent of the current switch
     int alignment = 8;
     Scope* members = nullptr;
+    Vec<int> arms; // enclosing arm of each variant arm, -1 at the outer level
+    Type* parent_helper = nullptr;
+    bool sealed = false;
+    // An old-style object is a record with inheritance. Its table pointer is
+    // an ordinary field of the first type that needs one.
+    bool object_type = false, has_vmt = false;
+    bool defining = false; // members are still being declared
     Vec<Symbol*> fields; // instance fields or enumeration labels in declaration order
     Vec<Routine*> methods, slots;
     Vec<Type*> interfaces;
@@ -254,7 +265,13 @@ struct Type {
     bool str() const { return kind == Kind::String || kind == Kind::ShortString; }
     bool array() const { return kind == Kind::Array || kind == Kind::Dynamic || kind == Kind::Open; }
     bool operator_operand() const { return kind == Kind::Record || kind == Kind::Array; }
-    bool record_receiver() const { return kind == Kind::Record || kind == Kind::Helper; }
+    bool record_receiver() const { return kind == Kind::Record || (kind == Kind::Helper && !base->pointer() && base->kind != Kind::Interface); }
+    bool instance() const { return kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Interface; }
+    // Next type searched for a member after this one.
+    Type* ancestor() const {
+        if (kind == Kind::Helper) return parent_helper ? parent_helper : base;
+        return instance() || object_type ? base : nullptr;
+    }
     bool pointer() const { return kind == Kind::Pointer || kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Nil; }
     void refresh_cpp();
     Symbol* member(const String& name) const;
@@ -309,6 +326,11 @@ inline bool compatible_ordinal(Type* a, Type* b) {
 // cannot establish type identity (e.g. Single, Integer and Cardinal).
 bool same_storage(Type* a, Type* b);
 bool inherits(Type* source, Type* target, u32 limit = UINT32_MAX);
+// Old-style objects convert to an ancestor by value, reference and pointer.
+inline bool object_upcast(Type* source, Type* target) {
+    if (source->kind == Kind::Pointer && target->kind == Kind::Pointer) source = source->base, target = target->base;
+    return source && target && source->object_type && target->object_type && inherits(source, target);
+}
 Routine* callback_target(const Expr& arg, Type* t);
 
 // Typed values such as High(Cardinal) retain their declared width.
@@ -347,6 +369,7 @@ struct Routine {
     bool implementation_only = false;
     bool accessor_body = false;
     bool saved_selector = false;
+    bool class_init = false; // class constructor or destructor, run by its unit
     unsigned specialization_depth = 0;
     unsigned locals = 0;
     Vec<Routine*> children;
@@ -367,6 +390,7 @@ struct Routine {
 };
 
 struct Scope {
+    bool members() const { return owner && owner->members == this; }
     Scope* parent = nullptr;
     Module* module = nullptr;
     Routine* routine = nullptr;
@@ -382,12 +406,15 @@ struct Scope {
     Symbol* qualified(const String& name, u32 limit = UINT32_MAX) const;
     Symbol* lookup(const String& name, u32 limit = UINT32_MAX,
                    Vec<Symbol*>* candidates = nullptr, bool qualified = false) const;
+    Type* helper(Type* extended, u32 limit) const;
     Symbol* member(Type* receiver, const String& name, u32 limit = UINT32_MAX) const;
     bool accessible(Symbol* sym, Type* receiver, Type* accessor = nullptr) const;
     void require_access(Symbol* sym, At at, Type* accessor = nullptr, Type* receiver = nullptr) const;
     Symbol* visible_member(Type* receiver, const String& name) const;
     [[noreturn]] void unknown(At id, Type* receiver = nullptr, bool qualified = false, u32 limit = UINT32_MAX) const;
 };
+
+inline Routine* Symbol::frame() const { return scope && !scope->members() ? scope->routine : nullptr; }
 
 String display_type(const Type* t);
 
@@ -400,6 +427,7 @@ struct Module {
     Vec<Type*> type_uses; // canonical types used without a declaration, e.g. a specialization
     Vec<Type*> class_tests;
     Range initialization, finalization;
+    Vec<Routine*> class_inits;
     At implementation = nullptr;
     bool program = false, builtin = false, loading = false, visited = false;
     usize group = 0;

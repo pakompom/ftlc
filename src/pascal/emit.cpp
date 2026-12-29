@@ -17,8 +17,8 @@ String param_type(const Param& p) {
 static String parameter_list(Routine* r, bool names) {
     String args;
     if (r->owner && !r->is_static) {
-        args = r->class_method ? "PsVmt*" : r->owner->kind == Kind::Helper
-            ? r->owner->base->cpp + "*" : r->owner->tag + "*";
+        args = r->class_method ? "PsVmt*" : r->owner->kind != Kind::Helper ? r->owner->tag + "*"
+            : r->owner->base->cpp + (r->owner->record_receiver() ? "*" : "");
         if (names) args += " ps_self";
     }
     for (auto& p : r->params) {
@@ -276,12 +276,17 @@ Translation Compiler::build(bool separate) {
             finish = m->prefix + "_fini";
             block(m->finalization, finish);
         }
+        String close;
+        for (auto* r : m->class_inits)
+            if (r->destructor) close = r->cpp + "();\n" + close;
+            else startup += r->cpp + "();\n";
+        cleanup = close + cleanup;
         if (!cleanup.empty()) {
             if (!finish.empty()) cleanup = finish + "();\n" + cleanup;
             finish = m->prefix + "_clear";
             result.bodies[0] += "static void " + finish + "(){\n" + cleanup + "}\n";
         }
-        if (!finish.empty()) finish = "ps_finish[ps_count++] = &" + finish + ";\n";
+        if (!finish.empty()) finish = "ps_finish[ps_finish_count++] = &" + finish + ";\n";
         if (m->program) startup += finish;
         if (m->initialization) {
             block(m->initialization, m->prefix + "_init");
@@ -299,9 +304,9 @@ Translation Compiler::build(bool separate) {
         result.definitions += emit_resources(scanner.resources);
     String& out = result.bodies[0];
     out += "\n#line 1 \"<Pascal startup>\"\nint main(int argc,char** argv){\nps_argc=argc;ps_argv=argv;\n";
-    out += "void (*ps_finish[" + std::to_string(order.size()) + "])();int ps_count=0;\n";
-    out += "try { try {\n" + startup + "} catch (...) { while(ps_count)ps_finish[--ps_count](); throw; }\n";
-    out += "while(ps_count)ps_finish[--ps_count]();\n} catch (PsException& ex) {\n";
+    out += "static void (*finishers[" + std::to_string(order.size()) + "])();ps_finish=finishers;\n";
+    out += "try { try {\n" + startup + "} catch (...) { ps_shutdown(); throw; }\n";
+    out += "ps_shutdown();\n} catch (PsException& ex) {\n";
     out += "fprintf(stderr,\"Unhandled exception %s\",ex.object->vmt->name);\n";
     if (auto it = units.find("sysutils"); it != units.end()) {
         auto* exc = it->second->exports->local("exception");

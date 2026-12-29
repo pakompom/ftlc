@@ -102,6 +102,8 @@ inline PsCode ps_method(PsVmt* cls, int slot) {
     if (!f) ps_abstract_error();
     return f;
 }
+template<class T> PsVmt* ps_table(T* p) { return p->vmt; }
+inline PsVmt* ps_table(PsVmt* c) { return c; }
 inline PsCode ps_method(PsObject* p, int slot) { return ps_method(p->vmt, slot); }
 
 // The managed interface value has a single owning object pointer. Each
@@ -198,8 +200,14 @@ template<class T, class F, class... A> T* ps_construct(PsVmt* cls, F fn, int slo
     return p;
 }
 template<class F, class T, class... A> decltype(auto) ps_virtual(T* p, int slot, A&&... args) {
-    F fn = (F)ps_method(p, slot);
+    F fn = (F)ps_method(ps_table(p), slot);
     return fn(p, (A&&)args...);
+}
+// An old-style object holds its table wherever its first virtual method,
+// constructor or destructor was declared.
+template<class T, class F, class... A> void ps_object_init(T& p, PsVmt* cls, F fn, A&&... args) {
+    p.vmt = cls;
+    fn(&p, (A&&)args...);
 }
 
 template<class F> struct PsMethod {

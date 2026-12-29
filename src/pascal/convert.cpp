@@ -94,6 +94,7 @@ static bool pointer_assignment(Type* source, Type* target, u32 limit) {
     if (source->kind != target->kind) return false;
     if (target->kind == Kind::Class) return inherits(source, target, limit);
     if (target->kind == Kind::ClassRef) return inherits(source->base, target->base, limit);
+    if (object_upcast(source, target)) return true;
     return same_storage(source, target);
 }
 
@@ -137,6 +138,7 @@ static String typed_string(Expr& e, bool wide) {
 static String method_value(Routine* r, const Expr& e, Type* t) {
     String self = e.receiver.empty() ? "ps_self" : e.receiver;
     if (r->class_method && e.owner && e.owner->kind == Kind::Class) self = "ps_class(" + self + ")";
+    else if (!r->class_method && r->owner->record_receiver() && self != "ps_self") self = "ps_record_self(" + self + ")";
     String fn = "(PsCode)&" + r->cpp;
     if (r->slot >= 0 && !e.inherited) {
         String get = "ps_method(" + self + "," + std::to_string(r->slot) + ")";
@@ -244,6 +246,12 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return e;
     }
     if (from->kind == Kind::Void) invalid();
+    if (from->object_type && object_upcast(from, t)) {
+        // Only the ancestor's part takes part in an assignment.
+        Expr r = result("static_cast<const " + t->cpp + "&>(" + e.code + ")");
+        r.borrow = e.borrow;
+        return r;
+    }
     if (t == b.vararg) return result("PsVarArg(" + e.code + ")");
     if (t->kind == Kind::Interface) {
         if (from == b.nil) return result("PsInterface{}");
@@ -426,7 +434,7 @@ Expr Parser::constant_value(Type* expected) {
     // untyped constant must be usable as a compile-time value at every use.
     Symbol* s = value.storage;
     bool fixed = s && (s->typed_const || (s->routine && !s->routine->nested) ||
-        (s->role == Role::Var && !s->threadvar && s->scope && !s->scope->routine));
+        (s->role == Role::Var && !s->threadvar && !s->frame()));
     bool address = expected && !value.lvalue &&
         ((fixed && (expected->pointer() || expected->kind == Kind::Proc)) ||
          (value.is_type && value.type->kind == Kind::Class && expected->kind == Kind::ClassRef));

@@ -413,7 +413,8 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     };
     auto raw_pointer = [&](const Expr& e) { return e.type == b.ptr || e.type == b.nil || e.untyped_address; };
     auto check_pointers = [&](bool ordered) {
-        if (raw_pointer(left) || raw_pointer(right) || same_storage(l, r)) return;
+        if (raw_pointer(left) || raw_pointer(right) || same_storage(l, r) ||
+            object_upcast(l, r) || object_upcast(r, l)) return;
         // Only Delphi ordering accepts unrelated targets. Equality and
         // subtraction always require matching targets or a raw address.
         if (ordered && mode.delphi && (mode.pointer_math || (l->pointer_math && r->pointer_math))) return;

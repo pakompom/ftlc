@@ -54,10 +54,7 @@ String display_type(const Type* t) {
                 suggest.consider(name.data(), name.size());
     };
     if (receiver) {
-        for (auto* t = receiver; t; t = t->base) {
-            consider(t->members);
-            if (t->kind != Kind::Class && t->kind != Kind::ClassRef && t->kind != Kind::Interface) break;
-        }
+        for (auto* t = receiver; t; t = t->ancestor()) consider(t->members);
     } else {
         for (auto* s = this; s; s = s->parent) {
             consider(s);
@@ -160,12 +157,10 @@ void Scope::require_access(Symbol* sym, At at, Type* accessor, Type* receiver) c
 Symbol* Scope::visible_member(Type* receiver, const String& name) const {
     // Inaccessible declarations do not hide visible ancestors, enclosing
     // variables in a with statement, or a public overload of the same name.
-    for (auto* t = receiver; t; t = t->base) {
+    for (auto* t = receiver; t; t = t->ancestor())
         if (t->members)
             for (auto* s = t->members->local(name); s; s = s->overload)
                 if (accessible(s, receiver)) return s;
-        if (t->kind != Kind::Class && t->kind != Kind::ClassRef && t->kind != Kind::Interface && t->kind != Kind::Helper) break;
-    }
     return nullptr;
 }
 
@@ -193,7 +188,7 @@ Symbol* Scope::lookup(const String& name, u32 limit, Vec<Symbol*>* candidates, b
     for (auto* s = this; s; s = s->parent) {
         const Scope* api = s->module && s == s->module->impl ? s->module->exports : nullptr;
         if (s != visited && visit(s->local(name, limit), api != nullptr)) break;
-        if (!qualified && s->owner && visit(visible_member(s->owner, name))) break;
+        if (!qualified && s->owner && visit(member(s->owner, name, limit))) break;
         // The interface and implementation are one declaration group.
         // Search both before imports, then skip the interface's locals.
         if (api) {
@@ -209,36 +204,46 @@ Symbol* Scope::lookup(const String& name, u32 limit, Vec<Symbol*>* candidates, b
 }
 
 Symbol* Type::member(const String& name) const {
-    for (auto* t = this; t; t = t->base) {
+    for (auto* t = this; t; t = t->ancestor())
         if (t->members)
             if (auto* sym = t->members->local(name)) return sym;
-        if (t->kind != Kind::Class && t->kind != Kind::ClassRef && t->kind != Kind::Interface && t->kind != Kind::Helper) break;
-    }
     return nullptr;
 }
 
 // A helper extends lookup in the scopes where it is visible. Only the
-// nearest applicable helper participates, even if another defines the name.
+// nearest applicable helper of a type participates, even if another defines
+// the name. Helpers of an ancestor class come after the class itself.
+Type* Scope::helper(Type* extended, u32 limit) const {
+    if (!extended->has_helpers) return nullptr;
+    auto active = [&](const Scope* s) -> Type* {
+        for (usize i = s->helpers.size(); i; --i) {
+            const auto& helper = s->helpers[i - 1];
+            if (helper.declared_at <= limit && helper.type->base == extended) return helper.type;
+        }
+        return nullptr;
+    };
+    for (auto* s = this; s; s = s->parent) {
+        if (Type* t = active(s)) return t;
+        if (s->module && s == s->module->impl)
+            if (Type* t = active(s->module->exports)) return t;
+        for (usize i = s->uses.size(); i; --i)
+            if (Type* t = active(s->uses[i-1]->exports)) return t;
+    }
+    return nullptr;
+}
+
 Symbol* Scope::member(Type* receiver, const String& name, u32 limit) const {
     Type* instance = receiver->kind == Kind::ClassRef ? receiver->base : receiver;
     if (instance->completed_at > limit) return nullptr;
-    if (receiver->has_helpers) {
-        auto active = [&](const Scope* s) -> Type* {
-            for (usize i = s->helpers.size(); i; --i) {
-                const auto& helper = s->helpers[i - 1];
-                if (helper.declared_at <= limit && helper.type->base == receiver) return helper.type;
-            }
-            return nullptr;
-        };
-        for (auto* s = this; s; s = s->parent) {
-            if (Type* t = active(s)) return visible_member(t, name);
-            if (s->module && s == s->module->impl)
-                if (Type* t = active(s->module->exports)) return visible_member(t, name);
-            for (usize i = s->uses.size(); i; --i)
-                if (Type* t = active(s->uses[i-1]->exports)) return visible_member(t, name);
-        }
+    for (auto* t = receiver; t; t = t->ancestor()) {
+        for (auto* h = helper(t, limit); h; h = h->parent_helper)
+            for (auto* s = h->members->local(name); s; s = s->overload)
+                if (accessible(s, h)) return s;
+        if (t->members)
+            for (auto* s = t->members->local(name); s; s = s->overload)
+                if (accessible(s, receiver)) return s;
     }
-    return visible_member(receiver, name);
+    return nullptr;
 }
 
 At Compiler::synthetic(String name) {
@@ -592,6 +597,7 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
         }
         if (r->nested) s->routine->children.push_back(r);
         else if (!generic_owner) functions.push_back(r);
+        if (r->class_init && !generic_owner) s->module->class_inits.push_back(r);
     }
     if (r->external) {
         if (r->external_name.empty()) r->external_name = r->at->spelling();
@@ -625,7 +631,7 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
         }
     }
     if (r->owner && !r->is_static) {
-        bool record = r->owner->record_receiver();
+        bool record = r->owner->record_receiver() && !r->class_method;
         Type* receiver = r->owner->kind == Kind::Helper ? r->owner->base : r->owner;
         auto* self = define(body, r->at, Role::Var, r->class_method ? meta(receiver) : receiver, "self");
         body->vars.pop_back();
@@ -732,6 +738,7 @@ void Compiler::setup() {
     };
     var("randseed", b.u32, "ps_randseed");
     var("exitcode", b.i32, "ps_exitcode");
+    var("exitproc", b.ptr, "ps_exitproc");
     var("filemode", b.u8, "ps_filemode");
     var("defaultsystemcodepage", b.u16, "ps_default_codepage");
     for (auto* name : {"input","stdin"}) var(name, b.text_file, "ps_input");

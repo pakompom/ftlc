@@ -83,6 +83,7 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
         return Invalid;
     }
     if (same_storage(a, t)) return Equivalent;
+    if (object_upcast(a, t)) return Convert1;
     if (ref) return Invalid;
     if (a->kind == Kind::Int && t->kind == Kind::Int) {
         if (a->low < t->low || u64(a->high) > u64(t->high)) return Convert3;
@@ -288,7 +289,8 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
         return {e, t, pass, e.type->kind == Kind::Dynamic ? Actual::Dynamic : Actual::Array};
     }
     if (ref) {
-        if (same_storage(e.type, t)) return {e, t, pass, Actual::Variable};
+        if (same_storage(e.type, t) || (t->object_type && object_upcast(e.type, t)))
+            return {e, t, pass, Actual::Variable};
         if (e.type->kind == Kind::Untyped) return {e, t, pass, Actual::Reinterpret};
         error(*at, "wrong variable type for '" + param->name + "', expected '" + display_type(t) +
               "' but got '" + display_type(e.type) + "'", param->at, "parameter declared here");
@@ -672,6 +674,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     if (r && r->owner) {
         if (r->constructor && callee.owner && callee.owner->kind == Kind::ClassRef && !callee.inherited)
             ret = callee.owner->base;
+        else if (r->constructor && !callee.inherited && !r->owner->object_type && callee.owner->kind == Kind::Record &&
+                 callee.receiver != "(*ps_self)") ret = callee.owner;
         code = emit_call(r, callee, actuals);
     } else {
         String name = r ? r->cpp : "(" + callee.code + ")";
