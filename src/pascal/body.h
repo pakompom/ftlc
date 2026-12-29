@@ -46,6 +46,7 @@ inline u8 transfer_bit(Op op) {
 }
 
 void analyze(Statement& root, Routine* proc);
+bool accessor(const Statement& root, Routine* proc);
 String lower(const Statement& root);
 
 } // namespace Ftl::Pascal::body

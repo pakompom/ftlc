@@ -25,6 +25,7 @@ private:
     UnorderedMap<Routine*, InlineBody> inlines;
     UnorderedMap<Module*, String> imports;
     String globals;
+    bool local_prototype(const Routine* r) const;
     void import_bodies(usize group);
     void declarations();
 };

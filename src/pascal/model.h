@@ -55,6 +55,11 @@ struct Expr {
     Type* type = nullptr;
     At origin = nullptr;
     String code;
+    // Unknown forms stay expensive. Binding propagates this estimate only
+    // through scalar loads, casts and ordinary scalar operations.
+    u8 accessor_cost = 255;
+    bool accessor_projection = false;
+    unsigned scalar_cost() const { return is_constant() ? 0 : accessor_cost; }
     bool lvalue = false;
     bool readonly = false;
     bool writable_view = false; // Slice can lend elements, not the descriptor itself
@@ -336,6 +341,7 @@ struct Routine {
     bool nested = false, main = false, no_return = false;
     bool inline_hint = false, no_inline = false, initializer_ref = false;
     bool implementation_only = false;
+    bool accessor_body = false;
     bool saved_selector = false;
     unsigned specialization_depth = 0;
     unsigned locals = 0;
@@ -343,8 +349,15 @@ struct Routine {
     Routine* parent = nullptr;
     Vec<Symbol*> captures; // storage referenced from this frame's methods
     bool needs_parent = false;
+    bool accessor_candidate() const {
+        if (!body || nested || is_virtual || constructor || destructor || no_inline ||
+            initializer_ref || inline_hint || !(result->ordinal() || result->pointer() || result->real())) return false;
+        for (auto& p : params)
+            if (p.pass == Pass::Out || !(p.type->ordinal() || p.type->pointer() || p.type->real())) return false;
+        return true;
+    }
     bool share_body() const {
-        return inline_hint && !no_inline && !initializer_ref && !nested && !is_virtual && body;
+        return (inline_hint || accessor_body) && !no_inline && !initializer_ref && !nested && !is_virtual && body;
     }
     bool local_prototype() const { return implementation_only && !external && !initializer_ref; }
 };
@@ -420,7 +433,7 @@ struct Compiler {
     StringMap<Module*> units;
     Vec<Module*> order;
     Vec<Routine*> functions;
-    bool split_units = false;
+    bool split_units = false, import_accessors = false;
     Module* active_module = nullptr;
     Type* use_type(Type* t) {
         if (active_module) active_module->type_uses.push_back(t);
@@ -430,7 +443,7 @@ struct Compiler {
     void reference(Routine* r) {
         if (!r) return;
         if (!inline_uses) r->initializer_ref = true;
-        else if (r->share_body() || r->local_prototype()) inline_uses->push_back(r);
+        else if (import_accessors || r->share_body() || r->local_prototype()) inline_uses->push_back(r);
     }
     struct Assertion {
         Scope* scope;

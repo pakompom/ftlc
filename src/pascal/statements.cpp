@@ -395,6 +395,8 @@ String Parser::routine_body() {
     auto root = body::Binder{*this}.list(begin);
     expect("end");
     body::analyze(root, proc);
+    if (c.import_accessors && proc && c.inline_uses && c.inline_uses->empty())
+        proc->accessor_body = body::accessor(root, proc);
     return body::lower(root);
 }
 

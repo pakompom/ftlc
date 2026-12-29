@@ -153,6 +153,8 @@ Expr Parser::unary(At at, Expr e) {
         source.lvalue = false;
         return project(unary(at, std::move(e)), {std::move(source)}, {name});
     }
+    e.accessor_cost = min(255u, e.scalar_cost() + 1);
+    e.accessor_projection = false;
     e.sym = nullptr;
     e.lvalue = false;
     e.write.clear();
@@ -271,6 +273,9 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         Expr out(t, std::move(code));
         out.effect = effect;
         out.static_value = left.is_constant() && right.is_constant();
+        if ((l->ordinal() || l->pointer()) && (r->ordinal() || r->pointer()) &&
+            (t->ordinal() || t->pointer()))
+            out.accessor_cost = min(255u, left.scalar_cost() + right.scalar_cost() + 1);
         out.demand = demand;
         return out;
     };

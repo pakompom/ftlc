@@ -222,7 +222,9 @@ struct PascalBuild {
         auto start = Clock::now();
         Track::Recorder rec;
         if (reuse) Track::recorder = &rec;
-        program = Pascal::translate(opt.input, opt.pascal, true);
+        auto options = opt.pascal;
+        options.import_accessors = opt.opt_level >= 2;
+        program = Pascal::translate(opt.input, options, true);
         Track::recorder = nullptr;
         translated = true;
         if (rec.uncacheable) rec.entries.clear();

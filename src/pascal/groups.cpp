@@ -51,10 +51,17 @@ Groups::Groups(Compiler& compiler, bool separate) : c(compiler) {
     output.bodies.resize(n);
     output.declarations.resize(n);
     uses.resize(n);
+    c.import_accessors = n > 1 && c.options.import_accessors;
     for (auto* m : c.order) {
         globals += c.emit_scope(m->exports, true, n > 1 ? &output.imports : nullptr);
         globals += c.emit_scope(m->impl, true, n > 1 ? &imports[m] : nullptr);
     }
+}
+
+bool Groups::local_prototype(const Routine* r) const {
+    // Whether the definition is inline can change on a body-only edit.
+    // Keep the prototype of a candidate with its callers in either case.
+    return r->local_prototype() || (c.import_accessors && r->accessor_candidate());
 }
 
 void Groups::routine(Routine* r) {
@@ -62,16 +69,26 @@ void Groups::routine(Routine* r) {
     c.active_module = r->scope ? r->scope->module : nullptr;
     usize group = c.active_module ? c.active_module->group : 0;
     c.inline_uses = &uses[group];
-    if (uses.size() > 1) {
-        if (r->local_prototype() || r->share_body()) uses[group].push_back(r);
-        if (r->share_body()) {
-            auto& body = inlines[r];
-            c.inline_uses = &body.calls;
-            body.text = c.emit_routine(r);
-            return;
-        }
+    if (uses.size() == 1) {
+        output.bodies[group] += c.emit_routine(r);
+        return;
     }
-    output.bodies[group] += c.emit_routine(r);
+    // Bind once before deciding whether a previously unmarked routine is
+    // cheap enough to import. Calls may refer to later accessor bodies.
+    InlineBody body;
+    struct RestoreUses {
+        Compiler& c;
+        Vec<Routine*>& uses;
+        ~RestoreUses() { c.inline_uses = &uses; }
+    } restore{c, uses[group]};
+    c.inline_uses = &body.calls;
+    body.text = c.emit_routine(r);
+    if (local_prototype(r) || r->share_body()) uses[group].push_back(r);
+    if (r->share_body()) inlines.emplace(r, std::move(body));
+    else {
+        output.bodies[group] += body.text;
+        uses[group].insert(uses[group].end(), body.calls.begin(), body.calls.end());
+    }
 }
 
 void Groups::begin_unit(Module* m, const String& entry) {
@@ -85,18 +102,18 @@ void Groups::import_bodies(usize group) {
     // Recursion and calls through several units are both possible. A private
     // out-of-line callee contributes its prototype alone.
     UnorderedSet<Routine*> seen;
-    String prototypes;
+    Vec<Routine*> dependencies;
     auto& pending = uses[group];
     for (usize k = 0; k < pending.size(); ++k) {
         auto* r = pending[k];
         if (!seen.insert(r).second) continue;
-        if (r->local_prototype()) prototypes += c.prototype(r);
+        if (local_prototype(r) || r->share_body()) dependencies.push_back(r);
         if (!r->share_body()) continue;
         const auto& body = inlines.at(r);
         output.bodies[group] += body.text;
         pending.insert(pending.end(), body.calls.begin(), body.calls.end());
     }
-    if (!prototypes.empty()) output.bodies[group].insert(0, prototypes);
+    pending = std::move(dependencies);
 }
 
 namespace groups {
@@ -167,7 +184,7 @@ void Groups::declarations() {
     };
     Vec<Prototype> private_prototypes;
     for (auto* r : c.functions) {
-        if (r->local_prototype()) continue;
+        if (local_prototype(r)) continue;
         auto* m = r->sym ? r->sym->scope->module : nullptr;
         bool exported = r->owner ? shared.seen.contains(r->owner) : !m || r->sym->scope == m->exports;
         String decl = c.prototype(r);
@@ -179,8 +196,10 @@ void Groups::declarations() {
         // units and the units of any imported inline bodies.
         UnorderedSet<Module*> units;
         for (auto* m : c.order) if (!i || m->group == i) units.insert(m);
-        for (auto* r : uses[i])
+        for (auto* r : uses[i]) {
+            if (!r->share_body() && !r->local_prototype()) continue;
             if (r->scope && r->scope->module) units.insert(r->scope->module);
+        }
         groups::Types selected = shared;
         for (auto* m : units)
             for (auto* t : m->type_uses) selected.add(t);
@@ -191,6 +210,10 @@ void Groups::declarations() {
         header += groups::class_tests(c.order, &units);
         for (const auto& decl : private_prototypes)
             if (!decl.unit || units.contains(decl.unit) || selected.seen.contains(decl.owner)) header += decl.text;
+        // Interface tables can reference a method even before the first
+        // routine body. Put their prototypes after types and before storage.
+        for (auto* r : uses[i])
+            if (local_prototype(r)) header += c.prototype(r);
         if (i) for (auto* m : c.order)
             if (units.contains(m)) header += imports[m];
     }

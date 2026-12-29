@@ -356,6 +356,21 @@ static bool selector(const Statement& root, Symbol* result) {
 
 } // namespace
 
+bool accessor(const Statement& root, Routine* proc) {
+    if (!proc->accessor_candidate() || !proc->at->mode.inlining || !proc->children.empty()) return false;
+    // Accessors have no local state or parameter cleanup. Parameters only
+    // select storage; general arithmetic wrappers keep their unit boundary.
+    for (auto* v : proc->scope->vars)
+        if (v->role != Role::Result && v->name != "self" &&
+            !std::ranges::any_of(proc->params, [&](const Param& p) { return p.name == v->name; })) return false;
+    const auto* s = single(root);
+    if ((s->op != Op::Store && s->op != Op::Exit) || !s->store ||
+        s->store->place.sym != proc->scope->local("result")) return false;
+    const auto& value = s->store->value;
+    return !value.effect && !value.is_constant() && value.scalar_cost() <= 6 &&
+        (proc->params.empty() || value.accessor_projection);
+}
+
 void analyze(Statement& root, Routine* proc) {
     Control control{proc};
     control.visit(root);

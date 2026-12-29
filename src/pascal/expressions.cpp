@@ -154,7 +154,11 @@ static Expr symbol(Parser& p, Symbol* s, At at) {
     e.is_type = s->role == Role::Type;
     e.lvalue = s->role == Role::Var || s->role == Role::Const || s->role == Role::Result;
     e.readonly = s->readonly;
-    if (e.lvalue) e.storage = s;
+    if (e.lvalue) {
+        e.storage = s;
+        e.accessor_cost = 1;
+        e.accessor_projection = !s->scope->routine;
+    }
     if (p.uses_in_statement && (s->role == Role::Var || s->role == Role::Result) &&
         s->scope->routine && s->scope->routine == p.proc) {
         p.uses_in_statement->push_back({s, at, Access::Read});
@@ -204,6 +208,8 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
         e.demand.score |= 0x40;
         e.demand.extended = e.type->extended;
         if (retained) e = p.project(std::move(e), {std::move(source)}, {name});
+        e.accessor_cost = min(255u, base.scalar_cost() + 1);
+        e.accessor_projection = true;
     }
     return e;
 }
@@ -254,6 +260,8 @@ static Expr dereference(Parser& p, const Expr& e) {
         ref = p.project(std::move(ref), {e}, {name});
     } else if (!e.lvalue) ref.borrow = e.borrow;
     ref.effect = e.effect;
+    ref.accessor_cost = min(255u, e.scalar_cost() + 1);
+    ref.accessor_projection = true;
     ref.demand = {u16(e.demand.score | 0x40), t->extended};
     return ref;
 }
@@ -337,6 +345,10 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         if (t->str()) r.write = "ps_checked_write" + args;
     }
     r.effect = e.effect || index.effect;
+    if (elem->ordinal() || elem->pointer() || elem->real()) {
+        r.accessor_cost = min(255u, e.scalar_cost() + index.scalar_cost() + 1);
+        r.accessor_projection = true;
+    }
     if (fixed) r.demand.score = index.demand.score | 0x40;
     else r.demand = binary_demand("[]", e.demand, index.demand);
     r.demand.extended = elem->extended;

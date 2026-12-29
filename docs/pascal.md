@@ -38,6 +38,11 @@ startup in one object. Each group receives the public type declarations,
 its own units' private declarations, and declarations needed by imported
 inline bodies. Private layout changes therefore rebuild the owning group
 and the storage/metadata object without invalidating unrelated groups.
+At `-O2` and `-O3`, groups can also import small scalar storage accessors.
+Changing an imported accessor rebuilds its callers. These automatic imports
+exclude routine calls, local state and virtual methods, so they do not pull
+private helper implementations into other groups. Pascal `inline` directives
+and argument evaluation rules retain their existing meaning.
 It tracks inputs and reuses an unchanged build
 without running the frontend. A changed input still causes a pass over
 the Pascal program. Object reuse and reuse of a bound Pascal unit are

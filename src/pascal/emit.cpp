@@ -160,9 +160,6 @@ String Compiler::emit_routine(Routine* r) {
         error(*r->at, "missing body of '" + r->name + "'");
     }
     String out;
-    if (r->at->file) out += "\n#line " + std::to_string(r->at->line) + " " + quoted(*r->at->file) + "\n";
-    out += signature(r);
-    out += "{\n";
     String cell = r->cpp + "_result";
     if (r->result != b.nothing) out += r->result->cpp + " " + cell + "{};\n";
     for (auto& p : r->params) {
@@ -212,7 +209,9 @@ String Compiler::emit_routine(Routine* r) {
     if (never_returns(r))
         out += "fprintf(stderr,\"noreturn routine %s returned\\n\"," + quoted(r->at->spelling()) + ");exit(255);\n}";
     else out += r->result == b.nothing ? "return;\n}" : "return " + cell + ";\n}";
-    return out + "\n";
+    String prefix;
+    if (r->at->file) prefix += "\n#line " + std::to_string(r->at->line) + " " + quoted(*r->at->file) + "\n";
+    return prefix + signature(r) + "{\n" + out + "\n";
 }
 
 static String emit_block(Compiler& compiler, Module* m, Range range, const String& name) {

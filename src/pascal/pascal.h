@@ -9,6 +9,7 @@ struct Options {
     Vec<String> unit_dirs, include_dirs, defines, undefines;
     String mode = "delphi";
     bool verbose = false;
+    bool import_accessors = false;
 };
 
 String fold(StringView s);

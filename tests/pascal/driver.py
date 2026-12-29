@@ -617,3 +617,186 @@ begin WriteLn(42) end.
                             text=True, capture_output=True)
     assert result.returncode == 1 and "Review this setting" in result.stderr, result
     assert "This is informational" not in result.stderr, result
+
+
+def test_accessor_import_dependencies(compiler, work):
+    (work / "main.pas").write_text("""
+program Main;
+uses Accessors, Consumer, Other;
+begin
+  State := 5;
+  WriteLn(ReadValue, ' ', Consume(3), ' ', Wrapped, ' ', Frozen, ' ',
+          WithArgument(2), ' ', ConstantValue, ' ', OtherValue)
+end.
+""")
+    unit = work / "Accessors.pas"
+    unit.write_text("""
+unit Accessors;
+interface
+var State: Integer;
+function ReadValue: Integer;
+function Wrapped: Integer;
+function Frozen: Integer; noinline;
+function WithArgument(N: Integer): Integer;
+function ConstantValue: Integer;
+implementation
+function Hidden: Integer; inline;
+begin Result := State + 2 end;
+function ReadValue: Integer;
+begin Result := State end;
+function Wrapped: Integer;
+begin Result := Hidden end;
+function Frozen: Integer;
+begin Result := State + 3 end;
+function WithArgument(N: Integer): Integer;
+begin Result := State + N end;
+function ConstantValue: Integer;
+begin Result := 7 end;
+end.
+""")
+    (work / "Consumer.pas").write_text("""
+unit Consumer;
+interface
+function Consume(N: Integer): Integer;
+implementation
+uses Accessors;
+function Consume(N: Integer): Integer;
+begin Result := ReadValue + N end;
+end.
+""")
+    (work / "Other.pas").write_text("""
+unit Other;
+interface
+function OtherValue: Integer;
+implementation
+function OtherValue: Integer;
+begin Result := 9 end;
+end.
+""")
+
+    def build(compiled, output, level="-O3"):
+        name = "debug" if level == "-O0" else "app"
+        run = subprocess.run([compiler, "--separate", level, "--time=json", "-j4",
+                              "main.pas", "-o", name], cwd=work, text=True, capture_output=True)
+        assert run.returncode == 0, run
+        stats = json.loads(run.stderr)
+        assert (stats["compiled"], stats["inputs"]) == (compiled, 4), stats
+        assert subprocess.check_output([work / name], cwd=work, text=True) == output + "\n"
+
+    def edit(before, after):
+        source = unit.read_text()
+        assert before in source
+        unit.write_text(source.replace(before, after))
+
+    build(4, "5 8 7 8 7 7 9")
+    build(0, "5 8 7 8 7 7 9")
+    # Both direct callers import this accessor, but Other stays clean.
+    edit("Result := State end", "Result := State + 1 end")
+    build(3, "6 9 7 8 7 7 9")
+    # An automatic import never pulls a private inline call tree along.
+    edit("State + 2", "State + 4")
+    build(1, "6 9 9 8 7 7 9")
+    edit("State + 3", "State + 6")
+    build(1, "6 9 9 11 7 7 9")
+    edit("State + N", "State - N")
+    build(1, "6 9 9 11 3 7 9")
+    edit("Result := 7 end", "Result := 10 end")
+    build(1, "6 9 9 11 3 10 9")
+    build(0, "6 9 9 11 3 10 9")
+    # Debug separate builds keep the ordinary unit-body dependency.
+    build(4, "6 9 9 11 3 10 9", "-O0")
+    edit("State + 1 end", "State + 2 end")
+    build(1, "7 10 9 11 3 10 9", "-O0")
+    build(3, "7 10 9 11 3 10 9")
+    # Moving in and out of the eligible set must not affect Other.
+    edit("State + 2 end", "Hidden end")
+    build(3, "9 12 9 11 3 10 9")
+    edit("ReadValue: Integer;\nbegin Result := Hidden", "ReadValue: Integer;\nbegin Result := State")
+    build(3, "5 8 9 11 3 10 9")
+
+
+def test_accessor_import_order(compiler, work):
+    check(compiler, work, """
+program Main;
+uses Values;
+function Pair(A, B: Integer): Integer;
+begin Result := A * 10 + B end;
+begin
+  State := 1;
+  WriteLn(Pair(ReadValue, Advance));
+  WriteLn(ViaCall, ' ', State)
+end.
+""", "12\n3 3\n", flags=("--separate",), files={"Values.pas": """
+unit Values;
+interface
+var State: Integer;
+function ReadValue: Integer;
+function Advance: Integer;
+function ViaCall: Integer;
+implementation
+function ReadValue: Integer;
+begin Exit(State) end;
+function Advance: Integer;
+begin Inc(State); Result := State end;
+function ViaCall: Integer;
+begin Result := Advance end;
+end.
+"""})
+
+
+def test_indexed_accessor_imports(compiler, work):
+    (work / "main.pas").write_text("""
+program Main;
+uses Storage, Other;
+var Box: TValues;
+begin
+  Box := TValues.Create;
+  Box.Data[0] := 4; Box.Data[1] := 9;
+  WriteLn(Box.ReadAt(0), ' ', ReadField(Box, 1), ' ', Box.VirtualRead, ' ', OtherValue);
+  Box.Free
+end.
+""")
+    unit = work / "Storage.pas"
+    unit.write_text("""
+unit Storage;
+interface
+type TValues = class
+  Data: array[0..1] of Integer;
+  function ReadAt(Index: Integer): Integer;
+  function VirtualRead: Integer; virtual;
+end;
+function ReadField(Box: TValues; Index: Integer): Integer;
+implementation
+function TValues.ReadAt(Index: Integer): Integer;
+begin Result := Data[Index] end;
+function ReadField(Box: TValues; Index: Integer): Integer;
+begin Exit(Box.Data[Index]) end;
+function TValues.VirtualRead: Integer;
+begin Result := Data[0] end;
+end.
+""")
+    (work / "Other.pas").write_text("""
+unit Other;
+interface
+function OtherValue: Integer;
+implementation
+function OtherValue: Integer;
+begin Result := 3 end;
+end.
+""")
+
+    def build(compiled, output):
+        run = subprocess.run([compiler, "--separate", "-O3", "--time=json", "-j4",
+                              "main.pas", "-o", "app"], cwd=work, text=True, capture_output=True)
+        assert run.returncode == 0, run
+        stats = json.loads(run.stderr)
+        assert (stats["compiled"], stats["inputs"]) == (compiled, 3), stats
+        assert subprocess.check_output([work / "app"], cwd=work, text=True) == output + "\n"
+
+    build(3, "4 9 4 3")
+    unit.write_text(unit.read_text().replace("Data[Index]", "Data[1-Index]"))
+    build(2, "9 4 4 3")
+    # A virtual body remains owned by its unit, even for this tiny getter.
+    unit.write_text(unit.read_text().replace("Result := Data[0]", "Result := Data[1]"))
+    build(1, "9 4 9 3")
+    build(0, "9 4 9 3")

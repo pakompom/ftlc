@@ -170,6 +170,10 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         r.demand = e.demand;
         r.readonly = e.readonly;
         r.static_value = e.is_constant();
+        if ((from->ordinal() || from->pointer() || from->real()) &&
+            (t->ordinal() || t->pointer() || t->real()))
+            r.accessor_cost = min(255u, e.scalar_cost() + 1);
+        r.accessor_projection = e.accessor_projection;
         if (t->pointer() && (e.numeric_address || (cast && e.constant && from->kind == Kind::Int))) {
             r.numeric_address = true;
             r.value = e.value;
