@@ -318,6 +318,15 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (widen_counted_extensions(f)) eliminate_dead_code(f);
         if (GATED(any_inst(f, [](const Inst* i) { return is_ivec_ty(i->ty); }), fold_vector_constants(m, f)))
             eliminate_dead_code(f);
+        // Fold before reloads become phis. Thread a known exceptional edge
+        // out of the loop so a throwing helper on that path doesn't block
+        // hoisting loads on iterations that continue.
+        bool exc_folded = fold_exception_flag(m, f);
+        if (exc_folded) {
+            simplify_cfg(f);
+            eliminate_dead_code(f);
+            if (thread_decided_branches(f)) clean();
+        }
         number_blocks(f);
         bool loops = has_cycle(f, true);
         if (GATED(loops, propagate_loop_constants(f))) {
@@ -364,8 +373,6 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             if (fold_branch_conditions(f, true)) clean();
             if (f.blocks.size() <= 48) local_value_numbering(m, f), eliminate_dead_code(f);
         }
-        bool exc_folded = fold_exception_flag(m, f);
-        if (exc_folded) simplify_cfg(f), eliminate_dead_code(f);
         if (thread_decided_branches(f)) {
             simplify_cfg(f);
             compute_rpo(f);
