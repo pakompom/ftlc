@@ -2019,11 +2019,18 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
         return true;
     }
+    void tls_base() {
+        if (tls_base_live()) return;
+        if constexpr (target_os_macos) thread_ptr(S1, S2);
+        else a_.ins(mrs_tpidr(S1));
+    }
+    bool tls_near(const Inst* g) const { return near_thread_pointer(mod_.globals[g->imm]); }
+    void tls_near_addr(const Inst* g, u32 r, u32 base) {
+        out_.data.push_back({u32(a_.pos()), i32(g->imm), 0, false, RelocKind::A64TpNear12});
+        a_.ins(sub_imm(1, r, base, 0));
+    }
     void tls_offset(const Inst* g) {
-        if (!tls_base_live()) {
-            if constexpr (target_os_macos) thread_ptr(S1, S2);
-            else a_.ins(mrs_tpidr(S1));
-        }
+        tls_base();
         mov_addr(a_, out_.data, S2, i32(g->imm), false, true);
         // The following ADD or indexed access preserves S1.
         tls_next_ = a_.pos() + 4;
@@ -2043,6 +2050,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     u32 t = LR;
                     if constexpr (target_os_macos) {
                         thread_ptr(r, t);
+                        if (tls_near(v)) return tls_near_addr(v, r, r);
                         mov_addr(a_, out_.data, t, i32(v->imm), false, true);
                         return a_.ins(add_ext(false, r, r, t, 6, 0));
                     }
@@ -2666,6 +2674,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
         if (skip_[a->id] == Fold::Remat && a->op == Op::Alloca) return {SP, alloca_off_[a->id]};
         if (skip_[a->id] == Fold::Tls) {
+            if (tls_near(a)) {
+                tls_base();
+                tls_near_addr(a, S2, S1);
+                tls_next_ = a_.pos();
+                return {S2};
+            }
             tls_offset(a);
             return {S1, 0, 0, i32(S2), 0, 6};
         }
@@ -4076,7 +4090,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
             return done(i, d);
         }
         u32 d = D(i, S0);
-        if (tls_global(i) && (target_os_macos || tls_bound >> 24)) {
+        if (tls_global(i) && tls_near(i)) {
+            tls_base();
+            tls_near_addr(i, d, S1);
+            tls_next_ = d == S1 ? SIZE_MAX : a_.pos();
+        } else if (tls_global(i) && (target_os_macos || tls_bound >> 24)) {
             tls_offset(i);
             a_.ins(add_ext(false, d, S1, S2, 6, 0));
         } else remat(i, d);
