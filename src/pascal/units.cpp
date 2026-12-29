@@ -46,9 +46,10 @@ class Preload {
         }
         File file{scanner.find_unit(name, from, dirs, explicit_path), {}};
         if (file.path.empty()) {
-            file.builtin = library_unit(name);
+            StringView known = library_name(name);
+            file.builtin = library_unit(known);
             if (file.builtin.empty()) return;
-            file.path = "<" + name + ">";
+            file.path = "<" + String(known) + ">";
         }
         std::lock_guard<std::mutex> guard(lock);
         queue.push_back(std::move(file));
@@ -132,9 +133,11 @@ void Parser::uses() {
             String file = c.scanner.find_unit(name, scope->module->path, scope->module->unit_dirs, path);
             if (!file.empty()) unit = c.load(file);
             else {
+                name = library_name(name);
                 String source(path.empty() ? library_unit(name) : StringView());
                 if (source.empty()) error(*at, "cannot find unit '" + name + "'");
-                unit = c.load("<" + name + ">", source);
+                it = c.units.find(name);
+                unit = it != c.units.end() ? it->second : c.load("<" + name + ">", source);
             }
             if (unit->name != name || unit->program) error(*at, "expected unit '" + name + "' in " + unit->path);
         } else unit = it->second;

@@ -537,6 +537,7 @@ struct Compiler {
     Vec<Resource> resources;
     Builtins b{};
     Scope system;
+    Scanned system_text;
     Vec<Unique<Token>> synthetics;
     Vec<Unique<DefaultArgument>> default_values;
     Vec<Unique<Vec<Symbol*>>> overload_sets;
@@ -784,6 +785,7 @@ String quoted(StringView s);
 String wide_literal(const Vec<u16>& units);
 Vec<u16> utf16_literal(StringView s);
 StringView library_unit(StringView name);
+StringView library_name(StringView name);
 StringView runtime();
 StringView image_runtime();
 

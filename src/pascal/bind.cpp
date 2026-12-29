@@ -104,6 +104,12 @@ Symbol* Scope::local(const String& name, u32 limit) const {
 
 // Type names overload by the number of generic arguments. A declaration
 // with another arity does not hide one from an enclosing scope or unit.
+// The type whose declaration directly contains another one. A method body
+// sees the types, constants and class variables of all enclosing types.
+static Type* enclosing_type(const Type* t) {
+    return t->members && t->members->parent ? t->members->parent->owner : nullptr;
+}
+
 Symbol* Scope::type(const String& name, usize arity, u32 limit, bool qualified) const {
     Symbol* nearest = nullptr;
     auto visit = [&](Symbol* sym) -> Symbol* {
@@ -117,7 +123,9 @@ Symbol* Scope::type(const String& name, usize arity, u32 limit, bool qualified) 
     };
     for (auto* s = this; s; s = s->parent) {
         if (auto* found = visit(s->local(name, limit))) return found;
-        if (!qualified && s->owner) if (auto* found = visit(visible_member(s->owner, name))) return found;
+        if (!qualified)
+            for (Type* t = s->owner; t; t = enclosing_type(t))
+                if (auto* found = visit(visible_member(t, name))) return found;
         // The unit's own interface comes before what its implementation uses.
         bool implementation = s->module && s == s->module->impl;
         if (implementation)
@@ -137,7 +145,7 @@ Scope* Scope::unit(const String& name) const {
         if (!m->program && s == m->impl && m->name == name) return m->impl;
         if (!m->program && s == m->exports && m->name == name) return m->exports;
         for (auto* u : s->uses)
-            if (u->name == name) return u->exports;
+            if (u->name == name || (u->builtin && name.starts_with("system.") && library_name(name) == u->name)) return u->exports;
     }
     return nullptr;
 }
@@ -216,7 +224,12 @@ Symbol* Scope::lookup(const String& name, u32 limit, Vec<Symbol*>* candidates, b
     for (auto* s = this; s; s = s->parent) {
         const Scope* api = s->module && s == s->module->impl ? s->module->exports : nullptr;
         if (s != visited && visit(s->local(name, limit), api != nullptr)) break;
-        if (!qualified && s->owner && visit(member(s->owner, name, limit))) break;
+        if (!qualified && s->owner) {
+            if (visit(member(s->owner, name, limit))) break;
+            Type* t = enclosing_type(s->owner);
+            while (t && !visit(member(t, name, limit))) t = enclosing_type(t);
+            if (t) break;
+        }
         // The interface and implementation are one declaration group.
         // Search both before imports, then skip the interface's locals.
         if (api) {
@@ -333,9 +346,8 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     if (!split_units || role != Role::Routine) {
         if (s->routine && role != Role::Field)
             sym->cpp = s->routine->cpp + "_v" + std::to_string(++s->routine->locals);
-        else if (split_units && s->module) {
-            Names& own = names ? *names : *s->module;
-            sym->cpp = own.prefix + (role == Role::Field ? "m" : "v") + std::to_string(++own.symbols);
+        else if (Names* own = names ? names : s->module; split_units && own) {
+            sym->cpp = own->prefix + (role == Role::Field ? "m" : "v") + std::to_string(++own->symbols);
         }
         else sym->cpp = fresh(role == Role::Field ? "f" : "v");
     }
@@ -357,14 +369,14 @@ Type* Compiler::type(Kind k, At at, String cpp) {
     t->late = groups != nullptr;
     t->at = at;
     if (at) t->name = at->text();
-    if (!split_units || !active_module) t->tag = "PsT" + std::to_string(types.size());
+    Names* own = names ? names : active_module;
+    if (!split_units || !own) t->tag = "PsT" + std::to_string(types.size());
     else {
         // Only a repeated or missing name needs a number. Local types can
         // repeat the names of others without affecting them.
-        Names& own = names ? *names : *active_module;
-        t->tag = own.prefix + "T";
+        t->tag = own->prefix + "T";
         if (at && at->kind == TK::Id) t->tag += at->text();
-        unsigned& used = own.types[t->tag];
+        unsigned& used = own->types[t->tag];
         if (used++ || !at || at->kind != TK::Id) t->tag += "_" + std::to_string(used);
     }
     t->cpp = std::move(cpp);
@@ -880,6 +892,11 @@ void Compiler::setup() {
     pi.literal = pi.demand.constant = true;
     setup_objects();
     setup_platform();
+    // The rest is ordinary Pascal, declared in the same scope.
+    system_text = scanner.scan_text("<system>", String(library_unit("system")), "delphi");
+    Parser p(*this, &system, system_text.tokens.data(), &system_text.tokens.back());
+    while (!p.take("interface")) ++p.pos;
+    p.declarations(true);
 }
 
 } // namespace Ftl::Pascal

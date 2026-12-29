@@ -43,6 +43,12 @@ constexpr char fpimage[] = {
 constexpr char fpwritejpeg[] = {
 #embed "units/fpwritejpeg.pas"
 };
+constexpr char generics_collections[] = {
+#embed "units/generics.collections.pas"
+};
+constexpr char generics_defaults[] = {
+#embed "units/generics.defaults.pas"
+};
 constexpr char math[] = {
 #embed "units/math.pas"
 };
@@ -57,6 +63,9 @@ constexpr char syncobjs[] = {
 };
 constexpr char sysctl[] = {
 #embed "units/sysctl.pas"
+};
+constexpr char system[] = {
+#embed "units/system.pas"
 };
 constexpr char sysutils[] = {
 #embed "units/sysutils.pas"
@@ -98,6 +107,7 @@ constexpr char prelude[] = {
 #embed "runtime/intrinsics.h" suffix(,)
 #embed "runtime/library.h" suffix(,)
 #embed "runtime/platform.h" suffix(,)
+#embed "runtime/generic.h" suffix(,)
 };
 constexpr char jpeg_writer[] = {
 #embed "runtime/images.h"
@@ -108,8 +118,10 @@ struct Unit { StringView name, text; };
 constexpr Unit units[] = {
     UNIT(basemath), UNIT(baseunix), UNIT(bufstream), UNIT(classes), UNIT(ctypes), UNIT(custapp),
     UNIT(dateutils), UNIT(dynlibs), UNIT(eventlog), UNIT(fgl), UNIT(fpimage), UNIT(fpwritejpeg),
-    UNIT(math), UNIT(strings), UNIT(strutils), UNIT(syncobjs), UNIT(sysctl), UNIT(sysutils),
+    UNIT(math), UNIT(strings), UNIT(strutils), UNIT(syncobjs), UNIT(sysctl), UNIT(system), UNIT(sysutils),
     UNIT(types), UNIT(typinfo), UNIT(unix), UNIT(unixtype), UNIT(uriparser), UNIT(vorbis),
+    {"generics.collections", {generics_collections, sizeof generics_collections}},
+    {"generics.defaults", {generics_defaults, sizeof generics_defaults}},
     UNIT(zbase), UNIT(zdeflate), UNIT(zinflate),
 };
 #undef UNIT
@@ -124,6 +136,13 @@ StringView library_unit(StringView name) {
     for (const auto& unit : library::units)
         if (unit.name == name) return unit.text;
     return {};
+}
+
+// Delphi puts these units in a namespace, e.g. System.SysUtils.
+StringView library_name(StringView name) {
+    if (!name.starts_with("system.")) return name;
+    StringView known = name.substr(7);
+    return library_unit(known).empty() ? name : known;
 }
 
 // This prelude is compiled with the program. No runtime source search path
