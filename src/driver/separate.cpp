@@ -207,15 +207,16 @@ static int compile_unit(Options& o, Vec<Unit>* units, const char* object, const 
 
 // A Pascal program names one input. Its unit graph determines the native
 // objects. Record the graph reads once, independently of each object's
-// native include dependencies and stamp. The slot is part of the key so
-// a move cannot accidentally reuse the old file at a different position.
+// native include dependencies and stamp. An object's name is the key of its
+// translation, so finding it in the index means the bodies need no binding.
 struct PascalBuild {
-    Pascal::Translation program;
+    Unique<Pascal::Program> program;
     Vec<String> names;
-    bool translated = false;
     f64 seconds = 0;
 
-    void prepare(const Options& opt, Dependencies& deps, bool reuse) {
+    static String imports_path(const String& dir, usize k) { return dir + "/pascal" + std::to_string(k) + ".imports"; }
+
+    void prepare(const Options& opt, Dependencies& deps, bool reuse, const String& dir) {
         if (names.size() >= 2 && names.back() == opt.input &&
             std::ranges::all_of(names, [&](const String& name) { return deps.hit(name); })) return;
 
@@ -224,26 +225,32 @@ struct PascalBuild {
         if (reuse) Track::recorder = &rec;
         auto options = opt.pascal;
         options.import_accessors = opt.opt_level >= 2;
-        program = Pascal::translate(opt.input, options, true);
+        options.source_lines = opt.link.debug;
+        program = std::make_unique<Pascal::Program>(opt.input, options, true);
         Track::recorder = nullptr;
-        translated = true;
         if (rec.uncacheable) rec.entries.clear();
         if (reuse) deps.replace(opt.input, rec.entries);
 
-        Vec<String> next;
-        Hasher base;
-        base.field(program.header).add_u64(program.bodies.size() > 1);
-        Hasher other = base;
-        other.field(program.imports);
-        base.field(program.definitions);
-        for (usize i = 0; i < program.bodies.size(); ++i) {
-            Hasher h = i ? other : base;
-            next.push_back("part:" + h.add_u64(i).field(program.declarations[i]).field(program.bodies[i]).finish().hex());
-        }
-        next.push_back(opt.input);
+        Vec<String> next(program->groups() + 1);
+        for (usize i = 0; i < program->groups(); ++i) name(next, dir, i, reuse);
+        next.back() = opt.input;
         if (names != next) deps.linked.clear();
         names = std::move(next);
         seconds = std::chrono::duration<f64>(Clock::now() - start).count();
+    }
+
+    // What an object imports is only known after translating it, so a fresh
+    // object is named once its worker has written that list.
+    void name(Vec<String>& out, const String& dir, usize k, bool reuse) {
+        String imports, key;
+        if (reuse && read_regular_file(imports_path(dir, k), imports)) key = program->key(k, imports);
+        out[k] = (key.empty() ? "stale:" : "part:") + std::to_string(k) + ":" + key;
+    }
+
+    String translate(const String& dir, usize k) {
+        auto group = program->translate(k);
+        write_whole(imports_path(dir, k), group.imports);
+        return std::move(group.source);
     }
 };
 
@@ -281,7 +288,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     usize count = opt.inputs.size();
     if (opt.pascal_program) {
         if (reuse) inputs.load(index, key, pascal.names, true);
-        pascal.prepare(opt, inputs, reuse);
+        pascal.prepare(opt, inputs, reuse, dir);
         count = pascal.names.size() - 1;
         paths.resize(count);
         for (usize i = 0; i < count; ++i) paths[i] = dir + "/pascal" + std::to_string(i) + ".o";
@@ -299,7 +306,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     }
     if (shared) paths.push_back(dir + "/runtime.o");
     if (reuse && !opt.pascal_program) inputs.load(index, key, paths);
-    const auto& names = opt.pascal_program ? pascal.names : paths;
+    auto& names = opt.pascal_program ? pascal.names : paths;
     // Record external inputs outside the per-source dependency graph.
     // Replacing an object or library only invalidates the final link.
     auto link_stamp = [&] {
@@ -323,7 +330,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         Options o = opt;
         Vec<Unit> lib;
         if (opt.pascal_program) {
-            lib.emplace_back().src = pascal.program.source(k);
+            lib.emplace_back().src = pascal.translate(dir, k);
             o.input_langs = {Options::Lang::Cxx};
         } else if (k == count) {
             parse_setup.runtime_exports = runtime;
@@ -353,7 +360,10 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
             // that inode so a missing or replaced object forces a rebuild.
             if (rec.uncacheable) rec.entries.clear();
             else if (!standalone) rec.entries.push_back({Track::Read, p, "@" + Track::stat_sig(p.c_str(), false)});
-            if (dirty.size() == 1) inputs.replace(names[k], rec.entries);
+            if (dirty.size() == 1) {
+                if (opt.pascal_program) pascal.name(names, dir, k, reuse);
+                inputs.replace(names[k], rec.entries);
+            }
             else {
                 Vec<Candidate> out;
                 out.push_back({std::move(rec.entries), key});
@@ -388,7 +398,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         if (cap < usize(jobs()))
             for (usize k : dirty) {
                 struct stat st;
-                usize bytes = opt.pascal_program ? pascal.program.bodies[k].size() :
+                usize bytes = opt.pascal_program ? pascal.program->weight(k) * 8 :
                     k < opt.inputs.size() && !stat(opt.inputs[k], &st) ? usize(st.st_size) : 0;
                 total += max(bytes, usize{65536});
                 if (bytes > largest) largest = bytes, heavy = k;
@@ -418,6 +428,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
         if (reuse) for (usize k : dirty) {
             String file = paths[k] + ".d", bytes;
             Vec<Candidate> cs;
+            if (opt.pascal_program) pascal.name(names, dir, k, reuse);
             if (read_regular_file(file, bytes) && decode(bytes, cs) && cs.size() == 1 && cs[0].result == key)
                 inputs.replace(names[k], cs[0].deps);
             else inputs.uses.erase(names[k]);
@@ -427,7 +438,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     auto built = Clock::now();
     auto loaded = built;
     if (!current && !standalone) loaded = link(opt, paths, objects, linker);
-    if (reuse && (pascal.translated || !dirty.empty() || (owned_link && (!linked || inputs.refreshed))))
+    if (reuse && (pascal.program || !dirty.empty() || (owned_link && (!linked || inputs.refreshed))))
         inputs.save(index, key, names, owned_link ? link_stamp() : String{});
     if (opt.time_phases || opt.time_json) {
         auto ms = [](auto a, auto b) { return std::chrono::duration<f64, std::milli>(b - a).count(); };

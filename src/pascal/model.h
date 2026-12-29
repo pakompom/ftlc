@@ -12,6 +12,7 @@ struct Type;
 struct Symbol;
 struct Routine;
 struct Compiler;
+struct Groups;
 struct Parser;
 struct DefaultArgument;
 struct Generic;
@@ -21,6 +22,14 @@ struct Range {
     At begin = nullptr;
     At end = nullptr; // exclusive
     explicit operator bool() const { return begin != nullptr; }
+};
+
+// Generated names belong to a unit, a routine or a specialization, and are
+// numbered there. The same declaration gets the same name in every object.
+struct Names {
+    String prefix;
+    unsigned symbols = 0, routines = 0;
+    StringMap<unsigned> types;
 };
 
 enum class Kind : u8 {
@@ -51,6 +60,7 @@ struct Param {
 
 struct PrintFormat;
 struct Projection;
+struct Concat;
 struct Expr {
     Type* type = nullptr;
     At origin = nullptr;
@@ -99,6 +109,8 @@ struct Expr {
     Type* set_element = nullptr; // inferred ordinal type, untyped for mixed open-array constructors
     At duplicate_element = nullptr;
     Shared<const PrintFormat> format;
+    Shared<const Concat> concat; // operands of a string sum, before joining them
+    bool runtime_call = false; // calls the runtime, which cannot write Pascal variables
     Expr() = default;
     Expr(Type* t, String c, bool lv = false) : type(t), code(std::move(c)), lvalue(lv) {}
     String target() const { return write.empty() ? code : write; }
@@ -135,6 +147,19 @@ struct Projection {
     Shared<const Projection> offset(Type* ptr, String index, bool subtract, bool index_first) const;
     String capture(Parser& p, String& prefix, const String& held) const;
     String project(Parser& p, Type* pointer) const;
+};
+
+// A chain of string additions allocates its result once. Operands are
+// evaluated from left to right. Those a later operand could change are
+// copied to named values in the prefix first.
+struct Concat {
+    struct Part {
+        String code;
+        bool stable; // a literal or a named copy
+    };
+    String prefix;
+    Vec<Part> parts;
+    String list() const;
 };
 
 // Both qualifiers can be calls. Keep their source and effects until the
@@ -256,6 +281,7 @@ struct Type {
     bool of_object = false;
     bool reference = false; // counted closure, "reference to function"
     bool nested = false; // a routine and the frame around it
+    bool late = false; // created while binding a routine body
     bool plain_code() const { return !of_object && !nested && !reference; }
     Convention convention = Convention::Default;
     bool has_helpers = false;
@@ -293,6 +319,7 @@ struct Argument {
 struct Instance {
     Generic* declaration = nullptr;
     Vec<Argument> arguments;
+    Names names;
     Scope* scope = nullptr; // parameters, and the generic's own name for this instance
     Symbol* self = nullptr;
     Routine* routine = nullptr;
@@ -389,6 +416,10 @@ struct Routine {
     Scope* scope = nullptr;
     Symbol* sym = nullptr;
     Range body;
+    // The declaration alone and with its body. These decide what to rebuild.
+    Range header, source;
+    u32 order = UINT32_MAX; // position among the program's routines
+    bool late = false; // only a routine body asked for this specialization
     u32 binding_limit = UINT32_MAX;
     String external_name, library;
     int slot = -1;
@@ -419,6 +450,9 @@ struct Routine {
         for (auto& p : params)
             if (p.pass == Pass::Out || !(p.type->ordinal() || p.type->pointer() || p.type->real())) return false;
         return true;
+    }
+    bool saves_selector() const {
+        return inline_hint && !no_inline && !owner && (result->ordinal() || result->real());
     }
     bool share_body() const {
         return (inline_hint || accessor_body) && !no_inline && !initializer_ref && !nested && !is_virtual && body;
@@ -456,8 +490,9 @@ inline Routine* Symbol::frame() const { return scope && !scope->members() ? scop
 inline String Symbol::box_reference() const { return "auto& " + cpp + "=" + frame()->cpp + "_box->" + cpp + ";"; }
 
 String display_type(const Type* t);
+bool owns_storage(const Symbol* v);
 
-struct Module {
+struct Module : Names {
     String path, name;
     Vec<Token> tokens;
     Scope* exports = nullptr;
@@ -467,11 +502,12 @@ struct Module {
     Vec<Type*> class_tests;
     Range initialization, finalization;
     Vec<Routine*> class_inits;
+    Vec<Range> routines; // each routine implementation in source order
+    struct Export { Range range; const Lexeme* name; };
+    Vec<Export> exported; // headers of the interface's own routines
     At implementation = nullptr;
     bool program = false, builtin = false, loading = false, visited = false;
     usize group = 0;
-    unsigned routine_count = 0, symbol_count = 0, type_count = 0;
-    String prefix;
 };
 
 struct Builtins {
@@ -507,6 +543,16 @@ struct Compiler {
     Vec<Module*> order;
     Vec<Routine*> functions;
     bool split_units = false, import_accessors = false;
+    // Classes can appear after the others have been numbered. Tests then
+    // look for the nearest numbered ancestor.
+    bool dynamic_classes = false;
+    Groups* groups = nullptr;
+    u32 current_order = UINT32_MAX;
+    Names* names = nullptr; // set inside a routine or specialization
+    // Storage and class constructors of specializations that a routine body
+    // asked for. Several objects can define identical copies.
+    Vec<Symbol*> late_variables;
+    Vec<Routine*> late_class_inits;
     Module* active_module = nullptr;
     Type* use_type(Type* t) {
         if (active_module) active_module->type_uses.push_back(t);
@@ -515,8 +561,8 @@ struct Compiler {
     Vec<Routine*>* inline_uses = nullptr;
     void reference(Routine* r) {
         if (!r) return;
-        if (!inline_uses) r->initializer_ref = true;
-        else if (import_accessors || r->share_body() || r->local_prototype()) inline_uses->push_back(r);
+        if (inline_uses) inline_uses->push_back(r);
+        else r->initializer_ref = true;
     }
     struct Assertion {
         Scope* scope;
@@ -525,18 +571,25 @@ struct Compiler {
         Vec<Token> condition;
     };
     Vec<Assertion> assertions;
-    bool heap_stats = false;
     int serial = 0, temporary = 0;
-    explicit Compiler(const Options& o) : options(o), scanner{o} {}
+    explicit Compiler(const Options& o);
+    ~Compiler();
     String fresh(StringView prefix = "p") { return String(prefix) + std::to_string(++serial); }
     At synthetic(String name);
     Scope* scope(Scope* parent, Module* m = nullptr);
     Symbol* define(Scope* s, At name, Role role, Type* type, String as = {});
     Type* type(Kind k, At at = nullptr, String cpp = {});
     generic::Instance* instantiate(Generic* generic, Vec<generic::Argument> arguments, At at);
+    String type_key(const Type* t) const;
     Type* pointer(Type* base, bool pointer_math = false);
     Type* meta(Type* base);
     Type* integer(int bytes, bool uns);
+    // Static storage for a counted literal. The name depends on its contents,
+    // so equal literals share one definition and edits do not rename others.
+    StringMap<String> literals;
+    String literal(StringView text);
+    String literal(const Vec<u16>& units);
+    Expr text(const String& s);
     Expr integer_literal(At at, __int128 value, bool unsigned_bits = false);
     Type* array(Kind k, Type* base, i64 lo = 0, i64 hi = -1);
     Type* set_type(Type* base, i64 lo, i64 hi, At at);
@@ -551,18 +604,31 @@ struct Compiler {
     void complete_forward(Generic* declaration);
     void prepare_generics();
     void number_classes();
-    String emit_types(const UnorderedSet<Type*>* selected = nullptr, const UnorderedSet<Type*>* prior = nullptr);
-    String emit_vtables();
+    String emit_types(const UnorderedSet<Type*>* selected, usize known);
+    String emit_vtables(usize begin, usize end);
+    String class_test(Type* t);
+    String emit_resources();
+    void emit_startup(String& out, const String& run);
     String signature(Routine* r, bool names = true);
     String prototype(Routine* r);
     String emit_routine(Routine* r);
     String box_type(Routine* r);
     String closure(Routine* r, Type* t, bool plain);
+    String emit_late_storage();
     String emit_scope(Scope* s, bool global, String* imports = nullptr);
     Module* load(const String& path, const String& builtin = {});
     void implementation(Module* m);
     void visit(Module* m);
-    Translation build(bool separate);
+};
+
+struct LocalNames : Names {
+    Compiler& c;
+    Names* outer;
+    LocalNames(Compiler& compiler, String text) : c(compiler), outer(c.names) {
+        prefix = std::move(text);
+        c.names = this;
+    }
+    ~LocalNames() { c.names = outer; }
 };
 
 struct Parser {
@@ -660,6 +726,7 @@ struct Parser {
     String sequenced(const String& prefix, const String& code) const;
     Expr unary(At op, Expr value);
     Expr binary(At op, Expr left, Expr right);
+    Expr concatenate(Expr left, Expr right, Type* t);
     Expr intrinsic(const String& name, Vec<Expr> args, At at = nullptr);
     Expr convert(Expr e, Type* t, bool cast = false);
     Expr initialize(Type* t);
@@ -696,6 +763,7 @@ String param_type(const Param& p);
 // The frame through which one routine reaches another nested routine.
 String nested_frame(Routine* caller, Routine* target, At at);
 String quoted(StringView s);
+String wide_literal(const Vec<u16>& units);
 Vec<u16> utf16_literal(StringView s);
 StringView library_unit(StringView name);
 StringView runtime();

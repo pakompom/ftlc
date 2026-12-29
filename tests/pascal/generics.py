@@ -505,3 +505,86 @@ end.
 """
     for flags in ((), ("--separate",)):
         check(compiler, work, source, "47\ns\nTRUE\n8\n", flags=flags)
+
+
+def test_specializations_requested_by_bodies(compiler, work):
+    # Several objects ask for the same types without a common declaration.
+    # They must share class variables, class constructors and identity.
+    boxes = """
+unit boxes;
+{$mode delphi}
+interface
+type
+  TBox<T> = class
+    type TNode = record V: T; N: Integer; end;
+    class var Made: Integer; Last: T; Log: string;
+    var Node: TNode;
+    class constructor Create;
+    class destructor Destroy;
+    constructor Create(const V: T);
+    function Show: string; virtual;
+  end;
+implementation
+function Mark(N: Integer): string; begin Str(N, Result); Result := '#' + Result end;
+class constructor TBox<T>.Create; begin Made := 100; Log := 'log' end;
+class destructor TBox<T>.Destroy; begin WriteLn('closed ', Made, Log) end;
+constructor TBox<T>.Create(const V: T); begin Node.V := V; Inc(Made); Last := V; Node.N := Made end;
+function TBox<T>.Show: string; begin Result := Mark(Node.N) + Log end;
+end.
+"""
+    left = """
+unit left;
+{$mode delphi}
+interface
+function Make(N: Integer): TObject;
+implementation
+uses boxes;
+function Make(N: Integer): TObject; begin Result := TBox<Integer>.Create(N) end;
+end.
+"""
+    right = """
+unit right;
+{$mode delphi}
+interface
+procedure Use(O: TObject);
+implementation
+uses boxes;
+procedure Use(O: TObject);
+var S: TBox<string>;
+begin
+  WriteLn(O is TBox<Integer>, ' ', O is TBox<string>, ' ', TBox<Integer>(O).Show, ' ', TBox<Integer>.Made, ' ', TBox<Integer>.Last);
+  S := TBox<string>.Create('q'); WriteLn(S.Show, S.Last); S.Free
+end;
+end.
+"""
+    source = """
+program main;
+{$mode delphi}
+uses left, right, boxes;
+var O: TObject; B: TBox<Integer>;
+  P: reference to procedure(X: Integer);
+begin
+  O := Make(5); Use(O); O.Free;
+  P := procedure(X: Integer)
+    type TPair = record A, B: Integer; end;
+    var R: TPair; L: TBox<TPair>;
+    begin R.A := X; R.B := X * 2; L := TBox<TPair>.Create(R); WriteLn(L.Node.V.B, L.Made); L.Free end;
+  P(4);
+  B := TBox<Integer>.Create(8); WriteLn(B.Show, B.Made); B.Free
+end.
+"""
+    expected = """\
+TRUE FALSE #101log 101 5
+#101logq
+8101
+#102log102
+closed 101log
+closed 102log
+closed 101log
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, expected, files={"boxes.pas": boxes, "left.pas": left, "right.pas": right}, flags=flags)
+    # An edited generic body reaches every object holding a copy.
+    boxes = boxes.replace("'#' + Result", "'@' + Result")
+    check(compiler, work, source, expected.replace("#", "@"),
+          files={"boxes.pas": boxes, "left.pas": left, "right.pas": right}, flags=("--separate",))

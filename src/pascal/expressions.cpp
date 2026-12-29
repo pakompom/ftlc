@@ -111,18 +111,6 @@ static int precedence(At at) {
     return -1;
 }
 
-static Expr text(Builtins& b, const String& s) {
-    if (s.size() == 1) {
-        Expr e = ordinal_value(b.ch, u8(s[0]));
-        e.text = s;
-        return e;
-    }
-    Expr e(b.str, "PsStr(" + quoted(s) + "," + std::to_string(s.size()) + ")");
-    e.literal = e.demand.constant = true;
-    e.text = s;
-    return e;
-}
-
 static void capture_storage(Routine* proc, Symbol* s, At at) {
     // An absolute alias has no cell. Its expression names the original
     // storage, possibly through a chain of record or array aliases.
@@ -835,7 +823,13 @@ Expr Parser::primary(Type* expected) {
     }
     if (at->kind == TK::Text) {
         ++pos;
-        return expr::text(b, at->text());
+        {
+        const String& s = at->text();
+        if (s.size() != 1) return c.text(s);
+        Expr e = ordinal_value(b.ch, u8(s[0]));
+        e.text = s;
+        return e;
+    }
     }
     if (at->kind == TK::Id) return lookup(next());
     fail("expected expression");
@@ -850,8 +844,7 @@ Expr Parser::anonymous(At keyword) {
     Routine* r = c.routine(keyword);
     r->anonymous = r->nested = true;
     r->parent = proc;
-    r->name = r->cpp = fresh("ps_anon");
-    if (proc) r->cpp = proc->cpp + "_" + r->cpp;
+    r->name = r->cpp = c.names ? c.names->prefix + "a" + std::to_string(++c.names->routines) : fresh("ps_anon");
     if (take("(")) r->params = parameters();
     r->result = b.nothing;
     if (function) {
@@ -1077,6 +1070,12 @@ Assignment Parser::assignment(Expr dest, Expr value) {
         warn_at(Warn::SelfAssign, *target, "'" + dest.sym->at->spelling() + "' is assigned to itself");
     access(dest, Access::Write);
     Expr rhs = convert(std::move(value), dest.type);
+    if (rhs.concat && !dest.effect && rhs.concat->parts[0].code == dest.code && dest.write.empty() && !dest.borrow) {
+        // Appending can reuse the destination's own block.
+        String append = "ps_assign_concat<" + String(dest.type->wide ? "char16_t" : "char") + ">(" + dest.code + "," + rhs.concat->list() + ")";
+        rhs.code = sequenced(rhs.concat->prefix, append);
+        return {Assignment::Setter, std::move(dest), std::move(rhs)};
+    }
     String prefix;
     if (prepare && dest.borrow) {
         dest.code = capture(prefix, dest, dest.type, dest.target(), true);

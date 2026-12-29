@@ -119,3 +119,27 @@ cd 42
 """
     for flags in BOTH:
         check(compiler, work, source, expected, flags=flags)
+
+
+def test_destructor_raises_after_failed_construction(compiler, work):
+    source = """
+program Replace;
+{$mode objfpc}
+uses SysUtils;
+type
+  TFragile = class
+    constructor Create;
+    destructor Destroy; override;
+  end;
+constructor TFragile.Create; begin raise Exception.Create('create') end;
+destructor TFragile.Destroy; begin inherited; raise Exception.Create('destroy') end;
+begin
+  try
+    TFragile.Create
+  except
+    on E: Exception do WriteLn(E.Message)
+  end
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "destroy\n", flags=flags)

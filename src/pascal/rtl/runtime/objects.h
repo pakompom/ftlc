@@ -28,13 +28,27 @@ inline PsVmt* ps_class_type(PsVmt* c) { return c; }
 inline PsVmt* ps_class_parent(PsVmt* c) { return c->parent; }
 inline PsStr ps_class_name(PsVmt* c) { return PsStr(c->name); }
 inline long long ps_instance_size(PsVmt* c) { return c->size; }
+#define PS_UNNUMBERED (~0u)
+#if defined(PS_DYNAMIC_CLASSES)
+// A specialization made by a routine body has no number of its own.
+inline bool ps_inherits(PsVmt* c, PsVmt* parent) {
+    if (!parent) return false;
+    while (c && c != parent && c->id == PS_UNNUMBERED) c = c->parent;
+    return c && (c == parent || c->id - parent->id < parent->count);
+}
+#else
 inline bool ps_inherits(PsVmt* c, PsVmt* parent) {
     return c && parent && c->id - parent->id < parent->count;
 }
+#endif
 inline bool ps_is(PsObject* obj, PsVmt* c) { return obj && ps_inherits(obj->vmt, c); }
 inline bool ps_exact_class(PsObject* obj, PsVmt* c) { return obj && obj->vmt == c; }
 inline bool ps_is(PsObject* obj, unsigned first, unsigned count) {
-    return obj && obj->vmt && obj->vmt->id - first < count;
+    PsVmt* c = obj ? obj->vmt : nullptr;
+#if defined(PS_DYNAMIC_CLASSES)
+    while (c && c->id == PS_UNNUMBERED) c = c->parent;
+#endif
+    return c && c->id - first < count;
 }
 
 template<class T> PsObject* ps_initialize(PsVmt* c) {
@@ -97,11 +111,8 @@ inline PsObject* ps_as(PsObject* obj, PsVmt* c) {
     if (obj && !ps_is(obj, c)) ps_invalid_cast();
     return obj;
 }
-inline PsCode ps_method(PsVmt* cls, int slot) {
-    PsCode f = cls->slots[slot];
-    if (!f) ps_abstract_error();
-    return f;
-}
+// Abstract slots hold a routine that raises, so a call needs no test.
+inline PsCode ps_method(PsVmt* cls, int slot) { return cls->slots[slot]; }
 template<class T> PsVmt* ps_table(T* p) { return p->vmt; }
 inline PsVmt* ps_table(PsVmt* c) { return c; }
 inline PsCode ps_method(PsObject* p, int slot) { return ps_method(p->vmt, slot); }
@@ -183,21 +194,24 @@ decltype(auto) ps_interface_call(PsObject* obj, const char* id, int slot, A&&...
     return fn(obj, (A&&)args...);
 }
 
+// A destructor that raises replaces the exception that stopped the
+// construction. That is only possible once a handler has caught it.
+[[noreturn]] __attribute__((noinline, cold)) inline void ps_abandon(PsObject* p, bool constructed) {
+    ps_destroy(p, constructed);
+    throw;
+}
 template<class T, class F, class... A> T* ps_construct(PsVmt* cls, F fn, int slot, A&&... args) {
-    auto* p = (T*)((PsAllocator)cls->slots[1])(cls);
+    auto* p = ((PsAllocator)cls->slots[1])(cls);
     bool constructed = false;
     try {
         if (slot >= 0) fn = (F)ps_method(cls, slot);
-        fn(p, (A&&)args...);
+        fn((T*)p, (A&&)args...);
         // AfterConstruction may raise, but its object is fully constructed
         // and must receive BeforeDestruction during unwinding.
         constructed = true;
-        ((PsLife)cls->slots[3])(p);
-    } catch (...) {
-        ps_destroy(p, constructed);
-        throw;
-    }
-    return p;
+        ((PsLife)p->vmt->slots[3])(p);
+    } catch (...) { ps_abandon(p, constructed); }
+    return (T*)p;
 }
 template<class F, class T, class... A> decltype(auto) ps_virtual(T* p, int slot, A&&... args) {
     F fn = (F)ps_method(ps_table(p), slot);

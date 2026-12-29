@@ -49,7 +49,7 @@ static bool never_returns(const Routine* r) {
 String Compiler::signature(Routine* r, bool names) {
     String prefix = never_returns(r) ? "[[noreturn]] " : "";
     if (r->no_inline) prefix += "[[gnu::noinline]] ";
-    else if (r->share_body()) prefix += "inline ";
+    else if (r->share_body() || r->late) prefix += "inline ";
     return prefix + r->result->cpp + " " + r->cpp + parameter_list(r, names);
 }
 
@@ -70,6 +70,18 @@ String Compiler::prototype(Routine* r) {
     return "extern \"C\" " + signature(r, false) + ";\n";
 }
 
+static String storage(const Symbol* v) {
+    String out = v->threadvar ? "thread_local " : "";
+    return out + v->type->cpp + " " + v->cpp;
+}
+
+static String global_value(const Symbol* v) {
+    if (v->init.empty()) return "{};\n";
+    // Captures by reference are not allowed outside a function.
+    if (v->init.find("[&]") != String::npos) return " = [](){return " + v->init + ";}();\n";
+    return " = " + v->init + ";\n";
+}
+
 String Compiler::emit_scope(Scope* s, bool global, String* imports) {
     String out;
     for (auto* v : s->vars) {
@@ -87,24 +99,27 @@ String Compiler::emit_scope(Scope* s, bool global, String* imports) {
             if (!v->init.empty()) out += v->cpp + "=" + v->init + ";\n";
             continue;
         }
-        if (imports) {
-            *imports += "extern ";
-            if (v->threadvar) *imports += "thread_local ";
-            *imports += v->type->cpp + " " + v->cpp + ";\n";
-        }
-        if (v->threadvar) out += "thread_local ";
-        else if (!global && v->typed_const) out += "static ";
-        out += v->type->cpp + " " + v->cpp;
-        if (!v->init.empty()) {
-            if (global && v->init.find("[&]") != String::npos) out += " = [](){return " + v->init + ";}()";
-            else out += " = " + v->init;
-        } else out += "{}";
-        out += ";\n";
+        if (imports) *imports += "extern " + storage(v) + ";\n";
+        if (!global && v->typed_const) out += "static ";
+        out += storage(v);
+        if (global) out += global_value(v);
+        else out += v->init.empty() ? "{};\n" : " = " + v->init + ";\n";
     }
     return out;
 }
 
-static bool owns_storage(Symbol* v) {
+// Class variables, typed constants and class constructors of specializations
+// that only a routine body asked for. The linker joins identical copies.
+String Compiler::emit_late_storage() {
+    String out;
+    for (auto* v : late_variables)
+        if (!v->absolute) out += "inline " + storage(v) + global_value(v);
+    for (auto* r : late_class_inits)
+        out += "inline PsLateClass " + r->cpp + "_late{&" + r->cpp + "," + (r->destructor ? "true" : "false") + "};\n";
+    return out;
+}
+
+bool owns_storage(const Symbol* v) {
     return v->type->managed && !v->boxed && !v->threadvar && !v->absolute && v->external_name.empty()
         && (v->role == Role::Var || v->typed_const);
 }
@@ -297,21 +312,11 @@ String Compiler::emit_routine(Routine* r) {
     return prefix + signature(r) + "{\n" + out + "\n";
 }
 
-static String emit_block(Compiler& compiler, Module* m, Range range, const String& name) {
-    Parser p(compiler, m->impl, range);
-    Routine main;
-    main.main = true;
-    main.result = compiler.b.nothing;
-    main.scope = m->impl;
-    p.proc = &main;
-    String body = p.statement_list();
-    if (!p.done()) p.fail("unexpected input in unit or program body");
-    return "void " + name + "(){\n{\n" + body + "}\nps_return:return;\n}\n";
-}
-
 // The root object owns all compiled resources, even those declared by
 // units. Keep the payload out of other objects' shared header and cache key.
-static String emit_resources(Vec<Scanner::Resource>& entries) {
+String Compiler::emit_resources() {
+    auto& entries = scanner.resources;
+    if (entries.empty() && !units.contains("classes")) return {};
     if (entries.empty())
         return "static void* ps_resource_data(const PsStr&,const PsStr&,int64_t&){return nullptr;}\n";
     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
@@ -351,74 +356,10 @@ static void* ps_resource_data(const PsStr& type, const PsStr& name, int64_t& siz
     return out;
 }
 
-Translation Compiler::build(bool separate) {
-    Groups groups(*this, separate);
-    Translation& result = groups.output;
-    // Each body has an independent scope and a known end. Resume there
-    // after a diagnostic instead of guessing how to resynchronize tokens.
-    // Binding may append methods of a new specialization. Keep a cursor,
-    // since any such append can invalidate iterators into functions.
-    usize emitted = 0;
-    auto emit_pending = [&]() {
-        while (emitted < functions.size()) {
-            auto* r = functions[emitted++];
-            method_depth = r->specialization_depth;
-            try { groups.routine(r); }
-            catch (const Error&) { continue; }
-        }
-        method_depth = 0;
-    };
-    emit_pending();
-    String startup;
-    for (auto* m : order) {
-        auto block = [&](Range range, const String& name) {
-            groups.begin_unit(m, name);
-            try {
-                result.bodies[m->group] += emit_block(*this, m, range, name);
-            } catch (const Error&) {}
-        };
-        // Finalize a unit's owned globals immediately after its explicit
-        // finalization, before shutting down dependencies. The program's
-        // globals are already live when its main block starts.
-        String cleanup;
-        for (Scope* scope : {m->exports, m->impl})
-            for (auto* v : scope->vars)
-                if (owns_storage(v)) cleanup += v->cpp + ".ps_clear();\n";
-        String finish;
-        if (m->finalization) {
-            finish = m->prefix + "_fini";
-            block(m->finalization, finish);
-        }
-        String close;
-        for (auto* r : m->class_inits)
-            if (r->destructor) close = r->cpp + "();\n" + close;
-            else startup += r->cpp + "();\n";
-        cleanup = close + cleanup;
-        if (!cleanup.empty()) {
-            if (!finish.empty()) cleanup = finish + "();\n" + cleanup;
-            finish = m->prefix + "_clear";
-            result.bodies[0] += "static void " + finish + "(){\n" + cleanup + "}\n";
-        }
-        if (!finish.empty()) finish = "ps_finish[ps_finish_count++] = &" + finish + ";\n";
-        if (m->program) startup += finish;
-        if (m->initialization) {
-            block(m->initialization, m->prefix + "_init");
-            startup += m->prefix + "_init();\n";
-        }
-        if (!m->program) startup += finish;
-    }
-    emit_pending();
-    if (diag_errors()) diag_finish();
-    if (heap_stats) result.header += "#define PS_TRACK_HEAP 1\n";
-    result.header += runtime();
-    if (units.contains("fpwritejpeg")) result.header += image_runtime();
-    groups.finish();
-    if (!scanner.resources.empty() || units.contains("classes"))
-        result.definitions += emit_resources(scanner.resources);
-    String& out = result.bodies[0];
+void Compiler::emit_startup(String& out, const String& run) {
     out += "\n#line 1 \"<Pascal startup>\"\nint main(int argc,char** argv){\nps_argc=argc;ps_argv=argv;\n";
     out += "static void (*finishers[" + std::to_string(order.size()) + "])();ps_finish=finishers;\n";
-    out += "try { try {\n" + startup + "} catch (...) { ps_shutdown(); throw; }\n";
+    out += "try { try {\nps_run_late_classes(false);\n" + run + "} catch (...) { ps_shutdown(); throw; }\n";
     out += "ps_shutdown();\n} catch (PsException& ex) {\n";
     out += "fprintf(stderr,\"Unhandled exception %s\",ex.object->vmt->name);\n";
     if (auto it = units.find("sysutils"); it != units.end()) {
@@ -430,8 +371,6 @@ Translation Compiler::build(bool separate) {
         }
     }
     out += "fprintf(stderr,\"\\n\");return 217; }\nreturn ps_exitcode;\n}\n";
-    if (options.verbose) std::fprintf(stderr, "Pascal: %zu modules, %zu routines\n", modules.size(), functions.size());
-    return std::move(result);
 }
 
 } // namespace Ftl::Pascal

@@ -348,3 +348,84 @@ begin
   Dispose(Heap); Write('/')
 end.
 """, "1234560/1234560/34/7unit89", files={"Values.pas": unit}, flags=flags)
+
+
+def test_shared_literals(compiler, work):
+    # Copies of a literal share static storage until one of them is written.
+    check(compiler, work, """
+program Literals;
+{$H+}
+const Table: array[0..2] of string = ('one', '', 'three');
+var A, B: string; W: WideString; P: PAnsiChar; I: Integer; T: string;
+function Change: string;
+begin
+  T := T + 'x';
+  Change := '<' + T + '>'
+end;
+begin
+  for I := 1 to 2 do begin
+    A := 'shared';
+    B := A;
+    B[1] := 'S';
+    UniqueString(A);
+    P := PAnsiChar(A);
+    P[1] := 'H';
+    WriteLn(A, ' ', B, ' ', Length(Table[1]));
+  end;
+  A := 'x';
+  A[1] := 'y';
+  B := 'x';
+  W := 'w' + B;
+  W[1] := 'v';
+  WriteLn(A, B, W, 'w');
+  T := 'a';
+  WriteLn(T + Change);
+  T := 'q';
+  T := T + Change + T;
+  WriteLn(T);
+  T := T + T + 'e';
+  WriteLn(T, ' ', T = '', ' ', '' <> T);
+  T := '';
+  for I := -2 to 3 do T := T + IntToStr(I) + #0;
+  WriteLn(Length(T), ' ', T = '');
+end.
+""".replace("{$H+}", "{$H+}\nuses SysUtils;"), "sHared Shared 0\nsHared Shared 0\nyxvxw\n"
+          "a<ax>\nq<qx>qx\nq<qx>qxq<qx>qxe FALSE TRUE\n14 FALSE\n")
+
+
+def test_exceptional_construction(compiler, work):
+    check(compiler, work, """
+program Construction;
+uses SysUtils;
+type
+  TBase = class
+    procedure Show; virtual; abstract;
+  end;
+  TPart = class(TBase)
+    Name: string;
+    constructor Create(const S: string);
+    procedure AfterConstruction; override;
+    destructor Destroy; override;
+  end;
+constructor TPart.Create(const S: string);
+begin
+  Name := S;
+  if S = 'early' then raise Exception.Create('ctor')
+end;
+procedure TPart.AfterConstruction;
+begin
+  if Name = 'late' then raise Exception.Create('after')
+end;
+destructor TPart.Destroy;
+begin
+  WriteLn('destroy ', Name);
+  inherited
+end;
+var S: string; B: TBase;
+begin
+  for S in ['early', 'late', 'fine'] do
+    try TPart.Create(S).Free except on E: Exception do WriteLn(E.Message) end;
+  B := TBase.Create;
+  try B.Show except on E: Exception do WriteLn(E.ClassName) end;
+end.
+""", "destroy early\nctor\ndestroy late\nafter\ndestroy fine\nEAbstractError\n")

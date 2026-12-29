@@ -398,11 +398,15 @@ static void external(Parser& p, At id, String& name, String& library) {
 
 Range Parser::capture_body() {
     At start = expect("begin");
-    int depth = 1;
+    int depth = 1, records = 0;
     while (depth) {
         if (done()) error(*start, "unterminated begin block");
-        if (is("begin") || is("case") || is("try") || is("asm")) ++depth;
-        if (is("end")) --depth;
+        // An anonymous routine can declare a record. Its variant part has
+        // no end of its own.
+        if (is("record")) ++records;
+        else if (records) records -= is("end");
+        else if (is("begin") || is("case") || is("try") || is("asm")) ++depth;
+        else if (is("end")) --depth;
         ++pos;
     }
     return {start, pos};
@@ -696,15 +700,28 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     if (r->class_init && (!r->params.empty() || r->is_virtual))
         error(*r->at, "a class constructor cannot have parameters or be virtual");
     r = c.declare(scope, r, prototype, keyword->text() == "function" && r->result == b.nothing);
-    if (prototype) return;
+    r->header = {keyword, pos};
+    // A replayed generic is part of the text around its declaration.
+    bool written = !c.specialization_depth;
+    if (prototype) {
+        if (written && header && !owner)
+            c.active_module->exported.push_back({r->header, operation ? nullptr : r->at->word->folded});
+        else if (written && !header && !proc) c.active_module->routines.push_back(r->header);
+        return;
+    }
     Parser body(c, r->scope, pos, end);
-    body.declarations();
+    {
+        LocalNames names(c, r->cpp + "_");
+        body.declarations();
+    }
     // A forward's implementation sees intervening declarations. Each
     // nested body also sees just the enclosing names available here.
     r->binding_limit = c.binding_limit();
     r->body = body.capture_body();
     pos = body.pos;
     expect(";");
+    r->source = {keyword, pos};
+    if (written && !proc) c.active_module->routines.push_back(r->source);
 }
 
 namespace decl {
@@ -721,6 +738,7 @@ static bool hint(Parser& p) {
 // Class variables and typed constants live once per type, in the storage
 // of the declaring unit.
 static void static_storage(Parser& p, Symbol* sym) {
+    if (p.c.groups) return p.c.late_variables.push_back(sym);
     Scope* unit = sym->scope;
     while (unit != unit->module->impl && unit != unit->module->exports) unit = unit->parent;
     unit->vars.push_back(sym);

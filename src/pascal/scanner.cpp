@@ -38,6 +38,7 @@ static SrcLoc source_location(const Token& at) {
 
 [[noreturn]] void error(const Token& at, const String& message, const Token* related,
                         const String& note, const String& help) {
+    if (Quiet::depth) throw Error{};
     Diagnostic d;
     d.message = message;
     d.loc = source_location(at);
@@ -55,7 +56,7 @@ static SrcLoc source_location(const Token& at) {
 }
 
 void warn_at(Warn kind, const Token& at, const String& message) {
-    if (!warn_on(kind) || !at.file || at.file->starts_with('<')) return;
+    if (Quiet::depth || !warn_on(kind) || !at.file || at.file->starts_with('<')) return;
     auto loc = source_location(at);
     diag_span(loc, u32(at.text().size()) + at.escaped);
     warning(kind, loc, "{}", message);
@@ -68,11 +69,20 @@ String fold(StringView s) {
     return result;
 }
 
+Lexeme::Lexeme(String t, String s) : text(std::move(t)), spelling(std::move(s)) {
+    const String& bytes = spelling.empty() ? text : spelling;
+    hash = 0xcbf29ce484222325 ^ bytes.size();
+    for (u8 c : bytes) hash = (hash ^ c) * 0x100000001b3;
+    hash ^= hash >> 29;
+}
+
 const Lexeme* Scanner::identifier(StringView name) {
     auto it = names.find(name);
     if (it != names.end()) return it->second.get();
     auto* word = new Lexeme{fold(name), String(name)};
     names.emplace(StringView(word->spelling), Unique<Lexeme>(word));
+    if (word->text != word->spelling) word->folded = identifier(word->text);
+    heap_status |= word->text == "getfpcheapstatus";
     return word;
 }
 
@@ -878,6 +888,7 @@ struct State {
                 auto layout = std::make_unique<Scanner::LayoutAssertion>();
                 layout->condition = std::move(b.assertion);
                 layout->spelling = std::move(b.message);
+                static_cast<Lexeme&>(*layout).hash = Lexeme({}, layout->spelling).hash;
                 scanner.assertions.push_back(std::move(layout));
                 b.at.word = scanner.assertions.back().get();
                 tokens.push_back(std::move(b.at));

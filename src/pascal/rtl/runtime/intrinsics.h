@@ -6,12 +6,26 @@ extern int ps_argc, ps_exitcode, ps_finish_count;
 extern char** ps_argv;
 extern void (**ps_finish)();
 extern void* ps_exitproc;
+extern struct PsLateClass* ps_late_class;
 #else
 int ps_argc, ps_exitcode, ps_finish_count;
 char** ps_argv;
 void (**ps_finish)();
 void* ps_exitproc;
+struct PsLateClass* ps_late_class;
 #endif
+// The class constructor or destructor of a specialization that the startup
+// code does not know. Constructors run before all units.
+struct PsLateClass {
+    void (*run)();
+    bool finish;
+    PsLateClass* next;
+    PsLateClass(void (*f)(), bool end) : run(f), finish(end), next(ps_late_class) { ps_late_class = this; }
+};
+PS_RTL void ps_run_late_classes(bool finish) {
+    for (auto* p = ps_late_class; p; p = p->next)
+        if (p->finish == finish) p->run();
+}
 // Units started so far, in order. Each entry leaves the list before it runs,
 // so Halt inside a finalization section continues with the remaining ones.
 PS_RTL void ps_shutdown() {
@@ -20,6 +34,7 @@ PS_RTL void ps_shutdown() {
         ((void(*)())p)();
     }
     while (ps_finish_count) ps_finish[--ps_finish_count]();
+    ps_run_late_classes(true);
 }
 [[noreturn]] PS_RTL void ps_halt(int code) {
     ps_exitcode = code;
@@ -39,7 +54,7 @@ struct PsTypeInfo {
     const PsEnumName* entries;
     intptr_t count;
 };
-template<int Id> void* ps_typeinfo(uint8_t kind, const char* name,
+template<uint64_t Id> void* ps_typeinfo(uint8_t kind, const char* name,
                                    const PsEnumName* entries = nullptr, intptr_t count = 0) {
     static PsTypeInfo info{kind, PsShort<255>(name), entries, count};
     return &info;
@@ -224,23 +239,13 @@ PS_RTL void ps_write(PsFile& file, const PsStr& text, int width, bool check) {
     if (text.size() && fwrite(text.data(), 1, text.size(), f) != size_t(text.size()))
         ps_io_fail(101, check);
 }
-PS_RTL PsStr ps_fmt_int(int64_t v) {
-    char buf[32];
-    snprintf(buf, sizeof buf, "%lld", (long long)v);
-    return PsStr(buf);
-}
-PS_RTL PsStr ps_fmt_uint(uint64_t v) {
-    char buf[32];
-    snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
-    return PsStr(buf);
-}
 PS_RTL PsStr ps_pad(const PsStr& s, int width) {
     if (s.size() >= width) return s;
     return ps_repeat(' ', width - s.size()) + s;
 }
 PS_RTL PsStr ps_enum_name(const void* type, int value) {
     auto info = (const PsTypeInfo*)type;
-    if (info->kind == 1) return ps_fmt_int(value);
+    if (info->kind == 1) return ps_int_to_str(value);
     for (intptr_t i = 0; i < info->count; ++i)
         if (info->entries[i].value == value) return PsStr(info->entries[i].name);
     return {};
@@ -261,7 +266,7 @@ PS_RTL PsStr ps_fmt_enum(int64_t value, int width, std::initializer_list<PsEnumN
         if (s.size() >= width) return s;
         return s + ps_repeat(' ', width - s.size());
     }
-    return ps_fmt_int(value);
+    return ps_int_to_str(value);
 }
 template<class T>
 intptr_t ps_val_enum(const char* s, T& out, std::initializer_list<PsEnumName> names) {

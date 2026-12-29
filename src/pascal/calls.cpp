@@ -1,5 +1,6 @@
 // MIT License, see LICENSE
 #include "pascal/arguments.h"
+#include "pascal/groups.h"
 
 namespace Ftl::Pascal {
 
@@ -524,6 +525,9 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     bool pascal = cc == Convention::Pascal;
     bool cdecl = !pascal && cc != Convention::Default && cc != Convention::Register;
     Module* unit = r && r->sym ? r->sym->scope->module : nullptr;
+    // Only an inline routine that precedes this one has been expanded yet.
+    if (delphi && r && !r->nested && r->body && r->saves_selector() && r->order < c.current_order)
+        c.groups->prepare(r);
     bool selector = r && (r->saved_selector ||
         (unit && unit->builtin && unit->name == "math" && (r->name == "min" || r->name == "max")));
     unsigned reserved = r && r->owner && !r->is_static ? (r->constructor ? 2 : 1) : 0;
@@ -733,6 +737,10 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     e.terminates = r && r->no_return;
     e.effect = true;
     e.invoked = true;
+    e.runtime_call = r && r->external && !effects && unit && unit->builtin && r->cpp.starts_with("ps_") &&
+        std::ranges::none_of(params, [](const Param& p) {
+            return p.pass == Pass::Var || p.pass == Pass::Out || p.type->kind == Kind::Pointer || p.type->kind == Kind::Proc;
+        });
     // The address and high bound also contribute to the pressure of this
     // call when it is itself a subexpression of another ordered operation.
     if (delphi) for (const auto& a : actual) if (a.open()) info.push_back({a.bound_demand()});

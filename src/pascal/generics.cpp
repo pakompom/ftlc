@@ -17,10 +17,12 @@ struct Replay {
     u32 order;
     bool frozen;
     Module* module;
-    Replay(Compiler& compiler, Module* m, u32 limit)
-        : c(compiler), order(c.declaration_order), frozen(c.frozen_order), module(c.active_module) {
+    Names* names;
+    Replay(Compiler& compiler, Module* m, u32 limit, Instance* instance)
+        : c(compiler), order(c.declaration_order), frozen(c.frozen_order), module(c.active_module), names(c.names) {
         c.declaration_order = limit;
         c.frozen_order = true;
+        c.names = &instance->names;
         c.active_module = m;
         ++c.specialization_depth;
     }
@@ -28,6 +30,7 @@ struct Replay {
         c.declaration_order = order;
         c.frozen_order = frozen;
         c.active_module = module;
+        c.names = names;
         --c.specialization_depth;
     }
 };
@@ -98,6 +101,15 @@ Generic* Generic::by_arity(usize count) {
     return this;
 }
 
+// A description that is the same in every translation of the program.
+String Compiler::type_key(const Type* t) const {
+    String key = std::to_string(int(t->kind)) + t->cpp;
+    if (t->base && (t->kind == Kind::Pointer || t->array() || t->kind == Kind::Set || t->kind == Kind::ClassRef))
+        return key + "<" + type_key(t->base) + ">";
+    if (t->kind == Kind::Enum || t->at) key += "@" + t->tag;
+    return key;
+}
+
 generic::Instance* Compiler::instantiate(Generic* declaration, Vec<generic::Argument> arguments, At at) {
     if (arguments.size() != declaration->parameters.size())
         error(*at, "wrong number of generic type arguments", declaration->at, "generic declared here");
@@ -114,8 +126,13 @@ generic::Instance* Compiler::instantiate(Generic* declaration, Vec<generic::Argu
     auto* instance = declaration->instances.back().get();
     instance->declaration = declaration;
     instance->arguments = std::move(arguments);
+    String key;
+    for (const auto& argument : instance->arguments) key += type_key(argument.type) + "=" + argument.value.code + ";";
+    char suffix[24];
+    std::snprintf(suffix, sizeof suffix, "_%016llx_", (unsigned long long)Lexeme(std::move(key), {}).hash);
+    instance->names.prefix = declaration->binding->type->tag + suffix;
     {
-        generic::Replay replay(*this, declaration->module, declaration->limit);
+        generic::Replay replay(*this, declaration->module, declaration->limit, instance);
         instance->scope = scope(declaration->scope);
         for (usize i = 0; i < instance->arguments.size(); ++i) {
             const auto& parameter = declaration->parameters[i];
@@ -152,7 +169,7 @@ void Compiler::define_specialization(Parser& p) {
 void Compiler::complete_forward(Generic* declaration) {
     for (usize i = 0; i < declaration->instances.size(); ++i) {
         auto* instance = declaration->instances[i].get();
-        generic::Replay replay(*this, declaration->module, declaration->limit);
+        generic::Replay replay(*this, declaration->module, declaration->limit, instance);
         Parser p(*this, instance->scope, declaration->body);
         p.binding_limit = declaration->limit;
         p.instance = instance;
@@ -172,7 +189,7 @@ void Compiler::prepare_generics() {
     for (usize i = 0; i < pending_generics.size(); ++i) {
         auto* instance = pending_generics[i];
         for (const auto& definition : instance->declaration->definitions) {
-            generic::Replay replay(*this, instance->declaration->module, definition.limit);
+            generic::Replay replay(*this, instance->declaration->module, definition.limit, instance);
             Scope* names = scope(definition.scope);
             generic::bind_names(*instance, names);
             Parser p(*this, names, definition.tokens);

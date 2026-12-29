@@ -17,12 +17,27 @@ struct Mode {
     bool anonymous : 1 = true, references : 1 = true, nested_procvars : 1 = false;
     bool inlining : 1 = true, stack_frames : 1 = false;
     u8 alignment = 8, enum_size = 1, pack_set = 1;
+
+    u64 key() const {
+        u64 bits = 0;
+        for (bool b : {pc24, compact, delphi_order, integer32, bool_complete, range_check, overflow_check, pointer_math,
+                       auto_deref, long_strings, typed_address, delphi, writable_const, io_check, extended_syntax,
+                       assertions, scoped_enums, statement_expressions, type_inquiry, record_composition, type_helpers,
+                       implicit_generics, anonymous, references, nested_procvars,
+                       inlining, stack_frames}) bits = bits * 2 + b;
+        return ((bits << 16) + (alignment << 8) + (enum_size << 4) + pack_set) * 0x9e3779b97f4a7c15;
+    }
 };
 
 // Fold an identifier only once per spelling. Literals keep counted bytes,
 // including embedded NULs, and never alias a case-insensitive identifier.
 struct Lexeme {
     String text, spelling;
+    u64 hash = 0; // of the spelling, stable between runs
+    const Lexeme* folded = this; // one entry for all spellings of an identifier
+    mutable u32 mentioned = 0; // last query that found it, see Groups::visible
+    Lexeme() = default;
+    Lexeme(String text, String spelling);
 };
 inline const Lexeme end_word{};
 
@@ -42,6 +57,12 @@ struct Token {
 struct Error {};
 [[noreturn]] void error(const Token& at, const String& message, const Token* related = nullptr,
                         const String& note = {}, const String& help = {});
+// Suppresses errors and warnings about a body that another group reports.
+struct Quiet {
+    static inline unsigned depth = 0;
+    Quiet() { ++depth; }
+    ~Quiet() { --depth; }
+};
 void warn_at(Warn kind, const Token& at, const String& message);
 
 struct Scanner {
@@ -56,6 +77,7 @@ struct Scanner {
     // Keys refer to the owned lexemes, which stay put across table growth.
     UnorderedMap<StringView, Unique<Lexeme>> names, literals;
     const Lexeme* single[256] = {};
+    bool heap_status = false; // the program reads heap counters
     struct LayoutAssertion : Lexeme {
         Vec<Token> condition;
     };

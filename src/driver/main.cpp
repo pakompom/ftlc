@@ -2319,7 +2319,7 @@ String absolute_spelling(const String& p) {
 
 String input_source(const Options& opt, const char* path, StringView head = {}) {
     if (!opt.pascal_program) return read_source(path, head);
-    String src = Ftl::Pascal::translate(path, opt.pascal, false).source(0);
+    String src = Ftl::Pascal::Program(path, opt.pascal, false).translate(0).source;
     if (!head.empty()) src.insert(0, head);
     return src;
 }
@@ -3669,7 +3669,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             return std::any_of(lx.tokens.begin() + user_start, lx.tokens.end(),
                                [&](const Token& t) { return t.kind == Tok::Ident && t.sym == id; });
         };
-        native_link = opt.dylib || opt.link.blocks || !opt.dylibs.empty() || !opt.rpaths.empty()
+        native_link = opt.pascal_program || opt.dylib || opt.link.blocks || !opt.dylibs.empty() || !opt.rpaths.empty()
             || (target_os_macos && (mentions("dlsym") || mentions("dladdr")));
         if (native_link && !opt.live.empty()) fatal("--live does not support dynamic linking");
         native_object |= native_link;

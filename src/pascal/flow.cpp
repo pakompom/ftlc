@@ -376,8 +376,7 @@ void analyze(Statement& root, Routine* proc) {
     control.visit(root);
     control.resolve_gotos();
     Initialization{}.run(root, proc);
-    if (proc && proc->inline_hint && !proc->no_inline && !proc->owner &&
-        (proc->result->ordinal() || proc->result->real()))
+    if (proc && proc->saves_selector())
         proc->saved_selector = selector(root, proc->scope->local("result"));
 }
 

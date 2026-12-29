@@ -332,9 +332,10 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     if (!split_units || role != Role::Routine) {
         if (s->routine && role != Role::Field)
             sym->cpp = s->routine->cpp + "_v" + std::to_string(++s->routine->locals);
-        else if (split_units && s->module)
-            sym->cpp = s->module->prefix + (role == Role::Field ? "m" : "v")
-                + std::to_string(++s->module->symbol_count);
+        else if (split_units && s->module) {
+            Names& own = names ? *names : *s->module;
+            sym->cpp = own.prefix + (role == Role::Field ? "m" : "v") + std::to_string(++own.symbols);
+        }
         else sym->cpp = fresh(role == Role::Field ? "f" : "v");
     }
     sym->role = role;
@@ -352,11 +353,19 @@ Type* Compiler::type(Kind k, At at, String cpp) {
     types.emplace_back(t);
     t->kind = k;
     t->module = active_module;
+    t->late = groups != nullptr;
     t->at = at;
     if (at) t->name = at->text();
-    t->tag = split_units && active_module
-        ? active_module->prefix + "T" + std::to_string(++active_module->type_count)
-        : "PsT" + std::to_string(types.size());
+    if (!split_units || !active_module) t->tag = "PsT" + std::to_string(types.size());
+    else {
+        // Only a repeated or missing name needs a number. Local types can
+        // repeat the names of others without affecting them.
+        Names& own = names ? *names : *active_module;
+        t->tag = own.prefix + "T";
+        if (at && at->kind == TK::Id) t->tag += at->text();
+        unsigned& used = own.types[t->tag];
+        if (used++ || !at || at->kind != TK::Id) t->tag += "_" + std::to_string(used);
+    }
     t->cpp = std::move(cpp);
     if (t->cpp.empty()) {
         if (k == Kind::Class) t->cpp = t->tag + "*";
@@ -418,6 +427,48 @@ Expr Compiler::integer_literal(At at, __int128 value, bool unsigned_bits) {
         return e;
     }
     error(*at, "integer overflow in constant expression");
+}
+
+// Two independent mixes make an accidental collision between the literals
+// of one program negligible. Lengths separate prefixes.
+static String literal_name(const char* prefix, StringView bytes) {
+    u64 a = 0xcbf29ce484222325 ^ bytes.size(), b = 0x9e3779b97f4a7c15;
+    for (u8 c : bytes) {
+        a = (a ^ c) * 0x100000001b3;
+        b = (b + c) * 0xff51afd7ed558ccd;
+        b ^= b >> 32;
+    }
+    char name[40];
+    std::snprintf(name, sizeof name, "%s%016llx%08x", prefix, (unsigned long long)a, unsigned(b));
+    return name;
+}
+
+String Compiler::literal(StringView text) {
+    String name = literal_name("ps_s", text);
+    String& def = literals[name];
+    if (def.empty())
+        def = "static const PsLiteral<char," + std::to_string(text.size()) + "> " + name + "{{65001,1,-1," +
+              std::to_string(text.size()) + "}," + quoted(text) + "};\n"
+              "static const char* const " + name + "_p=" + (text.empty() ? String("nullptr") : name + ".text") + ";\n";
+    return "PS_LITERAL(" + name + "_p)";
+}
+
+String Compiler::literal(const Vec<u16>& units) {
+    StringView bytes(reinterpret_cast<const char*>(units.data()), units.size() * 2);
+    String name = literal_name("ps_w", bytes);
+    String& def = literals[name];
+    if (def.empty())
+        def = "static const PsLiteral<char16_t," + std::to_string(units.size()) + "> " + name + "{{1200,2,-1," +
+              std::to_string(units.size()) + "}," + wide_literal(units) + "};\n"
+              "static const char16_t* const " + name + "_p=" + (units.empty() ? String("nullptr") : name + ".text") + ";\n";
+    return "PS_WIDE_LITERAL(" + name + "_p)";
+}
+
+Expr Compiler::text(const String& s) {
+    Expr e(b.str, literal(s));
+    e.literal = e.demand.constant = true;
+    e.text = s;
+    return e;
 }
 
 Type* Compiler::array(Kind k, Type* base, i64 lo, i64 hi) {
@@ -483,10 +534,10 @@ static bool same_default(const Expr& a, const Expr& b) {
     return a.code == b.code;
 }
 
-// A private routine can be called from an inline body copied to another
-// unit. Inserting a different helper must not rename that call target.
-static String private_routine_name(Module* m, const Symbol* sym) {
-    String name = m->prefix + "p";
+// Other objects refer to a routine by its generated name. Derive it from the
+// declaration alone, so inserting another one never renames its neighbors.
+static String routine_name(const String& prefix, const Symbol* sym) {
+    String name = prefix;
     for (u8 c : sym->name) {
         if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) name += char(c);
         else {
@@ -498,7 +549,7 @@ static String private_routine_name(Module* m, const Symbol* sym) {
     }
     unsigned index = 0;
     for (auto* p = sym->overload; p; p = p->overload) ++index;
-    return name + "_o" + std::to_string(index);
+    return index ? name + "_o" + std::to_string(index) : name;
 }
 
 // Keep declaration matching local. Direct calls follow the ancestor link
@@ -615,8 +666,8 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
             Module* m = s->module;
             r->implementation_only = !r->owner && !r->nested && s == m->impl && !m->program && !m->builtin;
             if (r->nested) r->cpp = s->routine->cpp + "_n" + std::to_string(s->routine->children.size());
-            else if (r->implementation_only) r->cpp = private_routine_name(m, r->sym);
-            else r->cpp = m->prefix + "f" + std::to_string(++m->routine_count);
+            else if (r->owner) r->cpp = routine_name(r->owner->tag + "_f", r->sym);
+            else r->cpp = routine_name((names ? names->prefix : m->prefix) + (r->implementation_only ? "p" : "f"), r->sym);
         }
         r->specialization_depth = method_depth + specialization_depth;
         if (r->instance) r->instance->routine = r;
@@ -626,7 +677,7 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
         }
         if (r->nested) s->routine->children.push_back(r);
         else functions.push_back(r);
-        if (r->class_init) s->module->class_inits.push_back(r);
+        if (r->class_init) (groups ? late_class_inits : s->module->class_inits).push_back(r);
     }
     if (r->external) {
         if (r->external_name.empty()) r->external_name = r->at->spelling();
@@ -821,9 +872,7 @@ void Compiler::setup() {
     number("pathdelim", b.ch, '/');
     number("pathseparator", b.ch, ':');
     auto& nl = define(&system, nullptr, Role::Const, b.str, "lineending")->value;
-    nl = Expr(b.str, "PsStr(\"\\n\")");
-    nl.literal = true;
-    nl.text = "\n";
+    nl = text("\n");
     auto& pi = define(&system, nullptr, Role::Const, b.extended, "pi")->value;
     pi = Expr(b.extended, "3.14159265358979323846");
     pi.real = real_literal("3.14159265358979323846");
