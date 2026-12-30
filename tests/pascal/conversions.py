@@ -1,0 +1,169 @@
+"""Type compatibility at assignments, operators and call boundaries."""
+
+from pascal.support import check, reject
+
+
+def test_numeric_overload_and_hard_cast(compiler, work):
+    check(compiler, work, """
+program Numeric;
+uses Math;
+var x: Single; y: Double;
+begin
+  x := 0.375;
+  y := EnsureRange(x, 0, 1);
+  Writeln(Round(y*1000), ' ', Round(EnsureRange(x*2, 0, 1)*1000));
+  Writeln(Integer(x), ' ', Int64(y));
+  Integer(x) := $3F800000;
+  Writeln(Round(x))
+end.
+""", "375 750\n1052770304 4600427019358961664\n1\n")
+
+
+def test_invalid_scalar_conversions(compiler, work):
+    source = """program Invalid;
+type TOne = (First, Second); TOther = (C, D);
+var i: Integer; x: Double; b: Boolean; ch: Char; t: TOne; u: TOther;
+begin %s end.
+"""
+    for statement in ["i := x", "b := 1", "ch := 65", "i := b", "x := ch", "t := u",
+                      "i := Integer(x)", "x := Double(b)"]:
+        reject(compiler, work, source % statement, "incompatible types")
+    for statement in ["i := b + 1", "b := ch = 65", "b := t = u", "i := i + Integer",
+                      "b := t in [C,D]", "i := i div b", "b := b + b"]:
+        reject(compiler, work, source % statement, "incompatible operands")
+
+
+def test_var_parameter_identity(compiler, work):
+    source = """program References;
+procedure SetValue(var n: Integer);
+begin n := 42 end;
+var n: Cardinal; f: Single;
+begin %s end.
+"""
+    check(compiler, work, source % "SetValue(Integer(n)); Writeln(n)", "42\n")
+    for arg in ["f", "n"]:
+        reject(compiler, work, source % ("SetValue(%s)" % arg), "wrong variable type")
+    reject(compiler, work, source % "SetValue(0)", "writable variable")
+    reject(compiler, work, """program ConstAlias;
+procedure Invalid(const n: Integer);
+begin Cardinal(n) := 1 end;
+begin end.
+""", "read-only")
+
+
+def test_array_index_identity(compiler, work):
+    source = """program Indices;
+{$R+}
+type TIndex = (First, Last);
+var m: array[TIndex] of Integer; chars: array[Char] of Integer; c: Char;
+begin %s end.
+"""
+    check(compiler, work, source % """
+      c := Char(200);
+      m[Last] := 42;
+      chars[c] := m[High(m)];
+      Writeln(chars[Char(200)])
+    """, "42\n")
+    reject(compiler, work, source % "m[0] := 8", "incompatible index")
+    reject(compiler, work, source % "chars[False] := 8", "incompatible index")
+    reject(compiler, work, """program Bounds;
+type A = array[1..3] of Integer; B = array[1..3] of Integer;
+var x: A; y: B;
+begin x := y end.
+""", "incompatible types")
+
+
+def test_pointer_and_method_types(compiler, work):
+    source = """program Pointers;
+type TFirst = class end; TSecond = class end;
+     TCallback = procedure(x: Integer);
+var p: PInteger; q: PSingle; i: Integer; a: TFirst; b: TSecond; cb: TCallback;
+procedure NoParams; begin end;
+begin %s end.
+"""
+    check(compiler, work, source % "q := @i; p := PInteger(q); p^ := 9; Writeln(i)", "9\n")
+    for statement in ["p := q", "a := b", "p := a", "{$T+} q := @i"]:
+        reject(compiler, work, source % statement, "incompatible types")
+    reject(compiler, work, source % "cb := NoParams", "incompatible signature")
+    reject(compiler, work, source % "if TFirst is TFirst then Halt(1)", "incompatible operands")
+    for expr in ["a = b", "a < nil", "TFirst = TSecond", "a is TSecond"]:
+        reject(compiler, work, source % ("if " + expr + " then Halt(1)"), "incompatible operands")
+
+
+def test_pointer_conversion_boundaries(compiler, work):
+    source = """program Pointers;
+var P: PChar; S: String; Bytes: array of Byte; Raw: Pointer;
+procedure Use(const Data); begin end;
+begin %s end.
+"""
+    check(compiler, work, source % "S := 'abc'; P := PChar(S); Use(S); WriteLn(P)", "abc\n")
+    reject(compiler, work, source % "P := S", "incompatible types")
+    reject(compiler, work, source % "Use(42)", "expected a variable for untyped parameter")
+    for expr in ["Bytes < nil", "Bytes = Raw"]:
+        reject(compiler, work, source % ("if " + expr + " then Halt(1)"), "incompatible operands")
+
+
+def test_fixed_character_arrays(compiler, work):
+    check(compiler, work, """
+program FixedText;
+{$modeswitch out}{$modeswitch result}{$modeswitch exceptions}
+type TCode = array[1..3] of Char;
+function Init(out Code: TCode; Last: Char): Integer;
+begin
+  Code[1] := 'x';
+  Code[2] := #0;
+  Code[3] := Last;
+  Result := Length(String(Code))
+end;
+var A,B: TCode; C: array[0..2] of Char;
+begin
+  Init(A,'a');
+  Init(B,'b');
+  C[0] := 'x'; C[1] := #0; C[2] := 'c';
+  WriteLn(A = B, ' ', A < B, ' ', A = 'x', ' ', C = 'x');
+  WriteLn(Length(String(A)), ' ', Length(String(C)))
+end.
+""", "FALSE TRUE FALSE TRUE\n3 1\n")
+
+
+def test_text_to_character_array(compiler, work):
+    check(compiler, work, """program Characters;
+{$mode objfpc}{$H+}
+type TName = array[0..5] of Char; TWideName = array[1..4] of WideChar;
+var a: TName; w: TWideName; s: string; r: record Name: TName end;
+procedure Show(const n: TName);
+begin Writeln(n, ' ', Ord(n[5])) end;
+begin
+  FillChar(a, SizeOf(a), 'x');
+  a := 'abc';
+  Writeln(a, ' ', Ord(a[3]), Ord(a[5]));
+  s := 'hello world';
+  a := s;
+  Writeln(a);
+  a := 'q';
+  Writeln(a, Ord(a[1]));
+  r.Name := 'zz';
+  Writeln(r.Name);
+  w := 'wide';
+  Writeln(w[4], Ord(w[1]));
+  Show('literal')
+end.
+""", "abc 00\nhello \nq0\nzz\ne119\nlitera 97\n")
+    reject(compiler, work, "program Bad; var a: array[0..3] of Char; begin a := 65 end.", "incompatible types")
+
+
+def test_sized_booleans(compiler, work):
+    check(compiler, work, """{$mode objfpc}
+var a: Boolean16; b: Boolean64; c: QWordBool; d: Boolean32; e: Boolean; w: Word;
+procedure P(x: Boolean); begin Write(x,' ') end;
+begin
+  a := True; b := a; c := b; d := not c; e := d;
+  WriteLn(a, b, c, d, e, SizeOf(a), SizeOf(b), SizeOf(c), SizeOf(d)); w := Word(a); WriteLn(w, ' ', Ord(b), ' ', Ord(c), ' ', Ord(High(Boolean16)), ' ', Ord(High(QWordBool)));
+  P(a); P(b and d); a := 3 > 4; if a or b then WriteLn('or'); if a = e then WriteLn('eq'); WriteLn(a and b, a xor b, Ord(Succ(a)));
+end.
+""", """TRUETRUETRUEFALSEFALSE2884
+1 1 -1 1 9223372036854775807
+TRUE FALSE or
+eq
+FALSETRUE1
+""")

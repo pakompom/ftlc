@@ -47,7 +47,7 @@ using namespace IR;
 
 // Objects embed runtime code. Changes to shared runtime layouts also
 // require a new version, even if the serialized records stay the same.
-constexpr StringView magic = target_os_macos ? "FTLC-A13" : target_is_x64 ? "FTLC-X03" : "FTLC-L03";
+constexpr StringView magic = target_os_macos ? "FTLC-A14" : target_is_x64 ? "FTLC-X03" : "FTLC-L03";
 constexpr usize header_size = target_os_linux ? 32 : 28;
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,

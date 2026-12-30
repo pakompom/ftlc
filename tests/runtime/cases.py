@@ -1,13 +1,25 @@
 import subprocess
 
-from separate_support import Program, arm64, check, disassembly, long_case, macos
-
-system_library = "-lz" if macos else "-ldl"
+from separate_support import Program, arm64, check, disassembly, long_case, macos, system_library
 
 
 test_static_order = Program("during.cpp", "between.cpp", expected="+1 +2 top -2 +3 late -3 between -1 ")
 test_static_cleanup = Program("cleanup.cpp", expected="1 2 ")
 test_private_prelude_name = Program("order.cpp", "main.cpp")
+
+
+def test_demand_library_names(compiler, work):
+    # A container hook and a separately gated stream operation can appear
+    # together even when another frontend has an intrinsic named Flush.
+    (work / "main.cpp").write_text(r"""
+#include <iostream>
+#include <map>
+int main() {
+    std::map<int, int> values{{1, 42}};
+    std::cout << values[1] << '\n' << std::flush;
+}
+""")
+    check(compiler, work, ["main.cpp"], 1, "42\n")
 
 
 def test_view_equality(compiler, work):
@@ -76,6 +88,22 @@ namespace lib {{
 int main() {{ return lib::read() != 17; }}
 """)
         check(compiler, work, ["use.cpp", "definition.cpp"], 2 if decl else 1, "")
+
+
+def test_thread_offsets(compiler, work):
+    check(compiler, work, ["-g", "access.c", "main.c"], 2, "")
+    if arm64:
+        # A separate object has a signed, link-time TLS displacement.
+        # Adjacent accesses can share a thread base and add their own
+        # displacements as part of each load/store.
+        for symbol, op in (("read_value", "ldr"), ("write_value", "str")):
+            code = disassembly(work, "test", symbol)
+            assert code.lower().count("tpidr") == 1, code
+            assert sum(op in line and "sxtw" in line for line in code.splitlines()) == 2, code
+        # A read followed by a write needs each address to survive its
+        # first use. Both addresses can still use the same thread base.
+        code = disassembly(work, "test", "replace_value")
+        assert code.lower().count("tpidr") == 1, code
 
 
 def test_block_extern(compiler, work):

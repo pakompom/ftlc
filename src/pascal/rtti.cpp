@@ -1,0 +1,356 @@
+// MIT License, see LICENSE
+#include "pascal/declarations.h"
+
+// RTTI references use the address of a type info pointer (PPTypeInfo).
+// Each type has one shared PsType::self slot across objects. Classes use
+// the VMT's info slot and include published properties when TypInfo is linked.
+namespace Ftl::Pascal {
+
+namespace rtti {
+
+// Ordinals in System.TTypeKind, including the Unix WideString ABI.
+bool file_type(const Type* t) { return t->cpp == "PsFile" || t->cpp == "PsBinaryFile"; }
+
+int kind(const Type* t) {
+    switch (t->kind) {
+        case Kind::Void: return 1; // FPC represents $void as a zero-sized tkInteger.
+        case Kind::Int: return t->bytes != 8 ? 1 : t->uns ? 20 : 19;
+        case Kind::Char: return t->wide ? 17 : 2;
+        case Kind::Enum: return 3;
+        case Kind::Float: return 4;
+        case Kind::Set: return 5;
+        case Kind::Proc: return t->of_object ? 6 : 23;
+        case Kind::ShortString: return 7;
+        case Kind::String: return t->wide ? 24 : 9;
+        case Kind::Array: return 12;
+        case Kind::Record: return t->object_type ? 16 : 13;
+        case Kind::Interface: return t->raw_interface ? 22 : 14;
+        case Kind::Class: return 15;
+        case Kind::Bool: return 18;
+        case Kind::Variant: return 11;
+        case Kind::Dynamic: return 21;
+        case Kind::ClassRef: return 28;
+        case Kind::Pointer: return 29;
+        case Kind::Opaque: return file_type(t) ? 27 : 13;
+        default: return 0;
+    }
+}
+
+static String name(const Type* t) {
+    if (t->kind == Kind::Void) return "$void";
+    if (t->declared) return t->declared->spelling();
+    if (t->at) return t->kind == Kind::Class ? t->at->spelling() : String();
+    if (t->name == "integer") return "LongInt";
+    if (t->name == "cardinal") return "LongWord";
+    if (t->name == "string") return "AnsiString";
+    if (t->name == "char") return "AnsiChar";
+    for (auto name : {"ShortInt","Byte","SmallInt","Word","Int64","QWord","Boolean","ByteBool","WordBool",
+                      "LongBool","WideChar","Single","Double","Currency","AnsiString","WideString","ShortString","Pointer","Text",
+                      "PChar","PWideChar","PInteger","TClass"})
+        if (fold(name) == t->name) return name;
+    return t->name;
+}
+
+// Enum RTTI requires contiguous ordinals. A positive first ordinal counts as a gap.
+bool contiguous(const Type* t) {
+    i64 next = min<i64>(0, t->fields[0]->value->value);
+    for (auto* v : t->fields)
+        if (v->value->value != next++) return false;
+    return true;
+}
+
+// Values of TOrdType.
+static int ordinal(i64 bytes, bool uns) { return (bytes == 1 ? 0 : bytes == 2 ? 2 : bytes == 4 ? 4 : 6) + uns; }
+
+static const Type* enumeration(const Type* t) {
+    while (t->base && t->base->kind == t->kind) t = t->base;
+    return t;
+}
+
+// Encode a ShortString as octal escapes without surrounding quotes.
+static String counted(const String& text) {
+    String out;
+    String s = char(min<usize>(text.size(), 255)) + text.substr(0, 255);
+    char buf[8];
+    for (u8 c : s) std::snprintf(buf, sizeof buf, "\\%03o", c), out += buf;
+    return out;
+}
+String unit_title(const Type* t) {
+    const Module* m = t->members && t->members->module ? t->members->module : t->module;
+    return m && m->path != "<system>" ? m->title : String("System");
+}
+static String unit_name(const Type* t) { return counted(unit_title(t)); }
+
+// TVarType code for a dynamic array element.
+static int variant_type(const Type* t) {
+    switch (t->kind) {
+        case Kind::Int: return t->uns ? (t->bytes == 1 ? 17 : t->bytes == 2 ? 18 : t->bytes == 4 ? 19 : 21)
+                                      : (t->bytes == 1 ? 16 : t->bytes == 2 ? 2 : t->bytes == 4 ? 3 : 20);
+        case Kind::Float: return t->currency ? 6 : t->bytes == 4 ? 4 : t->name == "tdatetime" ? 7 : 5;
+        case Kind::Bool: return 11;
+        case Kind::String: return t->wide ? 258 : 256;
+        default: return -1;
+    }
+}
+
+struct Describer {
+    Compiler& c;
+
+    String cell(Type* t) { return c.type_cell(t); }
+
+    String parameters(const Type* t) {
+        // Two bytes of TParamFlags followed by parameter and type names, padded to even length.
+        String out;
+        int n = 0;
+        auto add = [&](int flags, const String& name, const String& type) {
+            ++n;
+            char buf[16];
+            std::snprintf(buf, sizeof buf, "\\%03o\\%03o", flags & 255, flags >> 8);
+            out += buf + counted(name) + counted(type);
+            if ((out.size() / 4) % 2) out += "\\000";
+        };
+        enum { Var = 1, Const = 2, Array = 4, Address = 8, Reference = 16, Out = 32, ConstRef = 64, Hidden = 128, High = 256, Self = 512 };
+        if (t->of_object) add(Hidden | Self, "$self", "Pointer");
+        for (const Param& p : t->params) {
+            int flags = p.pass == Pass::Var ? Var : p.pass == Pass::Const ? Const : p.pass == Pass::Out ? Out :
+                        p.pass == Pass::ConstRef ? ConstRef : 0;
+            Type* type = p.type;
+            bool open = type->kind == Kind::Open;
+            if (open) flags |= Array | Reference, type = type->base;
+            else if (type->kind == Kind::Class) flags |= Address;
+            String name = p.at ? p.at->spelling() : p.name;
+            add(flags, name, type->kind == Kind::Untyped ? String() : rtti::name(type));
+            if (open) {
+                for (char& c : name) if (c >= 'a' && c <= 'z') c -= 32;
+                add(Const | Hidden | High, "$high" + name, "Int64");
+            }
+        }
+        if (t->result->kind != Kind::Void) out += counted(rtti::name(t->result));
+        else out += "\\000";
+        return std::to_string(t->result->kind != Kind::Void) + "," + std::to_string(n) + ",\"" + out + "\"";
+    }
+
+    // The C++ type of the data and its initializer.
+    Pair<String, String> data(Type* t) {
+        auto number = [](i64 v) { return std::to_string(v); };
+        auto bounds = [&](int ord, i64 low, i64 high, const String& base = "nullptr") {
+            return "{" + number(ord) + "," + number(i32(low)) + "LL," + number(i32(high)) + "LL," + base + "}";
+        };
+        switch (t->kind) {
+            case Kind::Int:
+                if (t->bytes == 8) return {"PsWideOrdinal", t->uns ? "{0,-1}" : "{INT64_MIN,INT64_MAX}"};
+                // Use unsigned RTTI only if the upper bound exceeds the signed range.
+                return {"PsOrdinal", bounds(ordinal(t->bytes, t->high >= i64(1) << (8 * t->bytes - 1)), t->low, t->high)};
+            case Kind::Char: return {"PsOrdinal", bounds(ordinal(t->bytes, true), t->low, t->high)};
+            case Kind::Bool:
+                return {"PsOrdinal", t->wide_bool() ? bounds(ordinal(t->bytes, false), INT32_MIN, INT32_MAX) : bounds(1, 0, 1)};
+            case Kind::Enum: {
+                const Type* root = enumeration(t);
+                String names;
+                for (auto* v : t->fields)
+                    if (v->value->value >= t->low && v->value->value <= t->high) names += counted(v->at->spelling());
+                names += unit_name(t);
+                return {"PsEnumeration<" + number(names.size() / 4 + 1) + ">",
+                        "{" + bounds(ordinal(t->bytes, t->low >= 0), t->low, t->high, root == t ? "nullptr" : cell(const_cast<Type*>(root))) + ",\"" + names + "\"}"};
+            }
+            case Kind::Float: return {"PsSmallData", "{" + number(t->currency ? 4 : t->bytes == 4 ? 0 : 1) + "}"};
+            case Kind::ShortString: return {"PsSmallData", "{" + number(t->high) + "}"};
+            case Kind::String: return {"PsSmallData", "{0}"};
+            case Kind::Set:
+                return {"PsSetData", "{" + number(t->bytes == 1 || t->bytes == 2 || t->bytes == 4 ? ordinal(t->bytes, true) : 1) + "," +
+                                     number(t->bytes) + "," + (t->base ? cell(t->base) : String("nullptr")) + "}"};
+            case Kind::Proc:
+                if (t->of_object) {
+                    String text = parameters(t);
+                    return {"PsMethodData<" + number((text.size() - text.find('"') - 2) / 4 + 1) + ">", "{" + text + "}"};
+                }
+                return {"PsProcData", "{0,0," + (t->result->kind == Kind::Void ? String("nullptr") : cell(t->result)) + "," + number(t->params.size()) + "}"};
+            case Kind::Array: {
+                i64 count = 1;
+                String dims;
+                int n = 0;
+                Type* item = t;
+                do {
+                    count *= item->high - item->low + 1;
+                    Type* index = item->index;
+                    if (!index || (index->kind == Kind::Int && index->at && !index->declared)) {
+                        i64 lo = item->low, hi = item->high;
+                        index = lo >= INT8_MIN && hi <= INT8_MAX ? c.b.i8 : lo >= 0 && hi <= UINT8_MAX ? c.b.u8 :
+                                lo >= INT16_MIN && hi <= INT16_MAX ? c.b.i16 : lo >= 0 && hi <= UINT16_MAX ? c.b.u16 : c.b.i32;
+                    }
+                    dims += cell(index) + ",";
+                    ++n;
+                    item = item->base;
+                } while (item->kind == Kind::Array);
+                return {"PsArrayData<" + number(n) + ">", "{" + number(type_bytes(t)) + "," + number(count) + "," + cell(item) + "," + number(n) + ",{" + dims + "}}"};
+            }
+            case Kind::Dynamic:
+                return {"PsDynamicData<" + number(unit_name(t).size() / 4 + 1) + ">",
+                        "{sizeof(" + t->base->cpp + ")," + cell(t->base) + "," + number(variant_type(t->base)) + "," +
+                        (t->base->managed ? cell(t->base) : String("nullptr")) + ",\"" + unit_name(t) + "\"}"};
+            case Kind::Record: {
+                String fields;
+                usize n = 0;
+                // Flatten anonymous contains records into the enclosing record.
+                auto list = [&](auto& self, const Type* record, const String& path) -> void {
+                    for (auto* f : record->fields) {
+                        if (f->name[0] == '$' && f->type->kind == Kind::Record) self(self, f->type, path + f->cpp + ".");
+                        else if (f->name[0] != '$') ++n, fields += "{" + cell(f->type) + ",__builtin_offsetof(" + t->cpp + "," + path + f->cpp + ")},";
+                    }
+                };
+                list(list, t, {});
+                return {"PsRecordData<" + number(max<usize>(1, n)) + ">", "{sizeof(" + t->cpp + ")," + number(n) + ",{" + (n ? fields : String("{}")) + "}}"};
+            }
+            case Kind::Interface: {
+                String unit = unit_name(t), id = t->raw_interface ? counted(t->guid) : String();
+                int flags = t->guid.empty() ? 0 : t->raw_interface ? 8 : 1;
+                String guid = guid_text(t->guid).empty() ? String("0") : guid_bytes(t->guid);
+                return {"PsInterfaceData<" + number((unit.size() + id.size()) / 4 + 1) + ">",
+                        "{" + (t->base ? cell(t->base) : String("nullptr")) + "," + number(flags) + ",{" + guid + "},\"" + unit + id + "\"}"};
+            }
+            case Kind::ClassRef: return {"PsPointerData", "{" + cell(t->base) + "}"};
+            case Kind::Pointer: return {"PsPointerData", "{" + (!t->base || t == c.b.ptr ? String("nullptr") : cell(t->base)) + "}"};
+            default: return {"PsSmallData", "{0}"};
+        }
+    }
+};
+
+// Encode a property accessor for TPropInfo.PropProcs.
+enum { Field, Static, Virtual, Constant };
+struct Access { int kind; String value; };
+
+static Access access(Compiler& c, const Symbol::Accessor& a) {
+    if (a.empty()) return {Constant, "0"};
+    if (Routine* r = a.path.back()->routine) {
+        if (r->slot >= 0) return {Virtual, std::to_string(r->slot)};
+        c.reference(r);
+        return {Static, "(intptr_t)&" + r->cpp};
+    }
+    String path;
+    for (auto* s : a.path) path += (path.empty() ? "" : ".") + s->cpp;
+    return {Field, "(intptr_t)__builtin_offsetof(" + a.owner->tag + "," + path + ")"};
+}
+
+// Republished properties retain their inherited index.
+static Vec<Symbol*> properties(Type* t) {
+    Vec<Symbol*> out;
+    if (t->base) out = properties(t->base);
+    for (auto* s : t->published) {
+        if (s->role != Role::Property) continue;
+        auto old = std::ranges::find(out, s->name, &Symbol::name);
+        if (old != out.end()) *old = s;
+        else out.push_back(s);
+    }
+    return out;
+}
+
+bool publishable(const Type* t) {
+    switch (t->kind) {
+        case Kind::Enum: return contiguous(enumeration(t));
+        case Kind::Set: return t->bytes <= 8;
+        case Kind::Proc: return t->of_object;
+        case Kind::Int: case Kind::Bool: case Kind::Char: case Kind::Float: case Kind::ShortString: case Kind::String:
+        case Kind::Class: case Kind::ClassRef: case Kind::Interface: case Kind::Dynamic: case Kind::Variant: return true;
+        default: return false;
+    }
+}
+
+} // namespace rtti
+
+String Compiler::type_cell(Type* t) {
+    if (t == b.extended) t = b.dbl;
+    if (t->kind == Kind::Class) return "&" + t->tag + "_vmt.info";
+    int kind = rtti::kind(t);
+    if (!kind || (t->kind == Kind::Enum && !rtti::contiguous(rtti::enumeration(t)))) return "nullptr";
+    char name[32];
+    std::snprintf(name, sizeof name, "ps_type_%016llx", (unsigned long long)Words::hash(type_key(t)));
+    // Insert before recursion to handle mutually recursive types.
+    if (auto [it, fresh] = type_infos.try_emplace(name); fresh) {
+        auto [type, data] = rtti::Describer{*this}.data(t);
+        String text = rtti::name(t).substr(0, 255);
+        String head = "PsType<" + std::to_string(text.size() + 1) + "," + type + "> " + name;
+        type_infos[name] = {"extern inline " + head + ";\n",
+                            "inline " + head + "={&" + name + ".info,{" + std::to_string(kind) + "," + std::to_string(text.size()) + "," +
+                            quoted(text) + "," + data + "}};\n"};
+    }
+    return String("&") + name + ".self";
+}
+
+// Return nullopt for types without RTTI.
+Optional<Expr> Compiler::type_info(Type* t) {
+    if (t->kind == Kind::Class) return Expr(b.ptr, "ps_class_info(" + t->class_table() + ")");
+    String cell = type_cell(t);
+    if (cell == "nullptr") return {};
+    Expr e(b.ptr, "((void*)" + cell.substr(0, cell.size() - 5) + ".info)");
+    e.static_value = true;
+    return e;
+}
+
+// Emit the transitive closure of RTTI references in generated code.
+String Compiler::emit_type_infos(InitList<StringView> texts) const {
+    constexpr usize length = 8 + 16;
+    OrderedMap<String, const TypeInfo*> used;
+    Vec<const TypeInfo*> pending;
+    auto scan = [&](StringView text) {
+        for (usize i = 0; (i = text.find("ps_type_", i)) != StringView::npos; i += length) {
+            auto it = type_infos.find(String(text.substr(i, length)));
+            if (it != type_infos.end() && used.emplace(it->first, &it->second).second) pending.push_back(&it->second);
+        }
+    };
+    if (type_infos.empty()) return {};
+    for (StringView text : texts) scan(text);
+    for (usize i = 0; i < pending.size(); ++i) scan(pending[i]->definition);
+    String declarations, definitions;
+    for (auto& [name, info] : used) declarations += info->declaration, definitions += info->definition;
+    return declarations + definitions;
+}
+
+bool Compiler::describes_classes() const { return units.contains("typinfo"); }
+
+// Omit class metadata when no published members or TypInfo queries require it.
+String Compiler::class_info(Type* t, const String& linkage) {
+    using namespace rtti;
+    String methods, fields, list, out;
+    for (auto* s : t->published) {
+        if (s->routine) {
+            if (s->routine->constructor || s->routine->destructor || s->routine->class_init) continue;
+            if (!s->routine->abstract) reference(s->routine);
+            methods += "{" + quoted(s->at->spelling()) + ",(intptr_t)&" + (s->routine->abstract ? "ps_abstract_error" : s->routine->cpp) + "},";
+        } else if (s->role == Role::Field)
+            fields += "{" + quoted(s->at->spelling()) + ",(intptr_t)__builtin_offsetof(" + t->tag + "," + s->cpp + ")},";
+    }
+    if (!describes_classes() && methods.empty() && fields.empty()) return {};
+    const Vec<Symbol*> all = describes_classes() ? properties(t) : Vec<Symbol*>();
+    int own = 0;
+    for (usize i = 0; i < all.size(); ++i) {
+        Symbol* s = all[i];
+        if (s->scope->owner != t) continue;
+        const auto& streaming = *s->streaming;
+        auto get = access(*this, s->reader), set = access(*this, s->writer), stored = access(*this, streaming.stored);
+        if (streaming.stored.empty()) stored.value = streaming.always ? "1" : "0";
+        int procs = get.kind | set.kind << 2 | stored.kind << 4 | (s->fixed_index ? 64 : 0);
+        String name = s->at->spelling(), index = s->fixed_index ? std::to_string(i32(s->fixed_index->value)) : "0";
+        i32 none = s->type->str() || (s->type->real() && !s->type->currency) ? 0 : INT32_MIN;
+        String item = t->tag + "_p" + std::to_string(own++);
+        out += linkage + "PsProperty<" + std::to_string(name.size() + 1) + "> " + item + "={" + type_cell(s->type) + "," + get.value + "," +
+               set.value + "," + stored.value + "," + index + "," + std::to_string(streaming.initial.value_or(none)) + "LL," + std::to_string(i) +
+               "," + std::to_string(procs) + "," + std::to_string(name.size()) + "," + quoted(name) + "};\n";
+        list += "&" + item + ",";
+    }
+    auto table = [&](const char* type, const char* suffix, const String& items, const char* end) -> String {
+        if (items.empty()) return "nullptr";
+        out += linkage + type + " " + t->tag + suffix + "[]={" + items + end + "};\n";
+        return t->tag + suffix;
+    };
+    String props = table("const void* const", "_props", list, "");
+    String procs = table("const PsPublished", "_procs", methods, "{}");
+    String places = table("const PsPublished", "_places", fields, "{}");
+    String name = t->at->spelling(), unit = unit_name(t);
+    out += linkage + "PsType<" + std::to_string(name.size() + 1) + ",PsClassData<" + std::to_string(unit.size() / 4 + 1) + ">> " + t->tag +
+           "_info={nullptr,{15," + std::to_string(name.size()) + "," + quoted(name) + ",{{" + t->class_table() + "," +
+           (t->base ? type_cell(t->base) : String("nullptr")) + "," + props + "," + procs + "," + places + "," + std::to_string(own) + ",0," +
+           std::to_string(all.size()) + "},\"" + unit + "\"}}};\n";
+    return out;
+}
+
+} // namespace Ftl::Pascal

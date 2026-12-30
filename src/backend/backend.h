@@ -189,6 +189,11 @@ Vec<Pair<const char*, String>> dwarf_sections(
     const LinkImage& img, u64 text, const IR::Module& m, const Vec<u64>& glob_addr
 );
 
+// Place small exception flags near the Darwin thread pointer for single-instruction TLS access.
+inline bool near_thread_pointer(const IR::Global& g) {
+    return target_os_macos && g.tls && g.zero && g.size <= 8 && g.name.starts_with("__ftl_exc_");
+}
+
 inline i32 add_tcb_global(IR::Module& m) {
     if (target_os_unix && !m.native_object && none_of(m.funcs, [](const auto* f) { return f->name == "__ftl_clone"; }))
         for (auto& g : m.globals) g.tls = false;

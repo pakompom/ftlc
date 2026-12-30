@@ -37,18 +37,22 @@ char* map_aligned_chunks(usize n) {
 #endif
     return reinterpret_cast<char*>(aligned);
 }
+struct ChunkRegion {
+    Mutex mu;
+    char* next = nullptr;
+    usize left = 0;
+};
+ChunkRegion chunk_region;
 void* map_chunk() {
     constexpr usize per_region = 16;
-    static Mutex mu;
-    static char* next = nullptr;
-    static usize left = 0;
+    ChunkRegion& c = chunk_region;
     {
-        Guard lock(mu);
-        if (!left && (next = map_aligned_chunks(per_region))) left = per_region;
-        if (left) {
-            void* r = next;
-            next += arena_chunk_size;
-            --left;
+        Guard lock(c.mu);
+        if (!c.left && (c.next = map_aligned_chunks(per_region))) c.left = per_region;
+        if (c.left) {
+            void* r = c.next;
+            c.next += arena_chunk_size;
+            --c.left;
             return r;
         }
     }
@@ -213,6 +217,14 @@ void front_end_cache_group(bool on) {
     }
 }
 bool in_parallel_job() { return in_job; }
+// Pascal's unit scan can start workers before the driver forks to compile
+// groups. The child cannot wait for vanished workers or take their locks.
+// Recreate the synchronization state in the child's private copy.
+void restart_threads_after_fork() {
+    ::new (static_cast<void*>(&pool())) Pool;
+    ::new (static_cast<void*>(&chunk_region)) ChunkRegion;
+    ::new (static_cast<void*>(&chunk_prefetch())) ChunkPrefetch;
+}
 thread_local jmp_buf* worker_fatal_jmp = nullptr;
 template <class F>
 static void catch_worker_fatal(F&& fn) {

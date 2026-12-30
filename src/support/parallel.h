@@ -57,6 +57,7 @@ void front_end_cache_group(bool on);
 
 void run_on_workers(usize extra, const Function<void()>& job);
 [[nodiscard]] bool in_parallel_job();
+void restart_threads_after_fork();
 
 struct SrcLoc;
 extern thread_local jmp_buf* worker_fatal_jmp;

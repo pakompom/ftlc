@@ -1271,9 +1271,10 @@ static u32 specialized_size(
     return n;
 }
 
-static bool makes_non_cold_call(const Function& g) {
-    return any_inst(g, [](const Inst* i) {
-        return i->op == Op::Call && !never_returns(i->callee) && !(i->callee->attrs & FnAttr::Cold);
+static bool makes_non_cold_call(const Function& g, bool cold_throws = false) {
+    return any_inst(g, [=](const Inst* i) {
+        return i->op == Op::Call && !never_returns(i->callee) && !(i->callee->attrs & FnAttr::Cold)
+            && !(cold_throws && i->callee->exc_always);
     });
 }
 static bool unlikely_edge(const Function& f, const Block* p, const Block* x) {
@@ -2451,9 +2452,13 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                             && !g->is_runtime && has_cycle(*g) && loop_callee_fits(c)
                             && live_f + live_across(*g, nullptr) <= loop_callee_pressure_limit);
                 if (!ok && !vector_only && size >= cap && gs <= inline_limit && size + gs <= loop_leaf_cap
-                    && !m.optimize_size && !g->is_runtime && !recursive[gi] && in_loop.contains(c) && !site_cold()
-                    && (leaf[gi] || !makes_non_cold_call(*g)))
-                    ok = true;
+                    && !m.optimize_size && !g->is_runtime && !recursive[gi] && in_loop.contains(c) && !site_cold()) {
+                    // A tiny checked accessor can be a leaf on success. Its failure helper
+                    // returns with the exception flag set, so this is a cost hint only.
+                    bool cold_throws = g->declared_inline && gs <= cold_inline_cost
+                        && !g->exc_always && !g->keeps_exc_flag;
+                    ok = leaf[gi] || !makes_non_cold_call(*g, cold_throws);
+                }
                 if (!ok && !vector_only && size < cap && !site_cold() && !f->always_inline && live_sites(g) == 1
                     && gs > single_site_limit && gs <= const_arg_inline_limit && !g->is_runtime && !recursive[gi]
                     && in_loop.contains(c)) {

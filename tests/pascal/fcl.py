@@ -1,0 +1,157 @@
+"""Small command-line applications and their component, stream and RTTI dependencies."""
+
+from pascal.support import check
+
+
+def test_application_options(compiler, work):
+    source = """
+program App;
+{$mode objfpc}{$H+}
+uses Classes, SysUtils, CustApp;
+type
+  TTool = class(TCustomApplication)
+    procedure DoRun; override;
+  end;
+procedure TTool.DoRun;
+var Args: TStringArray; Message: string; I: Integer;
+begin
+  if ExeName <> ExpandFileName(System.ParamStr(0)) then Halt(1);
+  Message := CheckOptions('qn:', 'quiet name:');
+  if Message <> '' then WriteLn(Message)
+  else begin
+    Args := GetNonOptions('qn:', ['quiet','name:']);
+    WriteLn(Title, ' ', HasOption('q','quiet'), ' ', GetOptionValue('n','name'));
+    for I := 0 to High(Args) do WriteLn(Args[I])
+  end;
+  Terminate
+end;
+begin
+  with TTool.Create(nil) do
+  try
+    Title := 'tool';
+    StopOnException := True;
+    Initialize;
+    Run
+  finally Free end
+end.
+"""
+    check(compiler, work, source, "tool TRUE last\nfirst\n-f\n",
+          args=['first', '-q', '-n', 'one', '-n', 'last', '--', '-f'])
+    check(compiler, work, source, "tool FALSE hello world\nsecond\n",
+          args=['--name=hello world', 'second'], flags=['--separate'])
+    check(compiler, work, source, "Option at position 1 needs an argument : n\n", args=['-n'])
+
+
+def test_component_log(compiler, work):
+    check(compiler, work, """
+program Events;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes, EventLog;
+type
+  TLog = class(TEventLog)
+  public
+    destructor Destroy; override;
+  end;
+destructor TLog.Destroy;
+begin WriteLn('released'); inherited Destroy end;
+var A: TComponent; L: TLog; Lines: TStringList;
+begin
+  A := TComponent.Create(nil);
+  L := TLog.Create(A);
+  L.LogType := ltFile;
+  L.FileName := 'events.log';
+  L.AppendContent := False;
+  L.Identification := 'demo';
+  L.EventFilter := [etInfo];
+  L.Debug('hidden');
+  L.Info('hello');
+  WriteLn(A.ComponentCount, ' ', A.Components[0] = L, ' ', L.Owner = A);
+  A.Free;
+  Lines := TStringList.Create;
+  Lines.LoadFromFile('events.log');
+  WriteLn(Lines.Count, ' ', Pos('hello',Lines[0]) > 0);
+  Lines.Free
+end.
+""", "1 TRUE TRUE\nreleased\n1 TRUE\n")
+
+
+def test_buffered_output(compiler, work):
+    check(compiler, work, """
+program Buffered;
+{$mode objfpc}{$H+}
+uses Classes, BufStream;
+var M: TMemoryStream; B: TWriteBufStream; Text: string;
+begin
+  M := TMemoryStream.Create;
+  B := TWriteBufStream.Create(M,3);
+  try
+    Text := 'ab'#0'cd';
+    B.WriteBuffer(Text[1],Length(Text));
+    WriteLn(B.Position, ' ', B.Size, ' ', B.BufferSize, ' ', M.Size)
+  finally B.Free end;
+  M.Position := 0;
+  Text := '';
+  SetLength(Text,M.Size);
+  M.ReadBuffer(Text[1],M.Size);
+  WriteLn(M.Size, ' ', Text = 'ab'#0'cd');
+  M.Free
+end.
+""", "5 3 2 3\n5 TRUE\n")
+
+
+def test_stream_bytes(compiler, work):
+    check(compiler, work, """
+program StreamBytes;
+{$mode objfpc}{$H+}
+uses Classes, SysUtils;
+var S: TStream; B: Byte;
+begin
+  S := TMemoryStream.Create;
+  try
+    S.WriteByte(0);
+    S.WriteByte($FF);
+    S.Position := 0;
+    WriteLn(S.ReadByte, ' ', S.ReadByte);
+    try
+      B := S.ReadByte;
+      WriteLn(B)
+    except
+      on EReadError do WriteLn('end of stream')
+    end
+  finally S.Free end;
+  try
+    raise ENotImplemented.Create('unsupported')
+  except
+    on E: ENotImplemented do WriteLn(E.Message)
+  end
+end.
+""", "0 255\nend of stream\nunsupported\n")
+
+
+def test_enum_metadata(compiler, work):
+    files = {'Colors.pas': """
+unit Colors;
+{$mode objfpc}{$H+}
+interface
+uses TypInfo;
+type TColor = (Red, DarkGreen, Blue);
+function ColorInfo: PTypeInfo;
+implementation
+function ColorInfo: PTypeInfo;
+begin Result := TypeInfo(TColor) end;
+end.
+"""}
+    source = """
+program Metadata;
+{$mode objfpc}{$H+}
+uses TypInfo, Colors;
+var Info: PTypeInfo;
+begin
+  Info := ColorInfo;
+  WriteLn(Info = TypeInfo(TColor), ' ', GetEnumName(Info, Ord(DarkGreen)));
+  WriteLn(GetEnumValue(Info, 'DARKgreen'), ' ', GetEnumValue(Info, 'dark'));
+  WriteLn(GetEnumName(TypeInfo(Boolean), 1), ' ', GetEnumValue(TypeInfo(Boolean), 'false'))
+end.
+"""
+    for flags in ([], ['--separate']):
+        check(compiler, work, source, "TRUE DarkGreen\n1 -1\nTrue 0\n", files=files, flags=flags)

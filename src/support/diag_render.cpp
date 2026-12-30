@@ -116,8 +116,9 @@ StringView trim_right(StringView t) {
 
 bool source_line(u32 line, StringView* out) {
     DiagState& d = diag_state();
-    if (!d.src || line == 0) return false;
+    if (line == 0) return false;
     if (auto it = d.line_text.find(line); it != d.line_text.end()) return *out = it->second, true;
+    if (!d.src) return false;
     line = diag_text_line(line);
     if (d.end_lines && std::binary_search(d.end_lines->begin(), d.end_lines->end(), line)) return false;
     if (d.line_starts.empty()) d.line_starts.push_back(0);

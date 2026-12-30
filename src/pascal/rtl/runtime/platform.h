@@ -1,0 +1,36 @@
+#include <sys/utsname.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+PS_RTL int ps_fp_sysctl(const char* name, void* old, void* size, void* value, size_t length) {
+    return sysctlbyname(name, old, (size_t*)size, value, length);
+}
+#endif
+
+PS_RTL int ps_fp_open(const PsStr& name, int flags, unsigned mode) {
+#if defined(__APPLE__) && defined(__FTLC__)
+    // The Pascal API exposes native open flags. FTLC's POSIX facade accepts
+    // Linux values on all targets and translates them when entering Darwin.
+    if (flags & ~0xe0f) { errno = EINVAL; return -1; }
+    flags = (flags & 3) | ((flags & 4) ? O_NONBLOCK : 0) | ((flags & 8) ? O_APPEND : 0)
+          | ((flags & 0x200) ? O_CREAT : 0) | ((flags & 0x400) ? O_TRUNC : 0)
+          | ((flags & 0x800) ? O_EXCL : 0);
+#endif
+    return open(name.data(), flags, mode);
+}
+PS_RTL int ps_fp_close(int fd) { return close(fd); }
+PS_RTL intptr_t ps_fp_read(int fd, void* p, size_t n) { return read(fd, p, n); }
+PS_RTL intptr_t ps_fp_write(int fd, const void* p, size_t n) { return write(fd, p, n); }
+PS_RTL int ps_fp_unlink(const PsStr& path) { return unlink(path.data()); }
+PS_RTL int ps_fp_pid() { return getpid(); }
+PS_RTL int ps_fp_flock(int fd, int op) { return flock(fd, op); }
+template<class T> int ps_fp_uname(T& out) {
+#if defined(__APPLE__) && defined(__FTLC__)
+    // The native record uses 256 bytes per field. FTLC's public uname
+    // adapter truncates each string to the Linux field width.
+    static_assert(sizeof(T) == 5*256);
+    return __darwin_uname(&out);
+#else
+    static_assert(sizeof(T) == sizeof(struct utsname));
+    return uname((struct utsname*)&out);
+#endif
+}

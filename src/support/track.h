@@ -14,7 +14,7 @@
 
 namespace Ftl::Track {
 
-enum Kind : char { Read = 'R', Probe = 'P', Identity = 'I', Canon = 'C', Dir = 'D' };
+enum Kind : char { Read = 'R', Probe = 'P', Identity = 'I', Canon = 'C', Dir = 'D', Folded = 'F' };
 
 struct Entry {
     Kind kind;
@@ -71,6 +71,28 @@ inline String probe_value(const char* path) {
     if (S_ISDIR(st.st_mode)) return "d";
     if (!S_ISREG(st.st_mode)) return "o";
     return "f" + std::to_string(u64(st.st_size));
+}
+
+// Track case-insensitive matches per unit name so new units invalidate
+// cached lookups while unrelated output files do not.
+using Directories = StringMap<StringMap<String>>;
+inline String folded_name(Directories& dirs, const String& dir, const String& lower) {
+    auto [it, fresh] = dirs.try_emplace(dir);
+    auto& names = it->second;
+    if (fresh) {
+        if (DIR* d = opendir(dir.c_str())) {
+            while (struct dirent* e = readdir(d)) {
+                String key(e->d_name);
+                for (char& c : key)
+                    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                String& entry = names[key];
+                if (entry.empty() || entry > e->d_name) entry = e->d_name;
+            }
+            closedir(d);
+        }
+    }
+    auto found = names.find(lower);
+    return found == names.end() ? String() : found->second;
 }
 
 // The include expander uses file identity for #pragma once. One stat

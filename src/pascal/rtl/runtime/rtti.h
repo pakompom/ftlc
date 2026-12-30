@@ -1,0 +1,90 @@
+// Match TypInfo's 8-byte alignment for data following the type name.
+template<int Name, class Data> struct PsType {
+    void* self;
+    struct { uint8_t kind, length; char name[Name]; alignas(8) Data data; } info;
+};
+using PsTypeCell = void* const*;
+struct PsOrdinal { uint8_t type; alignas(8) int32_t low; int32_t high; PsTypeCell base; };
+struct PsWideOrdinal { int64_t low, high; };
+struct PsSmallData { uint16_t value; };
+template<int N> struct PsEnumeration { PsOrdinal range; char names[N]; };
+struct PsSetData { uint8_t type; int64_t size; PsTypeCell base; };
+struct PsPointerData { PsTypeCell base; };
+template<int N> struct PsMethodData { uint8_t kind, count; char params[N]; };
+struct PsProcData { uint8_t flags, convention; PsTypeCell result; int32_t count; };
+template<int N> struct PsArrayData { int64_t size, count; PsTypeCell element; uint8_t dimensions; PsTypeCell indices[N]; };
+template<int N> struct PsDynamicData { uint64_t size; PsTypeCell element; int32_t variant; PsTypeCell managed; char unit[N]; };
+struct PsFieldType { PsTypeCell type; int64_t offset; };
+template<int N> struct PsRecordData { int32_t size, count; PsFieldType fields[N]; };
+template<int N> struct PsInterfaceData { PsTypeCell base; uint8_t flags; PsGuid guid; char names[N]; };
+template<int N> struct PsProperty {
+    PsTypeCell type;
+    intptr_t get, set, stored;
+    int32_t index, initial;
+    int16_t number;
+    uint8_t procs, length;
+    char name[N];
+};
+struct PsPublished { const char* name; intptr_t place; };
+struct PsClassHeader {
+    PsVmt* type;
+    PsTypeCell base;
+    const void* const* properties;
+    const PsPublished *methods, *fields; // terminated by an empty name
+    int32_t own;
+    int16_t reserved, count;
+};
+template<int N> struct PsClassData { PsClassHeader head; char unit[N]; };
+
+inline char* ps_type_data(void* info) {
+    return (char*)(((uintptr_t)info + 3 + ((uint8_t*)info)[1] + 7) & -(uintptr_t)8);
+}
+// Build minimal RTTI on demand. The VMT stores the unit name after the class name.
+PS_RTL void* ps_class_info(PsVmt* c) {
+    if (!c) return nullptr;
+    if (void* known = __atomic_load_n(&c->info, __ATOMIC_ACQUIRE)) return known;
+    size_t length = strlen(c->name);
+    const char* unit = c->name + length + 1;
+    size_t size = (3 + length + 7) / 8 * 8 + sizeof(PsClassHeader) + strlen(unit) + 2;
+    auto* made = (uint8_t*)calloc(1, size);
+    made[0] = 15;
+    made[1] = (uint8_t)length;
+    memcpy(made + 2, c->name, length);
+    auto* data = (PsClassHeader*)ps_type_data(made);
+    data->type = c;
+    data->base = c->parent ? &c->parent->info : nullptr;
+    char* text = (char*)(data + 1);
+    text[0] = (char)strlen(unit);
+    memcpy(text + 1, unit, strlen(unit));
+    void* known = nullptr;
+    if (__atomic_compare_exchange_n(&c->info, &known, (void*)made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return made;
+    free(made);
+    return known;
+}
+PS_RTL bool ps_same_name(const char* a, const PsStr& b) {
+    intptr_t i = 0;
+    while (a[i] && i < b.size() && ps_upcase(a[i]) == ps_upcase(b[i])) ++i;
+    return !a[i] && i == b.size();
+}
+PS_RTL PsStr ps_unit_name(PsVmt* c) { return PsStr(c->name + strlen(c->name) + 1); }
+PS_RTL const PsPublished* ps_find_published(PsVmt* c, const PsPublished* PsClassHeader::* list, const PsStr& name, const void* place) {
+    for (; c; c = c->parent) {
+        auto* item = c->info ? ((PsClassHeader*)ps_type_data(c->info))->*list : nullptr;
+        for (; item && item->name; ++item)
+            if (place ? item->place == (intptr_t)place : ps_same_name(item->name, name)) return item;
+    }
+    return nullptr;
+}
+template<class S> void* ps_method_address(PsVmt* c, const S& name) {
+    auto* item = ps_find_published(c, &PsClassHeader::methods, PsStr(name), nullptr);
+    return item ? (void*)item->place : nullptr;
+}
+PS_RTL PsStr ps_method_name(PsVmt* c, const void* code) {
+    auto* item = code ? ps_find_published(c, &PsClassHeader::methods, PsStr(), code) : nullptr;
+    return item ? PsStr(item->name) : PsStr();
+}
+template<class S> void* ps_field_address(PsObject* obj, const S& name) {
+    auto* item = obj ? ps_find_published(obj->vmt, &PsClassHeader::fields, PsStr(name), nullptr) : nullptr;
+    return item ? (char*)obj + item->place : nullptr;
+}
+inline void* ps_virtual_code(PsObject* obj, intptr_t slot) { return (void*)ps_method(obj, (int)slot); }

@@ -55,7 +55,10 @@ struct FlagFlow {
         out0[id] = out1[id] = s;
         out_val[id] = const_cast<Inst*>(cur);
         const Inst* t = b->terminator();
-        if (s != Unknown || !cur || !t || t->op != Op::CondBr || b->succs.size() != 2 || b->succs[0] == b->succs[1])
+        // Refine both edges even while only one incoming path has been
+        // visited. Propagating a provisional Set along the zero edge can
+        // seed a loop with Unknown that survives later visits to the test.
+        if (!cur || !t || t->op != Op::CondBr || b->succs.size() != 2 || b->succs[0] == b->succs[1])
             return;
         if (!zero_test(t->ops[0], cur)) return;
         bool ne = t->ops[0]->op == Op::Ne;

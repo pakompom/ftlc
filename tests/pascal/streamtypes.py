@@ -1,0 +1,188 @@
+"""Stream overload resolution, storage and counted text encodings."""
+
+from pascal.support import check
+
+
+def test_stream_seek_overloads(compiler, work):
+    check(compiler, work, """
+program SeekDispatch;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes;
+type
+  TLegacy = class(TStream)
+    function Seek(Offset: LongInt; Origin: Word): LongInt; override;
+  end;
+  TModern = class(TStream)
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
+  end;
+function TLegacy.Seek(Offset: LongInt; Origin: Word): LongInt;
+begin Result := 10+Offset+Origin end;
+function TModern.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+begin Result := 30+Offset+Ord(Origin) end;
+var S: TStream; Large: Int64;
+begin
+  Large := Int64(1) shl 33;
+  S := TLegacy.Create;
+  try
+    WriteLn(S.Seek(5,soCurrent),' ',S.Seek(6,soFromEnd),' ',S.Position);
+    try
+      S.Seek(Large,soBeginning)
+    except on ERangeError do WriteLn('range') end
+  finally S.Free end;
+  S := TModern.Create;
+  try
+    WriteLn(S.Seek(Large,soEnd),' ',S.Seek(3,soFromCurrent),' ',S.Position)
+  finally S.Free end;
+  S := TStream.Create;
+  try
+    try S.Seek(0,soCurrent) except on EStreamError do WriteLn('unsupported') end
+  finally S.Free end
+end.
+""", "16 18 11\nrange\n8589934624 34 31\nunsupported\n")
+
+
+def test_bytes_stream(compiler, work):
+    check(compiler, work, """
+program StreamBytes;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes;
+var B, Dest: TBytes; M: TBytesStream; N: TMemoryStream; S: TStream;
+begin
+  SetLength(B,4); B[0] := 1; B[1] := 2; B[2] := 3; B[3] := 4;
+  M := TBytesStream.Create(B);
+  try
+    M.WriteByte(8);
+    WriteLn(B[0], ' ', M.Seek(-1,soEnd));
+    M.WriteByte(9);
+    M.Write(B,1,2);
+    WriteLn(M.Size,' ',M.Position,' ',Length(M.Bytes)>=M.Size,' ',B[3]);
+    SetLength(Dest,8);
+    M.Position := 0;
+    WriteLn(M.Read(Dest,2,6),' ',Dest[2],' ',Dest[5],' ',Dest[7]);
+    M.Size := 3;
+    WriteLn(M.Size,' ',M.Position);
+    M.SaveToFile('buffer.dat');
+    N := TMemoryStream.Create;
+    try
+      N.LoadFromFile('buffer.dat');
+      N.ReadBuffer(Dest,3);
+      WriteLn(N.Size,' ',Dest[0],' ',Dest[1],' ',Dest[2]);
+      N.Clear;
+      S := N;
+      S.WriteBuffer(Dest,1,2);
+      S.Seek(0,soFromBeginning);
+      WriteLn(S.ReadByte,' ',S.ReadByte)
+    finally N.Free end;
+    M.Clear;
+    WriteLn(M.Size,' ',M.Position,' ',M.Memory=nil)
+  finally M.Free end
+end.
+""", "8 3\n6 6 TRUE 9\n6 8 9 3\n3 3\n3 8 2 3\n2 3\n0 0 TRUE\n")
+
+
+def test_partial_stream_io(compiler, work):
+    check(compiler, work, """
+program StreamIO;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes;
+type
+  TSlowMemory = class(TMemoryStream)
+    function Read(var Buffer; Count: Integer): Integer; override;
+    function Write(const Buffer; Count: Integer): Integer; override;
+  end;
+function TSlowMemory.Read(var Buffer; Count: Integer): Integer;
+begin
+  if Count > 1 then Count := 1;
+  Result := inherited Read(Buffer, Count)
+end;
+function TSlowMemory.Write(const Buffer; Count: Integer): Integer;
+begin
+  if Count > 1 then Count := 1;
+  Result := inherited Write(Buffer, Count)
+end;
+var F: TFileStream; M: TMemoryStream; B: TBytes; X: string;
+begin
+  M := TSlowMemory.Create;
+  try
+    M.WriteAnsiString('abc');
+    M.Position := 0;
+    WriteLn(M.ReadAnsiString,' ',M.Size);
+    M.Position := -2;
+    WriteLn(M.Write(B,0),' ',M.Position);
+    M.Position := 0;
+    SetLength(B,4);
+    try M.ReadBuffer(B,1,4) except on EStreamError do WriteLn('range') end
+  finally M.Free end;
+  F := TFileStream.Create('x.dat',fmCreate);
+  try
+    X := 'abcdef';
+    F.WriteBuffer(X[1],6);
+    F.Size := 3;
+    WriteLn(F.Size,' ',F.Position,' ',F.Seek(-1,soEnd));
+    WriteLn(F.ReadByte)
+  finally F.Free end;
+  F := TFileStream.Create('x.dat',Classes.fmOpenRead);
+  try WriteLn(F.Read(B,2),' ',B[0],' ',B[1]) finally F.Free end
+end.
+""", "abc 7\n0 -2\nrange\n3 3 2\n99\n2 97 98\n")
+
+
+def test_string_stream(compiler, work):
+    source = """
+program StreamStrings;
+{$mode objfpc}{$H+}
+uses {$ifdef unix}cwstring,{$endif} SysUtils, Classes;
+var S: TStringStream; W: UnicodeString; B: TBytes;
+begin
+  S := TStringStream.Create('abc');
+  WriteLn(S.Encoding=TEncoding.Default,' ',S.OwnsEncoding);
+  S.Seek(1,soBeginning);
+  S.WriteString('Z');
+  WriteLn(S.DataString,' ',S.Position,' ',S.Size);
+  S.Position := 0;
+  WriteLn(S.ReadString(10),' ',S.Position,' ',Length(S.ReadString(1)));
+  S.Free;
+  W := 'A'#$03B2#0'Z';
+  S := TStringStream.Create(W,TEncoding.UTF8);
+  WriteLn(S.Encoding=TEncoding.UTF8,' ',S.OwnsEncoding,' ',S.Size,' ',S.Bytes[1],' ',S.Bytes[2]);
+  WriteLn(S.UnicodeDataString=W,' ',S.Position);
+  S.Free;
+  S := TStringStream.Create(W,TEncoding.Unicode);
+  WriteLn(S.Size,' ',S.Bytes[2],' ',S.Bytes[3],' ',S.UnicodeDataString=W);
+  WriteLn(S.ReadUnicodeString(4)=Copy(W,1,2),' ',S.Position);
+  S.Seek(0,soEnd);
+  S.WriteUnicodeString('Q');
+  WriteLn(S.Size,' ',S.Position,' ',S.UnicodeDataString=W+'Q');
+  S.Free;
+  S := TStringStream.Create(W);
+  WriteLn(S.Encoding=TEncoding.Unicode,' ',S.Size);
+  S.Free;
+  S := TStringStream.Create(W,1201);
+  WriteLn(S.Bytes[0],' ',S.Bytes[1],' ',S.OwnsEncoding,' ',S.UnicodeDataString=W);
+  S.Free;
+  B := TEncoding.UTF8.GetBytes(W);
+  S := TStringStream.Create(B);
+  WriteLn(S.Size,' ',S.UnicodeDataString=W);
+  S.Free;
+  S := TStringStream.Create;
+  S.WriteString('a'#0'b');
+  S.Position := 0;
+  WriteLn(S.DataString='a'#0'b',' ',S.ReadString(1),' ',S.ReadString(2)=#0'b');
+  S.Free
+end.
+"""
+    expected = """TRUE FALSE
+aZc 2 3
+aZc 3 0
+TRUE FALSE 5 206 178
+TRUE 0
+8 178 3 TRUE
+TRUE 4
+10 10 TRUE
+TRUE 8
+0 65 TRUE TRUE
+5 TRUE
+TRUE a TRUE
+"""
+    for flags in ([], ["--separate"]):
+        check(compiler, work, source, expected, flags=flags)

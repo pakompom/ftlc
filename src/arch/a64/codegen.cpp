@@ -140,7 +140,7 @@ const RegisterFile& a64_register_file(LinkReg lr, bool fp_free) {
     return files[fp_free][u8(lr)];
 }
 
-enum class Fold : u8 { None, Remat, Fused, Address, Index, Operand, Page, Low };
+enum class Fold : u8 { None, Remat, Fused, Address, Index, Operand, Page, Tls, Low };
 bool reads_operands(Fold k) { return k != Fold::None && k != Fold::Remat; }
 
 bool add_imm_ok(i64 v) { return (v >= 0 && v < 4096) || (v >= 0 && v < (1 << 24) && (v & 0xFFF) == 0); }
@@ -164,6 +164,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         compact_ids(f_);
         prepare();
         opt_ = optimized_ && f_.blocks.size() > 1 && !lone_switch();
+        select_folds();
         frame_facts();
         if (has_musttail(f_)) [[unlikely]] note_musttail(*musttail_of(f_));
         rf_ = &a64_register_file(!optimized_ || lr_temp_          ? LinkReg::Reserved
@@ -496,7 +497,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         bool alloca = false;
         for (Inst* i : insts_of(f_)) {
             if (i->dead) continue;
-            auto tls = [&](const Inst* g) { return tls_global(g) && (target_os_macos || tls_bound >> 24); };
+            auto tls = [&](const Inst* g) { return tls_global(g) && (target_os_macos || tls_bound >> 24) && skip_[g->id] != Fold::Tls; };
             if (is_asm(i, AsmOp::ReturnAddr) || is_asm(i, AsmOp::FrameAddr)) needs_fp_ = true;
             if (tls(i) || any_of(i->ops, tls)) lr_temp_ = true;
             if (i->op == Op::Alloca) align_ = max(align_, i->align()), alloca = true;
@@ -1321,7 +1322,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 d->imm = c->imm, d->mem = c->mem;
                 n.rep = d;
                 usize p = std::min(b->insts.size() - 1, usize(n.first));
-                while (p > 0 && b->insts[p - 1]->op == b->insts[p]->op
+                while (p > 0 && b->insts[p - 1]->op == b->insts[p]->op && !tls_global(c)
                        && (b->insts[p]->op == Op::Load || b->insts[p]->op == Op::Store))
                     --p;
                 made.push_back({b, i32(p), d});
@@ -1434,7 +1435,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return u->op == Op::Add && u->block == b && u->ops[0] != u->ops[1] && skip_[u->ops[u->ops[0] == i]->id] != Fold::Fused
             && !(carry_test(c) && compared_between(c, u));
     }
-    void analyze() {
+    void select_folds() {
         usize n = usize(f_.next_id);
         skip_.assign(n, Fold::None);
         ccmp_.assign(n, false);
@@ -1547,11 +1548,19 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 if (extended) fold_reader(index, Fold::Index);
             }
         for (Block* b : f_.blocks)
-            for (Inst* g : b->insts) {
-                if (g->dead || g->op != Op::GlobalAddr || g->imm < 0 || tls_global(g)
+            for (usize k = 0; k < b->insts.size(); ++k) {
+                Inst* g = b->insts[k];
+                if (g->dead || g->op != Op::GlobalAddr || g->imm < 0
                     || skip_[g->id] != Fold::None || uses_[g->id].size() != 1)
                     continue;
                 Inst* u = uses_[g->id][0];
+                // Use the signed TLS relocation directly as a register offset.
+                // Keep the lookup next to its access, with no intervening call.
+                if (tls_global(g)) {
+                    if ((target_os_macos || tls_bound >> 24) && k + 1 < b->insts.size() && b->insts[k + 1] == u && mem_user(u, g))
+                        skip_[g->id] = Fold::Tls;
+                    continue;
+                }
                 if (u->block == b && (mem_user(u, g) || (skip_[u->id] == Fold::Address && u->ops[0] == g && u->ops[1]->op == Op::Const)))
                     skip_[g->id] = Fold::Page;
             }
@@ -1771,6 +1780,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 if ((i->op == Op::FMul && u->op == Op::FNeg) || (i->op == Op::FSub && u->op == Op::FAbs) || (i->op == Op::FNeg && u->op == Op::FFma))
                     fold_reader(i, Fold::Operand);
             }
+    }
+
+    void analyze() {
         compute_positions();
         // An interleaved access needs a consecutive tuple if the allocated
         // vectors are scattered. v29..31 are reserved, v28 only for LD4/ST4.
@@ -1956,7 +1968,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         last_.at = SIZE_MAX;
         return true;
     }
-    usize block_start_ = SIZE_MAX;
+    usize block_start_ = SIZE_MAX, tls_next_ = SIZE_MAX;
     bool steps_base(u32 size, u32 opc, bool fp, u32 rt, u32 base, i64 off) {
         if (!opt_ || off || base == SP || (rt == base && !fp) || block_start_ == SIZE_MAX || a_.pos() < block_start_ + 4) return false;
         usize p = a_.pos() - 4;
@@ -1996,6 +2008,33 @@ class FuncGen : public FuncAlloc<FuncGen> {
         a_.ins(ldst_uimm(3, 1, false, t, t, 0));
         a_.ins(ldst_reg(3, 1, false, r, r, t));
     }
+    // A group of TLS addresses often has a load or store between each
+    // pair. Only unsigned-offset loads and stores that leave S1 untouched
+    // may intervene. Calls, branches and scratch setup end the group.
+    bool tls_base_live() const {
+        if (tls_next_ > a_.pos()) return false;
+        for (usize p = tls_next_; p < a_.pos(); p += 4) {
+            u32 w = a_.at(p);
+            if ((w & 0x3b000000) != 0x39000000 || (w & 31) == S1) return false;
+        }
+        return true;
+    }
+    void tls_base() {
+        if (tls_base_live()) return;
+        if constexpr (target_os_macos) thread_ptr(S1, S2);
+        else a_.ins(mrs_tpidr(S1));
+    }
+    bool tls_near(const Inst* g) const { return near_thread_pointer(mod_.globals[g->imm]); }
+    void tls_near_addr(const Inst* g, u32 r, u32 base) {
+        out_.data.push_back({u32(a_.pos()), i32(g->imm), 0, false, RelocKind::A64TpSub12});
+        a_.ins(sub_imm(1, r, base, 0));
+    }
+    void tls_offset(const Inst* g) {
+        tls_base();
+        mov_addr(a_, out_.data, S2, i32(g->imm), false, true);
+        // The following ADD or indexed access preserves S1.
+        tls_next_ = a_.pos() + 4;
+    }
     void remat(const Inst* v, u32 r) {
         if (page_only_[v->id]) {
             out_.data.push_back({u32(a_.pos()), i32(v->imm), 0, false, RelocKind::A64AdrPage21});
@@ -2011,6 +2050,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     u32 t = LR;
                     if constexpr (target_os_macos) {
                         thread_ptr(r, t);
+                        if (tls_near(v)) return tls_near_addr(v, r, r);
                         mov_addr(a_, out_.data, t, i32(v->imm), false, true);
                         return a_.ins(add_ext(false, r, r, t, 6, 0));
                     }
@@ -2633,6 +2673,16 @@ class FuncGen : public FuncAlloc<FuncGen> {
             return r;
         }
         if (skip_[a->id] == Fold::Remat && a->op == Op::Alloca) return {SP, alloca_off_[a->id]};
+        if (skip_[a->id] == Fold::Tls) {
+            if (tls_near(a)) {
+                tls_base();
+                tls_near_addr(a, S2, S1);
+                tls_next_ = a_.pos();
+                return {S2};
+            }
+            tls_offset(a);
+            return {S1, 0, 0, i32(S2), 0, 6};
+        }
         if (paged(a)) return page(a, 0);
         if (skip_[a->id] != Fold::Address) {
             Addr r{Rn(a, S1)};
@@ -4040,7 +4090,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
             return done(i, d);
         }
         u32 d = D(i, S0);
-        remat(i, d);
+        if (tls_global(i) && tls_near(i)) {
+            tls_base();
+            tls_near_addr(i, d, S1);
+            tls_next_ = d == S1 ? SIZE_MAX : a_.pos();
+        } else if (tls_global(i) && (target_os_macos || tls_bound >> 24)) {
+            tls_offset(i);
+            a_.ins(add_ext(false, d, S1, S2, 6, 0));
+        } else remat(i, d);
         done(i, d);
     }
     void fused(Inst* i, const Inst* product, const Inst* addend, bool sub_product = false, bool sub_addend = false) {
@@ -4321,7 +4378,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             lse_held_ = false;
             block_pos_[b->id] = block_start_ = a_.pos();
             enter_flags(b);
-            last_.at = SIZE_MAX;
+            last_.at = tls_next_ = SIZE_MAX;
             code_ = {}, copied_ = false;
             code_.start = a_.pos(), code_.fix_from = fixes_.size(), code_.data_from = out_.data.size();
             if (wrap_) {

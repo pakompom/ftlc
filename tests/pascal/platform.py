@@ -1,0 +1,149 @@
+import shutil
+import subprocess
+
+from pascal.support import check
+from separate_support import macos, only
+
+
+@only(shutil.which("c++"))
+def test_host_cpp(compiler, work):
+    # Compile emitted text against the host headers and C++ runtime.
+    (work / "native.pas").write_text("""
+program Native;
+uses BaseUnix, Unix, UnixType, Math;
+type
+  TCallback = function: Integer;
+  TFlags = set of 8..15;
+  TStorage = record case Boolean of False: (Flags: TFlags); True: (Price: Currency) end;
+function Answer: Integer;
+begin Result := 42 end;
+procedure Run(P: Pointer);
+var Callback: TCallback;
+begin
+  Callback := TCallback(P);
+  Writeln(Callback())
+end;
+var Info: utsname; Data: TStorage; Flags: set of Byte; H: TFPCHeapStatus;
+begin
+  H := GetFPCHeapStatus;
+  if H.CurrHeapUsed > H.MaxHeapUsed then Halt(1);
+  if FpUname(Info) <> 0 then Halt(2);
+  SetExceptionMask(GetExceptionMask);
+  Data.Flags := [9];
+  Flags := Data.Flags;
+  if Flags <> [9] then Halt(3);
+  Data.Price := 2.5;
+  if (SizeOf(Data) <> 8) or (Data.Price <> 2.5) then Halt(4);
+  Run(@Answer)
+end.
+""")
+    subprocess.run([compiler, "--emit-cpp", "native.pas", "-o", "native.cpp"], cwd=work, check=True)
+    command = ["c++", "-std=c++23", "native.cpp", "-o", "native"]
+    if not macos:
+        command += ["-ldl", "-pthread"]
+    subprocess.run(command, cwd=work, check=True)
+    assert subprocess.check_output([work / "native"], cwd=work, text=True) == "42\n"
+
+
+def test_unix_io(compiler, work):
+    check(compiler, work, """
+program FileLock;
+uses BaseUnix, Unix, UnixType;
+var Fd, Other: Integer;
+    Value, ReadBack: Cardinal;
+    N: size_t;
+    Info: utsname;
+begin
+  Fd := FpOpen('data', O_CREAT or O_RDWR or O_TRUNC, &600);
+  if Fd < 0 then Halt(1);
+  if FpFlock(Fd, LOCK_EX or LOCK_NB) <> 0 then Halt(2);
+  Other := FpOpen('data', O_RDWR);
+  if Other < 0 then Halt(3);
+  if FpFlock(Other, LOCK_EX or LOCK_NB) = 0 then Halt(4);
+  if FpClose(Other) <> 0 then Halt(5);
+  Value := 437;
+  N := SizeOf(Value);
+  if FpWrite(Fd, Value, N) <> N then Halt(6);
+  if FpLSeek(Fd, 0, SEEK_SET) <> 0 then Halt(7);
+  if FpRead(Fd, ReadBack, N) <> N then Halt(8);
+  if FpClose(Fd) <> 0 then Halt(9);
+  if FpUnlink('data') <> 0 then Halt(10);
+  if FpUname(Info) <> 0 then Halt(11);
+  if Info.release[0] = #0 then Halt(12);
+  Writeln(ReadBack)
+end.
+""", "437\n")
+
+
+@only(macos)
+def test_sysctl(compiler, work):
+    check(compiler, work, """
+program Kernel;
+uses SysCtl, UnixType;
+var Buffer: array[0..255] of AnsiChar;
+    N: size_t;
+begin
+  N := SizeOf(Buffer);
+  if FpSysCtlByName('kern.osrelease', @Buffer, @N, nil, 0) <> 0 then Halt(1);
+  if (N < 2) or (Buffer[0] = #0) then Halt(2);
+  WriteLn(Ord(Buffer[N-1]))
+end.
+""", "0\n")
+
+
+def test_dynlibs(compiler, work):
+    lib = "libprobe.dylib" if macos else "libprobe.so"
+    flags = ["-dynamiclib"] if macos else ["-fPIC", "-shared"]
+    (work / "probe.c").write_text("int twice(int value) { return 2 * value; }\n")
+    subprocess.run(["cc", *flags, "probe.c", "-o", lib], cwd=work, check=True)
+    check(compiler, work, """
+program Loader;
+uses DynLibs, CTypes;
+type TOperation = function(Value: cint): cint; cdecl;
+var Handle: TLibHandle;
+    Twice: TOperation;
+begin
+  Handle := LoadLibrary(ParamStr(1));
+  if Handle = NilHandle then Halt(1);
+  Twice := TOperation(GetProcedureAddress(Handle, 'twice'));
+  if not Assigned(Twice) then Halt(2);
+  Writeln(Twice(21));
+  if not UnloadLibrary(Handle) then Halt(3)
+end.
+""", "42\n", args=("./" + lib,), flags=() if macos else ("-ldl",))
+
+
+def test_vorbis_layout(compiler, work):
+    # Compare the LP64 layouts against the C ABI, without requiring the
+    # optional decoder library to be installed on the test machine.
+    check(compiler, work, """
+program Layout;
+uses CTypes, Vorbis;
+begin
+  Writeln(SizeOf(cint), ' ', SizeOf(clong), ' ', SizeOf(csize_t));
+  Writeln(SizeOf(ov_callbacks), ' ', SizeOf(vorbis_info), ' ', SizeOf(OggVorbis_File))
+end.
+""", "4 8 8\n32 56 944\n")
+
+
+def test_heap_status(compiler, work):
+    check(compiler, work, """
+program Blocks;
+var P: Pointer;
+    Data: array of Byte;
+    Initial, During, After: TFPCHeapStatus;
+begin
+  Initial := GetFPCHeapStatus;
+  GetMem(P, 1024);
+  ReallocMem(P, 8192);
+  SetLength(Data, 4096);
+  During := GetFPCHeapStatus;
+  FreeMem(P);
+  SetLength(Data, 0);
+  After := GetFPCHeapStatus;
+  if During.CurrHeapUsed < Initial.CurrHeapUsed + 12288 then Halt(1);
+  if After.CurrHeapUsed <> Initial.CurrHeapUsed then Halt(2);
+  if After.MaxHeapUsed < During.CurrHeapUsed then Halt(3);
+  Writeln(After.CurrHeapSize - After.CurrHeapUsed - After.CurrHeapFree)
+end.
+""", "0\n")

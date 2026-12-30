@@ -270,6 +270,26 @@ inline String runtime_embed(const fs::path& rt, StringView target) {
     return text;
 }
 
+// Use the same raw strings as the C runtime so the bootstrap compiler
+// need not implement #embed. Keep the Pascal text intact for diagnostics.
+inline String pascal_embed(const fs::path& src, const std::vector<fs::path>& files) {
+    auto literal = [](const fs::path& path) {
+        String s = library_text(path);
+        if (s.empty() || s.find(")FTLPAS\"") != String::npos)
+            throw std::runtime_error("cannot embed " + path.string());
+        return "R\"FTLPAS(" + s + ")FTLPAS\"";
+    };
+    fs::path rt = src / "pascal/rtl/runtime";
+    String out = "constexpr char prelude[] = " + literal(rt) + ";\n";
+    out += "constexpr char variant_storage[] = " + literal(rt / "variants.h") + ";\n";
+    out += "constexpr char jpeg_writer[] = " + literal(rt / "images.h") + ";\n";
+    out += "constexpr Unit units[] = {\n";
+    for (const auto& file : files)
+        if (file.parent_path() == "pascal/rtl/units" && file.extension() == ".pas")
+            out += "{\"" + file.stem().string() + "\", " + literal(src / file) + "},\n";
+    return out + "};\n";
+}
+
 inline String rtmemo(const fs::path& dir, String* summary = nullptr) {
     std::map<String, std::map<String, String>> seen;
     String digest;

@@ -98,7 +98,7 @@ Diagnostic build(bool is_error, const char* flag, SrcLoc loc, String msg, int ta
         d.pend = Pending{};
     }
     if (loc.line && !in_library && is_error && d.src) macro_origin(g, loc);
-    g.snippet = loc.line && (in_library || user_context());
+    g.snippet = loc.line && (in_library || user_context() || loc.line >= diag_foreign_base);
     if (g.snippet) {
         SrcLoc at = g.has_span ? g.span_at : loc;
         Vec<DiagSpan> near;

@@ -119,7 +119,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
         else if (a == "--cache=off") cache_flag = 0;
         else if (a.starts_with("--cache=")) option_error("'%s': expected on or off", argv[i]);
         else if (a.starts_with("-o") || a == "-c" || a == "-S" || a == "-E" || a == "-M" || a == "-MM"
-                 || a == "-fsyntax-only" || a == "--emit-ir" || a == "--version" || a == "-V" || a == "--fix"
+                 || a == "-fsyntax-only" || a == "--emit-ir" || a == "--emit-cpp" || a == "--version" || a == "-V" || a == "--fix"
                  || a == "--fix-dry-run")
             option_error("'%s' cannot be used with '%s'", argv[i], diff ? "--diff-opt" : "ftlc run");
         else if (diff && a.starts_with("-O")) opt_level = String(a);
@@ -134,6 +134,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
     String script = argv[i];
     Vec<String> units;
     auto is_source = [](StringView f) {
+        if (pascal_extension(f)) return true;
         for (const char* x : {".c", ".i", ".cpp", ".cc", ".cxx", ".C", ".c++", ".s", ".S", ".sx"})
             if (f.ends_with(x)) return true;
         return false;

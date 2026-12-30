@@ -1,0 +1,241 @@
+from pascal.support import check, reject
+
+
+def test_scanner_literals(compiler, work):
+    check(compiler, work, """\ufeffPrOgRaM Literals;
+{$MODE DELPHI}
+{$IF %101 + &10 + $1D <> 4_2}{$fatal incorrect literal handling in condition}{$ENDIF}
+const MixedCase = %101 + &10 + $1D;
+      &type = 1 << 3;
+begin
+  writeln(mIXEDcASE, ' ', &type >> 1);
+  writeln('Don''t '#$041A#33);
+  writeln(length('A'#0'B'))
+end.
+""", "42 4\nDon't К!\n3\n")
+
+
+def test_scanner_spellings(compiler, work):
+    # Grow the identifier table after recording the first declaration. Its
+    # original spelling can also appear in a case-sensitive string literal.
+    declarations = "".join(f"Value{i} = {i};\n" for i in range(512))
+    check(compiler, work, f"""
+program Spellings;
+const ANameLongEnoughForDynamicStorage = 2;
+      {declarations}
+var n: Integer;
+begin
+  n := Value40;
+  n += anamElongEnoughFORdynamicstorage;
+  n += 1;
+  writeln(n, ' ', 'ANameLongEnoughForDynamicStorage', ' ', length(#0'A'#0))
+end.
+""", "43 ANameLongEnoughForDynamicStorage 3\n")
+
+
+def test_stackframe_switch(compiler, work):
+    check(compiler, work, """
+program Options;
+{$W+}
+{$PUSH}{$STACKFRAMES OFF}
+{$IFOPT W-}const First = 4;{$ENDIF}
+{$POP}
+{$IFOPT W+}const Second = 2;{$ENDIF}
+{$W-}
+begin
+  {$IFOPT W-}WriteLn(First, Second){$ENDIF}
+end.
+""", "42\n")
+    reject(compiler, work, "program Test; {$STACKFRAMES MAYBE} begin end.", "expected +, -, ON or OFF")
+
+
+def test_scanner_include(compiler, work):
+    check(compiler, work, """
+program Nested;
+{$I config.inc}
+{$IFDEF Never}
+  {$IFDEF NestedInactive}
+    {$fatal disabled}
+  {$ELSE}
+    {$I missing.inc}
+  {$ENDIF}
+{$ELSEIF Defined(FPC) and Defined(FTLPAS) and not Defined(Off)}
+  {$IFOPT Q+}{$fatal overflow setting leaked}{$ENDIF}
+{$ELSE}
+  {$fatal wrong branch}
+{$ENDIF}
+begin writeln(Answer) end.
+""", "42\n", flags=("-Ficonfig", "-dFeature"), files={
+        "config/Config.inc": """// {$DEFINE Off}
+{$Q-}{$PUSH}{$Q+}
+(*$IFOPT Q+*) {$include 'Nested/values.inc'} (*$ENDIF*)
+{$POP}
+""",
+        "config/Nested/Values.inc": "{$ifdef FEATURE}const Answer = 42;{$endif}",
+    })
+
+
+def test_scanner_unit_symbols(compiler, work):
+    check(compiler, work, """
+program Scoped;
+{$define PrivateInProgram}
+{$UNITPATH extras}
+uses MIXED;
+{$ifdef PrivateInUnit}{$fatal symbol leak}{$endif}
+begin writeln(Value) end.
+""", "42\n", files={
+        "extras/Mixed.pp": """
+unit Mixed;
+interface
+{$ifdef PrivateInProgram}{$fatal symbol leak}{$endif}
+{$define PrivateInUnit}
+const Value = 42;
+implementation
+end.
+""",
+    })
+
+
+def test_scanner_rtl_mode(compiler, work):
+    source = """
+program RTLMode;
+uses Classes, SysUtils, LocalText;
+var S: string; L: TStringList;
+begin
+  L := TStringList.Create;
+  L.Add(StringOfChar('x',300));
+  S := L[0];
+  WriteLn(Length(L[0]), ' ', Length(S), ' ', UserLength(L[0]));
+  L.Free
+end.
+"""
+    files = {"localtext.pas": """
+unit LocalText;
+interface
+function UserLength(const Value: AnsiString): Integer;
+implementation
+function UserLength(const Value: AnsiString): Integer;
+var S: string;
+begin
+  S := Value;
+  UserLength := Length(S)
+end;
+end.
+"""}
+    for mode, lengths in [("-Mfpc", "255 255"), ("-Mobjfpc", "255 255"), ("-Mdelphi", "300 300")]:
+        check(compiler, work, source, f"300 {lengths}\n", files=files, flags=[mode])
+
+
+def test_scanner_layout(compiler, work):
+    source = """
+program Layout;
+type
+  TEntry = packed record Tag: Byte; Address: Pointer end;
+  {$IF SizeOf(TEntry) <> 1 + SizeOf(Pointer)}
+    {$fatal unexpected record layout}
+  {$ENDIF}
+  TIndex = array[0..1] of TEntry;
+begin writeln(SizeOf(TIndex) - 2 * SizeOf(Pointer)) end.
+"""
+    check(compiler, work, source, "2\n")
+    reject(compiler, work, source.replace("1 + SizeOf", "2 + SizeOf"), "unexpected record layout")
+
+
+def test_scanner_reject(compiler, work):
+    for fragment, message in [
+        ("{ comment", "unterminated Pascal comment"),
+        ("(* comment", "unterminated Pascal comment"),
+        ("{$mode delphi", "unterminated compiler directive"),
+        ("(*$ifdef FPC", "unterminated compiler directive"),
+        ("{$ifdef Never}", "unterminated conditional"),
+        ("{$ifdef A and B}{$endif}", "invalid conditional symbol"),
+        ("{$endif}", "unmatched $endif"),
+        ("{$if true}{$else}{$else}{$endif}", "after $ELSE"),
+        ("{$if 18446744073709551616}{$endif}", "exceeds 64 bits"),
+        ("{$if defined(X}{$endif}", "expected ')'"),
+        ("{$ifopt q?}{$endif}", "expected +, -, ON or OFF"),
+        ("const X = 'bad", "unterminated Pascal string"),
+        ("|", "unexpected character '|'"),
+        ("\x00", "unexpected control character #0"),
+    ]:
+        reject(compiler, work, f"program p;\n{fragment}\nbegin end.", message)
+
+
+def test_scanner_bad_numbers(compiler, work):
+    for literal, message in [
+        ("$10000000000000000", "exceeds 64 bits"),
+        ("18446744073709551616", "exceeds 64 bits"),
+        ("$G", "invalid base-16 number"),
+        ("%102", "invalid base-2 number"),
+        ("&78", "invalid base-8 number"),
+        ("2.5e-", "expected digit in real exponent"),
+        ("1e999999", "real literal out of range"),
+        ("#", "expected character code"),
+        ("#$110000", "invalid character code"),
+        ("#$D83C#65", "expected low surrogate"),
+    ]:
+        reject(compiler, work, f"program p; const X = {literal}; begin end.", message)
+    reject(compiler, work, "program p; const X =\n'ok'#$110000; begin end.", "main.pas:2:5")
+
+
+def test_scanner_bad_includes(compiler, work):
+    reject(compiler, work, "program p; {$I ''} begin end.", "expected include filename")
+    reject(compiler, work, "program p; {$I 'bad.inc} begin end.", "unterminated quoted path")
+    reject(compiler, work, "program p; {$I 'ok.inc' extra} begin end.", "after quoted path")
+    reject(compiler, work, "program p; {$I ok.inc\x00bad} begin end.", "NUL in compiler directive",
+           files={"ok.inc": ""})
+    reject(compiler, work, "program p; {$I missing.inc} begin end.", "cannot read include 'missing.inc'")
+    reject(compiler, work, "program p; {$I loop.inc} begin end.", "include nesting exceeds",
+           files={"loop.inc": "{$I loop.inc}"})
+    reject(compiler, work, "program p; {$I broken.inc} begin end.", "broken.inc:2:1",
+           files={"broken.inc": "// comment\n{$pop}"})
+    reject(compiler, work, "program p; {$I outer.inc} begin end.", "inner.inc:2:3",
+           files={"outer.inc": "{$I inner.inc}", "inner.inc": "// comment\r\n  (* open"})
+
+
+def test_macros_and_multiline_strings(compiler, work):
+    check(compiler, work, """program Lexical;
+{$mode objfpc}{$H+}{$goto on}{$R+,Q-}
+{$macro on}
+{$define DOUBLED := (X*2)}
+{$define N := 7}
+{$region 'constants'}
+const CtrlC = ^C; Two = ^M^J;
+{$endregion}
+type PInt = ^Integer;
+label again;
+var X: Integer; P: PInt; S: string;
+begin
+  X := N;
+again:
+  Writeln(DOUBLED, ' ', Ord(CtrlC), ' ', Length(Two));
+  if X < 9 then begin Inc(X); goto again end;
+  P := @X;
+  Writeln(P^, ' ', Length('ab'^M'c'));
+  {$if N > 5} Writeln('large') {$else} Writeln('small') {$endif};
+  S := `one
+  two ``x``
+three`;
+  Writeln(S);
+  {$multilinestringtrimleft 6}
+  S := `a
+        b
+      c`;
+  Writeln(S);
+  S := '''
+    Hello
+      there
+
+    end
+    ''';
+  Writeln(S, '|');
+  {$multilinestringlineending crlf}
+  Writeln(Length(`a
+b`))
+end.
+""", "14 3 2\n16 3 2\n18 3 2\n9 4\nlarge\none\n  two `x`\nthree\na\n  b\nc\n"
+     "Hello\n  there\n\nend|\n4\n")
+    reject(compiler, work, "program Loop; {$macro on}{$define A := A} var x: A; begin end.", "expands without end")
+    reject(compiler, work, "program Text; begin Writeln(`abc) end.", "unterminated multiline string")
+    reject(compiler, work, "program Indent; begin Writeln(\'\'\'\n a\n  \'\'\') end.", "indented less")
+    reject(compiler, work, "program Unknown; {$nosuchthing} begin end.", "unsupported compiler directive")

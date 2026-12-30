@@ -1,11 +1,14 @@
 # pakompom/ftlc
 
-An experimental fork of [FTLC 0.5.5](https://github.com/rysana-os/ftlc/tree/0.5.5),
-a C23 and C++23 compiler with its own runtime and standard libraries. FTLC
-optimizes all sources together at `-O3` by default.
+An experimental fork of [FTLC 0.5.5](https://github.com/rysana-os/ftlc/tree/0.5.5).
+One compiler builds native programs from C23, C++23 and a subset of Delphi
+and Free Pascal. By default it optimizes the whole program at `-O3`.
 
 ## What this fork adds
 
+- [FTLPas](docs/pascal.md), an experimental Pascal frontend for Linux
+  and Apple silicon. It supports units, classes, generics, exceptions and
+  managed values. The runtime and library units are embedded in `ftlc`.
 - [Incremental builds](docs/command-line.md#incremental-builds) on x86-64 Linux,
   arm64 Linux and Apple silicon. `--separate` reuses machine code across edits
   without a running compiler process.
@@ -24,14 +27,30 @@ optimizes all sources together at `-O3` by default.
 
 ## Try it
 
-[Build the fork from source](docs/build.md), then run this on a multi-file
-project. Edit one source and repeat to see which files recompile.
+[Build from source](docs/build.md). Edit one source and repeat the build
+to see which files recompile.
 
 ```sh
 build/ftlc --separate --time main.cpp util.cpp -o app
 ```
 
-[Start here](docs/start-here.md) · [Differences from GCC and Clang](docs/differences.md) ·
+For Pascal, save this as `hello.pas`. No Free Pascal installation is needed.
+
+```pascal
+program Hello;
+uses SysUtils;
+begin
+  WriteLn(UpperCase('Hello, Pascal!'))
+end.
+```
+
+```sh
+build/ftlc run hello.pas
+build/ftlc --separate --time hello.pas -o hello
+```
+
+[Start here](docs/start-here.md) · [Pascal options](docs/command-line.md#pascal) ·
+[Differences from GCC and Clang](docs/differences.md) ·
 [Regression tests](docs/build.md#regression-tests) · [Targets](docs/targets.md)
 
 ## License and attribution

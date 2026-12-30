@@ -30,8 +30,11 @@ below. The result should print `pakompom fork`.
 )
 ```
 
-Regenerate the embedded image after changing the runtime, headers or front end.
-For a backend-only edit, repeating the `src/unity.cpp` build is enough.
+Regenerate the embedded image after changing the C/C++ runtime, headers or
+front end. For Pascal library edits, rerun `build/mkembed src build/gen "$target"`
+before rebuilding `src/unity.cpp`. The tool picks up lowercase `.pas` files
+in `src/pascal/rtl/units` and joins the shared runtime in `runtime/order.txt`
+order. For a backend-only edit, repeating the `src/unity.cpp` build is enough.
 
 ## Apple silicon
 
@@ -55,7 +58,12 @@ On macOS install the Xcode command line tools.
 python3 -B tests/separate.py build/ftlc
 python3 -B tests/separate.py build/ftlc -j8 driver templates
 python3 -B tests/separate.py build/ftlc driver.header_search
+python3 -B tests/separate.py build/ftlc pascal
 ```
+
+macOS scans every new program before it starts, which takes most of the time.
+With `--reuse DIR` a program that passed before is not started again as long
+as its bytes and its inputs are the same. Run without it before a release.
 
 Each case has a fresh directory and cache. Use `-j` to set the number of cases
 in parallel or pass the `group.case` name printed on failure to rerun one.

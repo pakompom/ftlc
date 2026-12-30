@@ -47,6 +47,7 @@ int main(int argc, char** argv) {
             if (entry.is_regular_file() && !entry.path().filename().string().contains(".extracted"))
                 files.push_back(entry.path().lexically_relative(src));
         std::sort(files.begin(), files.end());
+        write_if_changed(gen / "pascal_embed.inc", Embed::pascal_embed(src, files));
         string lines;
         for (const fs::path& file : files) lines += file.string() + '\0' + Ftl::sha256_hex(Embed::read(src / file)) + '\n';
         write_if_changed(gen / "ftlc_src_digest.h", "#define FTLC_SRC_DIGEST \"" + Ftl::sha256_hex(lines) + "\"\n");

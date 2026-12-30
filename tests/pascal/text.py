@@ -1,0 +1,225 @@
+import re
+import subprocess
+
+from pascal.support import check, reject
+
+
+def test_split_character(compiler, work):
+    check(compiler, work, """
+program Parts;
+uses SysUtils;
+var S: string; A: TStringArray; I: Integer;
+begin
+  S := '/x/y//foo/';
+  A := S.Split(DirectorySeparator);
+  for I := 0 to High(A) do Write('[', A[I], ']');
+  writeln;
+  S := '';
+  writeln(Length(S.Split(['/'])))
+end.
+""", "[][x][y][][foo][]\n1\n")
+
+
+def test_posex(compiler, work):
+    check(compiler, work, """
+program Position;
+uses StrUtils;
+var W: WideString;
+begin
+  W := #$03b1#10#$03b2#10;
+  writeln(PosEx(#10, W, 3), ' ', PosEx('aa', 'aaaa', 2));
+  writeln(PosEx('x', 'abcx'), ' ', PosEx('', 'abc', 2), ' ', PosEx('abc', 'abc', 0))
+end.
+""", "4 2\n4 0 0\n")
+
+
+def test_strpas(compiler, work):
+    check(compiler, work, """
+program CStrings;
+{$mode objfpc}{$H+}
+uses Strings, SysUtils;
+var
+  A: AnsiString;
+  W: UnicodeString;
+  P: PAnsiChar;
+  Q: PWideChar;
+  Buf: array[0..3] of Char = ('a','b',#0,'c');
+begin
+  WriteLn(System.StrPas(Buf));
+  A := StringOfChar('x', 300) + #0 + 'ignored';
+  P := PAnsiChar(A);
+  WriteLn(Length(System.StrPas(P)), ' ', Length(Strings.StrPas(P)), ' ', Length(StrPas(P)));
+  W := 'a'#$3B2#0'b';
+  Q := PWideChar(W);
+  W := SysUtils.StrPas(Q);
+  WriteLn(Length(W), ' ', Ord(W[2]));
+  P := nil;
+  WriteLn(Length(System.StrPas(P)), ' ', Length(SysUtils.StrPas(P)))
+end.
+""", "ab\n255 255 300\n2 946\n0 0\n")
+    reject(compiler, work, """
+program Invalid;
+var Buf: array[1..3] of Char;
+begin WriteLn(System.StrPas(Buf)) end.
+""", "expected 'pchar' but got")
+
+
+def test_file_uri(compiler, work):
+    check(compiler, work, """
+program FileURI;
+uses URIParser;
+begin
+  writeln(FilenameToURI(''));
+  writeln(FilenameToURI('/tmp/mix ?x=y#z%'));
+  writeln(FilenameToURI('relative path/[]'));
+  writeln(FilenameToURI('/tmp/a b?c', False));
+  writeln(FilenameToURI('D:/a b'));
+  writeln(FilenameToURI('/a!$&''()*+,;=:@/~_-.'));
+  writeln(FilenameToURI('/caf'#$C3#$A9'.txt'))
+end.
+""", """file:
+file:///tmp/mix%20%3Fx=y%23z%25
+file:relative%20path/%5B%5D
+file:///tmp/a b?c
+file:///D:/a%20b
+file:///a!$&'()*+,;=:@/~_-.
+file:///caf%C3%A9.txt
+""")
+
+
+def test_mixed_code_pages(compiler, work):
+    check(compiler, work, """
+program CodePages;
+{$mode delphi}
+uses cwstring;
+var A, B, C: RawByteString; W: UnicodeString;
+begin
+  SetMultiByteConversionCodePage(65001);
+  SetLength(A, 1); A[1] := AnsiChar(192); SetCodePage(A, 1251, False);
+  SetLength(B, 1); B[1] := AnsiChar(192); SetCodePage(B, 1252, False);
+  WriteLn(A = B);
+  C := A + B;
+  W := UnicodeString(C);
+  WriteLn(StringCodePage(C), ' ', Ord(W[1]), ' ', Ord(W[2]));
+  A := A + B;
+  W := UnicodeString(A);
+  WriteLn(StringCodePage(A), ' ', Ord(W[1]), ' ', Ord(W[2]))
+;
+  A := AnsiString('x'); SetLength(A, 1); A[1] := AnsiChar(192); SetCodePage(A, 1251, False);
+  B := UTF8Encode(WideChar(1040)); WriteLn(A = B, ' ', A < B);
+  C := A; C := C + A; WriteLn(StringCodePage(C), ' ', Length(C))
+end.
+""", "FALSE\n65001 1040 192\n65001 1040 192\nTRUE FALSE\n1251 2\n")
+
+
+def test_default_code_page(compiler, work):
+    # Wide string assignment uses the selected code page. UTF8Encode and
+    # UTF8Decode explicitly target and read UTF-8, respectively.
+    check(compiler, work, """
+program Pages;
+{$mode delphi}
+uses cwstring;
+var W: UnicodeString; S: AnsiString; A: RawByteString; T: UTF8String;
+procedure Show(const X: RawByteString);
+var C: AnsiChar;
+begin Write(StringCodePage(X)); for C in X do Write(' ', Ord(C)); WriteLn end;
+begin
+  SetMultiByteConversionCodePage(1251);
+  W := WideChar(1040); W := W + WideChar(8984);
+  S := W; Show(S); T := UTF8Encode(W); Show(T); A := T; S := A; Show(S);
+  WriteLn(Ord(UnicodeString(S)[1]));
+  SetMultiByteConversionCodePage(65001);
+  S := W; Show(S);
+  SetLength(A, 1); A[1] := AnsiChar(192); SetCodePage(A, 1251, False);
+  Show(UTF8Encode(A));
+  A := UTF8Encode(WideChar(1040)); SetCodePage(A, 1251, False);
+  W := UTF8Decode(A); Write(Length(W), ' ', Ord(W[1]), ' ');
+  W := UnicodeString(A); WriteLn(Length(W), ' ', Ord(W[1]), ' ', StringCodePage(A))
+end.
+""", """1251 192 63
+65001 208 144 226 140 152
+65001 208 144 226 140 152
+1040
+65001 208 144 226 140 152
+65001 208 144
+1 1040 2 1056 1251
+""")
+
+
+def test_literal_lengths(compiler, work):
+    check(compiler, work, """
+program Lengths;
+{$mode delphi}
+uses cwstring;
+type TCode = string[3];
+var W: UnicodeString; S: UTF8String; C: TCode;
+begin
+  W := #$0410#$0411; S := UTF8Encode(W);
+  WriteLn(Length(UTF8Encode(#$0410#$0411)), ' ', Length(S), ' ', UTF8Encode(#$0410#$0411) = S);
+  WriteLn(Length(UTF8Encode(WideChar(1040))), ' ', Length(UTF8Encode(#$0410#$0411) + '!'), ' ', Length(S + '!'));
+  C := TCode('ABCDE');
+  WriteLn(Length(TCode('ABCDE')), ' ', Length(C), ' ', TCode('ABCDE') = C, ' ', TCode('ABC') = C, ' ', C < TCode('ABCDE'))
+end.
+""", "4 4 TRUE\n2 5 5\n5 3 FALSE TRUE TRUE\n")
+
+
+def test_sum_order(compiler, work):
+    # Binary concatenation reads a simple left variable last. Longer chains save it first.
+    source = """
+program Order;
+{$mode delphi}
+var S: AnsiString; W: UnicodeString;
+function Change: AnsiString; begin S := 'new'; Result := '!' end;
+function ChangeWide: UnicodeString; begin W := 'new'; Result := '!' end;
+begin
+  S := 'old'; Write(S + Change, ' ');
+  S := 'old'; Write(Concat(S, Change), ' ');
+  S := 'old'; Write(S + Change + '.', ' ');
+  S := 'old'; Write(Concat(S, Change, '.'), ' ');
+  S := 'old'; Write(Concat('>', S, Change), ' ');
+  S := 'old'; S := S + Change; Write(S, ' ');
+  S := 'old'; Write(Change + S, ' ');
+  W := 'old'; W := W + ChangeWide; WriteLn(W);
+  S := 'ab'; WriteLn(Concat(S, S, S, S, S, S))
+end.
+"""
+    check(compiler, work, source, "new! new! old!. old!. >old! new! !new new!\nabababababab\n")
+    cpp = subprocess.check_output([compiler, "--emit-cpp", "main.pas"], cwd=work, text=True)
+    # Six operands are joined at once, without intermediate strings.
+    assert re.search(r"ps_concat<char>\(\{+(\w+)(,\1){5},?\}+\)", cpp), re.findall("ps_concat[^;]*", cpp)[-4:]
+
+
+def test_character_tables(compiler, work):
+    # Initialize a character array constant from concatenated strings.
+    check(compiler, work, """
+program Tables;
+const
+  Table: array[0..1, 1..6] of AnsiChar = ('ab'#0'c'+'de', 'x'+
+    'y'#13);
+  Letter: array[1..2] of AnsiChar = 'q';
+begin
+  WriteLn(Ord(Table[0,3]), Table[0,6], Table[1,2], Ord(Table[1,3]), Ord(Table[1,6]), Letter[1], Ord(Letter[2]))
+end.
+""", "0ey130q0\n")
+
+
+def test_resize_in_place(compiler, work):
+    check(compiler, work, """program Resize;
+{$mode objfpc}{$H+}
+uses SysUtils;
+var S, T: string; W: UnicodeString; I: Integer;
+begin
+  S := 'abc'; UniqueString(S);
+  SetLength(S, 5); WriteLn(Length(S), Ord(S[4]), Ord(S[5]), StrLen(PChar(S)));
+  SetLength(S, 2); WriteLn(S, StrLen(PChar(S)));
+  T := S; SetLength(S, 3); S[3] := 'z'; WriteLn(S, T);
+  S := ''; for I := 1 to 1000 do begin SetLength(S, I); S[I] := Chr(97 + I mod 26) end;
+  T := ''; for I := 1 to 1000 do T := T + Chr(97 + I mod 26); WriteLn(S = T);
+  SetLength(S, 0); WriteLn(S = '');
+  W := 'ab'; UniqueString(W); SetLength(W, 4); W[4] := 'd'; WriteLn(Ord(W[3]), W[4], Length(W));
+  // Unchanged results share storage until the first write.
+  S := 'low er'; UniqueString(S); T := LowerCase(S); T[1] := 'L'; WriteLn(S, '|', T);
+  T := Trim(S); T[1] := 'T'; WriteLn(S, '|', T);
+  WriteLn(UpperCase('aZ[z{1'), LowerCase('Az[Z@1'), Trim('  '), '|')
+end.
+""", "5003\nab2\nabzab\nTRUE\nTRUE\n0d4\nlow er|Low er\nlow er|Tow er\nAZ[Z{1az[z@1|\n")

@@ -1722,9 +1722,17 @@ bool Parser::build_fp_wide() {
     return true;
 }
 
+bool Parser::compatible_fp_result(Type* from, Type* to) {
+    // abi_result forwards an aggregate directly into the caller's return slot.
+    // Erasing a pointer and restoring it must not introduce conversions between
+    // unrelated records that happen to share this broad ABI category.
+    int kind = abi_kind(from);
+    return kind == abi_kind(to) && (kind != 3 || same_type(from, to));
+}
+
 bool Parser::fp_served(Type* from, Type* to) {
     if (from->variadic || to->variadic) return false;
-    bool ok = from->params.size() == to->params.size() && abi_kind(from->base) == abi_kind(to->base);
+    bool ok = from->params.size() == to->params.size() && compatible_fp_result(from->base, to->base);
     for (usize i = 0; ok && i < from->params.size(); ++i)
         ok = abi_kind(from->params[i]) != 3 && abi_kind(from->params[i]) == abi_kind(to->params[i]);
     return ok || (fp_words(from) && fp_words(to));
@@ -1821,7 +1829,7 @@ bool Parser::build_fn_dispatchers() {
                 if (vt->variadic || (f->cls && !f->is_static)) continue;
                 usize n = vt->params.size(), m = info.fty->params.size();
                 bool ok = (info.noproto ? f->ty->params.size() == n : n == m)
-                    && abi_kind(vt->base) == abi_kind(info.fty->base);
+                    && compatible_fp_result(vt->base, info.fty->base);
                 for (usize i = 0; ok && i < n; ++i)
                     ok = abi_kind(vt->params[i]) != 3 && (i >= m || abi_kind(vt->params[i]) == abi_kind(info.fty->params[i]));
                 if (!ok && !info.noproto) ok = vt_key(vt) == sk;
