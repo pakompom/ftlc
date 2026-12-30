@@ -1,4 +1,6 @@
+import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -34,6 +36,41 @@ def unit_count(inputs):
     return sum(s.endswith((".c", ".cpp")) for s in inputs)
 
 
+def _inputs(work, app):
+    """Every file that the program could read, without the build's own."""
+    out = {}
+    for folder, dirs, files in os.walk(work):
+        dirs[:] = [d for d in dirs if not d.endswith(".ftlc") and d != "cache"]
+        for name in files:
+            path = os.path.join(folder, name)
+            if path != str(app):
+                with open(path, "rb") as f:
+                    out[os.path.relpath(path, work)] = hashlib.sha256(f.read()).hexdigest()
+    return out
+
+
+def launch(work, app, expected, args=()):
+    """Run a built program and check its status, output and errors.
+
+    macOS scans each new executable before its first instruction, which takes
+    longer than most tests. With --reuse, skip a program if the same bytes with
+    the same inputs have passed before. One that changes its files always runs.
+    """
+    app, record = work / app, None
+    results = os.environ.get("PASSED_PROGRAMS")
+    if results:
+        inputs = _inputs(work, app)
+        key = hashlib.sha256(app.read_bytes())
+        key.update(repr((args, expected, sorted(inputs.items()))).encode())
+        record = os.path.join(results, key.hexdigest())
+        if os.path.exists(record):
+            return
+    run = subprocess.run([app, *args], cwd=work, text=True, capture_output=True, timeout=20)
+    assert (run.returncode, run.stdout, run.stderr) == expected, run
+    if record and _inputs(work, app) == inputs:
+        open(record, "w").close()
+
+
 def disassembly(work, executable, symbol):
     # -S bypasses native linking. Read the actual -g executable so the check
     # covers the same calls, register conventions and relocations as the run.
@@ -57,8 +94,7 @@ def check(compiler, work, sources, compiled, expected, expected_err=""):
         build = subprocess.run(cmd, cwd=work,
                                text=True, stderr=subprocess.PIPE)
         assert build.returncode == 0, (cmd, build.stderr)
-        result = subprocess.run([work / output], cwd=work, text=True, capture_output=True)
-        assert (result.returncode, result.stdout, result.stderr) == (0, expected, expected_err), (cmd, result)
+        launch(work, output, (0, expected, expected_err))
         return build.stderr
 
     units = unit_count(sources)

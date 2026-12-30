@@ -5,12 +5,14 @@ from multiprocessing import Pool
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
 import traceback
 
 root = Path(__file__).resolve().parent
+time_limit = 60  # seconds for one case, far more than any needs
 
 
 def discover():
@@ -30,6 +32,10 @@ def discover():
     return tests
 
 
+def expired(*_):
+    raise TimeoutError(f"still running after {time_limit} s")
+
+
 def run(task):
     compiler, name, case = task
     try:
@@ -41,7 +47,13 @@ def run(task):
             fixture = root.joinpath(*name.split("."))
             if fixture.is_dir():
                 shutil.copytree(fixture, work, dirs_exist_ok=True)
-            case(compiler, work)
+            # A stuck compiler must fail its own case, not stall the run.
+            signal.signal(signal.SIGALRM, expired)
+            signal.alarm(time_limit)
+            try:
+                case(compiler, work)
+            finally:
+                signal.alarm(0)
     except Exception:
         return f"FAILED {name}\n{traceback.format_exc()}"
 
@@ -55,6 +67,8 @@ def main():
     # to start. Overlap those waits, but bound the number of active compilers.
     parser.add_argument("-j", dest="jobs", type=int, default=min(18, 2 * (os.cpu_count() or 1)),
                         help="parallel cases (default %(default)s)")
+    parser.add_argument("--reuse", metavar="DIR", help="remember which programs passed and do not start "
+                        "the same bytes with the same inputs again")
     args = parser.parse_intermixed_args()
     if not __debug__:
         parser.error("these tests require Python assertions, run without -O")
@@ -66,6 +80,11 @@ def main():
     compiler = Path(compiler).resolve()
     for key in ("FTLC_CACHE", "FTLC_NOCACHE", "FTLC_CACHE_SIZE", "FTLC_CACHE_VERIFY"):
         os.environ.pop(key, None)
+
+    os.environ.pop("PASSED_PROGRAMS", None)
+    if args.reuse:
+        os.makedirs(args.reuse, exist_ok=True)
+        os.environ["PASSED_PROGRAMS"] = os.path.abspath(args.reuse)
 
     tests = discover()
     selected = {}
