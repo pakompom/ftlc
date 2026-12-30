@@ -288,6 +288,7 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         if (index.value < low || index.value > t->high)
             error(*(index.origin ? index.origin : at), "index is outside " + std::to_string(low) + ".." + std::to_string(t->high));
     }
+    if (index.type->wide_bool()) index = p.convert(std::move(index), p.b.boolean);
     if (index.type->kind == Kind::Char && index.type->bytes == 1)
         index = p.convert(std::move(index), p.b.u8, true);
     bool fixed = t->kind == Kind::Array && e.sym && e.sym->role == Role::Var;

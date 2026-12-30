@@ -102,18 +102,28 @@ struct PsCurrency {
         if constexpr (std::is_integral_v<T>) return T(value / 10000);
         else return T(double(value) / 10000);
     }
-    static std::int64_t round(__int128 n) {
+    // Undo the second scale factor of a product, ties to even.
+    static __int128 unscale(__int128 n) {
         __int128 whole = n / 10000;
         int rest = int(n % 10000);
         if (rest < 0) rest = -rest;
         if (rest > 5000 || (rest == 5000 && (whole & 1))) whole += n < 0 ? -1 : 1;
-        return std::int64_t(whole);
+        return whole;
     }
     PsCurrency operator-() const { return raw(-value); }
     PsCurrency operator+(PsCurrency x) const { return raw(value + x.value); }
     PsCurrency operator-(PsCurrency x) const { return raw(value - x.value); }
     PsCurrency operator*(std::int64_t n) const { return raw(std::int64_t(std::uint64_t(value) * std::uint64_t(n))); }
-    PsCurrency operator*(PsCurrency x) const { return raw(round(__int128(value) * x.value)); }
+    PsCurrency operator*(PsCurrency x) const { return raw(std::int64_t(unscale(__int128(value) * x.value))); }
+    // The quotient is a whole number.
+    PsCurrency operator/(PsCurrency x) const {
+        if (!x.value) ps_div_zero();
+        return raw(value / x.value * 10000);
+    }
+    PsCurrency operator%(PsCurrency x) const {
+        if (!x.value) ps_div_zero();
+        return raw(value % x.value);
+    }
     auto operator<=>(const PsCurrency& x) const = default;
 };
 // The left operand of a product with an integer can be that integer.
@@ -122,10 +132,7 @@ template<char Op, class A, class B> PsCurrency ps_currency_checked(A a, B b) {
     if constexpr (std::is_integral_v<A>) x = a; else x = a.value;
     if constexpr (std::is_integral_v<B>) y = b; else y = b.value;
     __int128 n = Op == '+' ? x + y : Op == '-' ? x - y : x * y;
-    if (Op == '*' && std::is_same_v<A, B>) {
-        if (n / 10000 != std::int64_t(n / 10000)) ps_int_overflow();
-        n = PsCurrency::round(n);
-    }
+    if (Op == '*' && std::is_same_v<A, B>) n = PsCurrency::unscale(n);
     if (n != std::int64_t(n)) ps_int_overflow();
     return PsCurrency::raw(std::int64_t(n));
 }
@@ -134,7 +141,7 @@ inline PsCurrency ps_sqr(PsCurrency x) { return x * x; }
 inline PsCurrency ps_int(PsCurrency x) { return PsCurrency::raw(x.value / 10000 * 10000); }
 inline PsCurrency ps_frac(PsCurrency x) { return PsCurrency::raw(x.value % 10000); }
 inline std::int64_t ps_trunc(PsCurrency x) { return x.value / 10000; }
-inline std::int64_t ps_round(PsCurrency x) { return PsCurrency::round(x.value); }
+inline std::int64_t ps_round(PsCurrency x) { return std::int64_t(PsCurrency::unscale(x.value)); }
 
 template<class T> inline T ps_popcount(T x) { return T(__builtin_popcountll(x)); }
 

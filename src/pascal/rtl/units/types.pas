@@ -1,6 +1,9 @@
 unit Types;
 interface
 type
+  {$push}{$packenum 4}
+  TDuplicates = (dupIgnore, dupAccept, dupError);
+  {$pop}
   TPoint = record X, Y: Integer end;
   PPoint = ^TPoint;
   TPointF = record X, Y: Single end;

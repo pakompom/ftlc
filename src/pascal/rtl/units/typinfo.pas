@@ -2,11 +2,7 @@ unit TypInfo;
 interface
 {$MINENUMSIZE 1}
 type
-  TTypeKind = (tkUnknown, tkInteger, tkChar, tkEnumeration, tkFloat,
-    tkSet, tkMethod, tkSString, tkLString, tkAString, tkWString, tkVariant,
-    tkArray, tkRecord, tkInterface, tkClass, tkObject, tkWChar, tkBool,
-    tkInt64, tkQWord, tkDynArray, tkInterfaceRaw, tkProcVar, tkUString,
-    tkUChar, tkHelper, tkFile, tkClassRef, tkPointer);
+  TTypeKind = System.TTypeKind;
   TTypeInfo = packed record
     Kind: TTypeKind;
     Name: ShortString

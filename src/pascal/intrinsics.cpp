@@ -9,7 +9,7 @@ bool is_intrinsic(StringView name) {
         "close", "closefile", "eof", "eoln", "seekeof", "seekeoln", "flush", "ioresult", "halt", "paramstr", "paramcount",
         "blockread", "blockwrite", "filepos", "filesize", "seek",
         "exceptobject", "exceptaddr", "exceptframes", "exceptframecount", "dumpexceptionbacktrace",
-        "assert", "assigned", "sizeof", "typeinfo", "default", "low", "high",
+        "assert", "assigned", "sizeof", "typeinfo", "ismanagedtype", "gettypekind", "default", "low", "high",
         "inc", "dec", "ord", "chr", "succ", "pred", "odd", "abs", "sqr", "round", "trunc", "sqrt",
         "sarshortint", "sarsmallint", "sarlongint", "sarint64", "slice",
         "bsfbyte", "bsfword", "bsfdword", "bsfqword", "bsrbyte", "bsrword", "bsrdword", "bsrqword",
@@ -116,7 +116,17 @@ static bool default_field(Type* t, UnorderedSet<Type*>& visited) {
     return !file_type(t);
 }
 
-// Ordinals in TypInfo.TTypeKind, including the Unix WideString ABI.
+// Whether a value counts references that a plain copy would miss.
+static bool holds_references(Type* t) {
+    if (t->kind == Kind::Array) return holds_references(t->base);
+    if (t->kind == Kind::Record)
+        return (t->base && holds_references(t->base)) ||
+               std::ranges::any_of(t->fields, [](Symbol* f) { return holds_references(f->type); });
+    return t->kind == Kind::String || t->kind == Kind::Dynamic || t->kind == Kind::Interface ||
+           (t->kind == Kind::Proc && t->reference);
+}
+
+// Ordinals in System.TTypeKind, including the Unix WideString ABI.
 static int type_kind(Type* t) {
     switch (t->kind) {
         case Kind::Void: return 1; // FPC represents $void as a zero-sized tkInteger.
@@ -301,7 +311,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     bool pc = mode.pc24;
     // Type inquiries are special forms. In a value position a type's C++
     // spelling must never be treated as an expression by a runtime helper.
-    bool inquiry = name == "sizeof" || name == "typeinfo" || name == "default" ||
+    bool inquiry = name == "sizeof" || name == "typeinfo" || name == "ismanagedtype" || name == "gettypekind" || name == "default" ||
                    name == "low" || name == "high" || name == "length" || name == "new";
     if (!inquiry) for (usize i = 0; i < n; ++i) {
         if (args[i].is_type && args[i].type->kind != Kind::Class)
@@ -453,6 +463,14 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         if (bytes > 0 || t->kind == Kind::Record || t->kind == Kind::Array)
             return ordinal_value(b.i64, bytes, false);
         return Expr(b.i64, "((intptr_t)sizeof(" + t->cpp + "))");
+    }
+    if (name == "ismanagedtype") {
+        exact(1);
+        return ordinal_value(b.boolean, intr::holds_references(t), false);
+    }
+    if (name == "gettypekind") {
+        exact(1);
+        return ordinal_value(c.system.local("ttypekind")->type, intr::type_kind(t), false);
     }
     if (name == "typeinfo") {
         exact(1);
