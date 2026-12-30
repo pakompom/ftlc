@@ -6,31 +6,47 @@ namespace Ftl::Pascal {
 
 namespace calls {
 
-// Rank conversions by severity before comparing distances. A single
-// narrowing conversion cannot win against several widening conversions.
-enum Match { Invalid = -1, Exact, Equivalent, Convert1, Convert2, Convert3, Convert4, UserConversion };
+// What a conversion can lose, from the least to the most. A call with fewer
+// losses of the worst kind is better, whatever happens to its other arguments.
+enum class Loss : u8 {
+    None,
+    Widened,     // a larger range of the same kind of number
+    Adapted,     // another view of the same value, or Currency for an integer
+    Rebuilt,     // text or an amount in a new representation of its size
+    Narrowed,    // a type without room for every value
+    Approximate, // an integer as Double, or text for another alphabet
+    Foreign,     // hardly related types
+    Untyped,     // a parameter without a type, or text cut to a ShortString
+    Custom       // an assignment operator of the program
+};
 
-struct Rank {
-    unsigned count[UserConversion + 1]{};
-    // Distances between full Int64 and QWord ranges need a carry bit
-    // when several parameters widen in the same call.
-    u64 distance = 0;
-    unsigned carry = 0, sign = 0, precision = 0, depth = 0;
+struct Conversion {
+    Loss loss = Loss::None;
+    u128 distance = 0; // within one kind of loss, e.g. the numbers added to a range
+    u32 ties = 0;      // only decides between otherwise equal calls
+    bool preferred = false; // before any distance, for literals and lists without a type of their own
+};
+static Conversion preferred(Loss loss) { return {loss, 0, 0, true}; }
+using Fit = Optional<Conversion>; // empty if the argument cannot be passed
 
-    void add(u64 delta) {
-        distance += delta;
-        carry += distance < delta;
+// The sum over all arguments. The counts of each kind of loss share one
+// integer, the worst kind in the highest digits.
+struct Score {
+    u64 losses = 0;
+    u32 preferred = 0;
+    u128 distance = 0;
+    u32 ties = 0;
+    void add(const Conversion& x) {
+        if (x.loss != Loss::None) losses += u64{1} << (8 * (u32(x.loss) - 1));
+        preferred += x.preferred;
+        distance += x.distance;
+        ties += x.ties;
     }
-    int compare(const Rank& other) const {
-        for (int i = UserConversion; i >= Convert1; --i)
-            if (count[i] != other.count[i]) return count[i] < other.count[i] ? -1 : 1;
-        if (count[Exact] != other.count[Exact]) return count[Exact] > other.count[Exact] ? -1 : 1;
-        if (count[Equivalent] != other.count[Equivalent]) return count[Equivalent] < other.count[Equivalent] ? -1 : 1;
-        if (carry != other.carry) return carry < other.carry ? -1 : 1;
-        if (distance != other.distance) return distance < other.distance ? -1 : 1;
-        if (sign != other.sign) return sign < other.sign ? -1 : 1;
-        if (precision != other.precision) return precision < other.precision ? -1 : 1;
-        return int(depth) - int(other.depth);
+    int compare(const Score& x) const {
+        if (losses != x.losses) return losses < x.losses ? -1 : 1;
+        if (preferred != x.preferred) return preferred > x.preferred ? -1 : 1;
+        if (distance != x.distance) return distance < x.distance ? -1 : 1;
+        return ties < x.ties ? -1 : ties > x.ties;
     }
 };
 
@@ -40,111 +56,248 @@ static Type* argument_type(Compiler& c, const Expr& e) {
     return e.type;
 }
 
-static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
-    Compiler& c = p.c;
-    Type* a = argument_type(c, arg);
-    if (ref && !arg.writable_argument(t)) return Invalid;
-    if (arg.sym && arg.sym->routine && t->kind == Kind::Proc &&
-        (arg.sym->routine->result->kind != Kind::Proc || callback_target(arg, t)))
-        return callback_target(arg, t) ? (arg.untyped_address ? Convert1 : Equivalent) : Invalid;
-    if (arg.bare_routine()) {
-        Overloads choices(arg);
-        while (auto* s = choices.next()) {
-            auto* r = s->routine;
-            if (r->params.empty() || r->params[0].def)
-                return cost(p, Expr(r->result, {}), t, ref, rank);
+// A subrange is a view of the type that stores it, a signed one if all its values fit.
+static bool stored_unsigned(const Type* t) { return t->uns && (!t->base || u64(t->high) >> (8 * t->bytes - 1)); }
+
+// Conversions between numbers. A wider range costs the numbers it adds, so the
+// nearest type wins, and a change of sign settles a draw. Among the real types
+// one more step up counts as 1 and one down as 16.
+static Fit fit_number(const Type* a, const Type* t) {
+    if (a->kind == Kind::Int && t->kind == Kind::Int) {
+        bool fits = t->uns ? (a->uns || a->low >= 0) && u64(a->high) <= u64(t->high) && u64(a->low) >= u64(t->low)
+                           : a->low >= t->low && !(a->uns && a->high < 0) && a->high <= t->high;
+        if (!fits) {
+            bool view = (a->base || t->base) && a->bytes == t->bytes && stored_unsigned(a) == stored_unsigned(t);
+            return Conversion{view ? Loss::Adapted : Loss::Narrowed};
         }
-        return Invalid;
+        auto wide = [](const Type* x, i64 n) { return x->uns ? __int128(u64(n)) : __int128(n); };
+        return Conversion{Loss::Widened, u128(wide(a, a->low) - wide(t, t->low)) + u128(wide(t, t->high) - wide(a, a->high)),
+                          u32(a->uns != t->uns)};
     }
-    if (arg.closure && t->kind == Kind::Proc)
-        return !t->of_object && !t->nested && matching(t->params, a->params) && same_storage(t->result, a->result) ? Equivalent : Invalid;
-    if (t->kind == Kind::Proc && t->reference && a->kind == Kind::Proc && matching(t->params, a->params) &&
-        same_storage(t->result, a->result)) return a->reference ? Equivalent : Convert1;
-    if (a == t) return Exact;
-    if (a->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped) {
-        if (!a->params.empty() && !a->params[0].def) return Invalid;
-        Match level = cost(p, Expr(a->result, {}), t, ref, rank);
-        return level == Exact ? Equivalent : level;
+    if (a->kind == Kind::Int) {
+        if (t->currency) return Conversion{a->uns && a->bytes == 8 ? Loss::Narrowed : Loss::Adapted};
+        return Conversion{t->bytes == 4 ? Loss::Narrowed : Loss::Approximate};
+    }
+    if (!t->real()) return {};
+    if (a->currency || t->currency) return Conversion{t->bytes == 4 ? Loss::Narrowed : Loss::Rebuilt};
+    return Conversion{Loss::Widened, t->bytes > a->bytes ? 1u : 16u};
+}
+
+// Text comes as characters, strings, pointers and arrays of characters.
+enum class Text : u8 { None, Char, WideChar, Short, Narrow, Wide, Pointer, WidePointer, Array, WideArray };
+static Text text_kind(const Type* t) {
+    if (t->kind == Kind::Char) return t->wide ? Text::WideChar : Text::Char;
+    if (t->kind == Kind::ShortString) return Text::Short;
+    if (t->kind == Kind::String) return t->wide ? Text::Wide : Text::Narrow;
+    if (!t->base || t->base->kind != Kind::Char) return Text::None;
+    if (t->kind == Kind::Pointer) return t->base->wide ? Text::WidePointer : Text::Pointer;
+    if (t->kind == Kind::Array) return t->base->wide ? Text::WideArray : Text::Array;
+    return Text::None;
+}
+
+static Fit fit_text(const Expr& arg, Type* a, Type* t) {
+    using enum Loss;
+    Text from = text_kind(a), to = text_kind(t);
+    if (from == Text::None || to == Text::None) return {};
+    if (a->kind == Kind::Pointer && t->kind == Kind::Array) return same_storage(a->base, t->base) ? Fit(Conversion{Adapted}) : Fit();
+    bool array = to == Text::Array || to == Text::WideArray, constant = arg.constant || arg.literal;
+    auto pick = [&](Loss narrow_char, Loss wide_char, Loss brief, Loss narrow, Loss wide) -> Fit {
+        switch (to) {
+            case Text::Char: return Conversion{narrow_char};
+            case Text::WideChar: return Conversion{wide_char};
+            case Text::Short: return Conversion{brief};
+            case Text::Narrow: return Conversion{narrow};
+            case Text::Wide: return Conversion{wide};
+            default: return {};
+        }
+    };
+    if (arg.literal && a->str()) {
+        // A literal has no representation yet. One character is a Char first.
+        if (to == Text::Char || to == Text::WideChar) {
+            if (utf16_literal(arg.text).size() != 1) return {};
+            return Conversion{to == Text::Char ? None : Adapted};
+        }
+        if (array || to == Text::Short) return preferred(Adapted);
+        if (to == Text::Pointer) return preferred(Rebuilt);
+        return to == Text::Narrow ? Conversion{} : preferred(Narrowed);
+    }
+    if (a->str()) {
+        if (array) return Conversion{Adapted};
+        if (to == Text::Char || to == Text::WideChar) return {};
+        if (from == Text::Short) return pick(None, None, Widened, Narrowed, Foreign);
+        if (from == Text::Narrow) return pick(None, None, Untyped, None, Approximate);
+        return pick(None, None, Narrowed, Rebuilt, None);
+    }
+    switch (from) {
+        case Text::Char:
+            if (to == Text::Array || (constant && array)) return Conversion{Rebuilt};
+            if (constant && to == Text::Pointer) return Conversion{Adapted};
+            if (constant && to == Text::WidePointer) return Conversion{Rebuilt};
+            return pick(None, Adapted, Adapted, Rebuilt, Narrowed);
+        case Text::WideChar:
+            if (constant && array) return Conversion{Rebuilt};
+            if (constant && to == Text::WidePointer) return Conversion{Adapted};
+            if (constant && to == Text::Pointer) return Conversion{Rebuilt};
+            return pick(Narrowed, None, Approximate, Narrowed, Adapted);
+        case Text::Pointer: case Text::WidePointer: {
+            if (to == Text::Char || to == Text::WideChar) return {};
+            return from == Text::Pointer ? pick(None, None, Approximate, Rebuilt, Narrowed)
+                                         : pick(None, None, Narrowed, Narrowed, Adapted);
+        }
+        default: {
+            if (to == Text::Char || to == Text::WideChar) return {};
+            bool wide = from == Text::WideArray;
+            if (to == (wide ? Text::WidePointer : Text::Pointer))
+                return a->low == 0 ? Fit(Conversion{Adapted}) : Fit();
+            return wide ? pick(None, None, Narrowed, Narrowed, Adapted) : pick(None, None, Adapted, Rebuilt, Narrowed);
+        }
+    }
+}
+
+// Classes, interfaces and pointers. Each generation between a class and its
+// ancestor counts like one number of a range.
+static Fit fit_reference(Parser& p, const Expr& arg, Type* a, Type* t) {
+    Compiler& c = p.c;
+    const bool delphi = p.pos->mode.delphi;
+    using enum Loss;
+    bool raw = t == c.b.ptr;
+    if (arg.type == c.b.nil) {
+        if (raw) return Conversion{};
+        if (text_kind(t) == Text::WidePointer) return Conversion{Rebuilt};
+        if (delphi && (t->kind == Kind::Class || t->kind == Kind::ClassRef)) return Conversion{Rebuilt};
+        bool empty = t->pointer() || t->kind == Kind::Proc || t->kind == Kind::Interface || t->kind == Kind::Dynamic;
+        return empty ? Fit(Conversion{Adapted}) : Fit();
+    }
+    if (a == c.b.ptr) {
+        if (delphi && t->kind == Kind::Proc && t->plain_code()) return Conversion{Adapted};
+        if (delphi && (t->kind == Kind::Class || t->kind == Kind::ClassRef)) return Conversion{Rebuilt};
+        if (t->kind == Kind::Dynamic) return Conversion{Adapted};
+        if (t->kind != Kind::Pointer) return {};
+        return Conversion{text_kind(t) == Text::WidePointer ? Rebuilt : Adapted};
+    }
+    if (a->kind == Kind::Interface) {
+        if (raw) return Conversion{Foreign};
+        u32 generations = 1;
+        for (Type* parent = a->base; parent; parent = parent->base, ++generations)
+            if (parent == t) return Conversion{Adapted, 0, generations};
+        return {};
+    }
+    if (t->kind == Kind::Interface) {
+        if (a->kind != Kind::Class || !inherits(a, t, p.binding_limit)) return {};
+        for (Type* owner = a; owner; owner = owner->base)
+            if (contains(owner->interfaces, t)) return Conversion{Approximate};
+        return Conversion{Foreign};
+    }
+    bool meta = a->kind == Kind::ClassRef;
+    if (meta || a->kind == Kind::Class) {
+        if (raw) return Conversion{Foreign};
+        if (t->kind != a->kind) return {};
+        Type *source = meta ? a->base : a, *target = meta ? t->base : t;
+        if (!meta && source->completed_at > p.binding_limit) return {};
+        u32 generations = 1;
+        for (Type* parent = source->base; parent; parent = parent->base, ++generations)
+            if (parent == target) return Conversion{Adapted, meta ? 0u : generations};
+        return {};
+    }
+    if (a->kind == Kind::Dynamic && raw && delphi) return Conversion{};
+    if (a->kind == Kind::Pointer && raw) return Conversion{text_kind(a) == Text::None ? Adapted : Rebuilt};
+    if (a->kind == Kind::Pointer && a->base && t->kind == Kind::Array && same_storage(a->base, t->base)) return Conversion{Adapted};
+    if (a->kind == Kind::Array && t->kind == Kind::Pointer && a->low == 0 && same_storage(a->base, t->base))
+        return Conversion{Adapted};
+    return {};
+}
+
+static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref);
+
+// The type itself, or a subrange stored like it with some of its values.
+static bool part_of(const Type* part, const Type* t) {
+    if (part == t) return true;
+    if (!part->base || part->kind != t->kind || part->bytes != t->bytes) return false;
+    if (part->kind != Kind::Char && (part->kind != Kind::Int || stored_unsigned(part) != stored_unsigned(t))) return false;
+    return part->low >= t->low && part->high <= t->high;
+}
+
+// A variable of type Pointer and one of another pointer type share a layout.
+static bool untyped_pointer(Compiler& c, const Type* a, const Type* t) {
+    return a->kind == Kind::Pointer && t->kind == Kind::Pointer && (a == c.b.ptr || t == c.b.ptr);
+}
+
+// A bracketed list counts as one more kind of loss than the worst conversion
+// of its elements. A dynamic array also has to be allocated.
+static Fit fit_list(Parser& p, const Expr& arg, Type* t) {
+    if (t->base == p.b.vararg) return Conversion{Loss::Widened};
+    Loss worst = Loss::None;
+    for (const Expr& item : arg.items) {
+        Fit element = fit(p, item, t->base, false);
+        if (!element) return {};
+        worst = max(worst, item.type == p.b.nil ? min(element->loss, Loss::Adapted) : element->loss);
+    }
+    if (worst != Loss::None) worst = Loss(u8(max(worst, Loss::Adapted)) + 1);
+    if (t->kind == Kind::Dynamic) worst = Loss(u8(max(worst, Loss::Adapted)) + 1);
+    return worst == Loss::None ? Conversion{} : preferred(min(worst, Loss::Untyped));
+}
+
+// How well an argument suits a parameter. The order of all these conversions
+// was measured with test programs on the reference compiler.
+static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
+    Compiler& c = p.c;
+    using enum Loss;
+    Type* a = argument_type(c, arg);
+    const bool delphi = p.pos->mode.delphi;
+    if (ref && !arg.writable_argument(t)) return {};
+    // Delphi's long strings make a ShortString variable an open parameter.
+    if (ref && delphi && a == t && a->kind == Kind::ShortString) return Conversion{None, 1};
+    if (ref && a != t && part_of(a, t)) return Conversion{None, u128(u64(a->low) - u64(t->low)) + (u64(t->high) - u64(a->high))};
+    if (t->kind == Kind::Proc && arg.sym && arg.sym->routine &&
+        (arg.sym->routine->result->kind != Kind::Proc || callback_target(arg, t)))
+        return callback_target(arg, t) ? Fit(Conversion{arg.untyped_address ? Adapted : Widened}) : Fit();
+    if (arg.bare_routine()) {
+        // The name of a function without arguments stands for its result.
+        Overloads choices(arg);
+        while (auto* s = choices.next())
+            if (auto& params = s->routine->params; params.empty() || params[0].def)
+                return fit(p, Expr(s->routine->result, {}), t, ref);
+        return {};
+    }
+    if (t->kind == Kind::Proc && a->kind == Kind::Proc && (arg.closure || t->reference)) {
+        if (!matching(t->params, a->params) || !same_storage(t->result, a->result)) return {};
+        if (arg.closure) return t->of_object || t->nested ? Fit() : Fit(Conversion{Widened});
+        if (a != t) return Conversion{a->reference ? Widened : Adapted};
+    }
+    if (a == t) return Conversion{};
+    if (a->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped && (t != c.b.ptr || delphi)) {
+        if (!a->params.empty() && !a->params[0].def) return {};
+        Fit value = fit(p, Expr(a->result, {}), t, ref);
+        if (value && value->loss == None) value->loss = Widened;
+        return value;
     }
     if (t->kind == Kind::Untyped)
-        return arg.lvalue || a->str() || (arg.invoked && a != c.b.nothing) ? Convert1 : Invalid;
+        return arg.lvalue || a->str() || (arg.invoked && a != c.b.nothing) ? Fit(Conversion{Untyped}) : Fit();
     if (t->kind == Kind::Open || (t->kind == Kind::Dynamic && arg.array_constructor)) {
-        if (a == c.b.set) {
-            if (!arg.array_constructor) return Invalid;
-            if (t->base == c.b.vararg) return Equivalent;
-            Match worst = Equivalent;
-            for (const Expr& item : arg.items) {
-                Match level = cost(p, item, t->base, false, rank);
-                if (level < 0) return Invalid;
-                worst = max(worst, level);
-            }
-            // A list of arbitrary values takes them as they are. An open array
-            // comes next, and a dynamic array has to be allocated.
-            return min(Convert4, Match(max(Equivalent, worst) + (t->kind == Kind::Open ? 1 : 2)));
-        }
-        if (a->array() && same_storage(a->base, t->base)) return Equivalent;
-        if (same_storage(a, t->base)) return Convert1;
-        return Invalid;
+        if (a == c.b.set) return arg.array_constructor ? fit_list(p, arg, t) : Fit();
+        if (arg.literal && a->str() && t->base->kind == Kind::Char && utf16_literal(arg.text).size() != 1) return preferred(Adapted);
+        if (a->array() && same_storage(a->base, t->base)) return Conversion{a->kind == Kind::Dynamic ? Rebuilt : Widened};
+        return same_storage(a, t->base) ? Fit(Conversion{Narrowed}) : Fit();
     }
-    // Extended is another name for Double.
-    if (same_storage(a, t)) return a->real() && t->real() ? Exact : Equivalent;
-    if (object_upcast(a, t)) return Convert1;
-    if (ref) return Invalid;
-    if (a->kind == Kind::Int && t->kind == Kind::Int) {
-        if (a->low < t->low || u64(a->high) > u64(t->high)) return Convert3;
-        rank.add(u64(a->low) - u64(t->low));
-        rank.add(u64(t->high) - u64(a->high));
-        rank.sign += a->uns != t->uns;
-        return Equivalent;
+    // Different names of one type, such as Double and Extended.
+    if (same_storage(a, t)) return Conversion{a->real() || a->str() ? None : Widened};
+    if (object_upcast(a, t)) {
+        u32 generations = 1;
+        for (Type* parent = a->base; parent && parent != t; parent = parent->base) ++generations;
+        return Conversion{Adapted, ref ? 0 : generations};
     }
-    if (a->ordinal() && t->ordinal()) return compatible_ordinal(a, t) ? Convert1 : Invalid;
-    if (a->real() && t->real()) {
-        // A Currency argument prefers Double, which keeps more of its digits.
-        // Any other real type is nearer to a real than to a Currency.
-        if (a->currency || t->currency) return a->currency && t->bytes == 4 ? Convert3 : Convert2;
-        rank.precision += t->bytes < a->bytes ? 16 : 1;
-        return Equivalent;
-    }
-    // Every integer but a large QWord has an exact counterpart in Currency's
-    // Int64, so it goes before the real types, which can round.
-    if (a->kind == Kind::Int && t->currency) return a->uns && a->bytes == 8 ? Convert3 : Convert1;
-    if (a->kind == Kind::Int && t->real()) return t->bytes == 4 ? Convert3 : Convert4;
-    if (arg.type == c.b.nil && (t->kind == Kind::Proc || t->kind == Kind::Interface ||
-                                t->kind == Kind::Dynamic || t->pointer())) return Convert1;
-    if (a->kind == Kind::ClassRef && t->kind == Kind::ClassRef) {
-        a = a->base;
-        t = t->base;
-    }
-    if (a->kind == Kind::Class && t->kind == Kind::Class) {
-        if (a->completed_at > p.binding_limit) return Invalid;
-        int depth = 1;
-        for (Type* parent = a->base; parent; parent = parent->base, ++depth)
-            if (parent == t) { rank.depth += depth; return Convert1; }
-        return Invalid;
-    }
-    if (t->str()) {
-        if (a->str()) return t->wide == a->wide ? Convert1 : Convert4;
-        if (a->kind == Kind::Char) return t->kind == Kind::ShortString ? Convert1 : t->wide == a->wide ? Convert2 : Convert3;
-        if ((a->kind == Kind::Pointer || a->kind == Kind::Array) && a->base->kind == Kind::Char)
-            return t->wide == a->base->wide ? Convert1 : Convert3;
-    }
-    if (character_array(t) && a->str()) return Convert1;
-    if (character_array(t) && a->kind == Kind::Char && arg.constant) return Convert2;
-    if (t->kind == Kind::Pointer && t->base->kind == Kind::Char) {
-        if (a->kind == Kind::Char && arg.constant) return t->base->wide ? Convert2 : Convert1;
-        if (a->str() && arg.literal) return t->base->wide == a->wide ? Convert2 : Convert3;
-    }
-    if (t->kind == Kind::Pointer && a->kind == Kind::Array && a->low == 0 && same_storage(a->base, t->base))
-        return Convert1;
-    if (a->pointer() && t->pointer()) return a == c.b.ptr || t == c.b.ptr ? Convert1 : Invalid;
+    if (ref) return untyped_pointer(c, a, t) ? Fit(Conversion{Adapted}) : Fit();
+    if ((a->kind == Kind::Int || a->real()) && (t->kind == Kind::Int || t->real())) return fit_number(a, t);
+    if (Fit text = fit_text(arg, a, t)) return text;
+    if (a->kind == Kind::Bool && t->kind == Kind::Bool)
+        return Conversion{t->wide_bool() && t->bytes >= a->bytes ? Adapted : Narrowed};
+    if (a->ordinal() && t->ordinal()) return compatible_ordinal(a, t) ? Fit(Conversion{Adapted}) : Fit();
     if (a->kind == Kind::Set && t->kind == Kind::Set) {
         Type* element = a == c.b.set ? arg.set_element : a->base;
-        return !element || compatible_ordinal(t->base, element) ? Convert1 : Invalid;
+        return !element || compatible_ordinal(t->base, element) ? Fit(Conversion{Adapted}) : Fit();
     }
-    if (a == c.b.ptr && t->kind == Kind::Proc && t->plain_code()) return Convert1;
-    if (t->kind == Kind::Char && arg.literal && a->str() && utf16_literal(arg.text).size() == 1) return Convert1;
-    if (t->kind == Kind::Interface && (a->kind == Kind::Class || a->kind == Kind::Interface) && inherits(a, t, p.binding_limit)) return Convert1;
-    return Invalid;
+    if (a->kind == Kind::Proc) return t == c.b.ptr ? Fit(Conversion{Adapted}) : Fit();
+    return fit_reference(p, arg, a, t);
 }
 
 static String spelling(Symbol* sym) {
@@ -174,6 +327,21 @@ static bool same_call_signature(const Vec<Param>& a, const Vec<Param>& b) {
     return true;
 }
 
+// A subrange and the type that stores it count as the same parameter type, so
+// a routine declared after one for part of its range is never chosen.
+static bool by_value(Pass pass) { return pass == Pass::Value || pass == Pass::Const; }
+static bool covers(const Symbol* one, const Symbol* two) {
+    const Vec<Param>&earlier = one->routine->params, &later = two->routine->params;
+    // The search starts in the nearest scope, which was declared last.
+    if ((one->declared_at < two->declared_at) != (one->scope == two->scope) || earlier.size() != later.size()) return false;
+    bool part = false;
+    for (usize i = 0; i < earlier.size(); ++i) {
+        if (by_value(earlier[i].pass) != by_value(later[i].pass) || !part_of(earlier[i].type, later[i].type)) return false;
+        part |= earlier[i].type != later[i].type;
+    }
+    return part;
+}
+
 static Routine* find_operator(Parser& p, At at, StringView operation, const Vec<Expr>& args,
                               Type* target, bool probe);
 
@@ -183,7 +351,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
     if (callee.bound_routine) return sym->routine;
     Routine* found = nullptr;
     Routine* tie = nullptr;
-    Rank best;
+    Score best;
     Overloads choices(callee);
     const bool multiple = choices.multiple();
     // A unit's overload group belongs to the interface if it first
@@ -208,6 +376,13 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
         if (args.size() > params.size()) return item->routine->varargs;
         return args.size() == params.size() || params[args.size()].def != nullptr;
     };
+    bool parts = false;
+    if (multiple) {
+        Overloads all(callee);
+        while (auto* item = all.next())
+            for (const Param& param : item->routine->params)
+                parts |= param.type->base && (param.type->kind == Kind::Int || param.type->kind == Kind::Char);
+    }
     while (auto* item = choices.next()) {
         if (!accepts(item)) continue;
         Routine* r = item->routine;
@@ -225,31 +400,37 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
             }
             if (hidden) continue;
         }
-        Rank rank;
+        if (parts) {
+            Overloads others(callee);
+            bool hidden = false;
+            while (auto* x = others.next()) hidden |= x != item && accepts(x) && covers(x, item);
+            if (hidden) continue;
+        }
+        Score score;
         bool valid = true;
         for (usize i = 0; i < min(args.size(), params.size()); ++i) {
             auto& param = params[i];
             bool ref = param.pass == Pass::Var || param.pass == Pass::Out;
-            Match level = cost(p, args[i], param.type, ref, rank);
+            Fit fits = fit(p, args[i], param.type, ref);
             // Probe a single implicit conversion without binding a call or
             // reporting failures in discarded candidates. A conversion's
             // own argument must be accepted without another user conversion.
-            if (level == Invalid && !ref && !probe &&
+            if (!fits && !ref && !probe &&
                 p.overloadable(param.type, args[i].type) &&
                 r->operation != ":=" && r->operation != "explicit" &&
                 find_operator(p, at, ":=", {args[i]}, param.type, true))
-                level = UserConversion;
-            if (level == Invalid) { valid = false; break; }
-            ++rank.count[level];
+                fits = Conversion{Loss::Custom};
+            if (!fits) { valid = false; break; }
+            score.add(*fits);
         }
         if (!valid) continue;
         // FPC adds one unit of ordinal distance outside the scope that
         // supplied the name. An outer value parameter can still win when
         // a nearer var parameter cannot accept the actual.
-        if (!operation && (method || callee.candidates) && home(item) != nearest) rank.add(1);
-        int how = found ? rank.compare(best) : -1;
+        if (!operation && (method || callee.candidates) && home(item) != nearest) ++score.distance;
+        int how = found ? score.compare(best) : -1;
         if (how < 0) {
-            best = rank;
+            best = score;
             found = r;
             tie = nullptr;
         } else if (!how) tie = r;
@@ -291,6 +472,15 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
             }
             return {e, t, pass, Actual::Elements};
         }
+        if (e.literal && e.type->str() && t->base->kind == Kind::Char && utf16_literal(e.text).size() != 1) {
+            Expr text = std::move(e);
+            e = Expr(t, {});
+            e.origin = at;
+            auto add = [&](i64 ch) { e.items.push_back(ordinal_value(t->base, ch, false)); };
+            if (t->base->wide) for (char16_t ch : utf16_literal(text.text)) add(ch);
+            else for (char ch : text.text) add(u8(ch));
+            return {e, t, pass, Actual::Elements};
+        }
         if (same_storage(argument_type(p.c, e), t->base)) {
             if (e.lvalue) return {e, t, pass, Actual::Element};
             // A computed singleton needs a real cell for the callee.
@@ -310,7 +500,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
     if (ref) {
         if (same_storage(e.type, t) || (t->object_type && object_upcast(e.type, t)))
             return {e, t, pass, Actual::Variable};
-        if (e.type->kind == Kind::Untyped) return {e, t, pass, Actual::Reinterpret};
+        if (e.type->kind == Kind::Untyped || untyped_pointer(p.c, e.type, t) || part_of(e.type, t)) return {e, t, pass, Actual::Reinterpret};
         error(*at, "wrong variable type for '" + param->name + "', expected '" + display_type(t) +
               "' but got '" + display_type(e.type) + "'", param->at, "parameter declared here");
     }
@@ -551,7 +741,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         Expr& e = args[i];
         Type* t = i < params.size() ? params[i].type : e.type;
         if (t->kind != Kind::Proc && t->kind != Kind::Untyped && !e.is_type &&
-            (e.bare_routine() || e.type->kind == Kind::Proc)) e = call(std::move(e), {});
+            (e.bare_routine() || e.type->kind == Kind::Proc) && !passes_address(e, b.ptr, t, call_at->mode.delphi)) e = call(std::move(e), {});
         if (delphi && e.prepared_call) {
             prepared = i + 1;
             auto& plan = prepared_calls[e.prepared_call - 1];

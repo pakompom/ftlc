@@ -244,8 +244,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
               "' but got '" + display_type(from) + "'");
     };
     // A list of arbitrary values takes a routine variable as a pointer.
-    bool listed = t == b.vararg && !e.bare_routine() && !pos->mode.delphi;
-    if (!cast && !e.is_type && !listed && from->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped)
+    bool stored = passes_address(e, b.ptr, t, pos->mode.delphi) || (t == b.vararg && !e.bare_routine() && !pos->mode.delphi);
+    if (!cast && !e.is_type && !stored && from->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped)
         return convert(call(std::move(e), {}), t);
     if (e.closure && t->kind == Kind::Proc) {
         if (!matching(t->params, from->params) || !same_storage(t->result, from->result) ||
@@ -363,9 +363,12 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     if (!cast && t->kind == Kind::Array && from->kind == Kind::Array) invalid();
     // Text fills a character array from its first element. The rest is
     // cleared, and what does not fit is dropped.
-    if (!cast && character_array(t) && (from->str() || (from->kind == Kind::Char && e.constant)))
+    if (!cast && character_array(t) && (from->str() || (from->kind == Kind::Char && (e.constant || !(from->wide || t->base->wide)))))
         return result("ps_char_array<" + t->cpp + ">(" + convert_impl::typed_string(c, e, t->base->wide) + ")");
     if (!cast && t->kind == Kind::Dynamic && from->kind == Kind::Dynamic && !same_storage(t, from)) invalid();
+    // A pointer to the first element supplies a whole array.
+    if (!cast && t->kind == Kind::Array && from->kind == Kind::Pointer && from->base && same_storage(from->base, t->base))
+        return result("(*(" + t->cpp + "*)(" + e.code + "))");
     if (t->kind == Kind::Set && from->kind == Kind::Set) {
         Type* element = e.set_base(b.set);
         if (!cast && element && !compatible_ordinal(t->base, element)) invalid();

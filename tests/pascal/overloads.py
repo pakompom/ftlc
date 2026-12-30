@@ -215,3 +215,115 @@ def test_currency_ranking(compiler, work):
     header += "\n".join(declarations) + "\n"
     check(compiler, work, header + "begin " + "\n".join(calls) + " end.\n", output)
     reject(compiler, work, header + "begin CurrencyOrSingle(VQWord) end.\n", "ambiguous call")
+
+
+# The expected choices were found by compiling and running the same calls with
+# Free Pascal.
+RANKING = """
+program Ranking;
+{$mode %s}{$H+}
+type
+  TBase = class end;
+  TChild = class(TBase) end;
+  TSmall = 0..200;
+  TSub = 1..10;
+  TInts = array of Integer;
+  TObjA = object X: Integer end;
+  TObjB = object(TObjA) Y: Integer end;
+  TFar = class
+    class procedure Near(N: Integer); overload;
+    class procedure Near(var N: Byte); overload;
+  end;
+  TNear = class(TFar)
+    class procedure Near(N: Int64); overload;
+  end;
+procedure A(X: Cardinal; Y, Z: Single); overload; begin Write('single ') end;
+procedure A(X: Integer; Y, Z: Double); overload; begin Write('double ') end;
+procedure B(X: Integer; Y, Z: Double); overload; begin Write('double ') end;
+procedure B(X: Cardinal; Y, Z: Single); overload; begin Write('single ') end;
+procedure C(X: Byte); overload; begin Write('byte ') end;
+procedure C(X: Double); overload; begin Write('double ') end;
+procedure C(const X); overload; begin Write('untyped ') end;
+procedure D(X: UnicodeString; Y: AnsiString); overload; begin Write('wide ') end;
+procedure D(X: AnsiString; Y: ShortString); overload; begin Write('short ') end;
+procedure D(X: PAnsiChar; Y: UnicodeString); overload; begin Write('pointer ') end;
+procedure E(const X: TInts); overload; begin Write('dynamic ') end;
+procedure E(const X: array of Int64); overload; begin Write('open ') end;
+procedure E(const X: array of Double); overload; begin Write('reals ') end;
+procedure F(X: Int64); overload; begin Write('int64 ') end;
+procedure F(var X: Byte); overload; begin X := 250; Write('var ') end;
+procedure G(X: TSub); overload; begin Write('part ') end;
+procedure G(X: Integer); overload; begin Write('integer ') end;
+procedure G(X: ShortInt); overload; begin Write('hidden ') end;
+procedure H(X: TObjA); overload; begin Write('copy ') end;
+procedure H(var X: TObjA; Y: Integer = 0); overload; begin Write('object ') end;
+procedure I(X: TBase); overload; begin Write('class ') end;
+procedure I(X: PInteger); overload; begin Write('pointer ') end;
+procedure I(X: Pointer; Y: Integer); overload; begin Write('two ') end;
+class procedure TFar.Near(N: Integer); begin Write('far ') end;
+class procedure TFar.Near(var N: Byte); begin Write('byte ') end;
+class procedure TNear.Near(N: Int64); begin Write('near ') end;
+var
+  W: Word; S: Single; R: Double; K: Integer; L: Int64; Q: Pointer; T: TSmall; O: TObjB;
+  Ch: TChild; P: PInteger; U: Byte;
+begin
+  A(W, S, R); B(W, S, R); A(W, S, S); A(K, S, S); WriteLn;
+  C(K); C(L); C(S); C(Ch); C('ab'); WriteLn;
+  D('ab', 'cd'); E([1, 2]); E([1.5]); E(TInts(nil)); WriteLn;
+  F(T); Write(PByte(@T)^, ' '); F(200); G(5); G(W); H(O); WriteLn;
+  I(Ch); I(P); I(nil, 1); TNear.Near(K); TNear.Near(U); TNear.Near(W); TNear.Near(L); WriteLn
+end.
+"""
+
+
+def test_overload_ranking(compiler, work):
+    expected = ("double double single double \nbyte byte double untyped untyped \n"
+                "short open reals dynamic \nvar 250 int64 integer integer object \n"
+                "class pointer two far byte far near \n")
+    for mode in ("objfpc", "delphi"):
+        for flags in ([], ["--separate"]):
+            check(compiler, work, RANKING % mode, expected, flags=flags)
+
+
+def test_nil_ranking(compiler, work):
+    source = """program Empty;
+{$mode %s}
+type TBase = class end;
+procedure Pick(X: TBase); overload; begin WriteLn('class') end;
+procedure Pick(X: PInteger); overload; begin WriteLn('pointer') end;
+begin Pick(nil) end.
+"""
+    check(compiler, work, source % "delphi", "pointer\n")
+    reject(compiler, work, source % "objfpc", "ambiguous call to 'Pick' matches")
+
+
+def test_storage_arguments(compiler, work):
+    # Pointers, characters and subranges that supply storage of another type.
+    check(compiler, work, """
+program Storage;
+{$mode objfpc}{$H+}
+type
+  TProc = procedure;
+  TChars = array[0..3] of AnsiChar;
+  TInts = array[0..3] of Integer;
+  TSmall = 0..200;
+procedure Hi; begin WriteLn('hi') end;
+procedure Show(const A: array of AnsiChar);
+var C: AnsiChar;
+begin Write(High(A), ':'); for C in A do Write(' ', Ord(C)); WriteLn end;
+procedure Chars(A: TChars); begin WriteLn(Ord(A[0]), ' ', Ord(A[1])) end;
+procedure Address(P: Pointer); begin WriteLn(P = @Hi) end;
+procedure Clear(var P: Pointer); begin P := nil end;
+procedure Reset(var P: PInteger); begin P := nil end;
+procedure Fill(var B: Byte); begin B := 250 end;
+var
+  V: TProc; C: AnsiChar; I: Integer; P: PInteger; Q: Pointer; S, T: TInts; N: TSmall;
+begin
+  Show('ab'); Show('x'); C := 'q'; Show(C); Chars(C);
+  V := @Hi; Address(V); Q := V; WriteLn(Q = @Hi);
+  P := @I; Clear(P); WriteLn(P = nil);
+  Q := @I; Reset(Q); WriteLn(Q = nil);
+  S[2] := 9; P := @S; T := P; WriteLn(T[2]);
+  Fill(N); WriteLn(PByte(@N)^)
+end.
+""", "1: 97 98\n0: 120\n0: 113\n113 0\nTRUE\nTRUE\nTRUE\nTRUE\n9\n250\n")

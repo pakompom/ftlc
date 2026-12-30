@@ -422,6 +422,10 @@ inline bool object_upcast(Type* source, Type* target) {
     return source && target && source->object_type && target->object_type && inherits(source, target);
 }
 Routine* callback_target(const Expr& arg, Type* t);
+// Outside of Delphi mode a routine variable passed as a Pointer is not called.
+inline bool passes_address(const Expr& e, Type* pointer, Type* t, bool delphi) {
+    return t == pointer && !delphi && e.type->kind == Kind::Proc && e.type->plain_code() && !e.bare_routine();
+}
 
 // Typed values such as High(Cardinal) retain their declared width.
 inline Expr ordinal_value(Type* t, i64 value, bool literal = true) {

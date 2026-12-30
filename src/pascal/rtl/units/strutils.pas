@@ -10,6 +10,8 @@ const
 
 function PosEx(const SubStr, S: AnsiString; Offset: SizeInt = 1): SizeInt; overload;
 function PosEx(const SubStr, S: UnicodeString; Offset: SizeInt = 1): SizeInt; overload;
+function PosEx(C: AnsiChar; const S: AnsiString; Offset: SizeInt): SizeInt; overload;
+function PosEx(C: WideChar; const S: UnicodeString; Offset: SizeInt): SizeInt; overload;
 function RPos(C: AnsiChar; const S: AnsiString): SizeInt; overload;
 function RPosEx(C: AnsiChar; const S: AnsiString; Offset: SizeInt): SizeInt; overload;
 function RPos(const SubStr, S: AnsiString): SizeInt; overload;
@@ -120,6 +122,10 @@ function ExtractSubstr(const S: string; var P: SizeInt; const Delims: TSysCharSe
 
 implementation
 
+function PosEx(C: AnsiChar; const S: AnsiString; Offset: SizeInt): SizeInt;
+begin Result := Pos(C,S,Offset) end;
+function PosEx(C: WideChar; const S: UnicodeString; Offset: SizeInt): SizeInt;
+begin Result := Pos(C,S,Offset) end;
 function PosEx(const SubStr, S: AnsiString; Offset: SizeInt): SizeInt;
 begin Result := Pos(SubStr,S,Offset) end;
 function PosEx(const SubStr, S: UnicodeString; Offset: SizeInt): SizeInt;
