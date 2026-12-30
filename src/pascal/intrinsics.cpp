@@ -122,7 +122,7 @@ static bool holds_references(Type* t) {
     if (t->kind == Kind::Record)
         return (t->base && holds_references(t->base)) ||
                std::ranges::any_of(t->fields, [](Symbol* f) { return holds_references(f->type); });
-    return t->kind == Kind::String || t->kind == Kind::Dynamic || t->kind == Kind::Interface ||
+    return t->kind == Kind::String || t->kind == Kind::Dynamic || (t->kind == Kind::Interface && !t->raw_interface) ||
            (t->kind == Kind::Proc && t->reference);
 }
 

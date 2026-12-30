@@ -342,10 +342,10 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return r;
     }
     if (t->kind == Kind::Interface) {
-        if (from == b.nil) return result("PsInterface{}");
+        if (from == b.nil) return result(t->cpp + "{}");
         if (from->kind != Kind::Class && from->kind != Kind::Interface) invalid();
         if (!cast && !inherits(from, t, binding_limit)) invalid();
-        return result("ps_interface((PsObject*)(" + e.code + ")," + t->interface_id() + ")");
+        return result("ps_interface<" + t->cpp + ">((PsObject*)(" + e.code + ")," + t->interface_id() + ")");
     }
     if (from == b.nil) {
         if (t->kind == Kind::Dynamic || (t->kind == Kind::Proc && !t->plain_code())) return result(t->cpp + "{}");

@@ -283,6 +283,7 @@ struct Type {
     Type* parent_helper = nullptr;
     Type* alias_of = nullptr; // strong alias, "type T"
     bool sealed = false;
+    bool raw_interface = false; // declared under $INTERFACES CORBA, without reference counting
     // An old-style object is a record with inheritance. Its table pointer is
     // an ordinary field of the first type that needs one.
     bool object_type = false, has_vmt = false;
@@ -316,7 +317,9 @@ struct Type {
         if (guid.empty()) return tag + "_id";
         String id = "ps_iid_";
         for (char ch : guid)
-            if (ch != '{' && ch != '}') id += ch == '-' ? '_' : ch >= 'a' && ch <= 'z' ? char(ch - 32) : ch;
+            if (raw_interface && !(ch >= '0' && ch <= '9') && !(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z'))
+                id += "_" + std::to_string(u8(ch)) + "_";
+            else if (ch != '{' && ch != '}') id += ch == '-' ? '_' : ch >= 'a' && ch <= 'z' && !raw_interface ? char(ch - 32) : ch;
         return id;
     }
     String class_table() const { return "((PsVmt*)&" + tag + "_vmt)"; }

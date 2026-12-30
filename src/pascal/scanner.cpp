@@ -1265,6 +1265,9 @@ struct State {
         else if (cmd == "pop") {
             if (saved.empty()) error(at, "$POP without $PUSH");
             mode = take_back(saved);
+        } else if (cmd == "interfaces") {
+            if (arg != "com" && arg != "corba" && arg != "default") error(at, "expected COM, CORBA or DEFAULT interfaces");
+            mode.raw_interfaces = arg == "corba";
         } else if (cmd == "packset") {
             if (arg == "default" || arg == "normal" || arg == "fixed") mode.pack_set = 0;
             else if (arg == "1" || arg == "2" || arg == "4" || arg == "8") mode.pack_set = arg.front() - '0';

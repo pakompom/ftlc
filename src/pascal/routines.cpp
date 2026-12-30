@@ -22,7 +22,7 @@ static String operator_name(At at) {
         {"positive", "+"}, {"negative", "-"}, {"logicalnot", "not"}, {"bitwisenot", "not"},
         {"logicaland", "and"}, {"logicalor", "or"}, {"logicalxor", "xor"},
         {"bitwiseand", "and"}, {"bitwiseor", "or"}, {"bitwisexor", "xor"},
-        {"leftshift", "shl"}, {"rightshift", "shr"}, {"implicit", ":="}, {"explicit", "explicit"}
+        {"leftshift", "shl"}, {"rightshift", "shr"}, {"in", "in"}, {"symmetricdifference", "><"}, {"implicit", ":="}, {"explicit", "explicit"}
     };
     for (auto entry : names) if (name == entry.first) return String(entry.second);
     error(*at, "unsupported operator '" + at->spelling() + "'");

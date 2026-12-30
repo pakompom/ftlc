@@ -234,7 +234,8 @@ static void property(Parser& p, Type* t, bool class_member) {
     }
 }
 
-static String interface_guid(At id) {
+static String interface_guid(At id, bool raw) {
+    if (raw && id->kind == TK::Text && !id->text().empty()) return id->text(); // any name will do
     String guid = fold(id->text());
     bool valid = id->kind == TK::Text && guid.size() == 38 && guid.front() == '{' && guid.back() == '}';
     for (usize i = 1; valid && i < 37; ++i) {
@@ -314,7 +315,10 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         p.scope->helpers.push_back({type, p.c.binding_limit()});
     }
     if (k == Kind::Class) type->base = p.b.object;
-    if (k == Kind::Interface) {
+    if (k == Kind::Interface && keyword->mode.raw_interfaces) {
+        type->raw_interface = true;
+        type->cpp = "PsRawInterface";
+    } else if (k == Kind::Interface) {
         if (auto* root = p.c.system.local("iinterface")) type->base = root->type;
     }
     if (keyword->text() == "objcclass") {
@@ -345,13 +349,15 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
                 if (t == type) error(*id, "circular inheritance");
             if (k == Kind::Class && parent->kind == Kind::Interface) type->interfaces.push_back(parent);
             else type->base = parent;
+            if (k == Kind::Interface && type->raw_interface != parent->raw_interface)
+                error(*id, "an interface and its ancestor must both be COM or both CORBA");
             while (p.take(",")) type->interfaces.push_back(ancestor());
             p.expect(")");
             // "class(TBase);" defines a fieldless subclass. "class;" is a forward declaration.
             if (p.is(";")) return type;
         }
         if (k == Kind::Interface && p.take("[")) {
-            type->guid = interface_guid(p.next());
+            type->guid = interface_guid(p.next(), type->raw_interface);
             p.expect("]");
         }
     }

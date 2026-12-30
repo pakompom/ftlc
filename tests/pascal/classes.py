@@ -504,3 +504,59 @@ begin
   WriteLn(A.Get, ' ', B.Get)
 end.
 """, "2 2\n", flags=flags)
+
+
+def test_corba_interfaces(compiler, work):
+    # Any class can implement an unmanaged interface, and references to it
+    # neither extend nor end the life of the object.
+    source = """
+program Corba;
+{$mode objfpc}{$H+}
+uses SysUtils;
+type
+  {$interfaces corba}
+  IName = interface ['name']
+    function Name: string;
+  end;
+  ISized = interface(IName) ['sized item']
+    function Size: Integer;
+  end;
+  {$interfaces com}
+  ICounted = interface
+    procedure Hello;
+  end;
+  TItem = class(TObject, ISized, IName)
+    FSize: Integer;
+    destructor Destroy; override;
+    function Name: string; virtual;
+    function Size: Integer;
+  end;
+  TBig = class(TItem)
+    function Name: string; override;
+  end;
+  TBoth = class(TInterfacedObject, ICounted, IName)
+    destructor Destroy; override;
+    procedure Hello;
+    function Name: string;
+  end;
+destructor TItem.Destroy; begin WriteLn('free ', FSize); inherited end;
+function TItem.Name: string; begin Result := 'item' end;
+function TItem.Size: Integer; begin Result := FSize end;
+function TBig.Name: string; begin Result := 'big' end;
+destructor TBoth.Destroy; begin WriteLn('free both'); inherited end;
+procedure TBoth.Hello; begin WriteLn('hello') end;
+function TBoth.Name: string; begin Result := 'both' end;
+procedure Show(const X: IName); begin WriteLn(X.Name) end;
+var Item: TItem; Named: IName; Sized: ISized; Counted: ICounted; Both: TBoth;
+begin
+  Item := TBig.Create; Item.FSize := 7;
+  Sized := Item; Named := Sized; Show(Named); Show(Item);
+  WriteLn(Sized.Size, ' ', Assigned(Named), ' ', Named = nil, ' ', SizeOf(Named));
+  Sized := nil; Named := nil; WriteLn('alive'); Item.Free;
+  Both := TBoth.Create; Counted := Both; Named := Both; Named.Name; Named := nil;
+  Counted.Hello; Counted := nil; WriteLn('done')
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source,
+              "big\nbig\n7 TRUE FALSE 8\nalive\nfree 7\nhello\nfree both\ndone\n", flags=flags)
