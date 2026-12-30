@@ -988,3 +988,216 @@ end.
     calc.write_text(text.replace(private, "").replace("uses Other;\n", "uses Other;\n" + private))
     build(2, "22\n")
     build(0, "22\n")
+
+
+def test_call_contracts(compiler, work):
+    # The body decides whether a call returns, and the implementation's
+    # directives whether the caller needs a copy of the body.
+    (work / "main.pas").write_text("""program Main;
+{$mode delphi}
+uses SysUtils, Actions;
+begin
+  try
+    DoWork;
+    WriteLn('returned')
+  except
+    WriteLn('caught')
+  end
+end.
+""")
+
+    def actions(directive, body):
+        (work / "Actions.pas").write_text(f"""unit Actions;
+{{$mode delphi}}
+interface
+procedure DoWork;
+implementation
+uses SysUtils;
+procedure DoWork; {directive}
+begin {body} end;
+end.
+""")
+
+    build = _track_objects(compiler, work, 2)
+    actions("", "raise Exception.Create('stop')")
+    build(2, "caught\n")
+    actions("", "WriteLn('working')")
+    build(2, "working\nreturned\n")
+    actions("inline;", "WriteLn('working')")
+    build(2, "working\nreturned\n")
+    actions("", "WriteLn('working')")
+    build(2, "working\nreturned\n")
+    actions("", "WriteLn('other')")
+    build(1, "other\nreturned\n")
+
+
+def test_external_binding_dependencies(compiler, work):
+    (work / "main.pas").write_text("program Main; uses Client; begin Show end.\n")
+    (work / "Client.pas").write_text("""unit Client;
+interface
+procedure Show;
+implementation
+uses Actions;
+procedure Show; begin WriteLn(Convert(65), ' ', Convert(97)) end;
+end.
+""")
+    build = _track_objects(compiler, work, 2)
+    for count, name, expected in (2, "toupper", "65 65\n"), (2, "tolower", "97 97\n"), (0, "tolower", "97 97\n"):
+        (work / "Actions.pas").write_text(f"""unit Actions;
+interface
+function Convert(N: LongInt): LongInt; cdecl;
+implementation
+function Convert(N: LongInt): LongInt; cdecl; external 'c' name '{name}';
+end.
+""")
+        build(count, expected)
+
+
+def test_moved_header(compiler, work):
+    # The same header takes its default from another constant.
+    (work / "main.pas").write_text("program Main; {$mode delphi} uses Calc; begin WriteLn(Value) end.\n")
+    (work / "Rates.pas").write_text("unit Rates; interface const Price = 11; implementation end.\n")
+    price, value = "const Price = 22;\n", "function Value(X: Integer = Price): Integer;\n"
+    build = _track_objects(compiler, work, 2)
+    for count, order, expected in (2, value + price, "11\n"), (2, price + value, "22\n"), (0, price + value, "22\n"):
+        (work / "Calc.pas").write_text(f"""unit Calc;
+{{$mode delphi}}
+interface
+uses Rates;
+{order}implementation
+function Value(X: Integer): Integer;
+begin Result := X end;
+end.
+""")
+        build(count, expected)
+
+
+def test_copied_body_helpers(compiler, work):
+    # Nothing in the inline body names the helper that replaces a method.
+    (work / "main.pas").write_text("program Main; {$mode delphi} uses Calc; begin WriteLn(Value) end.\n")
+    value = "function Value: Integer;\nvar D: TData;\nbegin Result := D.ReadValue end;\n"
+    helper = "type TOverride = record helper for TData\n  function ReadValue: Integer;\nend;\n"
+    build = _track_objects(compiler, work, 2)
+    for count, order, expected in ((2, value + helper, "11\n"), (2, helper + value, "22\n"),
+                                   (0, helper + value, "22\n"), (2, value + helper, "11\n")):
+        (work / "Calc.pas").write_text(f"""unit Calc;
+{{$mode delphi}}
+interface
+type TData = record
+  function ReadValue: Integer;
+end;
+function Value: Integer; inline;
+implementation
+function TData.ReadValue: Integer;
+begin Result := 11 end;
+{order}function TOverride.ReadValue: Integer;
+begin Result := 22 end;
+end.
+""")
+        build(count, expected)
+
+
+def test_copied_body_operators(compiler, work):
+    (work / "main.pas").write_text("program Main; {$mode objfpc} uses Calc; begin WriteLn(Value) end.\n")
+    (work / "Numbers.pas").write_text("""unit Numbers;
+{$mode objfpc}
+interface
+type TNum = record N: Integer end;
+operator + (A: TNum; B: Int64): Integer;
+implementation
+operator + (A: TNum; B: Int64): Integer;
+begin Result := 11 end;
+end.
+""")
+    private = "operator + (A: TNum; B: Integer): Integer;\nbegin Result := %d end;\n"
+    value = "function Value: Integer;\nvar A: TNum; B: Integer;\nbegin A.N := 0; B := 5; Result := A + B end;\n"
+    build = _track_objects(compiler, work, 3)
+    for count, text, expected in ((3, value, "11\n"), (2, private % 22 + value, "22\n"),
+                                  (0, private % 22 + value, "22\n"), (1, private % 33 + value, "33\n"),
+                                  (2, value + private % 33, "11\n")):
+        (work / "Calc.pas").write_text(f"""unit Calc;
+{{$mode objfpc}}
+interface
+function Value: Integer; inline;
+implementation
+uses Numbers;
+{text}end.
+""")
+        build(count, expected)
+
+
+def test_specialization_dependencies(compiler, work):
+    # Specialized methods depend on the units that declare their arguments,
+    # and not on the private declarations of any other.
+    for i in 1, 2:
+        (work / f"Box{i}.pas").write_text(f"""unit Box{i};
+{{$mode delphi}}
+interface
+type
+  TBox{i}<T> = class
+    class function Size: Integer; static;
+  end;
+implementation
+class function TBox{i}<T>.Size: Integer;
+begin Result := SizeOf(T) end;
+end.
+""")
+    (work / "main.pas").write_text("""program Main;
+{$mode delphi}
+uses Box1, Box2, Rate, Data;
+type
+  TFirst = TBox1<Integer>;
+  TSecond = TBox2<TArray<TItem>>;
+  TThird = TBox2<TItem>;
+begin WriteLn(TFirst.Size, ' ', TSecond.Size, ' ', TThird.Size, ' ', Price) end.
+""")
+
+    def rate(extra):
+        (work / "Rate.pas").write_text(f"""unit Rate;
+interface
+function Price: Integer;
+implementation
+const Extra = {extra};
+function Price: Integer;
+begin Result := Extra end;
+end.
+""")
+
+    def data(fields):
+        (work / "Data.pas").write_text(f"""unit Data;
+interface
+type
+  TPart = record {fields}: Integer end;
+  TItem = record Part: TPart end;
+implementation
+end.
+""")
+
+    build = _track_objects(compiler, work, 4)
+    rate(5)
+    data("A")
+    build(4, "4 8 4 5\n")
+    rate(6)
+    build(1, "4 8 4 6\n")
+    data("A, B")
+    build(2, "4 8 8 6\n")
+
+
+def test_stable_groups(compiler, work):
+    # Another private method does not move its unit or any other.
+    names = [f"U{i}" for i in range(12)]
+    for name in names:
+        (work / f"{name}.pas").write_text(
+            f"unit {name};\ninterface\nfunction Get{name}: Integer;\nimplementation\n"
+            f"function Get{name}: Integer; begin Result := 1 end;\nend.\n")
+    (work / "main.pas").write_text(
+        f"program Main; uses {', '.join(names)}; begin WriteLn({' + '.join('Get' + n for n in names)}) end.\n")
+    build = _track_objects(compiler, work, 5)
+    build(5, "12\n")
+    edited = work / "U7.pas"
+    text = edited.read_text()
+    for count in 1, 2, 3:
+        extra = "".join(f"type T{i} = class procedure Act; end;\nprocedure T{i}.Act; begin end;\n" for i in range(count))
+        edited.write_text(text.replace("implementation\n", "implementation\n" + extra))
+        # The new class also changes the tables that the program owns.
+        build(2, "12\n")

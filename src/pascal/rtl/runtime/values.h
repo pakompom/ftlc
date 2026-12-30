@@ -228,6 +228,7 @@ template<class C> struct PsText {
     template<int N> explicit PsText(const PsShort<N>& s) {
         *this = PsText<C>(PsText<char>(s.data(), s.size()));
     }
+    // Between UTF-8 and UTF-16, reading a narrow string by its own code page.
     template<class D> explicit PsText(const PsText<D>& s) {
         intptr_t n = s.size(), len = 0, i = 0;
         if (!n) return;
@@ -393,6 +394,40 @@ PS_LOCAL PsStr ps_uint_to_str(uint64_t n, bool negative = false) {
 }
 PS_LOCAL PsStr ps_int_to_str(int64_t n) { return ps_uint_to_str(n < 0 ? 0 - uint64_t(n) : uint64_t(n), n < 0); }
 
+// A character that the code page lacks becomes a question mark.
+PS_LOCAL PsStr ps_encode_text(const PsWide& text, uint16_t cp) {
+    PsStr out;
+    if (cp == 1251 || cp == 1252) {
+        intptr_t i = 0, n = 0, size = text.size();
+        out.resize(size);
+        while (i < size) {
+            unsigned c = ps_decode(text.ptr, i, size);
+            unsigned b = c < 128 ? c : 128;
+            while (b < 256 && ps_decode_byte(b, cp) != c) ++b;
+            out.ptr[n++] = char(b == 256 || c == 0xfffd ? '?' : b);
+        }
+        out.resize(n);
+        if (n) out.header()->codepage = cp;
+    } else if (cp == 65001) out = PsStr(text);
+    else throw std::invalid_argument("Unsupported code page");
+    return out;
+}
+// An assignment follows the selected code page, unlike files and the console.
+inline PsStr ps_narrow(const PsWide& s) {
+    return ps_default_codepage == 65001 ? PsStr(s) : ps_encode_text(s, ps_default_codepage);
+}
+inline PsStr ps_utf8_encode(const PsWide& s) { return PsStr(s); }
+inline PsStr ps_utf8_encode(const PsStr& s) {
+    return !s.ptr || s.code_page() == 65001 ? s : PsStr(PsWide(s));
+}
+inline PsWide ps_utf8_decode(PsStr s) {
+    if (s.ptr && s.header()->codepage != 65001) {
+        ps_unique(s);
+        s.header()->codepage = 65001;
+    }
+    return PsWide(s);
+}
+
 template<class C> uint16_t ps_string_code_page(const PsText<C>& s) {
     if (s.raw()) return s.header()->codepage;
     return sizeof(C) == 1 ? ps_default_codepage : 1200;
@@ -401,23 +436,7 @@ template<class C> uint16_t ps_string_code_page(const PsText<C>& s) {
 PS_LOCAL void ps_set_code_page(PsStr& s, uint16_t cp, bool convert) {
     if (!cp) cp = ps_default_codepage;
     if (!s.raw() || cp == ps_string_code_page(s)) return;
-    if (convert && cp != 65535) {
-        PsWide text(s);
-        if (cp == 65001) s = PsStr(text);
-        else if (cp == 1251 || cp == 1252) {
-            PsStr bytes;
-            bytes.resize(text.size());
-            intptr_t i = 0, n = 0;
-            while (i < text.size()) {
-                unsigned c = ps_decode(text.ptr, i, text.size());
-                unsigned b = c < 128 ? c : 128;
-                while (b < 256 && ps_decode_byte(b, cp) != c) ++b;
-                bytes.ptr[n++] = char(b == 256 || c == 0xfffd ? '?' : b);
-            }
-            bytes.resize(n);
-            s = bytes;
-        } else throw std::invalid_argument("Unsupported code page");
-    }
+    if (convert && cp != 65535) s = ps_encode_text(PsWide(s), cp);
     ps_unique(s);
     s.header()->codepage = cp;
 }

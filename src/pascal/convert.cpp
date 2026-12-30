@@ -165,7 +165,7 @@ static String typed_string(Compiler& c, Expr& e, bool wide) {
             code = "(" + code + ").data()," + std::to_string(from->high - from->low + 1);
         code = String(input_wide ? "PsWide(" : "PsStr(") + code + ")";
     }
-    if (input_wide != wide) code = String(wide ? "PsWide(" : "PsStr(") + code + ")";
+    if (input_wide != wide) code = String(wide ? "PsWide(" : "ps_narrow(") + code + ")";
     return code;
 }
 
@@ -481,6 +481,11 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         r.demand.constant = true;
         return r;
     }
+    if (from->kind == Kind::Bool && t->kind == Kind::Bool) {
+        if (e.constant) return ordinal_value(t, !e.value ? 0 : t->wide_bool() ? -1 : 1, false);
+        String value = "(bool)(" + e.code + ")";
+        return result(t->wide_bool() ? "((" + t->cpp + ")-(int)" + value + ")" : "(" + value + ")");
+    }
     if (t->ordinal() && e.constant) {
         if (!cast && pos->mode.range_check) {
             bool negative = !from->uns && e.value < 0;
@@ -518,7 +523,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     if (t->kind == Kind::Class && from->kind == Kind::Interface)
         return result("((" + t->cpp + ")(PsObject*)(" + e.code + "))");
     if (t->kind == Kind::Proc && from->kind == Kind::Proc && ((t->of_object && from->of_object) || (t->nested && from->nested))) {
-        return result(t->cpp + "((PsCode)(" + e.code + ").code,(" + e.code + ").data)");
+        return result(t->cpp + "(" + e.code + ")");
     }
     if (((t->ordinal() || t->real()) && (from->ordinal() || from->real())) ||
         (t->pointer() && from->pointer()) || (t->kind == Kind::Proc && (from->pointer() || from->kind == Kind::Proc)) ||

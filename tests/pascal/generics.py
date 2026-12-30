@@ -687,3 +687,70 @@ begin WriteLn(TCache<Integer>.N) end.
     for text in (source, alias):
         for flags in ((), ("--separate",)):
             check(compiler, work, text, "42\n42\n", files={"Config.pas": config}, flags=flags)
+
+
+def test_unused_generics(compiler, work):
+    # A generic that nothing specializes still has to use names that exist.
+    header = """
+program Unused;
+{$mode delphi}
+type
+  TBase = class
+    procedure Greet;
+  end;
+  TBox<T> = class
+    Value: T;
+    procedure Put(const X: T);
+  end;
+  TPair<K: class; V: TBase> = record
+    Key: K;
+    Item: V;
+    procedure Go;
+  end;
+  TLine<const N: Integer> = record
+    Items: array[1..N] of Integer;
+    function Sum: Integer;
+  end;
+procedure TBase.Greet; begin end;
+"""
+    box = "procedure TBox<T>.Put(const X: T); begin %s end;\n"
+    pair = "procedure TPair<K, V>.Go; begin %s end;\n"
+    line = "function TLine<N>.Sum: Integer; var I: %s; begin Result := 0; for I := 1 to N do Inc(Result, Items[I]) end;\n"
+    swap = "function Swap<T>(A: T): T; begin %s end;\n"
+    good = [box % "Value := X", pair % "Item.Greet; Key.Free", line % "Integer", swap % "Result := A"]
+    for flags in ((), ("--separate",)):
+        # Only the argument can tell what these mean, or that they are wrong.
+        dependent = [box % "Value.Missing(X); with X do Anything; Value := X + 1",
+                     pair % "WriteLn(Key.Size); Item.Greet", line % "Integer", swap % "Result := A.Next^[0]"]
+        for bodies in (good, dependent):
+            check(compiler, work, header + "".join(bodies) + "begin WriteLn('ok') end.\n", "ok\n", flags=flags)
+        for i, bad, name in ((0, box % "Vaule := X", "identifier 'Vaule'"),
+                             (1, pair % "Item.Greet; WriteLn(Kye.ClassName)", "identifier 'Kye'"),
+                             (2, line % "Integr", "type 'Integr'"),
+                             (3, swap % "Result := B", "identifier 'B'")):
+            reject(compiler, work, header + "".join(good[:i] + [bad] + good[i + 1:]) + "begin end.\n",
+                   "error: unknown " + name, flags=flags)
+
+
+def test_late_constructor_order(compiler, work):
+    # Specializations used only by a body start in the order of their use,
+    # like declared ones, and finish in the opposite one.
+    source = """
+program Order;
+{$mode delphi}
+type
+  TBox<T> = class
+    class constructor Init;
+    class destructor Done;
+    class var N: Integer;
+  end;
+%sclass constructor TBox<T>.Init; begin Write('i', SizeOf(T), ' ') end;
+class destructor TBox<T>.Done; begin Write('f', SizeOf(T), ' ') end;
+begin
+  TBox<Byte>.N := 9; TBox<Integer>.N := 100; TBox<Int64>.N := 1;
+  Write('run ')
+end.
+"""
+    for names in "", "TA = TBox<Byte>; TB = TBox<Integer>; TC = TBox<Int64>;\n":
+        for flags in ((), ("--separate",)):
+            check(compiler, work, source % names, "i1 i4 i8 run f8 f4 f1 ", flags=flags)

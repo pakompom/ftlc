@@ -2,6 +2,8 @@
 
 import subprocess
 
+from separate_support import launch
+
 
 def _sources(work, name, source, files):
     for path, text in (files or {}).items():
@@ -19,8 +21,7 @@ def check(compiler, work, source, expected="", *, name="main.pas", files=None,
         cmd = [compiler, level, "-j4", *flags, name, "-o", "app"]
         build = subprocess.run(cmd, cwd=work, capture_output=True, text=True)
         assert build.returncode == 0, (cmd, build.stderr)
-        run = subprocess.run([work / "app", *args], cwd=work, text=True, capture_output=True, timeout=10)
-        assert (run.returncode, run.stdout, run.stderr) == (status, expected, stderr), (cmd, run)
+        launch(work, "app", (status, expected, stderr), args)
 
 
 def reject(compiler, work, source, message, *, name="main.pas", files=None, flags=()):

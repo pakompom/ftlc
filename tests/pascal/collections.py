@@ -127,3 +127,31 @@ begin
   D.Free
 end.
 """, "77\n1 99\n")
+
+
+def test_text_and_character_order(compiler, work):
+    # The default comparer agrees with the comparison operators, and its
+    # hash with its equality, also between code pages.
+    check(compiler, work, """
+program Keys;
+{$mode delphi}
+uses cwstring, Generics.Defaults, Generics.Collections;
+var A, B, X: RawByteString; D: TDictionary<RawByteString, Integer>; L: TList<AnsiChar>; N: TList<ShortInt>;
+    C: AnsiChar; I: ShortInt;
+begin
+  SetLength(A, 1); A[1] := AnsiChar(192); SetCodePage(A, 1251, False);
+  B := UTF8Encode(WideChar(1040)); X := UTF8Encode(WideChar(1041));
+  D := TDictionary<RawByteString, Integer>.Create;
+  D.Add(A, 1);
+  Write(A = B, ' ', D.ContainsKey(B), ' ', D.ContainsKey(X), ' ');
+  D.AddOrSetValue(B, 2);
+  WriteLn(D.Count, ' ', D[A]);
+  D.Free;
+  L := TList<AnsiChar>.Create; N := TList<ShortInt>.Create;
+  for C in [#200, 'A', #0, #128] do begin L.Add(C); N.Add(ShortInt(Ord(C))) end;
+  L.Sort; N.Sort;
+  for C in L do Write(Ord(C), ' ');
+  for I in N do Write(I, ' ');
+  WriteLn; L.Free; N.Free
+end.
+""", "TRUE TRUE FALSE 1 2\n0 65 128 200 -128 -56 0 65 \n")

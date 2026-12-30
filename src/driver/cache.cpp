@@ -573,6 +573,7 @@ inline pid_t fork_child() {
 #else
     pid_t pid = fork();
     if (pid < 0) Ftl::fatal("cannot run a child process: %s", std::strerror(errno));
+    if (!pid) restart_threads_after_fork();
     return pid;
 #endif
 }

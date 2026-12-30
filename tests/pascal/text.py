@@ -1,3 +1,6 @@
+import re
+import subprocess
+
 from pascal.support import check, reject
 
 
@@ -107,3 +110,80 @@ begin
   C := A; C := C + A; WriteLn(StringCodePage(C), ' ', Length(C))
 end.
 """, "FALSE\n65001 1040 192\n65001 1040 192\nTRUE FALSE\n1251 2\n")
+
+
+def test_default_code_page(compiler, work):
+    # Assigning wide text uses the selected code page. UTF8Encode and
+    # UTF8Decode name theirs, whatever the operand is marked with.
+    check(compiler, work, """
+program Pages;
+{$mode delphi}
+uses cwstring;
+var W: UnicodeString; S: AnsiString; A: RawByteString; T: UTF8String;
+procedure Show(const X: RawByteString);
+var C: AnsiChar;
+begin Write(StringCodePage(X)); for C in X do Write(' ', Ord(C)); WriteLn end;
+begin
+  SetMultiByteConversionCodePage(1251);
+  W := WideChar(1040); W := W + WideChar(8984);
+  S := W; Show(S); T := UTF8Encode(W); Show(T); A := T; S := A; Show(S);
+  WriteLn(Ord(UnicodeString(S)[1]));
+  SetMultiByteConversionCodePage(65001);
+  S := W; Show(S);
+  SetLength(A, 1); A[1] := AnsiChar(192); SetCodePage(A, 1251, False);
+  Show(UTF8Encode(A));
+  A := UTF8Encode(WideChar(1040)); SetCodePage(A, 1251, False);
+  W := UTF8Decode(A); Write(Length(W), ' ', Ord(W[1]), ' ');
+  W := UnicodeString(A); WriteLn(Length(W), ' ', Ord(W[1]), ' ', StringCodePage(A))
+end.
+""", """1251 192 63
+65001 208 144 226 140 152
+65001 208 144 226 140 152
+1040
+65001 208 144 226 140 152
+65001 208 144
+1 1040 2 1056 1251
+""")
+
+
+def test_literal_lengths(compiler, work):
+    check(compiler, work, """
+program Lengths;
+{$mode delphi}
+uses cwstring;
+type TCode = string[3];
+var W: UnicodeString; S: UTF8String; C: TCode;
+begin
+  W := #$0410#$0411; S := UTF8Encode(W);
+  WriteLn(Length(UTF8Encode(#$0410#$0411)), ' ', Length(S), ' ', UTF8Encode(#$0410#$0411) = S);
+  WriteLn(Length(UTF8Encode(WideChar(1040))), ' ', Length(UTF8Encode(#$0410#$0411) + '!'), ' ', Length(S + '!'));
+  C := TCode('ABCDE');
+  WriteLn(Length(TCode('ABCDE')), ' ', Length(C), ' ', TCode('ABCDE') = C, ' ', TCode('ABC') = C, ' ', C < TCode('ABCDE'))
+end.
+""", "4 4 TRUE\n2 5 5\n5 3 FALSE TRUE TRUE\n")
+
+
+def test_sum_order(compiler, work):
+    # A sum of two reads a variable on the left last. A longer one saves it.
+    source = """
+program Order;
+{$mode delphi}
+var S: AnsiString; W: UnicodeString;
+function Change: AnsiString; begin S := 'new'; Result := '!' end;
+function ChangeWide: UnicodeString; begin W := 'new'; Result := '!' end;
+begin
+  S := 'old'; Write(S + Change, ' ');
+  S := 'old'; Write(Concat(S, Change), ' ');
+  S := 'old'; Write(S + Change + '.', ' ');
+  S := 'old'; Write(Concat(S, Change, '.'), ' ');
+  S := 'old'; Write(Concat('>', S, Change), ' ');
+  S := 'old'; S := S + Change; Write(S, ' ');
+  S := 'old'; Write(Change + S, ' ');
+  W := 'old'; W := W + ChangeWide; WriteLn(W);
+  S := 'ab'; WriteLn(Concat(S, S, S, S, S, S))
+end.
+"""
+    check(compiler, work, source, "new! new! old!. old!. >old! new! !new new!\nabababababab\n")
+    cpp = subprocess.check_output([compiler, "--emit-cpp", "main.pas"], cwd=work, text=True)
+    # Six operands are joined at once, without intermediate strings.
+    assert re.search(r"ps_concat<char>\(\{+(\w+)(,\1){5},?\}+\)", cpp), re.findall("ps_concat[^;]*", cpp)[-4:]

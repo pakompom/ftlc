@@ -57,6 +57,10 @@ python3 -B tests/separate.py build/ftlc -j8 driver templates
 python3 -B tests/separate.py build/ftlc driver.header_search
 ```
 
+macOS scans every new program before it starts, which takes most of the time.
+With `--reuse DIR` a program that passed before is not started again as long
+as its bytes and its inputs are the same. Run without it before a release.
+
 Each case has a fresh directory and cache. Use `-j` to set the number of cases
 in parallel or pass the `group.case` name printed on failure to rerun one.
 See [the C++ tests](../tests/cpp/cases.py) for examples of `Program` and

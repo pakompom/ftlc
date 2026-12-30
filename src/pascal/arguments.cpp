@@ -16,6 +16,28 @@ String Actual::bound_value() const {
     return "(" + operand.code + ").size()";
 }
 
+bool overwritten(const Vec<Actual>& args, usize index) {
+    const Actual& text = args[index];
+    if (text.pass != Pass::Const || text.form != Actual::Value || !text.operand.lvalue ||
+        (text.formal->kind != Kind::String && text.formal->kind != Kind::Dynamic)) return false;
+    // A plain variable, as opposed to a reference to an unknown one.
+    auto variable = [](const Expr& e) -> const Symbol* {
+        const Symbol* s = e.sym;
+        if (!s || s->role != Role::Var || s->absolute) return nullptr;
+        if (Routine* r = s->frame())
+            for (const Param& p : r->params)
+                if (p.name == s->name && p.pass != Pass::Value) return nullptr;
+        return s;
+    };
+    const Symbol* source = variable(text.operand);
+    for (const Actual& x : args) {
+        if (x.pass != Pass::Var || (x.formal != text.formal && x.formal->kind != Kind::Untyped)) continue;
+        const Symbol* target = variable(x.operand);
+        if (!source || !target || source == target) return true;
+    }
+    return false;
+}
+
 Vec<Step> schedule(const Vec<Actual>& args, const Vec<Argument>& demands, const Expr& callee,
                    unsigned reserved, bool receiver, bool indirect, bool delphi, bool cdecl) {
     Vec<Step> steps;

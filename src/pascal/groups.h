@@ -33,6 +33,14 @@ private:
         Hash128 interface; // without the headers of its own routines
         Hash128 declarations, implementation;
         Vec<Hash128> exported;
+        // How to call its routines, as far as an implementation decides. Under
+        // no name if a caller need not mention one, as with property accessors.
+        UnorderedMap<const Lexeme*, Hash128> contracts;
+        Vec<const Routine*> operators; // private ones, found without a name
+        // Where each routine starts and how many tokens they take up to there.
+        struct Gap { At at; usize before; };
+        Vec<Gap> gaps;
+        usize place(At begin, At at) const;
         Vec<const Lexeme*> words; // each identifier in the unit once
         usize tokens = 0;
     };
@@ -42,7 +50,7 @@ private:
     Vec<Vec<Routine*>> members;
     // Anything created past these belongs to a specialization that only a
     // routine body asked for. Several groups can contain identical copies.
-    usize known_types, known_functions;
+    usize known_types, known_functions, known_generics;
 
     // Units with generics, whose specializations can register late class
     // constructors. Specializations that the declarations ask for have their
@@ -64,6 +72,7 @@ private:
     bool on_demand(Routine* r) const;
     void bind(Routine* r, Body& out);
     void examine(Routine* r);
+    void check_unused_generics(usize group);
 
     const Root& root();
     String startup(usize group, Body& out);
@@ -75,10 +84,13 @@ private:
 
     const Unit& hashes(Module* m) const { return units.at(m); }
     void hash_units();
+    void hash_contracts();
+    template<class F> static void add_contracts(Hasher& h, const Unit& unit, F&& relevant);
     Hash128 hash(Range range, Vec<Range> skip = {}) const;
     Hash128 hash(Routine* r) const;
     Hash128 visible(Module* m);
     Hash128 own(Module* m) const;
+    void add_specializations(Hasher& h, usize group);
     bool reads_heap_status() const;
     String result(Routine* r) const;
     bool unchanged(const String& imports);

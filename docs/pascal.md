@@ -64,8 +64,9 @@ again in a scope that holds the arguments, so constants, layouts, nested
 types and overloads can depend on a parameter. Other names keep the meaning
 they had at the declaration. A specialization has one identity per
 declaration and argument list across units, and its generated names follow
-from both. A generic that is never specialized is only checked for its
-overall structure.
+from both. A generic that is never specialized is bound once with
+independent arguments, which reports names that cannot exist and leaves
+everything that depends on an argument to the specializations.
 
 An anonymous routine that uses variables of the calls around it moves them
 into a counted cell shared by all closures of that call. A variable declared

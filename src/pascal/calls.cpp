@@ -686,8 +686,11 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
             if (!saved.empty()) saved[i] += prefix.substr(start);
         }
     }
-    for (usize i = 0; i < actual.size(); ++i)
-        if (actuals[i].empty()) actuals[i] = actual[i].lower(*this);
+    for (usize i = 0; i < actual.size(); ++i) {
+        if (!actuals[i].empty()) continue;
+        actuals[i] = actual[i].lower(*this);
+        if (calls::overwritten(actual, i)) actuals[i] = actual[i].formal->cpp + "(" + actuals[i] + ")";
+    }
     Type* ret = r ? r->result : callee.type->result;
     c.reference(r);
     String code;

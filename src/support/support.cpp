@@ -37,18 +37,22 @@ char* map_aligned_chunks(usize n) {
 #endif
     return reinterpret_cast<char*>(aligned);
 }
+struct ChunkRegion {
+    Mutex mu;
+    char* next = nullptr;
+    usize left = 0;
+};
+ChunkRegion chunk_region;
 void* map_chunk() {
     constexpr usize per_region = 16;
-    static Mutex mu;
-    static char* next = nullptr;
-    static usize left = 0;
+    ChunkRegion& c = chunk_region;
     {
-        Guard lock(mu);
-        if (!left && (next = map_aligned_chunks(per_region))) left = per_region;
-        if (left) {
-            void* r = next;
-            next += arena_chunk_size;
-            --left;
+        Guard lock(c.mu);
+        if (!c.left && (c.next = map_aligned_chunks(per_region))) c.left = per_region;
+        if (c.left) {
+            void* r = c.next;
+            c.next += arena_chunk_size;
+            --c.left;
             return r;
         }
     }
@@ -129,9 +133,11 @@ struct Pool {
     Mutex mu;
     u32 placed = 0;
 };
+Pool* current_pool = nullptr;
 Pool& pool() {
-    static Pool* p = new Pool;
-    return *p;
+    static Pool* first = current_pool = new Pool;
+    static_cast<void>(first);
+    return *current_pool;
 }
 thread_local u32 worker_placed = 0;
 void pin_thread(const CpuMask& m) {
@@ -213,6 +219,14 @@ void front_end_cache_group(bool on) {
     }
 }
 bool in_parallel_job() { return in_job; }
+// Only the calling thread exists in a forked child. Another one may have held
+// any of these locks at that moment, and the pool would wait for its workers.
+void restart_threads_after_fork() {
+    pool();
+    current_pool = new Pool;
+    ::new (static_cast<void*>(&chunk_region)) ChunkRegion;
+    ::new (static_cast<void*>(&chunk_prefetch())) ChunkPrefetch;
+}
 thread_local jmp_buf* worker_fatal_jmp = nullptr;
 template <class F>
 static void catch_worker_fatal(F&& fn) {

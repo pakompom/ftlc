@@ -124,6 +124,10 @@ inline IntType integer_result(StringView op, IntType a, IntType b, bool integer3
         return {u8(max<int>(a.bytes, 4)), a.uns};
     if (a.bytes == 8 || b.bytes == 8) {
         bool signed64 = (a.bytes == 8 && !a.uns) || (b.bytes == 8 && !b.uns);
+        // Dividing takes any signed operand to Int64, but for a literal that
+        // a QWord can hold.
+        auto negative = [](IntType x) { return !x.uns && !(x.constant && x.value >= 0); };
+        if (op == "div" || op == "mod") signed64 |= negative(a) || negative(b);
         return {8, !signed64};
     }
     if (op == "and" && ((a.bytes == 4 && a.uns) || (b.bytes == 4 && b.uns)))

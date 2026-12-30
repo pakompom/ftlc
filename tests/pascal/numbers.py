@@ -600,3 +600,76 @@ begin
   Narrow(A,Min(1,B))
 end.
 """, "PBA7\nAP4\nBA4\nAB4\nBA4\n")
+
+
+def test_checked_steps(compiler, work):
+    # $Q+ covers every way to leave the range of a 64-bit integer.
+    check(compiler, work, """
+program Steps;
+{$mode delphi}
+{$Q+}{$R-}
+uses SysUtils;
+var X: Int64; U: QWord; I: Integer; Calls: Integer;
+    Items: array[0..1] of Int64;
+procedure Test(Which: Integer);
+begin
+  X := High(Int64); U := High(QWord);
+  try
+    case Which of
+      0: X := Succ(X);
+      1: Inc(X);
+      2: Inc(X, 5);
+      3: begin X := Low(Int64); X := Pred(X) end;
+      4: begin X := Low(Int64); X := Abs(X) end;
+      5: begin X := Low(Int64); Dec(X) end;
+      6: U := Succ(U);
+      7: Inc(U);
+      8: begin U := 0; Dec(U) end;
+      9: begin U := 0; U := Pred(U) end;
+      10: begin Dec(X, 7); Inc(X, 7); Dec(U); Inc(U); X := Abs(Pred(X)) end;
+    end;
+    Write('ok ')
+  except
+    on EIntOverflow do Write(Which, ' ')
+  end
+end;
+function Next: Integer; begin Inc(Calls); Result := 1 end;
+begin
+  for I := 0 to 10 do Test(I);
+  Inc(Items[Next]); WriteLn(Calls, ' ', Items[1]);
+  {$Q-} X := High(Int64); Inc(X); WriteLn(X = Low(Int64), ' ', Succ(High(Integer) + 0 * I) > 0)
+end.
+""", "0 1 2 3 4 5 6 7 8 9 ok 1 1\nTRUE TRUE\n")
+
+
+def test_round_integers(compiler, work):
+    check(compiler, work, """
+program Exact;
+{$mode delphi}
+var X: Int64; I: Integer;
+begin
+  X := 9007199254740993; I := -7;
+  WriteLn(Trunc(X), ' ', Round(X), ' ', Round(-X), ' ', Trunc(I), ' ', Round(I / 2), ' ', Trunc(9007199254740993))
+end.
+""", "9007199254740993 9007199254740993 -9007199254740993 -7 -4 9007199254740993\n")
+
+
+def test_mixed_division(compiler, work):
+    # A signed divisor or dividend makes the division signed, unless it is a
+    # constant that fits a QWord. Other operators stay unsigned.
+    check(compiler, work, """
+program Quotient;
+{$mode delphi}
+{$Q-}{$R-}
+var N: QWord; I: Integer;
+begin
+  N := High(QWord); I := -2;
+  WriteLn(N div I, ' ', N mod I, ' ', I div N, ' ', N div (-2));
+  I := 2;
+  WriteLn(N div I, ' ', N mod I, ' ', N div 2, ' ', N mod 2, ' ', N div Integer(2));
+  WriteLn(N div QWord(I), ' ', N mod QWord(I), ' ', N > I, ' ', N * 1, ' ', N - I)
+end.
+""", """0 -1 2 0
+0 -1 9223372036854775807 1 9223372036854775807
+9223372036854775807 1 TRUE 18446744073709551615 18446744073709551613
+""")

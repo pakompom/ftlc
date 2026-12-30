@@ -38,6 +38,10 @@ struct Actual {
     String lower(Parser& p, String* storage = nullptr, const String& length = {}) const;
 };
 
+// Whether a variable parameter of the same call can replace the text of a
+// const one, which then needs a reference of its own.
+bool overwritten(const Vec<Actual>& args, usize index);
+
 struct Step {
     enum Part : u8 { Operand, Bound, Receiver, Target };
     Part part;

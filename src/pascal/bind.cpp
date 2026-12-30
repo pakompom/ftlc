@@ -508,6 +508,7 @@ Type* Compiler::set_type(Type* base, i64 lo, i64 hi, At at) {
     Type* t = type(Kind::Set, at, "PsSet<" + std::to_string(first) + "," + std::to_string(bytes) + ">");
     t->base = base;
     t->bytes = bytes;
+    t->first_bit = int(first);
     t->low = lo;
     t->high = hi;
     return t;
@@ -791,8 +792,8 @@ void Compiler::setup() {
     bind(b.i64, {"int64","nativeint","ptrint","sizeint","intptr"});
     bind(b.u64, {"qword","uint64","nativeuint","ptruint","sizeuint","uintptr","tthreadid","tfpresourcehmodule"});
     bind(b.boolean, {"boolean"});
-    bind(scalar(Kind::Bool,"uint8_t",1,true), {"bytebool"});
-    bind(scalar(Kind::Bool,"uint16_t",2,true), {"wordbool"});
+    bind(scalar(Kind::Bool,"int8_t",1), {"bytebool"});
+    bind(scalar(Kind::Bool,"int16_t",2), {"wordbool"});
     bind(scalar(Kind::Bool,"int32_t",4), {"longbool"});
     bind(b.ch, {"char","ansichar"});
     bind(b.wch, {"widechar","unicodechar"});

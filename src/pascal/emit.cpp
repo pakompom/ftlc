@@ -39,7 +39,7 @@ static String parameter_list(Routine* r, bool names) {
 // C++ permits unwinding from [[noreturn]], while the Pascal directive
 // forbids an escaping raise. A routine starting with an unconditional
 // raise still satisfies the C++ contract, including across unit boundaries.
-static bool never_returns(const Routine* r) {
+bool never_returns(const Routine* r) {
     if (r->no_return) return true;
     if (!r->body) return false;
     const Token& first = r->body.begin[1]; // after begin

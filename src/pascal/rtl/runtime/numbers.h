@@ -53,6 +53,12 @@ template<class T> inline T ps_checked_sub(T x, T y) {
     if (__builtin_sub_overflow(x, y, &r)) ps_int_overflow();
     return r;
 }
+template<class T> inline T ps_checked_abs(T x) { return x < 0 ? ps_checked_sub<T>(0, x) : x; }
+template<class T, class N> inline void ps_checked_step(T& x, N by, bool down) {
+    T r;
+    if (down ? __builtin_sub_overflow(x, by, &r) : __builtin_add_overflow(x, by, &r)) ps_int_overflow();
+    x = r;
+}
 template<class T> inline T ps_checked_mul(T x, T y) {
     T r;
     if (__builtin_mul_overflow(x, y, &r)) ps_int_overflow();

@@ -11,6 +11,7 @@ CaseLabels::CaseLabels(Parser& parser) : p(parser), value(p.fresh()) {
     if (!t || selector.is_type || !(t->ordinal() || (!delphi && t->str())))
         error(*at, delphi ? "case selector must be an ordinal value" : "case selector must be an ordinal or string value");
     if (t->kind == Kind::ShortString) selector = p.convert(selector, p.b.str);
+    if (t->wide_bool()) selector = p.convert(selector, p.b.boolean);
     p.expect("of");
     if (finished() || p.is(";")) p.fail("expected case label");
 }
@@ -639,7 +640,12 @@ Expr Parser::lookup(At at) {
     Symbol* sym = where->lookup(id, binding_limit, &candidates, qualified);
     if (!sym && (!qualified || where == &c.system) && is_intrinsic(id))
         sym = c.define(&c.system, nullptr, Role::Intrinsic, b.nothing, id);
-    if (!sym) where->unknown(at, nullptr, qualified, binding_limit);
+    if (!sym) {
+        // The receiver of a with statement can have a type that depends on
+        // a parameter, and provide the name.
+        Independent report(c, withs.empty());
+        where->unknown(at, nullptr, qualified, binding_limit);
+    }
     if (sym->scope->owner && (sym->role == Role::Field || sym->role == Role::Property || sym->role == Role::Routine)) {
         Scope* frame = scope;
         while (frame && !frame->owner) frame = frame->parent;
