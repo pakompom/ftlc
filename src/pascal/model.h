@@ -273,6 +273,7 @@ struct Type {
     Type* meta = nullptr; // class of this class
     i64 low = 0, high = 0;
     i64 bytes = 0;
+    int first_bit = 0; // the element that a set's storage starts with
     bool uns = false, packed = false, wide = false, extended = false;
     bool pointer_math = false; // retained from the ^T declaration, independent of the current switch
     int alignment = 8;
@@ -295,6 +296,9 @@ struct Type {
     bool reference = false; // counted closure, "reference to function"
     bool nested = false; // a routine and the frame around it
     bool late = false; // created while binding a routine body
+    // ByteBool, WordBool and LongBool hold any integer and are true unless it
+    // is zero. Storing a truth value sets every bit.
+    bool wide_bool() const { return kind == Kind::Bool && !uns; }
     bool plain_code() const { return !of_object && !nested && !reference; }
     Convention convention = Convention::Default;
     bool has_helpers = false;
@@ -417,7 +421,7 @@ Routine* callback_target(const Expr& arg, Type* t);
 // Typed values such as High(Cardinal) retain their declared width.
 inline Expr ordinal_value(Type* t, i64 value, bool literal = true) {
     String code;
-    if (t->kind == Kind::Bool) code = value ? "true" : "false";
+    if (t->kind == Kind::Bool && !t->wide_bool()) code = value ? "true" : "false";
     else code = "((" + t->cpp + ")" + std::to_string(u64(value)) + "ULL)";
     Expr e(t, std::move(code));
     e.constant = e.demand.constant = true;
@@ -508,6 +512,8 @@ struct Scope {
     [[noreturn]] void unknown(At id, Type* receiver = nullptr, bool qualified = false, u32 limit = UINT32_MAX) const;
 };
 
+// Whether a call has no continuation, by directive or because the body raises first.
+bool never_returns(const Routine* r);
 inline Routine* Symbol::frame() const { return scope && !scope->members() ? scope->routine : nullptr; }
 inline String Symbol::box_reference() const { return "auto& " + cpp + "=" + frame()->cpp + "_box->" + cpp + ";"; }
 
@@ -562,6 +568,7 @@ struct Compiler {
     bool generic_routines = false; // skip the extra lookups of programs without any
     bool scalar_operators = false; // some operator has no record or array operand
     bool frozen_order = false; // replaying a generic at its original position
+    bool trial = false; // specializing an unused generic only to check it
     u32 binding_limit() const { return declaration_order; }
     Vec<Unique<Scope>> scopes;
     Vec<Unique<Routine>> routines;
@@ -630,6 +637,7 @@ struct Compiler {
     void prepare_types();
     void define_specialization(Parser& p);
     void complete_forward(Generic* declaration);
+    bool try_generic(Generic* declaration);
     void prepare_generics();
     void number_classes();
     String emit_types(const UnorderedSet<Type*>* selected, usize known);
@@ -648,6 +656,14 @@ struct Compiler {
     Module* load(const String& path, const String& builtin = {});
     void implementation(Module* m);
     void visit(Module* m);
+};
+
+// A trial specialization discards its errors, as another argument could avoid
+// them. Within this scope an error does not depend on the arguments.
+struct Independent {
+    unsigned depth = Quiet::depth;
+    explicit Independent(const Compiler& c, bool applies = true) { if (c.trial && applies) Quiet::depth = 0; }
+    ~Independent() { Quiet::depth = depth; }
 };
 
 struct LocalNames : Names {

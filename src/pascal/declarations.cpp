@@ -80,6 +80,7 @@ Type* lookup_type(Parser& p) {
     }
     if (t == p.b.pending_type) error(*id, "incomplete type '" + id->spelling() + "'");
     if (t) return t;
+    Independent report(p.c);
     error(*id, "unknown type '" + id->spelling() + "'");
 }
 
@@ -280,7 +281,10 @@ void type_section(Parser& p, bool member) {
     bool changed = false;
     for (auto& [ptr, scope] : pending) {
         Type* target = visible_type(scope, ptr->at, p.binding_limit);
-        if (!target) error(*ptr->at, "unknown pointer target '" + ptr->at->spelling() + "'");
+        if (!target) {
+            Independent report(p.c);
+            error(*ptr->at, "unknown pointer target '" + ptr->at->spelling() + "'");
+        }
         if (target->kind == Kind::Generic)
             error(*ptr->at, "generic type requires type arguments", target->at, "generic declared here");
         if (ptr->kind == Kind::ClassRef) {

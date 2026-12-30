@@ -180,6 +180,40 @@ void Compiler::complete_forward(Generic* declaration) {
     }
 }
 
+// Specialize a generic that nothing uses with plausible arguments, to find
+// names that do not exist. Whether it worked says nothing about the generic.
+bool Compiler::try_generic(Generic* declaration) {
+    trial = true;
+    Quiet quiet;
+    try {
+        Vec<generic::Argument> arguments;
+        for (const auto& parameter : declaration->parameters) {
+            Parser p(*this, declaration->scope, parameter.constraint);
+            p.binding_limit = declaration->limit;
+            generic::Argument argument{b.i32};
+            if (parameter.constant) {
+                argument.type = p.parse_type();
+                bool text = argument.type->str();
+                argument.value = text ? this->text("a") : ordinal_value(argument.type, 1);
+                if (!text && !argument.type->ordinal()) return false;
+                argument.constant = true;
+            } else if (parameter.constraint) {
+                if (p.is("class") || p.is("constructor")) argument.type = b.object;
+                else if (p.is("record") || p.is("interface")) return false;
+                else argument.type = p.parse_type();
+            }
+            arguments.push_back(std::move(argument));
+        }
+        instantiate(declaration, std::move(arguments), declaration->at);
+        return true;
+    } catch (const Error&) {
+        // Leave the incomplete types behind. Nothing refers to them.
+        pending_generics.clear();
+        prepared_types = types.size();
+        return false;
+    }
+}
+
 void generic::Instance::identify(Type* type) {
     type->generic = declaration;
     type->instance = this;

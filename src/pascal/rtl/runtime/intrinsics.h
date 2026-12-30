@@ -20,12 +20,18 @@ struct PsLateClass {
     void (*run)();
     uint64_t unit;
     bool finish;
-    PsLateClass* next;
+    PsLateClass *next, *after = nullptr;
     PsLateClass(void (*f)(), uint64_t owner, bool end)
-        : run(f), unit(owner), finish(end), next(ps_late_class) { ps_late_class = this; }
+        : run(f), unit(owner), finish(end), next(ps_late_class) {
+        if (next) next->after = this;
+        ps_late_class = this;
+    }
 };
+// Construct in the order of registration and destroy in the opposite one.
 PS_RTL void ps_run_late_classes(uint64_t unit, bool finish) {
-    for (auto* p = ps_late_class; p; p = p->next)
+    auto* p = ps_late_class;
+    if (!finish) while (p && p->next) p = p->next;
+    for (; p; p = finish ? p->next : p->after)
         if (p->unit == unit && p->finish == finish) p->run();
 }
 // Units started so far, in order. Each entry leaves the list before it runs,
