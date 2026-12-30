@@ -257,3 +257,29 @@ operator +(A, B: Integer): Integer;
 begin Result := 0 end;
 begin end.
 """, "operator requires a record or fixed array operand")
+
+
+def test_set_like_operators(compiler, work):
+    check(compiler, work, """
+program SetLike;
+{$mode objfpc}
+{$modeswitch advancedrecords}
+type
+  TBits = record
+    Mask: Cardinal;
+    class operator in(E: Integer; const S: TBits): Boolean;
+    class operator ><(const A, B: TBits): TBits;
+    class operator <=(const A, B: TBits): Boolean;
+  end;
+class operator TBits.in(E: Integer; const S: TBits): Boolean;
+begin Result := Odd(S.Mask shr E) end;
+class operator TBits.><(const A, B: TBits): TBits;
+begin Result.Mask := A.Mask xor B.Mask end;
+class operator TBits.<=(const A, B: TBits): Boolean;
+begin Result := A.Mask and not B.Mask = 0 end;
+var A, B: TBits;
+begin
+  A.Mask := 6; B.Mask := 3;
+  WriteLn(1 in A, ' ', 0 in A, ' ', 0 in A >< B, ' ', 1 in A >< B, ' ', A <= B, ' ', 2 in [1, 2])
+end.
+""", "TRUE FALSE TRUE FALSE FALSE TRUE\n")
