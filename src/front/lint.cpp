@@ -244,10 +244,10 @@ void Parser::warn_write_strings(const Expr* e, const Type* to) {
     }
     Type* tt = to->base;
     if (ft == tt) return;
-    auto int_differs = [&](this auto& self, Type* x, Type* y) -> bool {
+    auto int_differs = [&, parser = this](this auto& self, Type* x, Type* y) -> bool {
         x = Types::unqual(x), y = Types::unqual(y);
         if (x->kind == TypeKind::Ptr && y->kind == TypeKind::Ptr) return self(x->base, y->base);
-        return x != y && x->is_integer() && y->is_integer() && !x->is_enum && !y->is_enum && !same_type(x, y);
+        return x != y && x->is_integer() && y->is_integer() && !x->is_enum && !y->is_enum && !parser->same_type(x, y);
     };
     auto int_sign_differs = [&](Type* a, Type* b) {
         if (int_differs(a->base, b->base)) return true;

@@ -54,8 +54,8 @@ String Parser::class_value_text(const Var* o, Type* t, u64 off) const {
         if (rl.offset == off && rl.target && (t->is_ptr() || t->kind == TypeKind::Ref) && rl.addend >= 0) {
             Type* want = Types::unqual(t->base);
             String path = object_shown_name(rl.target);
-            auto member = [&](this auto& self, Type* in, u64 at) -> bool {
-                if (!at && same_type(in, want)) return true;
+            auto member = [&, parser = this](this auto& self, Type* in, u64 at) -> bool {
+                if (!at && parser->same_type(in, want)) return true;
                 if (!in->is_struct() || !in->sd) return false;
                 // Union members may overlap. Only commit to a path that reaches
                 // the right type at the exact byte offset.

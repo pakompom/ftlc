@@ -4624,13 +4624,13 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         auto c_match = [&](this auto& self, Type* a, Type* b, bool top) -> bool {
             if (a->kind != TypeKind::Ptr && a->kind != TypeKind::Array) {
                 Type *ua = Types::unqual(a), *ub = Types::unqual(b);
-                return (!top || same_type(a, b)) && (ua == ub || !me->c_enum(ua) || !me->c_enum(ub));
+                return (!top || me->same_type(a, b)) && (ua == ub || !me->c_enum(ua) || !me->c_enum(ub));
             }
             if (a->kind != b->kind || a->nullp != b->nullp
                 || (a->kind == TypeKind::Ptr && a->const_pointee != (top ? ccq : b->const_pointee)) || a->base->vol != b->base->vol
                 || a->base->atomic != b->base->atomic)
                 return false;
-            return self(a->base, b->base, false) && (same_type(a, b) || me->c_types_compatible(a, b));
+            return self(a->base, b->base, false) && (me->same_type(a, b) || me->c_types_compatible(a, b));
         };
         Expr* chosen = nullptr;
         Expr* dflt = nullptr;
