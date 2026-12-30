@@ -26,6 +26,12 @@ sections. It owns Pascal types, layouts, name lookup and overload resolution.
 The program initializes units in dependency order and finalizes them in
 reverse order.
 
+A conditional such as `{$if SizeOf(T) = 8}` depends on declarations. The
+scanner keeps all its branches, and the parser chooses one when it gets
+there. What directives in a branch do waits for that too, including symbols
+that later conditionals test. Compiler switches are part of the tokens, so a
+branch must restore those it changes.
+
 The compiler lowers Pascal to C++ in memory, then uses FTLC for optimization,
 native code generation and linking. The runtime and a subset of the Pascal
 library are built in. The executable needs no Pascal toolchain. The
