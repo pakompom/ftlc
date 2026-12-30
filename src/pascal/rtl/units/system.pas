@@ -9,6 +9,13 @@ type
       1: (Data1: LongWord; Data2, Data3: Word; Data4: array[0..7] of Byte);
   end;
   PGUID = ^TGUID;
+  { Names of Double that a Variant and RTTI tell apart. }
+  TDateTime = type Double;
+  TDate = type TDateTime;
+  TTime = type TDateTime;
+  PDateTime = ^TDateTime;
+  PDate = ^TDate;
+  PTime = ^TTime;
   TMethod = record
     Code: CodePointer;
     Data: Pointer
@@ -50,6 +57,9 @@ type
     function _Release: LongInt; cdecl;
   end;
   IInterface = IUnknown;
+  PUnknown = ^IUnknown;
+  PPUnknown = ^PUnknown;
+  PInterface = PUnknown;
   {$M+}
   IInvokable = interface(IInterface)
   end;
@@ -108,7 +118,7 @@ type
       10: (VPWideChar: PWideChar);
       11: (VAnsiString: Pointer);
       12: (VCurrency: PCurrency);
-      13: (VVariant: Pointer);
+      13: (VVariant: PVariant);
       14: (VInterface: Pointer);
       15: (VWideString: Pointer);
       16: (VInt64: PInt64);
@@ -116,6 +126,55 @@ type
       17: (VQWord: PQWord);
   end;
   PVarRec = ^TVarRec;
+  { What a Variant holds. Values with varArray have elements of that type,
+    and values with varByRef refer to a variable elsewhere. }
+  TVarType = Word;
+  PVarType = ^TVarType;
+  TVarArrayBound = packed record
+    ElementCount, LowBound: LongInt
+  end;
+  PVarArrayBound = ^TVarArrayBound;
+  TVarArrayBoundArray = array[0..255] of TVarArrayBound;
+  PVarArrayBoundArray = ^TVarArrayBoundArray;
+  TVarArrayCoorArray = array[0..255] of LongInt;
+  PVarArrayCoorArray = ^TVarArrayCoorArray;
+  TVarArray = record
+    DimCount, Flags: Word;
+    ElementSize, LockCount: LongInt;
+    Data: Pointer;
+    Bounds: TVarArrayBoundArray
+  end;
+  PVarArray = ^TVarArray;
+  PPVarArray = ^PVarArray;
+  TVarData = packed record
+    VType: TVarType;
+    Res1, Res2, Res3: Word;
+    case Integer of
+      0: (VSmallInt: SmallInt);
+      1: (VInteger: LongInt);
+      2: (VSingle: Single);
+      3: (VDouble: Double);
+      4: (VDate: TDateTime);
+      5: (VCurrency: Currency);
+      6: (VOleStr: PWideChar);
+      7: (VDispatch: Pointer);
+      8: (VError: HRESULT);
+      9: (VBoolean: WordBool);
+      10: (VUnknown: Pointer);
+      11: (VShortInt: ShortInt);
+      12: (VByte: Byte);
+      13: (VWord: Word);
+      14: (VLongWord: LongWord);
+      15: (VInt64: Int64);
+      16: (VQWord: QWord);
+      17: (VString: Pointer);
+      18: (VAny: Pointer);
+      19: (VArray: PVarArray);
+      20: (VPointer: Pointer);
+      21: (VUString: Pointer);
+      22: (VRecord, PRecInfo: Pointer);
+  end;
+  PVarData = ^TVarData;
   {$push}{$packenum 1}
   TTypeKind = (tkUnknown, tkInteger, tkChar, tkEnumeration, tkFloat,
     tkSet, tkMethod, tkSString, tkLString, tkAString, tkWString, tkVariant,
@@ -136,8 +195,6 @@ type
   PBoolean8 = ^Boolean;
   PNativeInt = ^NativeInt;
   PNativeUInt = ^NativeUInt;
-  PDate = ^TDateTime;
-  PDateTime = ^TDateTime;
   HMODULE = PtrInt;
   TExitCode = LongInt;
 const
@@ -149,6 +206,36 @@ const
   CtrlZMarksEOF: Boolean = False;
   MaxPathLen = 1024;
   UnusedHandle = -1;
+  varEmpty = 0;
+  varNull = 1;
+  varSmallInt = 2;
+  varInteger = 3;
+  varSingle = 4;
+  varDouble = 5;
+  varCurrency = 6;
+  varDate = 7;
+  varOleStr = 8;
+  varDispatch = 9;
+  varError = 10;
+  varBoolean = 11;
+  varVariant = 12;
+  varUnknown = 13;
+  varDecimal = 14;
+  varShortInt = 16;
+  varByte = 17;
+  varWord = 18;
+  varLongWord = 19;
+  varInt64 = 20;
+  varQWord = 21;
+  varUInt64 = varQWord;
+  varRecord = 36;
+  varStrArg = $48;
+  varString = $100;
+  varAny = $101;
+  varUString = $102;
+  varTypeMask = $FFF;
+  varArray = $2000;
+  varByRef = $4000;
   vtInteger = 0;
   vtBoolean = 1;
   vtChar = 2;

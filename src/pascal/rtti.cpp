@@ -32,6 +32,7 @@ int kind(const Type* t) {
         case Kind::Interface: return t->raw_interface ? 22 : 14;
         case Kind::Class: return 15;
         case Kind::Bool: return 18;
+        case Kind::Variant: return 11;
         case Kind::Dynamic: return 21;
         case Kind::ClassRef: return 28;
         case Kind::Pointer: return 29;
@@ -256,7 +257,7 @@ bool publishable(const Type* t) {
         case Kind::Set: return t->bytes <= 8;
         case Kind::Proc: return t->of_object;
         case Kind::Int: case Kind::Bool: case Kind::Char: case Kind::Float: case Kind::ShortString: case Kind::String:
-        case Kind::Class: case Kind::ClassRef: case Kind::Interface: case Kind::Dynamic: return true;
+        case Kind::Class: case Kind::ClassRef: case Kind::Interface: case Kind::Dynamic: case Kind::Variant: return true;
         default: return false;
     }
 }

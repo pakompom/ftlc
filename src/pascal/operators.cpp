@@ -1,5 +1,5 @@
 // MIT License, see LICENSE
-#include "pascal/model.h"
+#include "pascal/variants.h"
 
 namespace Ftl::Pascal {
 namespace {
@@ -149,6 +149,7 @@ Expr Parser::unary(At at, Expr e) {
     if (e.is_type || !t) error(*at, "expected operand of '" + at->text() + "'");
     if (overloadable(t, t))
         if (auto overloaded = operator_call(at, at->text(), {e})) return std::move(*overloaded);
+    if (t == b.variant) return variant::unary(*this, at, std::move(e));
     if (e.borrow) {
         Expr source = e;
         String name = fresh("view");
@@ -308,7 +309,7 @@ struct Operation {
     }
 
     Expr type_test(), membership(), coordinates(), join_arrays(), sets(), text();
-    Expr compare_addresses(), offset_pointer(), reals(), compare_ordinals(), logic(), integers();
+    Expr compare_addresses(), offset_pointer(), reals(), compare_ordinals(), logic(), integers(), variants();
     Expr emit(bool real);
 };
 
@@ -626,7 +627,10 @@ Expr Operation::reals() {
         String tails = split ? "," + xt + "," + yt : "";
         return result(b.extended, "ps_pc_" + fn + "(" + xa + "," + ya + tails + ")");
     }
-    return result(cmp ? b.boolean : b.extended, infix("(double)(" + xa + ")", "(double)(" + ya + ")"));
+    // A type such as TDateTime is kept by the first operand of its size.
+    Type* named = wide_real(l) ? l : r;
+    if (!wide_real(named) || !named->alias_of) named = b.extended;
+    return result(cmp ? b.boolean : named, infix("(double)(" + xa + ")", "(double)(" + ya + ")"));
 }
 
 Expr Operation::compare_ordinals() {
@@ -703,7 +707,14 @@ Expr Operation::integers() {
     return arithmetic_result("((" + t->cpp + ")" + infix(x, y) + ")");
 }
 
+Expr Operation::variants() {
+    Expr value = variant::binary(p, at, std::move(left), std::move(right));
+    effect = true;
+    return result(value.type, std::move(value.code));
+}
+
 Expr Operation::emit(bool real) {
+    if (l == b.variant || r == b.variant) return variants();
     if (op == "is" || op == "as") return type_test();
     if (left.is_type && !(cmp && l->kind == Kind::Class)) invalid();
     if (right.is_type && !(cmp && r->kind == Kind::Class)) invalid();
@@ -733,9 +744,10 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     right = hold(std::move(right));
     Type *l = left.type, *r = right.type;
     if (!l || !r) error(*at, "missing operand for '" + op + "'");
+    bool variant = l == b.variant || r == b.variant;
     if (op == "**" || overloadable(l, r))
         if (auto overloaded = operator_call(at, op, {left, right})) return std::move(*overloaded);
-    if (op == "**") error(*at, "no matching '**' operator for '" + display_type(l) + "' and '" + display_type(r) + "'");
+    if (op == "**" && !variant) error(*at, "no matching '**' operator for '" + display_type(l) + "' and '" + display_type(r) + "'");
     // The elements belong to an array from here on. Saving the operand must
     // not turn them into a set first.
     if (op == "+" && mode.array_operators) {

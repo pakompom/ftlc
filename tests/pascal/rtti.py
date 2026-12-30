@@ -377,3 +377,57 @@ begin end.
         reject(compiler, work, source.replace("{ here }", member), message)
     reject(compiler, work, source.replace("begin end.", "begin WriteLn(PtrUInt(TypeInfo(TGap))) end."),
            "no type information available")
+
+
+def test_property_values(compiler, work):
+    check(compiler, work, """{$mode objfpc}{$H+}
+program p1;
+uses SysUtils, Variants, TypInfo;
+type
+  TKind=(ka,kb,kc); TKinds=set of TKind;
+  {$M+}
+  TFoo=class
+  private FI: Integer; FS: string; FK: TKind; FKs: TKinds; FD: Double; FC: Currency; FB: Boolean; FV: Variant; FL: Int64; FT: TDateTime; FQ: QWord; FCh: Char; FO: TObject; FSm: SmallInt;
+  published
+    property I: Integer read FI write FI; property S: string read FS write FS; property K: TKind read FK write FK;
+    property Ks: TKinds read FKs write FKs; property D: Double read FD write FD; property C: Currency read FC write FC;
+    property B: Boolean read FB write FB; property V: Variant read FV write FV; property L: Int64 read FL write FL;
+    property T: TDateTime read FT write FT; property Q: QWord read FQ write FQ; property Ch: Char read FCh write FCh; property O: TObject read FO write FO; property Sm: SmallInt read FSm write FSm;
+  end;
+var f: TFoo; pl: PPropList; n,i: Integer; x: Variant;
+procedure SetIt(const name: string; const v: Variant);
+begin
+  try SetPropValue(f,name,v) except on E: Exception do writeln(name,' ',E.ClassName,' ',E.Message) end;
+end;
+procedure Show;
+var i: Integer; x: Variant;
+begin
+  for i:=0 to n-1 do begin
+    write(pl^[i]^.Name,'=');
+    try x := GetPropValue(f,pl^[i]^.Name); write(VarType(x),':',x) except on E: Exception do write(E.ClassName,' ',E.Message) end;
+    try x := GetPropValue(f,pl^[i]^.Name,False); write(' ',VarType(x),':',x) except on E: Exception do write(E.ClassName,' ',E.Message) end;
+    write('; ');
+  end;
+  writeln;
+end;
+begin
+  DefaultFormatSettings.DecimalSeparator := '.';
+  f := TFoo.Create; n := GetPropList(f,pl);
+  Show;
+  SetIt('I',5); SetIt('S','abc'); SetIt('K','kb'); SetIt('Ks','ka,kc'); SetIt('D',2.5); SetIt('C','3.25'); SetIt('B',True); SetIt('V','var'); SetIt('L','12345678901'); SetIt('T',45000.5); SetIt('Q',7); SetIt('Ch','z'); SetIt('Sm',9);
+  Show;
+  SetIt('I','77'); SetIt('S',12); SetIt('K',2); SetIt('Ks',3); SetIt('D','4.5'); SetIt('B','False'); SetIt('Ks','[kb]'); SetIt('K','zz'); SetIt('Sm',100000); SetIt('Nope',1); SetIt('B',2); SetIt('O',1);
+  Show;
+  f.V := VarArrayOf([1,2]); x := GetVariantProp(f,'V'); writeln(VarType(x)); SetVariantProp(f,'V',3); writeln(f.V);
+end.
+""", """I=20:0 20:0; S=256: 256:; K=256:ka 20:0; Ks=256: 20:0; D=5:0 5:0; C=5:0 5:0; B=20:0 20:0; V=0: 0:; L=20:0 20:0; T=5:0 5:0; Q=21:0 21:0; Ch=20:0 20:0; O=20:0 20:0; Sm=20:0 20:0; 
+I=20:5 20:5; S=256:abc 256:abc; K=256:kb 20:1; Ks=256:ka,kc 20:5; D=5:2.5 5:2.5; C=5:3.25 5:3.25; B=20:1 20:1; V=256:var 256:var; L=20:12345678901 20:12345678901; T=5:45000.5 5:45000.5; Q=21:7 21:7; Ch=20:122 20:122; O=20:0 20:0; Sm=20:9 20:9; 
+K EPropertyError Unknown enumeration value: "zz"
+Sm ERangeError Range error
+Nope EPropertyError Unknown property: "Nope"
+B ERangeError Range error
+O EPropertyConvertError SetPropValue: Invalid Property Type TObject
+I=20:77 20:77; S=256:12 256:12; K=256:kc 20:2; Ks=256:kb 20:2; D=5:4.5 5:4.5; C=5:3.25 5:3.25; B=20:0 20:0; V=256:var 256:var; L=20:12345678901 20:12345678901; T=5:45000.5 5:45000.5; Q=21:7 21:7; Ch=20:122 20:122; O=20:0 20:0; Sm=20:9 20:9; 
+8204
+3
+""")

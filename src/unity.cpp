@@ -152,6 +152,7 @@
 #include "pascal/routines.cpp"
 #include "pascal/types.cpp"
 #include "pascal/interfaces.cpp"
+#include "pascal/variants.cpp"
 #include "pascal/rtti.cpp"
 #include "pascal/operators.cpp"
 #include "pascal/intrinsics.cpp"

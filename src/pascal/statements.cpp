@@ -114,6 +114,7 @@ struct Binder {
         At at = p.pos;
         Expr value = p.expression(0, p.b.boolean);
         if (value.type && value.type->kind == Kind::Proc && !value.is_type) value = p.call(std::move(value), {});
+        if (value.type == p.b.variant && !value.is_type) value = p.convert(std::move(value), p.b.boolean);
         if (!value.type || value.type->kind != Kind::Bool || value.is_type)
             error(*at, "expected a Boolean condition");
         return value;
@@ -304,6 +305,7 @@ struct Binder {
     }
 
     Expr bound_value(Expr value, Type* t, At at) {
+        if (value.type == p.b.variant && !value.is_type) value = p.convert(std::move(value), t);
         if (t->kind == Kind::Char && value.type->str() && value.literal) value = p.convert(std::move(value), t);
         if (value.is_type || !compatible_ordinal(value.type, t))
             error(*at, "loop bound is incompatible with the counter type");

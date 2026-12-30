@@ -88,6 +88,9 @@ constexpr char unixtype[] = {
 constexpr char uriparser[] = {
 #embed "units/uriparser.pas"
 };
+constexpr char variants[] = {
+#embed "units/variants.pas"
+};
 constexpr char vorbis[] = {
 #embed "units/vorbis.pas"
 };
@@ -113,6 +116,9 @@ constexpr char prelude[] = {
 #embed "runtime/platform.h" suffix(,)
 #embed "runtime/generic.h" suffix(,)
 };
+constexpr char variant_storage[] = {
+#embed "runtime/variants.h"
+};
 constexpr char jpeg_writer[] = {
 #embed "runtime/images.h"
 };
@@ -123,7 +129,7 @@ constexpr Unit units[] = {
     UNIT(basemath), UNIT(baseunix), UNIT(bufstream), UNIT(classes), UNIT(ctypes), UNIT(custapp),
     UNIT(dateutils), UNIT(dynlibs), UNIT(eventlog), UNIT(fgl), UNIT(fpimage), UNIT(fpwritejpeg),
     UNIT(math), UNIT(numbertext), UNIT(strings), UNIT(strutils), UNIT(syncobjs), UNIT(sysctl), UNIT(system), UNIT(sysutils),
-    UNIT(types), UNIT(typinfo), UNIT(unix), UNIT(unixtype), UNIT(uriparser), UNIT(vorbis),
+    UNIT(types), UNIT(typinfo), UNIT(unix), UNIT(unixtype), UNIT(uriparser), UNIT(variants), UNIT(vorbis),
     {"generics.collections", {generics_collections, sizeof generics_collections}},
     {"generics.defaults", {generics_defaults, sizeof generics_defaults}},
     UNIT(zbase), UNIT(zdeflate), UNIT(zinflate),
@@ -152,6 +158,7 @@ StringView library_name(StringView name) {
 // This prelude is compiled with the program. No runtime source search path
 // or Pascal installation is consulted when the compiler is run.
 StringView runtime() { return {library::prelude, sizeof library::prelude}; }
+StringView variant_runtime() { return {library::variant_storage, sizeof library::variant_storage}; }
 StringView image_runtime() { return {library::jpeg_writer, sizeof library::jpeg_writer}; }
 
 } // namespace Ftl::Pascal

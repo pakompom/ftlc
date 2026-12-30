@@ -1,5 +1,6 @@
 // MIT License, see LICENSE
 #include "pascal/model.h"
+#include "pascal/variants.h"
 #include "front/lexer.h"
 
 namespace Ftl::Pascal {
@@ -347,6 +348,12 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return e;
     }
     if (from->kind == Kind::Void) invalid();
+    // The cast to a record, e.g. TVarData, shows how a Variant is stored.
+    if ((from == b.variant || t == b.variant) && !(cast && (from->kind == Kind::Record || t->kind == Kind::Record))) {
+        auto value = t == b.variant ? variant::from_value(*this, e) : variant::to_value(*this, e, t);
+        if (!value) invalid();
+        return std::move(*value);
+    }
     if (from->object_type && object_upcast(from, t)) {
         // Only the ancestor's part takes part in an assignment.
         Expr r = result("static_cast<const " + t->cpp + "&>(" + e.code + ")");
@@ -620,6 +627,7 @@ Expr Parser::variant_argument(Expr e) {
     case Kind::Class: kind = vtObject; break;
     case Kind::ClassRef: kind = vtClass; break;
     case Kind::Interface: kind = vtInterface; break;
+    case Kind::Variant: kind = vtVariant, address = true; break;
     default: break;
     }
     if (kind < 0) error(*(e.origin ? e.origin : pos), "cannot pass '" + display_type(t) + "' in an array of const");

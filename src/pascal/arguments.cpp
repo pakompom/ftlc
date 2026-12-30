@@ -81,7 +81,8 @@ String Actual::lower(Parser& p, String* storage, const String& length) const {
     switch (form) {
     case Value: {
         bool ref = pass == Pass::ConstRef || (pass == Pass::Const &&
-            (formal->kind == Kind::Record || formal->kind == Kind::Array || formal->kind == Kind::ShortString));
+            (formal->kind == Kind::Record || formal->kind == Kind::Array || formal->kind == Kind::ShortString ||
+             formal->kind == Kind::Variant));
         String value = save(e, formal, e.code, ref);
         // The callee takes over a value that was only saved for this call.
         return storage && pass == Pass::Value && formal->managed ? "std::move(" + value + ")" : value;

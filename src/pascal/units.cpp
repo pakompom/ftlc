@@ -206,6 +206,7 @@ Module* Compiler::load(const String& path, const String& builtin) {
         if (!m->program && !root && !units.emplace(m->name, m).second)
             error(*id, "duplicate unit '" + m->name + "'");
     }
+    load_variants(m);
     m->prefix = split_units ? unit_prefix(*m) : fresh("ps_unit");
     if (!m->program) {
         p.expect("interface");

@@ -702,3 +702,42 @@ TRUE FALSE TRUE FALSE TRUE TRUE TRUE TRUE FALSE TRUE
 invalid
 0 4
 """)
+
+
+def test_date_types(compiler, work):
+    check(compiler, work, """{$mode objfpc}{$H+}
+program d1;
+uses SysUtils, Variants;
+type TMy = type Double; TS = type Single;
+var d,e: TDateTime; x: Double; i: Integer; s: Single; t: TTime; a: TDate; m: TMy; c: Currency; ts1: TS;
+procedure P(v: TDateTime); overload; begin write('datetime ') end;
+procedure P(v: Double); overload; begin write('double ') end;
+procedure P(v: TTime); overload; begin write('time ') end;
+procedure P(v: TDate); overload; begin write('date ') end;
+procedure P(v: TMy); overload; begin write('my ') end;
+procedure P(v: Single); overload; begin write('single ') end;
+procedure P(v: Currency); overload; begin write('cur ') end;
+begin
+  d := 1; e := 2; x := 3; i := 4; s := 5; t := 0.5; a := 6; m := 7; c := 8;
+  write('d: '); P(d); P(-d); P(Now); P(t); P(a); P(m); P(TDateTime(x)); writeln;
+  write('d op d: '); P(d+e); P(d-e); P(d*e); P(d/e); writeln;
+  write('d op x: '); P(d+x); P(d-x); P(d*x); P(d/x); P(x+d); P(x-d); P(x*d); P(x/d); writeln;
+  write('d op i: '); P(d+i); P(d-i); P(d*i); P(d/i); P(i+d); P(i-d); P(i*d); P(i/d); writeln;
+  write('d op s: '); P(d+s); P(s+d); P(d*s); P(d+0.5); P(0.5+d); P(d+1); P(1+d); P(d*0.1); writeln;
+  write('d op t: '); P(d+t); P(t+d); P(a+t); P(t+a); P(a+d); P(d+a); P(a-a); P(t+t); P(t+1); P(t+x); writeln;
+  write('m: '); P(m+m); P(m+x); P(x+m); P(m+1); P(m+0.5); P(m+d); P(d+m); P(-m); writeln;
+  write('c: '); P(d+c); P(c+d); P(d*c); writeln;
+  write('f: '); P(Int(d)); P(Frac(d)); P(Abs(d)); P(Sqr(d)); P(Trunc(d)*1.0); P(Sqrt(d)); writeln;
+  P(0.1+d); P(1.0+d); P(Pi*d); P((x+1)+d); P(d+x*2); P(Now-d+x); P(1/24+d); P(Int(d)+d); writeln;
+end.
+""", """d: datetime datetime datetime time date my datetime 
+d op d: datetime datetime datetime datetime 
+d op x: datetime datetime datetime datetime double double double double 
+d op i: datetime datetime datetime datetime datetime datetime datetime datetime 
+d op s: datetime datetime datetime datetime datetime datetime datetime datetime 
+d op t: datetime time date time date datetime date time time time 
+m: my my double my my my datetime my 
+c: datetime datetime datetime 
+f: double double double double single double 
+double datetime double double datetime datetime double double 
+""")
