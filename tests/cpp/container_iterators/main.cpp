@@ -1,5 +1,6 @@
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 struct Values : std::vector<int> {
@@ -10,6 +11,10 @@ struct Values : std::vector<int> {
 int read(Values::iterator, std::string::const_iterator);
 
 int main() {
+    using Rows = std::vector<std::pair<int, int>>;
+    Rows rows;
+    rows.push_back(Rows::value_type(4, 2));
+    if (rows.front().second != 2 || Rows::iterator{} != Rows::iterator()) return 1;
     static_assert(!std::is_pointer_v<Values::iterator>);
     static_assert(!std::is_pointer_v<std::string::const_iterator>);
     Values v;

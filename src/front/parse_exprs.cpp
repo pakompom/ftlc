@@ -4976,7 +4976,6 @@ Expr* Parser::primary_full() {
         decl_ty = decl_spec().ty;
         if (!is(Tok::LParen) && !is(Tok::LBrace)) decl_ty = nullptr;
     }
-    bool decl_class = decl_ty && decl_ty->kind == TypeKind::Struct;
     bool class_template = e && e->kind == EntryKind::Template;
     auto from_qualifiers = [&](bool global_ns) {
         usize at = pos_;
@@ -5020,12 +5019,10 @@ Expr* Parser::primary_full() {
             pos_ = save;
         }
     }
-    if (decl_class
-        || (e
-            && (class_template
-                || (e->kind == EntryKind::Type
-                    && (static_cast<Type*>(e->p)->is_class()
-                        || static_cast<Type*>(e->p)->is_string()))))) {
+    // The leading name can be a container alias. Resolve the whole type-id
+    // before choosing how to construct e.g. C::value_type or C::iterator.
+    if (class_template || (decl_ty && decl_ty->is_struct())
+        || (e && e->kind == EntryKind::Type && static_cast<Type*>(e->p)->is_struct())) {
         from_qualifiers(true);
         SrcLoc name_at = peek().loc();
         DeclSpec fds = decl_spec();
