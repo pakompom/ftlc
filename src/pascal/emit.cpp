@@ -75,6 +75,15 @@ static String storage(const Symbol* v) {
     return out + v->type->cpp + " " + v->cpp;
 }
 
+// Records with operators such as Initialize begin and end at a defined time.
+// Their storage does nothing on its own.
+static bool scheduled(const Symbol* v) {
+    return v->type->custom_lifetime && v->role == Role::Var && !v->boxed && !v->threadvar;
+}
+static String raw_storage(const Symbol* v) {
+    return "PsRaw<" + v->type->cpp + "> " + v->cpp + "_raw; " + v->type->cpp + "& " + v->cpp + " = ";
+}
+
 static String global_value(const Symbol* v) {
     if (v->init.empty()) return "{};\n";
     // Captures by reference are not allowed outside a function.
@@ -89,7 +98,7 @@ String Compiler::import_scope(Scope* s, const Mentions& used) {
         if (!v->external_name.empty()) {
             validate_external(v->at, v->external_name);
             out += "extern \"C\" " + v->type->cpp + " " + v->cpp + ";\n";
-        } else if (used.contains(v->cpp)) out += "extern " + storage(v) + ";\n";
+        } else if (used.contains(v->cpp)) out += "extern " + (scheduled(v) ? v->type->cpp + "& " + v->cpp : storage(v)) + ";\n";
     }
     return out;
 }
@@ -107,6 +116,10 @@ String Compiler::emit_scope(Scope* s, bool global) {
         if (v->boxed) {
             out += v->box_reference() + "\n";
             if (!v->init.empty()) out += v->cpp + "=" + v->init + ";\n";
+            continue;
+        }
+        if (scheduled(v)) {
+            out += raw_storage(v) + (global ? v->cpp + "_raw.value;\n" : "*::new((void*)&" + v->cpp + "_raw) " + v->type->cpp + "(" + v->init + ");\n");
             continue;
         }
         if (!global && v->typed_const) out += "static ";
@@ -137,6 +150,15 @@ bool owns_storage(const Symbol* v) {
         && (v->role == Role::Var || v->typed_const);
 }
 
+// What a unit does with one of its variables before and after it runs.
+String Compiler::start_variable(const Symbol* v) {
+    return scheduled(v) && !v->absolute && v->external_name.empty() ? "::new((void*)&" + v->cpp + ") " + v->type->cpp + "(" + v->init + ");\n" : String();
+}
+String Compiler::finish_variable(const Symbol* v) {
+    if (!owns_storage(v)) return {};
+    return scheduled(v) ? "ps_end_element(&" + v->cpp + ");\n" : v->cpp + ".ps_clear();\n";
+}
+
 static String local_cleanup(Routine* r) {
     // Strings alone have no user-visible release hooks. Keep ordinary C++
     // destructors there. An interface destructor can inspect other locals,
@@ -144,12 +166,16 @@ static String local_cleanup(Routine* r) {
     FinalizationOrder order;
     for (auto& p : r->params)
         if (p.pass == Pass::Value) order.add(p.type);
+    bool ends = false;
     for (auto* v : r->scope->vars)
-        if (!v->typed_const && owns_storage(v)) order.add(v->type);
-    if (!order.required()) return {};
+        if (!v->typed_const && owns_storage(v)) {
+            order.add(v->type);
+            ends |= scheduled(v);
+        }
+    if (!order.required() && !ends) return {};
     String out;
     auto guard = [&](Symbol* v) {
-        out += "PsOrderedClear<" + v->type->cpp + "> " + v->cpp + "_clear{" + v->cpp + "};\n";
+        out += (scheduled(v) ? "PsEnd<" : "PsOrderedClear<") + v->type->cpp + "> " + v->cpp + "_clear{" + v->cpp + "};\n";
     };
     auto& vars = r->scope->vars;
     for (usize i = vars.size(); i; --i) {
@@ -158,7 +184,7 @@ static String local_cleanup(Routine* r) {
     }
     for (usize i = r->params.size(); i; --i) {
         auto& p = r->params[i - 1];
-        if (p.pass == Pass::Value && p.type->managed && !r->scope->local(p.name)->boxed) guard(r->scope->local(p.name));
+        if (p.pass == Pass::Value && p.type->managed && !p.type->custom_lifetime && !r->scope->local(p.name)->boxed) guard(r->scope->local(p.name));
     }
     return out;
 }
@@ -276,7 +302,7 @@ String Compiler::emit_routine(Routine* r) {
         auto name = r->scope->local(p.name)->cpp;
         if (p.type->kind == Kind::Open && p.pass == Pass::Value) {
             out += "auto " + name + "_copy=ps_copy(" + name + "); " + name + "=" + p.type->cpp + "(" + name + "_copy);\n";
-        } else if (p.pass == Pass::Out && p.type->managed) {
+        } else if (p.pass == Pass::Out && p.type->managed && !p.type->custom_lifetime) {
             // Another argument may have repopulated this slot between
             // caller-side finalization and entry into the routine.
             out += name + ".ps_clear();\n";

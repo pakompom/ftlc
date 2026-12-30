@@ -327,7 +327,7 @@ struct Builtin {
     Expr position(), seek(), transfer(), assertion(), assigned(), size_of(), type_info();
     Expr default_value(), bounds(), slice(), bit_scan(), arithmetic_shift(), step_variable(), odd();
     Expr upcase(), ordinal(), byte_order(), magnitude(), nearest(), real_function();
-    Expr pointer_storage(), allocate(), free_memory(), reallocate(), move(), fill_or_index();
+    Expr pointer_storage(), lifetime(), allocate(), free_memory(), reallocate(), move(), fill_or_index();
     Expr compare_memory(), critical_section(), interlocked(), set_member(), set_length();
     Expr set_string(), unique_string(), set_code_page(), copy(), delete_range(), insert();
     Expr position_of(), concat(), repeat(), terminated(), utf8();
@@ -477,6 +477,8 @@ Expr Builtin::default_value() {
     if (t->ordinal()) return ordinal_value(t, 0, false);
     if (t->real()) return convert(intr::real_constant(b.extended, x87_from_u64(0, false)), t);
     bool pointer = t->pointer() || (t->kind == Kind::Proc && t->plain_code());
+    // Records with operators start as zeros here, without a call.
+    if (t->custom_lifetime) return Expr(t, "ps_zeros<" + t->cpp + ">()");
     Expr e(t, pointer ? "((" + t->cpp + ")nullptr)" : t->cpp + "{}");
     e.literal = e.typed_text = t->str();
     e.static_value = pointer || t->kind == Kind::Set || t->kind == Kind::Dynamic || t->kind == Kind::Interface;
@@ -725,6 +727,23 @@ Expr Builtin::pointer_storage() {
     if (t->base->kind == Kind::Array && t->base->releases_interfaces)
         return action("ps_dispose_ordered(" + x + ")");
     return action("ps_dispose(" + x + ")");
+}
+
+// Initialize and Finalize work on the managed parts of any variable, for
+// storage that did not come from New or a declaration.
+static void change_lifetime(Type* t, const String& x, bool start, String& out) {
+    if (!t->managed) return;
+    if (t->custom_lifetime) out += x + (start ? ".ps_start();" : ".ps_finish();");
+    else if (t->kind == Kind::Record) {
+        if (t->base) change_lifetime(t->base, x, start, out);
+        for (auto* f : t->fields) change_lifetime(f->type, x + "." + f->cpp, start, out);
+    } else out += start ? "::new((void*)&" + x + ")" + t->cpp + "();" : x + ".ps_clear();";
+}
+
+Expr Builtin::lifetime() {
+    String variable = var(0), body;
+    change_lifetime(t, "ps_item", name == "initialize", body);
+    return action("ps_each(&(" + variable + ")," + (n == 2 ? integer(1) : "1") + ",[](" + t->cpp + "& ps_item){" + body + "})");
 }
 
 Expr Builtin::allocate() {
@@ -1010,6 +1029,8 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"int", {1, 1, PS_CALL(real_function)}},
         {"frac", {1, 1, PS_CALL(real_function)}},
         {"sqrt", {1, 1, PS_CALL(real_function)}},
+        {"initialize", {1, 2, PS_CALL(lifetime)}},
+        {"finalize", {1, 2, PS_CALL(lifetime)}},
         {"new", {1, 2, PS_CALL(pointer_storage)}},
         {"dispose", {1, 2, PS_CALL(pointer_storage)}},
         {"getmem", {1, 2, PS_CALL(allocate)}},

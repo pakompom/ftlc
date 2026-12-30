@@ -22,15 +22,35 @@ static String operator_name(At at) {
         {"positive", "+"}, {"negative", "-"}, {"logicalnot", "not"}, {"bitwisenot", "not"},
         {"logicaland", "and"}, {"logicalor", "or"}, {"logicalxor", "xor"},
         {"bitwiseand", "and"}, {"bitwiseor", "or"}, {"bitwisexor", "xor"},
-        {"leftshift", "shl"}, {"rightshift", "shr"}, {"in", "in"}, {"symmetricdifference", "><"}, {"implicit", ":="}, {"explicit", "explicit"}
+        {"leftshift", "shl"}, {"rightshift", "shr"}, {"in", "in"}, {"symmetricdifference", "><"}, {"implicit", ":="}, {"explicit", "explicit"},
+        {"initialize", "initialize"}, {"finalize", "finalize"}, {"addref", "addref"}, {"copy", "copy"}
     };
     for (auto entry : names) if (name == entry.first) return String(entry.second);
     error(*at, "unsupported operator '" + at->spelling() + "'");
 }
 
+// Initialize, Finalize and AddRef change one record, Copy reads another.
+static void check_lifetime(Routine* r) {
+    if (!r->owner || r->owner->kind != Kind::Record || r->owner->object_type)
+        error(*r->at, "operator '" + r->operation + "' requires a record");
+    usize count = r->params.size();
+    bool copy = r->operation == "copy", valid = count == (copy ? 2 : 1);
+    for (Param& param : r->params) valid &= param.type == r->owner && !param.def;
+    if (valid && copy) valid = r->params[0].pass == Pass::ConstRef || r->params[0].pass == Pass::Const;
+    if (valid) {
+        // An out parameter would reset the record on the way in.
+        Pass& target = r->params.back().pass;
+        if (target == Pass::Out) target = Pass::Var;
+        valid = target == Pass::Var;
+    }
+    if (!valid) error(*r->at, String("expected ") + (copy ? "a constref and " : "") + "a var parameter of the record type");
+    if (r->result != nullptr && r->result->kind != Kind::Void) error(*r->at, "operator '" + r->operation + "' has no result");
+}
+
 static void check_operator(Parser& p, Routine* r) {
     const String& op = r->operation;
     if (op.empty()) return;
+    if (r->lifetime) return check_lifetime(r);
     usize count = r->params.size();
     bool conversion = op == ":=" || op == "explicit";
     bool unary = op == "not" || conversion || r->at->text() == "positive" || r->at->text() == "negative";
@@ -314,6 +334,7 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     Routine* r = c.routine(name);
     r->instance = specialized;
     if (operation) r->operation = decl::operator_name(r->at);
+    r->lifetime = r->operation == "initialize" || r->operation == "finalize" || r->operation == "addref" || r->operation == "copy";
     r->name = operation ? "$operator" + r->operation : r->at->text();
     r->owner = owner;
     r->class_method = class_method;
@@ -343,7 +364,7 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     r->result = b.nothing;
     if (operation && pos->kind == TK::Id && peek(1) == ":") r->operator_result = ident()->text();
     if ((keyword->text() == "function" || operation) && take(":")) r->result = decl::signature_type(*this, true);
-    if (operation && r->result == b.nothing) error(*r->at, "missing operator result type");
+    if (operation && r->result == b.nothing && !r->lifetime) error(*r->at, "missing operator result type");
     scope = enclosing;
     expect(";");
     At inline_at = nullptr, varargs_at = nullptr, abstract_at = nullptr;

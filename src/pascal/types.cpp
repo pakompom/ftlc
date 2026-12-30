@@ -205,22 +205,66 @@ static void emit_fields(Type* t, usize& i, int arm, String& out) {
     if (variants) out += "};\n";
 }
 
+static Routine* lifetime(Type* t, StringView operation) {
+    Symbol* s = t->kind == Kind::Record && t->members ? t->members->local("$operator" + String(operation)) : nullptr;
+    return s ? s->routine : nullptr;
+}
+static bool own_lifetime(Type* t) {
+    for (auto* name : {"initialize", "finalize", "addref", "copy"}) if (lifetime(t, name)) return true;
+    return false;
+}
+
+// The operators of a record become the constructors, assignments and
+// destructor of a struct around its fields. ps_start and ps_finish are the two
+// halves of a lifetime for storage that a variable or the program provides.
+static String emit_lifetime(Type* t) {
+    const String &tag = t->tag, data = tag + "_data";
+    auto call = [&](StringView name, const String& args) {
+        auto* r = lifetime(t, name);
+        return r ? r->cpp + "(" + args + ");" : String();
+    };
+    String start = call("initialize", "*this"), finish = call("finalize", "*this"), copy = call("copy", "from,*this");
+    String fresh = start.empty() ? "(" + data + "&)from=" + data + "{};" : call("initialize", "from");
+    return "struct " + tag + " : " + data + " {\n" +
+           tag + "() : " + data + "{} {" + start + "}\n" +
+           tag + "(const " + tag + "& from) : " + data + "(from) {" + call("addref", "*this") + "}\n" +
+           tag + "(" + tag + "&& from) : " + data + "((" + data + "&&)from) {" + fresh + "}\n" +
+           tag + "& operator=(const " + tag + "& from) {" + (copy.empty() ? data + "::operator=(from);" : copy) + "return *this;}\n" +
+           tag + "& operator=(" + tag + "&& from) {if(this!=&from){" + finish + data + "::operator=((" + data + "&&)from);" + fresh + "}return *this;}\n" +
+           "~" + tag + "() noexcept(false) {" + finish + "}\n" +
+           "void ps_start() {" + data + "::ps_start();" + start + "}\n" +
+           "void ps_finish() {" + finish + data + "::ps_finish();}\n" +
+           "void ps_clear() {ps_finish();ps_start();}\n};\n";
+}
+
 static String emit_struct(Type* t) {
+    const bool custom = t->custom_lifetime, operators = custom && own_lifetime(t);
     int cap = t->packed ? 1 : t->alignment;
     String out;
     if (cap > 0 && cap < 8) out += "#pragma pack(push," + std::to_string(cap) + ")\n";
-    out += "struct " + t->tag;
+    out += "struct " + t->tag + (operators ? "_data" : "");
     if (t->base) out += " : " + t->base->tag;
     out += " {\n";
     usize next = 0;
     emit_fields(t, next, -1, out);
     // Clear only the managed slots. Pascal leaves the ordinary fields of
     // an out parameter untouched, including padding and variant storage.
-    String clear;
+    String clear, start, finish;
     FinalizationOrder order;
     for (auto* f : t->fields) {
-        if (f->type->managed) clear += f->cpp + ".ps_clear();";
+        if (!f->type->managed) continue;
+        bool lives = f->type->custom_lifetime;
+        start += lives ? f->cpp + ".ps_start();" : "::new((void*)&" + f->cpp + ")" + f->type->cpp + "();";
+        finish += f->cpp + (lives ? ".ps_finish();" : ".ps_clear();");
+        // C++ ends these on its own, and only once.
+        if (lives) continue;
+        clear += f->cpp + ".ps_clear();";
         order.add(f->type);
+    }
+    if (custom && t->kind == Kind::Record) {
+        out += "void ps_start(){" + start + "}\nvoid ps_finish(){" + finish + "}\nvoid ps_clear(){ps_finish();ps_start();}\n";
+        if (order.required()) out += "~" + t->tag + (operators ? "_data" : "") + "(){" + clear + "}\n";
+        clear.clear();
     }
     if (!clear.empty()) {
         if (t->kind == Kind::Record) out += "void ps_clear(){" + clear + (t->base && t->base->managed ? t->base->tag + "::ps_clear();" : "") + "}\n";
@@ -235,6 +279,7 @@ static String emit_struct(Type* t) {
         if (i64 pad = l.rounded() - l.size) out += "unsigned char ps_pad[" + std::to_string(pad) + "];\n";
     }
     out += "};\n";
+    if (operators) out += emit_lifetime(t);
     if (cap > 0 && cap < 8) out += "#pragma pack(pop)\n";
     return out;
 }
@@ -260,7 +305,8 @@ void Compiler::prepare_types() {
         }
         if (t->kind == Kind::Record || t->kind == Kind::Array || t->kind == Kind::Proc) t->bytes = type_bytes(t);
         t->releases_interfaces = t->kind == Kind::Interface && !t->raw_interface;
-        t->managed = t->releases_interfaces || t->reference || t->kind == Kind::String || t->kind == Kind::Dynamic;
+        t->custom_lifetime = objects::own_lifetime(t);
+        t->managed = t->custom_lifetime || t->releases_interfaces || t->reference || t->kind == Kind::String || t->kind == Kind::Dynamic;
     }
     // Inline fields and array elements propagate lifetime requirements,
     // including across cycles such as a record with a dynamic array of Self.
@@ -270,10 +316,12 @@ void Compiler::prepare_types() {
         changed = false;
         for (usize i = prepared_types; i < types.size(); ++i) {
             Type* t = types[i].get();
-                if (t->releases_interfaces) continue;
+            if (t->releases_interfaces && t->custom_lifetime) continue;
             auto inherit = [&](Type* slot) {
+                if (slot->custom_lifetime && !t->custom_lifetime && (t->kind == Kind::Record || t->kind == Kind::Array))
+                    t->custom_lifetime = changed = true;
                 if (slot->managed && !t->managed) t->managed = changed = true;
-                if (slot->releases_interfaces) t->releases_interfaces = changed = true;
+                if (slot->releases_interfaces && !t->releases_interfaces) t->releases_interfaces = changed = true;
             };
             if (t->array()) inherit(t->base);
             if (t->kind == Kind::Record) {
@@ -344,6 +392,9 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
                 while (base->array() || (base->kind == Kind::Pointer && base->base)) base = base->base;
                 if (base->kind == Kind::Proc || base->kind == Kind::Record) self(self, base);
             }
+            if (t->custom_lifetime && t->kind == Kind::Record)
+                for (auto* name : {"initialize", "finalize", "addref", "copy"})
+                    if (auto* r = objects::lifetime(t, name)) out += prototype(r);
             out += objects::emit_struct(t);
         }
     };

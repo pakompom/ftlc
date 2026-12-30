@@ -252,6 +252,9 @@ String Groups::startup(usize group, Body& out) {
         // Finalize a unit's owned globals immediately after its explicit
         // finalization, before shutting down dependencies. The program's
         // globals are already live when its main block starts.
+        if (!group)
+            for (Scope* scope : {m->exports, m->impl})
+                for (auto* v : scope->vars) run += c.start_variable(v);
         String cleanup;
         for (auto* r : m->class_inits)
             if (r->destructor) cleanup = r->cpp + "();\n" + cleanup;
@@ -264,7 +267,7 @@ String Groups::startup(usize group, Body& out) {
         if (!group)
             for (Scope* scope : {m->exports, m->impl})
                 for (auto* v : scope->vars)
-                    if (owns_storage(v)) cleanup += v->cpp + ".ps_clear();\n";
+                    cleanup += c.finish_variable(v);
         if (!cleanup.empty()) {
             if (!finish.empty()) cleanup = finish + "();\n" + cleanup;
             finish = m->prefix + "_clear";

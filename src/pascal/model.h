@@ -312,6 +312,7 @@ struct Type {
     // Managed slots require initialization and finalization. Interface
     // release is special because it can synchronously run user code.
     bool managed = false, releases_interfaces = false;
+    bool custom_lifetime = false; // contains a record with an operator such as Initialize
     u32 class_id = 0, class_count = 0;
     u32 completed_at = 0; // forward class/interface completion in declaration order
     String tag; // C++ struct tag
@@ -394,7 +395,7 @@ struct FinalizationOrder {
     void add(Type* t) {
         if (!t->managed) return;
         multiple |= any || t->kind == Kind::Array;
-        observable |= t->releases_interfaces;
+        observable |= t->releases_interfaces || t->custom_lifetime;
         any = true;
     }
     bool required() const { return multiple && observable; }
@@ -467,6 +468,7 @@ struct Routine {
     bool constructor = false, destructor = false, class_method = false, is_static = false;
     bool is_virtual = false, is_override = false, abstract = false, is_overload = false;
     bool external = false, forward = false, varargs = false;
+    bool lifetime = false; // an operator that values of its record call implicitly
     Convention convention = Convention::Default;
     bool nested = false, main = false, no_return = false;
     bool inline_hint = false, no_inline = false, initializer_ref = false;
@@ -498,7 +500,7 @@ struct Routine {
         return inline_hint && !no_inline && !owner && (result->ordinal() || result->real());
     }
     bool share_body() const {
-        return (inline_hint || accessor_body) && !no_inline && !initializer_ref && !nested && !is_virtual && body;
+        return (inline_hint || accessor_body) && !no_inline && !lifetime && !initializer_ref && !nested && !is_virtual && body;
     }
     bool local_prototype() const { return implementation_only && !external && !initializer_ref; }
 };
@@ -674,6 +676,8 @@ struct Compiler {
     String closure(Routine* r, Type* t, bool plain);
     String emit_late_storage();
     String emit_scope(Scope* s, bool global);
+    static String start_variable(const Symbol* v);
+    static String finish_variable(const Symbol* v);
     String import_scope(Scope* s, const Mentions& used);
     Module* load(const String& path, const String& builtin = {});
     void implementation(Module* m);

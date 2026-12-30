@@ -70,12 +70,16 @@ PS_LOCAL unsigned ps_decode_byte(unsigned b, uint16_t cp) {
     return b < 160 ? western[b - 128] : b;
 }
 
-PS_LOCAL void* ps_value_alloc(intptr_t count, size_t width, size_t overhead) {
+PS_LOCAL void* ps_value_resize(void* block, intptr_t count, size_t width, size_t overhead) {
     if (count < 0 || size_t(count) > (size_t(INTPTR_MAX) - overhead) / width)
         throw std::bad_alloc();
-    void* block = ps_malloc(size_t(count) * width + overhead);
+    size_t bytes = size_t(count) * width + overhead;
+    block = block ? ps_reallocate(block, bytes) : ps_malloc(bytes);
     if (!block) throw std::bad_alloc();
     return block;
+}
+PS_LOCAL void* ps_value_alloc(intptr_t count, size_t width, size_t overhead) {
+    return ps_value_resize(nullptr, count, width, overhead);
 }
 
 // Consume a single code point, leaving a malformed continuation for the next
@@ -554,6 +558,8 @@ template<int N> void ps_insert(const PsStr& src, PsShort<N>& dst, intptr_t start
 template<class T, intptr_t N> struct PsArray {
     T elements[N];
     void ps_clear() { for (intptr_t i = 0; i < N; ++i) elements[i].ps_clear(); }
+    void ps_start() { for (intptr_t i = 0; i < N; ++i) elements[i].ps_start(); }
+    void ps_finish() { for (intptr_t i = 0; i < N; ++i) elements[i].ps_finish(); }
     intptr_t size() const { return N; }
     T* data() const { return const_cast<T*>(elements); }
     T* raw() const { return data(); }
@@ -629,11 +635,7 @@ template<class T> struct PsDyn {
         return *this;
     }
     ~PsDyn() { ps_clear(); }
-    PsDyn(std::initializer_list<T> a) {
-        resize(a.size());
-        intptr_t i = 0;
-        for (const T& x : a) ptr[i++] = x;
-    }
+    PsDyn(std::initializer_list<T> a) { reserve(a.size()).append(a.begin(), a.size()); }
     bool operator==(const PsDyn& a) const { return ptr == a.ptr; }
     bool operator!=(const PsDyn& a) const { return ptr != a.ptr; }
     intptr_t size() const { return ptr ? header()->high + 1 : 0; }
@@ -641,29 +643,57 @@ template<class T> struct PsDyn {
     T* data() const { return ptr; }
     T& operator[](intptr_t i) const { return ptr[i]; }
 
-    // Element stores share the buffer. Only SetLength makes it unique, even
-    // if the element count stays the same. Construct new elements as T{} so
-    // nested strings, arrays and records take part in normal value lifetimes.
-    void resize(intptr_t n) {
-        if (!n) { ps_clear(); return; }
-        if (ptr && n == size() && __atomic_load_n(&header()->refs, __ATOMIC_RELAXED) == 1) return;
+    // A new block without elements, which are then added in order.
+    PsDyn& reserve(intptr_t n) {
+        if (n <= 0) return *this;
         auto h = (PsDynHeader*)ps_value_alloc(n, sizeof(T), sizeof(PsDynHeader));
         h->refs = 1;
         h->high = -1;
-        PsDyn result;
-        result.ptr = (T*)(h + 1);
-        intptr_t keep = size() < n ? size() : n;
-        for (intptr_t i = 0; i < keep; ++i) {
-            ::new ((void*)(result.ptr + i)) T(ptr[i]);
-            ++h->high;
+        ptr = (T*)(h + 1);
+        return *this;
+    }
+    PsDyn& append(const T* from, intptr_t n) {
+        if constexpr (std::is_trivially_copyable_v<T>) return take(from, n);
+        else for (intptr_t i = 0; i < n; ++i) ::new ((void*)(ptr + ++header()->high)) T(from[i]);
+        return *this;
+    }
+    // Pascal values can move as bytes. The old block must be freed as such.
+    PsDyn& take(const T* from, intptr_t n) {
+        if (n > 0) {
+            memcpy((void*)(ptr + size()), (const void*)from, n * sizeof(T));
+            header()->high += n;
+        }
+        return *this;
+    }
+    bool unique() const { return ptr && __atomic_load_n(&header()->refs, __ATOMIC_ACQUIRE) == 1; }
+    // Replace the block of an array that lost its elements to another one.
+    void adopt(PsDyn& a) {
+        ps_dealloc(header());
+        ptr = a.ptr;
+        a.ptr = nullptr;
+    }
+
+    // Element stores share the buffer. Only SetLength makes it unique, even
+    // if the element count stays the same. Construct new elements as T() so
+    // nested strings, arrays and records take part in normal value lifetimes.
+    void resize(intptr_t n) {
+        if (!n) { ps_clear(); return; }
+        intptr_t old = size(), keep = old < n ? old : n;
+        if (unique()) {
+            if (n == old) return;
+            if constexpr (!std::is_trivially_destructible_v<T>)
+                for (intptr_t i = keep; i < old; ++i) ps_end_element(ptr + i);
+            header()->high = keep - 1;
+            ptr = (T*)((PsDynHeader*)ps_value_resize(header(), n, sizeof(T), sizeof(PsDynHeader)) + 1);
+        } else {
+            PsDyn result;
+            result.reserve(n).append(ptr, keep);
+            *this = (PsDyn&&)result;
         }
         for (intptr_t i = keep; i < n; ++i) {
-            ::new ((void*)(result.ptr + i)) T();
-            ++h->high;
+            ::new ((void*)(ptr + i)) T();
+            ++header()->high;
         }
-        ps_clear();
-        ptr = result.ptr;
-        result.ptr = nullptr;
     }
     template<class... Dims> void resize(intptr_t n, intptr_t next, Dims... dims) {
         resize(n);
@@ -676,9 +706,7 @@ template<class T> PsDyn<T> ps_concat(const PsDyn<T>& a, const PsDyn<T>& b) {
     if (!b.size()) return a;
     if (!a.size()) return b;
     PsDyn<T> result;
-    result.resize(a.size() + b.size());
-    for (intptr_t i = 0; i < a.size(); ++i) result[i] = a[i];
-    for (intptr_t i = 0; i < b.size(); ++i) result[a.size() + i] = b[i];
+    result.reserve(a.size() + b.size()).append(a.data(), a.size()).append(b.data(), b.size());
     return result;
 }
 
@@ -704,16 +732,31 @@ template<class T> struct PsOrderedClear {
     ~PsOrderedClear() { value.ps_clear(); }
 };
 
+// Storage whose value is constructed and destroyed explicitly.
+template<class T> union PsRaw {
+    T value;
+    constexpr PsRaw() {}
+    ~PsRaw() {}
+};
+template<class T, class F> void ps_each(T* p, intptr_t n, F f) {
+    for (intptr_t i = 0; i < n; ++i) f(p[i]);
+}
+template<class T> const T& ps_zeros() {
+    alignas(T) static const unsigned char bytes[sizeof(T)]{};
+    return *(const T*)bytes;
+}
+template<class T> struct PsEnd {
+    T& value;
+    ~PsEnd() noexcept(false) { ps_end_element(&value); }
+};
+
 template<class T>
 PsDyn<T> ps_copy(const PsOpen<T>& a, intptr_t start = 0, intptr_t count = INTPTR_MAX) {
     PsDyn<T> result;
     if (count <= 0) return result;
     if (start < 0) { count += start; start = 0; }
     if (count > a.size() - start) count = a.size() - start;
-    if (count > 0) {
-        result.resize(count);
-        for (intptr_t i = 0; i < count; ++i) result[i] = a[start + i];
-    }
+    if (count > 0) result.reserve(count).append(a.data() + start, count);
     return result;
 }
 
@@ -728,23 +771,31 @@ PsDyn<T> ps_copy(const PsArray<T,N>& a, intptr_t start = 0, intptr_t count = INT
 }
 
 template<class T> void ps_delete(PsDyn<T>& a, intptr_t start, intptr_t count) {
-    if (count <= 0 || start < 0 || start >= a.size()) return;
-    if (count >= a.size() - start) { a.resize(start); return; }
+    intptr_t size = a.size();
+    if (count <= 0 || start < 0 || start >= size) return;
+    if (count >= size - start) { a.resize(start); return; }
     PsDyn<T> result;
-    result.resize(a.size() - count);
-    for (intptr_t i = 0; i < result.size(); ++i) result[i] = a[i < start ? i : i + count];
-    a = result;
+    result.reserve(size - count);
+    T *from = a.data(), *rest = from + start + count;
+    intptr_t tail = size - start - count;
+    if (!a.unique()) {
+        a = (PsDyn<T>&&)result.append(from, start).append(rest, tail);
+        return;
+    }
+    for (T* p = from + start; p != rest; ++p) ps_end_element(p);
+    a.adopt(result.take(from, start).take(rest, tail));
 }
 
+// The value can be an element of the array.
 template<class T> void ps_insert(const T& value, PsDyn<T>& a, intptr_t start) {
+    intptr_t size = a.size();
     if (start < 0) start = 0;
-    if (start > a.size()) start = a.size();
+    if (start > size) start = size;
     PsDyn<T> result;
-    result.resize(a.size() + 1);
-    for (intptr_t i = 0; i < start; ++i) result[i] = a[i];
-    result[start] = value;
-    for (intptr_t i = start; i < a.size(); ++i) result[i + 1] = a[i];
-    a = result;
+    result.reserve(size + 1);
+    T* from = a.data();
+    if (a.unique()) a.adopt(result.take(from, start).append(&value, 1).take(from + start, size - start));
+    else a = (PsDyn<T>&&)result.append(from, start).append(&value, 1).append(from + start, size - start);
 }
 
 // Sets store byte-aligned bitmaps. Min names the lowest representable bit.
