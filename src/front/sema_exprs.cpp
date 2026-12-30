@@ -471,7 +471,7 @@ Vec<Expr*> Parser::pack_varargs(Vec<Expr*> args, const Func& f, SrcLoc loc) {
             }
             seq = comma(seq, assign(slot, cast(addr_of(materialize(x)), long_type)));
         } else {
-            fatal(x->loc, "a variadic argument of type '{}' is not supported by FTLC yet",
+            fatal(x->loc, "a variadic argument of type '{}' is not supported by Triac yet",
                   Types::display(x->ty));
         }
         all = reversed ? comma(seq, all) : comma(all, seq);

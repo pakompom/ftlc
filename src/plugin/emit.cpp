@@ -191,7 +191,7 @@ void write_outputs(const String& dir, const Vec<Emitted>& files, bool trace, Vec
         if (!read_file(path, bytes)) continue;
         if (hex_hash(bytes) != e.hash) {
             report(DiagSeverity::Warning, "'" + path
-                                              + "' was edited after FTLC wrote it, so it is kept, though no plugin writes "
+                                              + "' was edited after Triac wrote it, so it is kept, though no plugin writes "
                                                 "it now");
             continue;
         }

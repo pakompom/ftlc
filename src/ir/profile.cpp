@@ -513,7 +513,7 @@ ProfileUse attach_profile(Module& m, const String& path) {
                 }
     }
     if (const char* e = std::getenv("FTLC_PGO_DEBUG"); e && *e)
-        std::fprintf(stderr, "ftlc: profile %s: %s: %u functions unchanged, %u changed, %u lost, %u new\n", path.c_str(),
+        std::fprintf(stderr, "triac: profile %s: %s: %u functions unchanged, %u changed, %u lost, %u new\n", path.c_str(),
                      use.state == ProfileUse::Absent ? "absent" : use.state == ProfileUse::Used ? "used" : "ignored",
                      use.exact, use.close, use.lost, use.fresh);
     return use;

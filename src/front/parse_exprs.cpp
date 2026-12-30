@@ -5958,7 +5958,7 @@ Expr* Parser::gcc_builtin(StringView name, SrcLoc loc) {
     if (name == "__builtin___clear_cache") {
         auto a = builtin_args(name, 2, loc);
         if constexpr (!target_clear_cache_is_noop)
-            fatal(loc, "{} is not supported by FTLC yet on this target", name);
+            fatal(loc, "{} is not supported by Triac yet on this target", name);
         for (Expr*& x : a) {
             x = rvalue(x);
             if (!x->ty->is_ptr() && !x->ty->is_integer())

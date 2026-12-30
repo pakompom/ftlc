@@ -700,7 +700,7 @@ static i64 gnu_mode_bytes(const Token& mt) {
     i64 n = m == "QI" || m == "byte" ? 1 : m == "HI" ? 2 : m == "SI" ? 4
         : m == "DI" ? 8 : m == "word" || m == "pointer" || m == "unwind_word" ? target_ptr_size : m == "TI" ? 16 : 0;
     if (!n)
-        fatal(mt.loc(), "machine mode '{}' in attribute 'mode' is not supported by FTLC yet", m);
+        fatal(mt.loc(), "machine mode '{}' in attribute 'mode' is not supported by Triac yet", m);
     return n;
 }
 static void check_init_priority(const Token& n) {
@@ -962,7 +962,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                 && (n.empty() || n[0].kind == Tok::IntLit)) {
                 i64 a = n.empty() ? 16 : n[0].ival;
                 if (a <= 0 || (a & (a - 1))) fatal(at.loc(), "requested alignment %lld is not a power of 2", (long long)a);
-                if (a > 4096) fatal(at.loc(), "a function alignment above 4096 is not supported by FTLC yet");
+                if (a > 4096) fatal(at.loc(), "a function alignment above 4096 is not supported by Triac yet");
                 fn_align = max(fn_align, u32(a));
             }
         } else {

@@ -5,13 +5,12 @@ to use the new compiler in the current shell.
 
 ```sh
 export PATH="$PWD/build:$PATH"
-ftlc --version
+triac --version
 ```
 
-The version should include `pakompom fork`. For a persistent installation,
-link `build/ftlc` into a directory on your PATH. Rebuild after updating the
-checkout and the link will pick up the new compiler.
+For a persistent installation, link `build/triac` into a directory on your
+PATH. To update Triac, pull the latest source and rebuild. The link will
+pick up the new compiler.
 
-**`ftlc upgrade` can replace this build with an upstream release.**
-Both that command and the [upstream installer](https://rysana.com/ftlc)
-fetch Rysana binaries. `ftlc upgrade --check` only checks their availability.
+The inherited `triac upgrade` command downloads upstream FTLC releases.
+Installing one replaces the Triac binary.

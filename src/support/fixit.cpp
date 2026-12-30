@@ -444,7 +444,7 @@ void fix_hint(String& out) {
     FixState& f = fix_state();
     if (f.mode != FixMode::Off || f.fixes.empty()) return;
     const Style& s = palette();
-    out += String(s.dim) + "; " + s.reset + s.bold + "ftlc --fix" + s.reset + s.dim + " fixes "
+    out += String(s.dim) + "; " + s.reset + s.bold + "triac --fix" + s.reset + s.dim + " fixes "
         + std::to_string(f.fixes.size()) + s.reset;
 }
 
@@ -582,7 +582,7 @@ void diag_fix_finish() {
             + (nfiles == 1 ? " file" : " files")
                          : String("no fixes to apply");
     msgs +=
-        String(s.bold) + "ftlc --fix" + (f.mode == FixMode::DryRun ? "-dry-run" : "") + ": " + s.reset + sum + "\n";
+        String(s.bold) + "triac --fix" + (f.mode == FixMode::DryRun ? "-dry-run" : "") + ": " + s.reset + sum + "\n";
     std::fflush(stderr);
     if (!diff.empty()) {
         std::fwrite(diff.data(), 1, diff.size(), stdout);

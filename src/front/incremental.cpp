@@ -11,7 +11,7 @@ static Phase phase;
 static void (*ready)(Program&);
 static StringView path;
 [[noreturn]] static void refresh(const char* why) {
-    std::fprintf(stderr, "ftlc: refreshing program (%s)\n", why);
+    std::fprintf(stderr, "triac: refreshing program (%s)\n", why);
     std::fflush(stderr);
     _exit(stale);
 }
@@ -63,7 +63,7 @@ void Parser::prepare_edits() {
         Edit::ready(prog_);
         if (Edit::phase == Edit::Update) edit_bodies();
     } else {
-        std::fprintf(stderr, "ftlc: no eligible body in '%s', rebuilding normally\n", String(Edit::path).c_str());
+        std::fprintf(stderr, "triac: no eligible body in '%s', rebuilding normally\n", String(Edit::path).c_str());
         Edit::phase = Edit::Off;
         serialize_frontend(false);
     }

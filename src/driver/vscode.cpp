@@ -125,11 +125,11 @@ inline bool emitted(const Plugin::Plugin& p) {
 
 [[gnu::noinline]] inline String package_json() {
     Writer w(2);
-    w.open('{').kv("name", "ftlc-plugins-syntax").kv("displayName", "FTLC tagged literals").kv("version", "0.1.0");
+    w.open('{').kv("name", "ftlc-plugins-syntax").kv("displayName", "Triac tagged literals").kv("version", "0.1.0");
     w.kv("publisher", "ftlc");
     w.kv(
         "description",
-        "Highlights FTLC template strings and tagged literals (sql`...`, re`...`) "
+        "Highlights Triac template strings and tagged literals (sql`...`, re`...`) "
         "in C++ using VS Code's own grammars."
     );
     w.key("engines").open('{').kv("vscode", "^1.80.0").close('}');

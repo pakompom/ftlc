@@ -121,7 +121,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
         else if (a.starts_with("-o") || a == "-c" || a == "-S" || a == "-E" || a == "-M" || a == "-MM"
                  || a == "-fsyntax-only" || a == "--emit-ir" || a == "--emit-cpp" || a == "--version" || a == "-V" || a == "--fix"
                  || a == "--fix-dry-run")
-            option_error("'%s' cannot be used with '%s'", argv[i], diff ? "--diff-opt" : "ftlc run");
+            option_error("'%s' cannot be used with '%s'", argv[i], diff ? "--diff-opt" : "triac run");
         else if (diff && a.starts_with("-O")) opt_level = String(a);
         else if (takes_value(a) && i + 1 < argc) opts.push_back(String(a)), opts.push_back(argv[++i]);
         else if (a[0] == '-' && a.size() > 1) json |= a == "--diagnostics-format=json", opts.push_back(String(a));
@@ -129,8 +129,8 @@ inline int main(int argc, char** argv, int first, bool diff) {
     }
     if (json) Ftl::diag_set_format(Ftl::DiagFormat::Json);
     if (i >= argc)
-        option_error(diff ? "'--diff-opt' needs a source file: ftlc --diff-opt <file> [args]..."
-                          : "'ftlc run' needs a source file: ftlc run <file> [args]...");
+        option_error(diff ? "'--diff-opt' needs a source file: triac --diff-opt <file> [args]..."
+                          : "'triac run' needs a source file: triac run <file> [args]...");
     String script = argv[i];
     Vec<String> units;
     auto is_source = [](StringView f) {
@@ -166,7 +166,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
         if (s == 1 && units.empty() && sources_after && !Ftl::diag_json()) {
             String files;
             for (int f = i; f <= i + int(sources_after); ++f) files += String(" ") + argv[f];
-            std::fprintf(stderr, "ftlc: note: only %s was compiled; to compile the other source files with it, "
+            std::fprintf(stderr, "triac: note: only %s was compiled; to compile the other source files with it, "
                          "end them with --: %s%s%s --%s\n", script.c_str(), program_name().c_str(),
                          diff ? " --diff-opt" : " run", files.c_str(),
                          i + 1 + int(sources_after) < argc ? " [args]..." : "");

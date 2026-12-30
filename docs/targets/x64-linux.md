@@ -10,6 +10,6 @@ Stable: the main target, the most optimized and the most tested.
   checked: code that uses them often asks the CPU itself. `-march=x86-64` programs have no check.
 - Inline asm (AT&T syntax) and the `<immintrin.h>` intrinsics up to AVX-512 work. Inline asm takes no x87
   constraints (`t`, `u`).
-- `-S`, `-g`, `ftlc run` and `--diff-opt` work. With `-g -O0`, gdb breaks at functions and at `file:line`, `bt`
+- `-S`, `-g`, `triac run` and `--diff-opt` work. With `-g -O0`, gdb breaks at functions and at `file:line`, `bt`
   shows names and lines, and locals, arguments and class members print; library types such as `std::vector` show
   their raw fields.

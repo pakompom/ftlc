@@ -392,7 +392,7 @@ String Parser::missing_member_type() {
 }
 
 String Parser::fn_call_address(const Type* t) {
-    return fmt_args("FTLC does not support the address of '{}::operator()': its std::function is built in "
+    return fmt_args("Triac does not support the address of '{}::operator()': its std::function is built in "
                     "(call it, or wrap it in a lambda)", {Types::display(t)});
 }
 

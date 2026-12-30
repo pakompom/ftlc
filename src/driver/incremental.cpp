@@ -135,7 +135,7 @@ static void checkpoint(Program& program) {
         serialize_frontend(false);
         return;
     }
-    std::fprintf(stderr, "ftlc: %zu editable bodies\n", bodies.size());
+    std::fprintf(stderr, "triac: %zu editable bodies\n", bodies.size());
     for (Phase step : {First, Base}) {
         pid_t pid = Run::fork_child();
         if (!pid) {

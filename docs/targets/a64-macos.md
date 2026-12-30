@@ -12,9 +12,9 @@ Experimental: macOS 11 or later on Apple silicon (no Intel Macs, no iOS).
 
 ## Darwin ABI
 
-C callbacks on library-created threads acquire FTLC thread state on first
-entry. `<dlfcn.h>` uses dyld. Normal exit runs FTLC cleanup before libSystem
-finalizers. FTLC's default allocator can free and resize Darwin malloc-zone
+C callbacks on library-created threads acquire Triac thread state on first
+entry. `<dlfcn.h>` uses dyld. Normal exit runs Triac cleanup before libSystem
+finalizers. Triac's default allocator can free and resize Darwin malloc-zone
 allocations. Native libraries that take ownership need a compatible allocator.
 
 Some flags and error numbers differ from Darwin. Apple Blocks use the native

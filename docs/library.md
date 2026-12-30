@@ -1,6 +1,6 @@
 # Library additions
 
-FTLC's C and C++ libraries are the standard ones. These are the extras; other compilers do not have them.
+Triac's C and C++ libraries are the standard ones. These are the extras; other compilers do not have them.
 
 ## Print any value: `<ftl/debug.h>`
 
@@ -47,4 +47,4 @@ line.remove_prefix(4);                                     // "value\n"
 line.remove_suffix(1);                                     // "value"
 ```
 
-Where the standard library itself differs from GCC's: [how FTLC differs](differences.md#libraries).
+Where the standard library itself differs from GCC's: [how Triac differs](differences.md#libraries).

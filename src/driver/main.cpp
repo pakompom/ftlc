@@ -171,7 +171,7 @@ WpArgs expand_wp_options(int argc, char** argv) {
             bool with_arg = contains(joinable, q) || q == "-MF" || q == "-MT" || q == "-MQ" || q == "-MD"
                          || q == "-MMD";
             if (!joined && !with_arg && q != "-MP" && q != "-P" && q != "-nostdinc" && q != "-nostdinc++")
-                option_error("'-Wp,%s': not an option FTLC knows (FTLC accepts in -Wp, the preprocessor options it "
+                option_error("'-Wp,%s': not an option Triac knows (Triac accepts in -Wp, the preprocessor options it "
                            "implements: -D -U -I -iquote -isystem -idirafter -MD -MMD -MF -MT -MQ -MP -P -nostdinc "
                            "-nostdinc++)",
                            q.c_str());
@@ -335,12 +335,12 @@ static void wasm_link_options(Options& o, const String& a, Vec<String>& warnings
         } else if (w[k] == "-z" && k + 1 < w.size() && w[k + 1].starts_with("stack-size=")) {
             char* end = nullptr;
             if (std::strtoull(w[++k].c_str() + 11, &end, 10) > 8u << 20 || *end || end == w[k].c_str() + 11)
-                Ftl::fatal("'%s': the stack of FTLC's WebAssembly modules is a fixed 8 MiB",
+                Ftl::fatal("'%s': the stack of Triac's WebAssembly modules is a fixed 8 MiB",
                            a.c_str());
         } else if (!w[k].starts_with("-l") && !w[k].starts_with("-L")) {
             String word = w[k];
             if (word == "-z" && k + 1 < w.size()) word += " " + w[++k];
-            warnings.push_back("'" + word + "' in " + a + " is ignored: FTLC's WebAssembly linker acts on -l, -L, "
+            warnings.push_back("'" + word + "' in " + a + " is ignored: Triac's WebAssembly linker acts on -l, -L, "
                                "--export=NAME, --max-memory=N and -z stack-size=N");
         }
 }
@@ -356,9 +356,9 @@ static bool wasm_feature_option(StringView a) {
     if (!is_used && f != "memory64" && !contains(unused, f)) return false;
     if (!is_used && off) return true;
     if (!is_used)
-        Ftl::fatal("'%.*s': FTLC's WebAssembly modules do not use %.*s", int(a.size()), a.data(), int(f.size()), f.data());
+        Ftl::fatal("'%.*s': Triac's WebAssembly modules do not use %.*s", int(a.size()), a.data(), int(f.size()), f.data());
     if (off)
-        Ftl::fatal("'%.*s': FTLC's WebAssembly modules may use %.*s: it cannot be turned off", int(a.size()), a.data(),
+        Ftl::fatal("'%.*s': Triac's WebAssembly modules may use %.*s: it cannot be turned off", int(a.size()), a.data(),
                    int(f.size()), f.data());
     return true;
 }
@@ -392,7 +392,7 @@ String target_triple() {
 
 void print_version(FILE* to) {
     const char* stamp = std::getenv("FTLC_BUILD_STAMP") && *FTLC_VERSION_FULL ? FTLC_VERSION_FULL : nullptr;
-    std::fprintf(to, "ftlc %s (%s%s, pakompom fork)%s%s\n", ftlc_public_version, Ftl::target_name().c_str(),
+    std::fprintf(to, "triac %s (%s%s)%s%s\n", ftlc_public_version, Ftl::target_name().c_str(),
                  !(Ftl::target_is_x64 && Ftl::target_os_linux) ? ", experimental" : "", stamp ? ", build " : "",
                  stamp ? stamp : "");
 }
@@ -422,7 +422,7 @@ void list_plugins() {
     }
 }
 
-String program_name() { return Ftl::native_target ? String("ftlc") : "ftlc-" + Ftl::target_name(); }
+String program_name() { return Ftl::native_target ? String("triac") : "triac-" + Ftl::target_name(); }
 
 constexpr Pair<const char*, const char*> help_topics[] = {
     {"output",
@@ -441,20 +441,20 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-install_name <name>\tset the dylib's install name (default: output path)\n"
      "-fblocks\tenable Apple Blocks in C and C++\n"
      "-fvisibility=hidden\texport only explicitly visible dylib symbols\n"
-     "-l<name>, -L<dir>\tlink a dylib or FTLC archive from <dir>\n"
+     "-l<name>, -L<dir>\tlink a dylib or Triac archive from <dir>\n"
      "-framework <name>, -F<dir>\tlink an Apple framework, add a framework search path\n"
      "-isysroot <dir>\tuse the SDK under <dir> for headers and library stubs\n"
      "-Wl,-rpath,<path>\tadd a runtime library search path\n"
 #elif defined(FTL_OS_LINUX)
-     "-l<name>, -L<dir>\tlink a shared library or FTLC archive from <dir>\n"
+     "-l<name>, -L<dir>\tlink a shared library or Triac archive from <dir>\n"
      "-Wl,-rpath,<path>\tadd a runtime library search path\n"
-     "-static\tuse only FTLC archives and the built-in runtime\n"
+     "-static\tuse only Triac archives and the built-in runtime\n"
      "-pie\tload the program at a random address\n"
 #else
-     "-l<name>, -L<dir>\tlink lib<name>.a, made by ftlc, from <dir>; -lm,\n"
+     "-l<name>, -L<dir>\tlink lib<name>.a, made by triac, from <dir>; -lm,\n"
      "\t-lpthread, -lstdc++ need nothing\n"
      "-Wl,<options>\tlinker options: -l, -L and, on Linux, -pie, -no-pie\n"
-     "-static, -s\thave no effect: FTLC's programs are static\n"
+     "-static, -s\thave no effect: Triac's programs are static\n"
      "-pie\tload the program at a random address (Linux)\n"
 #endif
      "--separate\tcache machine code per file under <output>.ftlc (Linux, arm64 macOS)\n"
@@ -559,7 +559,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "\tvectorizing) to <file> as JSON\n"},
     {"target", nullptr},
     {"plugins",
-     "--plugins\tlist the plugins built into this ftlc\n"
+     "--plugins\tlist the plugins built into this compiler\n"
      "--plugin-trace\tprint what each plugin generates\n"
      "--plugin-out=<dir>\twhere plugins write their files\n"
      "\t(default: <output>.out)\n"
@@ -575,11 +575,11 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "FTLC_JOBS\tthe default thread count (as -j)\n"
      "FTLC_UNIT_JOBS\thow many sources of -c or -fsyntax-only compile\n"
      "\tat once (Linux; default: 1)\n"
-     "FTLC_RUN_CACHE_MAX\thow many programs 'ftlc run' keeps (default: 256)\n"
+     "FTLC_RUN_CACHE_MAX\thow many programs 'triac run' keeps (default: 256)\n"
      "FTLC_DIFF_TIMEOUT\tseconds each --diff-opt run may take\n"
      "SOURCE_DATE_EPOCH\tsets __DATE__ and __TIME__\n"
      "TMPDIR\twhere temporary files go\n"
-     "@Read by the programs FTLC builds\n"
+     "@Read by the programs Triac builds\n"
      "FTLC_THREADS\tthe most threads the parallel algorithms use\n"
      "FTLC_PROFILE\twhere -fprofile-generate's profile goes\n"},
 };
@@ -608,11 +608,11 @@ String target_topic() {
          "-fhardened\tgcc's hardening: -fstack-protector-strong and\n"
          "\tthe library's checks\n"
          "@Targets\n"
-         "x86-64 Linux\tftlc (stable)\n"
-         "arm64 Linux\tftlc-a64-linux (experimental)\n"
-         "arm64 macOS\tftlc-a64-macos (experimental)\n"
-         "x86-64 Windows\tftlc-x64-windows (experimental)\n"
-         "WebAssembly\tftlc-wasm64-wasi, ftlc-wasm32-wasi (experimental)\n";
+         "x86-64 Linux\ttriac (stable)\n"
+         "arm64 Linux\ttriac-a64-linux (experimental)\n"
+         "arm64 macOS\ttriac-a64-macos (experimental)\n"
+         "x86-64 Windows\ttriac-x64-windows (experimental)\n"
+         "WebAssembly\ttriac-wasm64-wasi, triac-wasm32-wasi (experimental)\n";
     return t;
 }
 
@@ -711,9 +711,9 @@ String help_lines(StringView text, bool c) {
     }
     const char* exe = Ftl::target_os_windows ? "a.exe" : "a.out";
 #if defined(FTL_NATIVE_LINK)
-    out += String(B) + "FTLC compiles C, C++ and Pascal (experimental)";
+    out += String(B) + "Triac compiles C, C++ and Pascal (experimental)";
 #else
-    out += String(B) + "FTLC compiles C and C++";
+    out += String(B) + "Triac compiles C and C++";
 #endif
     out += " for " + Ftl::target_name() + R + " " + D + "(" + ftlc_public_version + ")" + R + "\n\n";
     auto use = [&](const char* first, const char* args, const char* desc) {
@@ -724,7 +724,7 @@ String help_lines(StringView text, bool c) {
                                                                      : "compile and link a program (a.out)");
     use("        ", "run <file> [args]...", "compile and run it (also a #! script)");
     use("        ", "help [<topic>]", "more options and details");
-    use("        ", "upgrade [<version>]", "get the newest version, or <version>");
+    use("        ", "upgrade [<version>]", "replace Triac with upstream FTLC");
     String run_it = Ftl::target_os_windows ? " && a.exe"
                     : Ftl::target_os_macos ? ""
                     : !Ftl::target_os_unix ? ""
@@ -752,8 +752,6 @@ String help_lines(StringView text, bool c) {
     out += String("\n") + H + "Topics" + R + " (" + name + " help <topic>):\n  ";
     for (auto [n, text] : help_topics) out += String(D) + n + R + "  ";
     out += String(D) + "all" + R + "\n\n";
-    out += String("Learn more:     ") + H + "https://rysana.com/ftlc" + R + "\n";
-    out += String("Stay updated:   ") + H + "https://rysana.com/ftlc/news" + R + "\n";
     if constexpr (Ftl::host_is_experimental) out = Ftl::experimental_host(c) + out;
     std::fwrite(out.data(), 1, out.size(), stdout);
     std::exit(0);
@@ -764,7 +762,7 @@ String help_lines(StringView text, bool c) {
     const char* B = c ? "\x1b[1m" : "";
     const char* R = c ? "\x1b[0m" : "";
     std::fprintf(
-        stderr, "%sftlc:%s %serror:%s %s%s%s\n", B, R, c ? "\x1b[1;31m" : "", R, problem, arg ? " " : "",
+        stderr, "%striac:%s %serror:%s %s%s%s\n", B, R, c ? "\x1b[1;31m" : "", R, problem, arg ? " " : "",
         arg ? arg : ""
     );
     if (!usage_line) std::exit(2);
@@ -833,14 +831,14 @@ void sanitize_option(StringView a) {
         auto named = std::ranges::find(named_checks, c, &Pair<StringView, u32>::first);
         if (named != std::end(named_checks)) bits |= named->second;
         else if (c == "vptr" && !off && name == "sanitize")
-            option_error("FTLC does not support '-fsanitize=vptr' (it has -fsanitize=undefined)");
+            option_error("Triac does not support '-fsanitize=vptr' (it has -fsanitize=undefined)");
         else if (c == "object-size" || c == "vptr" || c == "float-divide-by-zero" || c.empty() || off
                  || name == "sanitize-recover") {
         } else {
             String s = "-f" + String(name) + "=" + String(c);
             if (c == "address" || c == "thread" || c == "leak" || c == "hwaddress")
-                option_error("FTLC does not support '%s' (it has -fsanitize=undefined)", s.c_str());
-            option_error("'%s' is not supported by FTLC yet (FTLC has the -fsanitize=undefined checks)", s.c_str());
+                option_error("Triac does not support '%s' (it has -fsanitize=undefined)", s.c_str());
+            option_error("'%s' is not supported by Triac yet (Triac has the -fsanitize=undefined checks)", s.c_str());
         }
     }
     if (name == "sanitize") {
@@ -1096,7 +1094,7 @@ Options parse_args(int argc, char** argv) {
             continue;
         else if (Ftl::target_os_macos && a == "-arch" && i + 1 < argc) {
             if (StringView(argv[++i]) != "arm64")
-                option_error("'-arch %s': this ftlc builds arm64 programs only", argv[i]);
+                option_error("'-arch %s': this compiler builds arm64 programs only", argv[i]);
         }
 #if defined(FTL_OS_MACOS)
         else if (a == "-dynamiclib" || a == "-shared") o.dylib = true;
@@ -1154,7 +1152,7 @@ Options parse_args(int argc, char** argv) {
                 e = min(a.find(',', at), a.size()), v = at + 2;
                 StringView flag = StringView(a).substr(at, e - at);
                 if (flag == "-shared" || flag == "--shared" || flag == "-Bshareable")
-                    option_error("'%s': FTLC does not support shared libraries (it writes static executables)", a.c_str());
+                    option_error("'%s': Triac does not support shared libraries (it writes static executables)", a.c_str());
                 if (e == v && e < a.size() && (flag == "-l" || flag == "-L" || flag == "-z")) v = e + 1, e = min(a.find(',', v), a.size());
                 if (e > v && a.compare(at, 2, "-l") == 0) o.libs.push_back({o.inputs.size(), a.substr(v, e - v)});
                 if (e > v && a.compare(at, 2, "-L") == 0) o.lib_dirs.push_back(a.substr(v, e - v));
@@ -1162,9 +1160,9 @@ Options parse_args(int argc, char** argv) {
             if (!Ftl::target_os_unix) {
                 if (a[2] == 'l') wasm_link_options(o, a, link_warnings);
             } else if (a.contains(",--export=")) {
-                option_error("'%s' is a WebAssembly option: this ftlc does not write WebAssembly", a.c_str());
+                option_error("'%s' is a WebAssembly option: this compiler does not write WebAssembly", a.c_str());
             } else if (a.contains(",stack-size=")) {
-                option_error("FTLC does not support '%s': the main thread's stack size comes from the "
+                option_error("Triac does not support '%s': the main thread's stack size comes from the "
                              "system (ulimit -s)", a.c_str());
             }
         }
@@ -1202,13 +1200,13 @@ Options parse_args(int argc, char** argv) {
         else if (f_switch("trapv", trapv)) {
             if (trapv) o.link.wrapv = false;
         } else if (a == "-fshort-enums" || a == "-fpack-struct" || a.starts_with("-fpack-struct="))
-            option_error("FTLC does not support '%s'", a.c_str());
+            option_error("Triac does not support '%s'", a.c_str());
         else if (a.starts_with("-fexec-charset=") || a.starts_with("-finput-charset=")) {
             if (!is_utf8_charset(StringView(a).substr(a.find('=') + 1)))
-                option_error("FTLC does not support '%s'", a.c_str());
+                option_error("Triac does not support '%s'", a.c_str());
         } else if (a == "-mexec-model=reactor" || a == "-mexec-model=command") {
             if (Ftl::target_os_unix)
-                option_error("'%s' is a WebAssembly option: this ftlc does not write WebAssembly", a.c_str());
+                option_error("'%s' is a WebAssembly option: this compiler does not write WebAssembly", a.c_str());
             o.reactor = a.ends_with("reactor");
         } else if (Ftl::target_os_windows && (a == "-mwindows" || a == "-mconsole"))
             Ftl::Backend::windows_gui = a == "-mwindows";
@@ -1249,9 +1247,9 @@ Options parse_args(int argc, char** argv) {
             }
             if (a == "-fopenmp-simd" || a == "-fno-openmp-simd") continue;
             if (a == "-fopenmp" || a == "-fopenacc" || a.starts_with("-fopenmp-"))
-                option_error("'%s': FTLC does not support OpenMP or OpenACC", a.c_str());
+                option_error("'%s': Triac does not support OpenMP or OpenACC", a.c_str());
             if (!e)
-                option_error("'%s': not an option FTLC knows (FTLC accepts the -f options it implements and those that "
+                option_error("'%s': not an option Triac knows (Triac accepts the -f options it implements and those that "
                              "change nothing in its output)", a.c_str());
             if (e->warn && !contains(ignored_hardening, a)) ignored_hardening.push_back(a);
         }
@@ -1267,7 +1265,7 @@ Options parse_args(int argc, char** argv) {
             continue;
         else if (Ftl::target_can_pie && (a == "-pie" || a == "-static-pie" || a == "-no-pie")) o.link.pie = a[1] != 'n';
         else if ((a == "-pie" || a == "-static-pie") && !Ftl::target_os_macos)
-            note_no_effect(a + " has no effect: FTLC's executables load at a fixed address");
+            note_no_effect(a + " has no effect: Triac's executables load at a fixed address");
         else if (a.starts_with("-g") || a == "-pipe" || a.starts_with("-pedantic") || a == "-m64" || a == "-rdynamic"
                  || a == "-no-pie" || a.starts_with("-static"))
             continue;
@@ -1299,9 +1297,9 @@ Options parse_args(int argc, char** argv) {
                 if (!ident) option_error("'%s': macro names must be identifiers", a.c_str());
             }
             if (StringView name = StringView(d).substr(0, d.find('=')); a[1] == 'D' && name == "_FORTIFY_SOURCE" && d != "_FORTIFY_SOURCE=0")
-                note_no_effect("-D" + d + " has no effect: FTLC's C library has no fortified functions");
+                note_no_effect("-D" + d + " has no effect: Triac's C library has no fortified functions");
             else if (a[1] == 'D' && name == "_GLIBCXX_ASSERTIONS")
-                note_no_effect("-D" + d + " has no effect: FTLC's C++ library has no assertion mode");
+                note_no_effect("-D" + d + " has no effect: Triac's C++ library has no assertion mode");
             if (a[1] == 'U') {
                 o.predefs += "#undef " + d + "\n";
                 continue;
@@ -1409,15 +1407,15 @@ Options parse_args(int argc, char** argv) {
         else if (a == "--param" && i + 1 < argc) ++i;
         else if (a.starts_with("--param=")) continue;
         else if (a == "-shared")
-            option_error("'%s': FTLC does not produce shared libraries",
+            option_error("'%s': Triac does not produce shared libraries",
                          a.c_str());
         else if (a == "-pg" || a == "--coverage")
-            option_error("'%s': FTLC does not support profiling or coverage",
+            option_error("'%s': Triac does not support profiling or coverage",
                        a.c_str());
         else if (a == "-m32" || a == "-mx32" || a == "-m16")
-            option_error("'%s': this ftlc writes %d-bit programs only", a.c_str(), Ftl::arch_info.ptr_size * 8);
+            option_error("'%s': this compiler writes %d-bit programs only", a.c_str(), Ftl::arch_info.ptr_size * 8);
         else if (a == "-nostdlib" || a == "-nostdlib++" || a == "-nodefaultlibs" || a == "-nostartfiles")
-            option_error("'%s': FTLC does not support it: every program gets FTLC's own C and C++ runtime",
+            option_error("'%s': Triac does not support it: every program gets Triac's own C and C++ runtime",
                        a.c_str());
         else if (a[0] == '-' && a.size() > 1) {
             static constexpr StringView known[] = {"--help", "--version", "--fix", "--fix-dry-run", "--time",
@@ -1460,7 +1458,7 @@ Options parse_args(int argc, char** argv) {
     if (Ftl::target_os_linux && o.separate && o.compile_only && o.pic) o.link.pie = true;
     if (!pic_option.empty() && !o.link.pie && !Ftl::target_os_macos)
         note_no_effect(pic_option + (Ftl::target_can_pie ? " only defines its macros: -pie makes a position-independent executable"
-                                                         : " has no effect: FTLC's executables load at a fixed address"));
+                                                         : " has no effect: Triac's executables load at a fixed address"));
     if (o.link.hardened && !ssp_given && !Ftl::target_has_stack_protector)
         ignored_hardening.push_back("-fstack-protector-strong (from -fhardened)");
     if (!Ftl::diag_no_warnings()) {
@@ -1471,7 +1469,7 @@ Options parse_args(int argc, char** argv) {
             Ftl::diag_driver_message(false, h + " is ignored: "
                                                 + (!Ftl::target_has_stack_protector && h.starts_with("-fstack-protector")
                                                        ? "stack canaries are not implemented for " + Ftl::target_name()
-                                                       : String("FTLC does not implement this hardening")));
+                                                       : String("Triac does not implement this hardening")));
         for (const String& w : no_effect) Ftl::diag_driver_message(false, w);
     }
     if (verbose && !getenv("FTLC_LINK_AGAIN")) {
@@ -1492,10 +1490,10 @@ Options parse_args(int argc, char** argv) {
         StringView base = slash == StringView::npos ? in : in.substr(slash + 1);
         bool by_ext = o.input_langs[k] == Options::Lang::ByExtension;
         if (!Ftl::target_is_x64 && (o.input_langs[k] >= Options::Lang::Asm || (by_ext && asm_extension(base))))
-            Ftl::fatal("'%s': assembly source files are supported on x86-64 only (this ftlc targets %s)", o.inputs[k],
+            Ftl::fatal("'%s': assembly source files are supported on x86-64 only (this compiler targets %s)", o.inputs[k],
                        Ftl::target_name().c_str());
         if (by_ext && (elf_library_path(base) || base.ends_with(".dylib")))
-            Ftl::fatal("'%s': FTLC does not support shared libraries", o.inputs[k]);
+            Ftl::fatal("'%s': Triac does not support shared libraries", o.inputs[k]);
     }
     for (const String* out : {&o.output, &o.dep_file, &o.facts})
         if (struct stat os{}; (out != &o.output || o.output_set) && *out != "-" && !out->empty()
@@ -2267,7 +2265,7 @@ Vec<String> asm_reads;
 String asm_preprocess(const Options& opt, const char* path, StringView text, bool markers) {
 #if defined(__wasi__)
     static_cast<void>(opt), static_cast<void>(text), static_cast<void>(markers);
-    Ftl::fatal("'%s': .S files are not available in the WebAssembly ftlc", path);
+    Ftl::fatal("'%s': .S files are not available in the WebAssembly compiler", path);
 #else
     String tmp = Ftl::temp_root() + "/ftlc-asm-XXXXXX";
     int fd = mkstemp(tmp.data());
@@ -2655,12 +2653,12 @@ void read_objects(const char* path, Vec<Unit>& units, bool runtime = false) {
         }
         if (!deserialize_unit(Ftl::Backend::object_unit_section(o), u))
             Ftl::fatal(
-                "'%s' is not an object file produced by ftlc -c for %s (FTLC does not link prebuilt objects or libraries: "
+                "'%s' is not an object file produced by triac -c for %s (Triac does not link prebuilt objects or libraries: "
                 "compile their sources with it)", what.c_str(), Ftl::target_name().c_str()
             );
         if (u.target != Ftl::target_name())
             Ftl::fatal(
-                "'%s' was compiled for %s: this ftlc links %s objects only", what.c_str(), u.target.c_str(),
+                "'%s' was compiled for %s: this compiler links %s objects only", what.c_str(), u.target.c_str(),
                 Ftl::target_name().c_str()
             );
         static UnorderedMap<String, u64> hashes;
@@ -2679,7 +2677,7 @@ void read_objects(const char* path, Vec<Unit>& units, bool runtime = false) {
     if (!thin && !d.starts_with("!<arch>\n")) return one(d, path);
     archive_members(path, d, one);
     if (units.size() > first && !foreign.empty())
-        Ftl::fatal("'%s' is not an object file produced by ftlc -c for %s (FTLC does not link prebuilt objects or "
+        Ftl::fatal("'%s' is not an object file produced by triac -c for %s (Triac does not link prebuilt objects or "
                    "libraries: compile their sources with it)", foreign.c_str(), Ftl::target_name().c_str());
 }
 
@@ -2966,7 +2964,7 @@ struct ProviderPass {
             for (const Ftl::Plugin::Plugin* p : Ftl::Plugin::all())
                 for (const char* e : p->providers)
                     if (e) list += String(list.empty() ? "" : ", ") + e;
-            if (list.empty()) list = "none: this ftlc is built without plugins; ftlc-plugins has them";
+            if (list.empty()) list = "none: this build of Triac has no plugins";
             error(at, "no plugin provides declarations for '" + found + "' (providers: " + list + ")");
             return "";
         }
@@ -3189,7 +3187,7 @@ struct FunctionPack {
         if (!reused && !generated) return;
         if (json)
             std::fprintf(stderr, ",\"functions_reused\":%zu,\"functions_generated\":%zu", reused, generated);
-        else std::fprintf(stderr, "ftlc: function code cache: %zu reused, %zu generated\n", reused, generated);
+        else std::fprintf(stderr, "triac: function code cache: %zu reused, %zu generated\n", reused, generated);
     }
 
     void load(const Ftl::BuildCache::Config& cfg, Ftl::Hash128 key, String salt) {
@@ -3310,10 +3308,10 @@ static void report_missed_tail_calls(const ThinVec<Ftl::IR::MustTail>& list) {
             case IR::TailMiss::WorkAfter:
                 why = "work is left after it returns (a destructor, or a conversion or copy of its result)";
                 break;
-            case IR::TailMiss::Other: why = "FTLC cannot make this kind of call a jump on this target"; break;
+            case IR::TailMiss::Other: why = "Triac cannot make this kind of call a jump on this target"; break;
         }
         warning(Warn::Musttail, SrcLoc{u32(t.at >> 24), u32(t.at & 0xffffff)},
-                "FTLC does not make this 'musttail' call a tail call: {}", why);
+                "Triac does not make this 'musttail' call a tail call: {}", why);
     }
     diag_set_late(false);
     if (lift) diag_set_no_warnings(true);
@@ -3383,11 +3381,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         for (Unit& u : *units) {
             auto name = [](const Unit& v) { return (v.shown.empty() ? v.path : v.shown).c_str(); };
             if (u.link.unsigned_char != (*units)[0].link.unsigned_char)
-                Ftl::fatal("'%s' was compiled with -funsigned-char, '%s' without: FTLC links all units with one "
+                Ftl::fatal("'%s' was compiled with -funsigned-char, '%s' without: Triac links all units with one "
                            "char signedness", name(u.link.unsigned_char ? u : (*units)[0]),
                            name(u.link.unsigned_char ? (*units)[0] : u));
             if (!u.cxx && u.gnu89_inline != first_c->gnu89_inline)
-                Ftl::fatal("'%s' and '%s' disagree on -fgnu89-inline: FTLC links all C units with one inline rule",
+                Ftl::fatal("'%s' and '%s' disagree on -fgnu89-inline: Triac links all C units with one inline rule",
                            name(u), name(*first_c));
             unit_langs.push_back(u.cxx), unit_common.push_back(u.link.common), unit_contracts.push_back(u.contracts);
             if (Ftl::target_os_macos) unit_hidden.push_back(u.link.hidden);
@@ -3517,13 +3515,13 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         lib_from = "source (no usable image)";
         if (img && !Ftl::debug_env().libimage && !library_image_current(img, img_size) && !Ftl::diag_no_warnings())
             Ftl::diag_driver_message(false, "the embedded library image is stale or corrupt (another library source or "
-                                            "layout); the library is lexed from source: rebuild ftlc");
+                                            "layout); the library is lexed from source: rebuild triac");
         init_keywords();
         lex_options.cxx = cxx;
-        set_diag_file("<ftlc runtime>");
+        set_diag_file("<triac runtime>");
         lex(StringView(runtime_source), lx, true);
         lx.runtime_end = lx.tokens.size() - 1;
-        set_diag_file("<ftlc prelude>");
+        set_diag_file("<triac prelude>");
         lex_prelude(sel, cxx, lx);
     }
     lex_options.cxx = cxx;
@@ -3903,7 +3901,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (facts) IR::Facts::on = true, IR::Facts::begin(mod);
     IR::optimize(mod, opt.opt_level, opt.emit_ir ? nullptr : &exe);
     if (exe.memo_on && memo.verify)
-        std::fprintf(stderr, "ftlc: runtime memo: %zu functions verified\n", memo.hits.load());
+        std::fprintf(stderr, "triac: runtime memo: %zu functions verified\n", memo.hits.load());
     if (facts) IR::Facts::write(opt.facts, mod, opt.opt_level);
     if (inline_notes) report_inline_notes(prog, IR::take_inline_notes());
     for (const IR::Function* f : mod.funcs)
@@ -3937,7 +3935,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             fatal(
                 "-S: no listing for target {} yet ({})", Ftl::target_name(),
                 Ftl::target_os_unix ? "objdump -d shows an executable's code; -g adds a symbol table"
-                                    : "wasm2wat prints the module ftlc writes");
+                                    : "wasm2wat prints the module Triac writes");
         String tmpl_s = Ftl::temp_root() + "/ftlc-S-exe-XXXXXX";
         char* tmpl = tmpl_s.data();
         int fd = mkstemp(tmpl);
@@ -3951,7 +3949,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                 append_shown_name(n, f->name);
                 names.insert(n);
             }
-        String header = "# " + String(opt.input) + ": FTLC " + String(ftlc_public_version)
+        String header = "# " + String(opt.input) + ": Triac " + String(ftlc_public_version)
             + (opt.opt_level == 1 ? " -Odev" : opt.opt_level == 2 ? " -Os" : opt.opt_level ? " -O3" : " -O0")
             + ", the machine code of the program's functions (decoded by objdump; not meant to be re-assembled)\n";
         String error, listing = AsmListing().make(tmpl, names, header, error);
@@ -4053,7 +4051,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             {"write object", us(t4, t5), l4, l5}
         };
         std::fprintf(
-            stderr, "%sftlc --time%s  %s%s, -O%s, library from %s%s\n", B, R, D, opt.input, opt.opt_level == 1 ? "dev" : opt.opt_level == 2 ? "s" : opt.opt_level ? "3" : "0", lib_from, R
+            stderr, "%striac --time%s  %s%s, -O%s, library from %s%s\n", B, R, D, opt.input, opt.opt_level == 1 ? "dev" : opt.opt_level == 2 ? "s" : opt.opt_level ? "3" : "0", lib_from, R
         );
         for (const Phase& p : phases) {
             if (&p == phases && pascal_start == pascal_end) continue;
@@ -4196,11 +4194,11 @@ static void on_crash(int sig) {
 }
 static void catch_crashes(const Vec<const char*>& inputs) {
 #if !defined(__SANITIZE_ADDRESS__)
-    String s = "ftlc: internal compiler error (signal ";
+    String s = "triac: internal compiler error (signal ";
     crash_at = s.size();
     s += ")";
     for (usize k = 0; k < inputs.size(); ++k) s += (k ? ", " : " while compiling "), s += inputs[k];
-    s += "\nThis is a bug in FTLC. Report it: https://rysana.com/ftlc/issues\n";
+    s += "\nPlease report this Triac bug with the command and a reproducer.\n";
     if constexpr (Ftl::host_is_experimental) s += Ftl::experimental_host(false);
     crash_len = min(s.size(), sizeof crash_line);
     std::memcpy(crash_line, s.data(), crash_len);
@@ -4446,7 +4444,7 @@ int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
     auto forked = [](const char* what, auto&& fn) {
 #if defined(__wasi__)
         static_cast<void>(fn);
-        return (Ftl::fatal("%s is not available in the WebAssembly ftlc", what), 1);
+        return (Ftl::fatal("%s is not available in the WebAssembly compiler", what), 1);
 #else
         static_cast<void>(what);
         pid_t pid = Ftl::Run::fork_child();
@@ -4490,7 +4488,7 @@ int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
         unlink(exe.c_str()), unlink(prof.c_str()), rmdir(dir);
         auto s = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<f64>(b - a).count(); };
         if (opt.time_phases)
-            std::fprintf(stderr, "ftlc --pgo-train  instrumented compile %.3f s, training run %.3f s, final compile "
+            std::fprintf(stderr, "triac --pgo-train  instrumented compile %.3f s, training run %.3f s, final compile "
                          "%.3f s, total %.3f s\n", s(t0, t1), s(t1, t2), s(t2, t3), s(t0, t3));
         if (opt.time_json)
             std::fprintf(stderr, "{\"pgo_gen\": %.6f, \"pgo_train\": %.6f, \"pgo_use\": %.6f, \"pgo_total\": %.6f}\n",
@@ -4567,7 +4565,7 @@ int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
             read_objects(lib_paths[l].c_str(), lib_units[l], runtime_library(name));
         if (lib_paths[l].empty() && !runtime_library(name))
             Ftl::fatal(
-                "-l%s: FTLC does not link prebuilt libraries (it builds a program and its dependencies from source): "
+                "-l%s: Triac does not link prebuilt libraries (it builds a program and its dependencies from source): "
                 "add the library's sources to the command", name.c_str()
             );
         libs_linked |= !lib_units[l].empty();

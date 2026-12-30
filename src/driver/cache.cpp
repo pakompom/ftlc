@@ -515,12 +515,12 @@ inline void remove_tree(const String& path) {
 
 inline int stats_or_clear_command(const Config& c, StringView what, StringView unset = {}) {
     if (c.dir.empty()) {
-        std::fprintf(stderr, "ftlc: error: no cache directory: set FTLC_CACHE_DIR, XDG_CACHE_HOME or HOME\n");
+        std::fprintf(stderr, "triac: error: no cache directory: set FTLC_CACHE_DIR, XDG_CACHE_HOME or HOME\n");
         return 1;
     }
     if (what == "clear") {
         if (!marked(c) && access(c.dir.c_str(), F_OK) == 0) {
-            std::fprintf(stderr, "ftlc: error: %s has no CACHEDIR.TAG: not a cache directory ftlc made; nothing removed\n",
+            std::fprintf(stderr, "triac: error: %s has no CACHEDIR.TAG: not a cache directory Triac made; nothing removed\n",
                          c.dir.c_str());
             return 1;
         }
@@ -584,7 +584,7 @@ inline int spawn(
 #if defined(__wasi__)
     static_cast<void>(in_fd), static_cast<void>(out_fd), static_cast<void>(err_fd), static_cast<void>(timeout);
     static_cast<void>(path);
-    Ftl::fatal("'%s': running a program is not available in the WebAssembly ftlc", args[0].c_str());
+    Ftl::fatal("'%s': running a program is not available in the WebAssembly compiler", args[0].c_str());
 #else
     Vec<char*> av;
     for (const String& a : args) av.push_back(const_cast<char*>(a.c_str()));

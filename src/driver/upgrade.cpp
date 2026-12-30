@@ -20,8 +20,8 @@
 namespace Ftl {
 
 inline String experimental_host(bool color) {
-    return String(color ? "\x1b[1;33m" : "") + "experimental:" + (color ? "\x1b[0m" : "") + " FTLC on "
-           + experimental_host_name + " is not yet tested like x86-64 Linux; see https://rysana.com/ftlc\n";
+    return String(color ? "\x1b[1;33m" : "") + "experimental:" + (color ? "\x1b[0m" : "") + " Triac on "
+           + experimental_host_name + " has had less testing than x86-64 Linux.\n";
 }
 
 }
@@ -42,18 +42,18 @@ inline int fail(const char* fmt, const String& a = {}, const String& b = {}) {
     char buf[2048];
     std::snprintf(buf, sizeof buf, fmt, a.c_str(), b.c_str());
     String m = buf;
-    if (!m.contains("ftlc is unchanged")) m.insert(min(m.find('\n'), m.size()), ": ftlc is unchanged");
+    if (!m.contains("triac is unchanged")) m.insert(min(m.find('\n'), m.size()), ": triac is unchanged");
     Style s = style();
-    std::fprintf(stderr, "%sftlc:%s %serror:%s upgrade: %s\n", s.bold, s.reset, s.red, s.reset, m.c_str());
+    std::fprintf(stderr, "%striac:%s %serror:%s upgrade: %s\n", s.bold, s.reset, s.red, s.reset, m.c_str());
     return 1;
 }
 
-inline constexpr const char* usage_args = "ftlc upgrade [<version>] [--check] [--force]";
+inline constexpr const char* usage_args = "triac upgrade [<version>] [--check] [--force]";
 
 inline int help() {
     Style s = style();
     std::printf("%sUsage:  %s%s\n"
-                "  install the newest release, or <version> (newer or older)\n"
+                "  replace Triac with upstream FTLC (latest or <version>)\n"
                 "  (downloads it with curl or wget; Linux and macOS)\n"
                 "  --check   %ssay whether a newer version exists; change nothing%s\n"
                 "  --force   %sreinstall this version (or, with no <version>, a latest\n"
@@ -64,7 +64,7 @@ inline int help() {
 
 inline int usage_error(const char* arg, const char* what = "unknown argument") {
     Style s = style();
-    std::fprintf(stderr, "%sftlc:%s %serror:%s upgrade: %s '%s'\n\n%sUsage:%s  %s   (see %sftlc upgrade --help%s)\n",
+    std::fprintf(stderr, "%striac:%s %serror:%s upgrade: %s '%s'\n\n%sUsage:%s  %s   (see %striac upgrade --help%s)\n",
                  s.bold, s.reset, s.red, s.reset, what, arg, s.bold, s.reset, usage_args, s.bold, s.reset);
     return 2;
 }
@@ -163,7 +163,7 @@ inline int fetch_failed(int status, const char* tool, const String& url) {
     if (not_found(status, tool) && http_status == 404)
         return fail(url.ends_with("/latest.txt") ? "the server has no release list at %s" : "the server has no %s", url);
     if (not_found(status, tool))
-        return fail("the server returned an error for %s: ftlc is unchanged; try again later", url);
+        return fail("the server returned an error for %s: triac is unchanged; try again later", url);
     bool connection = tool[0] == 'c' ? status == 6 || status == 7 || status == 28 : status == 4;
     return fail(connection ? "cannot reach %s (no network?)" : "cannot download %s", url);
 }
@@ -178,7 +178,7 @@ inline int main(int argc, char** argv) {
     String host = String(machine == "x86_64" ? "x64" : machine == "aarch64" || machine == "arm64" ? "a64" : machine)
                   + "-" + (system == "Linux" ? "linux" : system == "Darwin" ? "macos" : String(system));
     if (host != target_name())
-        return fail("this ftlc compiles for %s but runs on %s: see https://rysana.com/ftlc", target_name(), host);
+        return fail("this compiler compiles for %s but runs on %s: see https://rysana.com/ftlc", target_name(), host);
     signal(SIGINT, on_signal), signal(SIGTERM, on_signal);
     const char* tool = "";
     auto get = [&](const String& url, String& text) {
@@ -205,7 +205,7 @@ inline int main(int argc, char** argv) {
             return std::printf("ftlc %s%s%s is up to date\n", s.bold, now.c_str(), s.reset), 0;
         if (order < 0 && !force)
             return std::printf("ftlc %s%s%s is newer than the latest release, %s%s%s: nothing to do "
-                               "(ftlc upgrade %s installs it)\n",
+                               "(triac upgrade %s installs it)\n",
                                s.bold, now.c_str(), s.reset, s.dim, version.c_str(), s.reset, version.c_str()), 0;
     } else if (version == now && !force && !check)
         return std::printf("ftlc %s%s%s %sis installed%s already (--force installs it again)\n", s.bold, now.c_str(),
@@ -243,9 +243,9 @@ inline int main(int argc, char** argv) {
     String dir = self.substr(0, self.rfind('/'));
     constexpr const char* reinstall = "  curl -fsSL https://ftlc.sh | bash";
     if (self.empty())
-        return fail("cannot find the running compiler's file: ftlc is unchanged; reinstall with\n%s", reinstall);
+        return fail("cannot find the running compiler's file: triac is unchanged; reinstall with\n%s", reinstall);
     if (access(dir.c_str(), W_OK) != 0)
-        return fail("cannot write to %s: ftlc is unchanged; reinstall without sudo:\n%s", dir, reinstall);
+        return fail("cannot write to %s: triac is unchanged; reinstall without sudo:\n%s", dir, reinstall);
     struct stat st{};
     if (stat(self.c_str(), &st) != 0) st.st_mode = 0755;
     String temp = dir + "/.ftlc-upgrade-XXXXXX", bytes, url = base + asset;
@@ -259,7 +259,7 @@ inline int main(int argc, char** argv) {
     }
     if (String sum = sha256_hex(bytes); sum != want) {
         unlink(temp.c_str());
-        return fail("the download's SHA-256 is %s, not %s as listed: ftlc is unchanged", sum, want);
+        return fail("the download's SHA-256 is %s, not %s as listed: triac is unchanged", sum, want);
     }
     if (chmod(temp.c_str(), st.st_mode & 07777) != 0 || rename(temp.c_str(), self.c_str()) != 0) {
         String error = std::strerror(errno);

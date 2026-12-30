@@ -1,8 +1,8 @@
-# FTLC for coding agents
+# Triac for coding agents
 
 ## Build and diagnose
 
-- Check `ftlc --version` for the [target](targets.md) and compiler build.
+- Check `triac --version` for the [target](targets.md) and compiler build.
   Use the project's existing flags. An unknown `-f` option is an error.
 - For repeated edits, keep the same output path with
   [`--separate --time=json`](command-line.md#incremental-builds).
@@ -16,7 +16,7 @@
 
 ## Report a problem
 
-For an optimization-dependent result, `ftlc --diff-opt prog.c` compares
+For an optimization-dependent result, `triac --diff-opt prog.c` compares
 runs at `-O0` and `-O3`. Include the smallest reproducer, command,
-`ftlc --version`, expected result and observed result. Reproduce with
+`triac --version`, expected result and observed result. Reproduce with
 unmodified FTLC before filing upstream.

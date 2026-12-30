@@ -5,6 +5,7 @@ set -euo pipefail
 pgo=0
 if [[ ${1:-} == --pgo ]]; then pgo=1; shift; fi
 out=${1:-build/clang}
+compiler=$out/triac
 llvm=${LLVM:-$(brew --prefix llvm)}
 cxx=$llvm/bin/clang++
 prof=$llvm/bin/llvm-profdata
@@ -39,8 +40,8 @@ done
 host+=(-O2 -DFTLC_RTMEMO_IMAGE)
 
 if (( ! pgo )); then
-    "${host[@]}" src/unity.cpp "${libs[@]}" -o "$out/ftlc"
-    "$out/ftlc" --version
+    "${host[@]}" src/unity.cpp "${libs[@]}" -o "$compiler"
+    "$compiler" --version
     exit 0
 fi
 
@@ -62,5 +63,5 @@ train self -O3 "${flags[@]}" -DFTLC_RTMEMO_IMAGE src/unity.cpp -o /dev/null
 sed -e '/^#/d' -e 's/^/_/' "$tmp/names" > "$tmp/order"
 
 echo "Building the optimized compiler"
-"${host[@]}" -fprofile-use="$tmp/all.profdata" src/unity.cpp "${libs[@]}" -Wl,-order_file,"$tmp/order" -o "$out/ftlc"
-"$out/ftlc" --version
+"${host[@]}" -fprofile-use="$tmp/all.profdata" src/unity.cpp "${libs[@]}" -Wl,-order_file,"$tmp/order" -o "$compiler"
+"$compiler" --version

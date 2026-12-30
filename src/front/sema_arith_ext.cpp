@@ -383,7 +383,7 @@ Type* Parser::bitint_field_type(Type* decl, u32 w) {
 Type* Parser::bitint_type(u32 n, bool uns) {
     Type*& t = bitint_types_[n * 2 + uns];
     if (!t && n > 128)
-        fatal(peek().loc(), "this literal needs %u bits, and FTLC does not support that: the widest _BitInt is "
+        fatal(peek().loc(), "this literal needs %u bits, and Triac does not support that: the widest _BitInt is "
               "128 bits (BITINT_MAXWIDTH)", n);
     if (!t) {
         Type* c = n > 64 ? int128_type(uns)
@@ -725,7 +725,7 @@ Expr* Parser::i128_binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         return bin(
             op, cmp_type(), rt_call(uns ? "__ftl_u128_ucmp" : "__ftl_u128_scmp", {a, b}, loc), int_lit(0, int_type)
         );
-    if (op < ExprKind::Add || op > ExprKind::BitXor) fatal(loc, "this __int128 operator is not supported by FTLC yet");
+    if (op < ExprKind::Add || op > ExprKind::BitXor) fatal(loc, "this __int128 operator is not supported by Triac yet");
     static const char* const fns[] = {"__ftl_u128_add", "__ftl_u128_sub", "__ftl_u128_mul", "__ftl_u128_sdiv",
         "__ftl_u128_srem", nullptr, nullptr, "__ftl_u128_and", "__ftl_u128_or", "__ftl_u128_xor"};
     const char* fn = uns && op == ExprKind::Div ? "__ftl_u128_udiv"

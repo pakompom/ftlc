@@ -463,7 +463,7 @@ struct ConstEval {
 
     [[gnu::noinline]] bool limit(const char* what) {
         memo_drop |= ok;
-        if (trace) stop(here(), String("constant evaluation exceeds FTLC's limit: ") + what);
+        if (trace) stop(here(), String("constant evaluation exceeds Triac's limit: ") + what);
         return hard_fail();
     }
     usize count_at = eval_max_blocks;

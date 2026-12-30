@@ -13,7 +13,7 @@ static void check(const Options& o) {
     for (usize k = 0; k < o.inputs.size(); ++k) {
         StringView path(o.inputs[k]);
         if (path == "-" || (!is_object_path(path) && input_lang(o, path, k) >= Options::Lang::Asm))
-            fatal("--separate: expected C or C++ source or a separate FTLC object, got '{}'", path);
+            fatal("--separate: expected C or C++ source or a separate Triac object, got '{}'", path);
     }
 }
 
@@ -452,7 +452,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
             std::fputs("}\n", stderr);
         } else {
             if (opt.pascal_program) std::fprintf(stderr, "Pascal frontend %.2f ms\n", pascal.seconds * 1000);
-            std::fprintf(stderr, "ftlc: %zu/%zu compiled, scan %.2f ms, compile %.2f ms, load %.2f ms, link %.2f ms\n",
+            std::fprintf(stderr, "triac: %zu/%zu compiled, scan %.2f ms, compile %.2f ms, load %.2f ms, link %.2f ms\n",
                          compiled, count, ms(start, scanned) - pascal.seconds * 1000, ms(scanned, built), ms(built, loaded), ms(loaded, end));
             FunctionPack::report(false, reused, generated);
         }

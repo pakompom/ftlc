@@ -301,12 +301,12 @@ static void plugin_attributes(LexResult& lx, usize from) {
             }
             if (error_shown) continue;
             if (templ) {
-                error(at, "plugin attribute `{}::{}` on a template is not supported by FTLC yet", pl->name,
+                error(at, "plugin attribute `{}::{}` on a template is not supported by Triac yet", pl->name,
                       String(interner().name(name)));
                 continue;
             }
             if (in_block()) {
-                error(at, "plugin attribute `{}::{}` on a declaration in a function body is not supported by FTLC yet",
+                error(at, "plugin attribute `{}::{}` on a declaration in a function body is not supported by Triac yet",
                       pl->name, String(interner().name(name)));
                 continue;
             }

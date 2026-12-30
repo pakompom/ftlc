@@ -2529,7 +2529,7 @@ void Parser::template_decl(TemplateDef* pre) {
     if (member_var_template_def(td)) return;
     if (var_template_decl(td)) {
         if (lx_.sections && !in_runtime() && attrs_in(td->pos, SIZE_MAX).section)
-            fatal(loc, "a section attribute on a variable template is not supported by FTLC yet");
+            fatal(loc, "a section attribute on a variable template is not supported by Triac yet");
         if (TemplateDef* old = extern_var_template(td)) {
             old->pos = td->pos, old->var_init = td->var_init, old->params = td->params;
             return;
@@ -12003,7 +12003,7 @@ Expr* Parser::parse_synthetic(Vec<Token>& tk, bool comma_expr) {
     usize origin = user_tok_pos(), start = push_synthetic(tk), saved = exchange(pos_, start);
     Pair<usize, usize> sv_synth = exchange(synth_, {start, origin});
     Expr* e = comma_expr ? expression() : cxx() && is(Tok::LBrace) ? initializer() : assignment();
-    if (!is(Tok::Eof)) fatal(peek().loc(), "this pack expansion is not supported by FTLC yet");
+    if (!is(Tok::Eof)) fatal(peek().loc(), "this pack expansion is not supported by Triac yet");
     pos_ = saved;
     synth_ = sv_synth;
     drop_synthetic(start, tk.size() + 1);

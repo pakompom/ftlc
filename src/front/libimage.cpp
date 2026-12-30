@@ -2229,7 +2229,7 @@ namespace {
 
 constexpr usize demand_room = 16384;
 
-[[noreturn]] void image_corrupt() { fatal("FTLC's standard library is damaged: reinstall FTLC"); }
+[[noreturn]] void image_corrupt() { fatal("Triac's standard library is damaged: reinstall Triac"); }
 
 template <class Fn>
 bool each_record(const LibraryLoad& f, u32 s, Fn fn) {
@@ -2599,7 +2599,7 @@ struct Filter {
         } else if (ok) {
             ok = decode_pieces(0, keep.size());
         }
-        if (!ok) fatal("FTLC's standard library is damaged: reinstall FTLC");
+        if (!ok) fatal("Triac's standard library is damaged: reinstall Triac");
         if (!out.empty() && out.back().kind == Tok::Eof) {
             Token semi = out.back();
             semi.kind = Tok::Semi;
@@ -2649,7 +2649,7 @@ usize demand_library(void* load, u32 sym, LexResult& lx, Vec<Pair<usize, u32>>& 
         if (g.kind != 1) lx.runtime_demanded.back().second = lx.tokens.size() + out.size();
         if (g.c_shared) lx.c_shared_lib.push_back({from, lx.tokens.size() + out.size()});
     }
-    if (!ok) fatal("FTLC's standard library is damaged: reinstall FTLC");
+    if (!ok) fatal("Triac's standard library is damaged: reinstall Triac");
     if (lx.tokens.size() + out.size() + 1 > lx.tokens.capacity()) fatal("internal: token stream capacity exceeded");
     lx.tokens.insert(lx.tokens.end(), out.begin(), out.end());
     return out.size();
@@ -2698,7 +2698,7 @@ void place_library_tokens(void* load, const Token* unit, usize n, LexResult& lx)
     LibraryLoad& f = *static_cast<LibraryLoad*>(load);
     lx.lib_load = load;
     Filter flt{f, lx};
-    if (!flt.init()) fatal("FTLC's standard library is damaged: reinstall FTLC");
+    if (!flt.init()) fatal("Triac's standard library is damaged: reinstall Triac");
 #ifdef FTL_CHECKED
     if (!lx.unit_syms.empty()) {
         Vec<u8> have(max<usize>(interner().size(), f.nsym), 0);

@@ -414,7 +414,7 @@ Type* Parser::declared_array(Type* base, i64 n) {
         && !(base->kind == TypeKind::Void && cxx() && auto_paren_array())) [[unlikely]]
         fatal(peek().loc(), "creating array of '{}'", Types::display(base));
     if (n > 0 && base->size && u64(n) > u64{0xFFFFFFFF} / base->size && !in_runtime())
-        fatal(peek().loc(), "array of %lld elements of %u byte%s is too large (FTLC objects must be smaller than 4 GiB)",
+        fatal(peek().loc(), "array of %lld elements of %u byte%s is too large (Triac objects must be smaller than 4 GiB)",
               static_cast<long long>(n), base->size, base->size == 1 ? "" : "s");
     return array(base, n);
 }

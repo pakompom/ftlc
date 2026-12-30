@@ -29,7 +29,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (String text; !Ftl::read_regular_file("src/unity.cpp", text))
-        Ftl::fatal("cannot read 'src/unity.cpp': run mkimage in FTLC's top directory");
+        Ftl::fatal("cannot read 'src/unity.cpp': run mkimage in Triac's top directory");
     String img = Ftl::build_library_image();
     write_if_changed(argv[1], img);
     String embed_path = argv[2], bin = argv[1];

@@ -21,7 +21,7 @@ and Clang-style `ext_vector_type` swizzles. For example, `v.xy = v.yx`
 reads both lanes before writing either one. A three-float vector occupies
 16 bytes. Packed boolean vectors are unsupported.
 
-Include `<arm_neon.h>` explicitly. FTLC leaves `__ARM_NEON` undefined so
+Include `<arm_neon.h>` explicitly. Triac leaves `__ARM_NEON` undefined so
 libraries requiring the full intrinsic set keep their portable path.
 The [implemented subset](../src/rt/prelude/arm_neon.hpp) includes fused
 arithmetic, comparisons, reductions, conversions, shuffles, saturating

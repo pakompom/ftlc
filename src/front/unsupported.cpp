@@ -8,7 +8,7 @@
 namespace Ftl {
 
 [[noreturn, gnu::cold, gnu::noinline]] void fatal_unsupported(SrcLoc loc, const UnsupportedFeature& n) {
-    fatal(loc, "FTLC does not support {}{}{}", n.feature, n.use ? "; use " : "",
+    fatal(loc, "Triac does not support {}{}{}", n.feature, n.use ? "; use " : "",
           n.use ? n.use : "");
 }
 

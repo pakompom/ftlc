@@ -1,8 +1,8 @@
 # Build from source
 
 Run this from the checkout in Bash or zsh. On Linux use Clang 20 or newer
-with a C++23 standard library, or set `CXX=ftlc` to reuse an installed compiler.
-On Apple silicon use an installed arm64 FTLC or the [Clang build](#apple-silicon)
+with a C++23 standard library, or set `CXX=triac` to reuse an installed compiler.
+On Apple silicon use an installed arm64 compiler (`triac`) or the [Clang build](#apple-silicon)
 below. See [installation](install.md) to use the result outside the checkout.
 
 ```sh
@@ -12,7 +12,7 @@ below. See [installation](install.md) to use the result outside the checkout.
   case "$(uname -s)-$(uname -m)" in
     Linux-x86_64)  target=x64-linux; defs=(-DFTL_ARCH_X64 -DFTL_OS_LINUX) ;;
     Linux-aarch64) target=a64-linux; defs=(-DFTL_ARCH_A64 -DFTL_OS_LINUX -fsigned-char) ;;
-    Darwin-arm64)  target=a64-macos; defs=(-DFTL_ARCH_A64 -DFTL_OS_MACOS); cxx=ftlc ;;
+    Darwin-arm64)  target=a64-macos; defs=(-DFTL_ARCH_A64 -DFTL_OS_MACOS); cxx=triac ;;
     *) exit 1 ;;
   esac
   mkdir -p build/gen
@@ -21,12 +21,12 @@ below. See [installation](install.md) to use the result outside the checkout.
   build/mkembed src build/gen "$target"
   "$cxx" "${flags[@]}" -O0 src/tools/mkimage.cpp -o build/mkimage
   build/mkimage build/gen/libimage.bin build/gen/libimage_embed.cpp
-  if [[ ${cxx##*/} != ftlc ]]; then
+  if [[ ${cxx##*/} != triac ]]; then
     "$cxx" "${flags[@]}" -O0 src/unity.cpp -o build/stage0
     cxx=build/stage0
   fi
-  "$cxx" "${flags[@]}" -O3 src/unity.cpp -o build/ftlc
-  build/ftlc --version
+  "$cxx" "${flags[@]}" -O3 src/unity.cpp -o build/triac
+  build/triac --version
 )
 ```
 
@@ -45,7 +45,7 @@ train the compiler on the bundled examples and a self-build.
 
 ```sh
 src/tools/macos_clang.sh build/clang
-build/clang/ftlc --version
+build/clang/triac --version
 ```
 
 ## Regression tests
@@ -55,10 +55,10 @@ C compiler. On Linux install `cc`, GNU binutils and libc development headers.
 On macOS install the Xcode command line tools.
 
 ```sh
-python3 -B tests/separate.py build/ftlc
-python3 -B tests/separate.py build/ftlc -j8 driver templates
-python3 -B tests/separate.py build/ftlc driver.header_search
-python3 -B tests/separate.py build/ftlc pascal
+python3 -B tests/separate.py build/triac
+python3 -B tests/separate.py build/triac -j8 driver templates
+python3 -B tests/separate.py build/triac driver.header_search
+python3 -B tests/separate.py build/triac pascal
 ```
 
 Use `-j` to limit parallel cases, or pass a group or `group.case` name.
@@ -81,10 +81,10 @@ gen=build/gen/$target
 flags=(-std=c++23 -O3 -DFTL_ARCH_A64 -DFTL_OS_LINUX -Isrc -I"$gen")
 mkdir -p "$gen" "build/$target"
 build/mkembed src "$gen" "$target"
-build/ftlc "${flags[@]}" src/tools/mkimage.cpp -o build/mkimage-$target
+build/triac "${flags[@]}" src/tools/mkimage.cpp -o build/mkimage-$target
 build/mkimage-$target "$gen/libimage.bin" "$gen/libimage_embed.cpp"
-build/ftlc "${flags[@]}" src/unity.cpp -o build/cross-$target
-build/cross-$target "${flags[@]}" -fsigned-char src/unity.cpp -o build/$target/ftlc
+build/triac "${flags[@]}" src/unity.cpp -o build/cross-$target
+build/cross-$target "${flags[@]}" -fsigned-char src/unity.cpp -o build/$target/triac
 ```
 
 See the [upstream build notes](https://github.com/rysana-os/ftlc/blob/0.5.5/docs/build.md)

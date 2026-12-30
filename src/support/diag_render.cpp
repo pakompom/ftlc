@@ -640,7 +640,7 @@ String render_text(Diagnostic& g, SrcLoc head) {
     const char* sev = is_error ? s.red : s.yellow;
     out += s.bold;
     if (head.line) out += String(file) + ":" + std::to_string(line) + ":" + std::to_string(head.col) + ":";
-    else out += "ftlc:";
+    else out += "triac:";
     out += s.reset;
     out += ' ';
     out += sev;
@@ -685,7 +685,7 @@ String render_text(Diagnostic& g, SrcLoc head) {
     }
     auto help = [&] {
         bool fixable = !g.fix.empty() && fix_prepare(g, g.loc, g.snippet && !g.in_library);
-        if (!g.help.empty()) append_note_line(out, "help", s.cyan, fixable ? g.help + " (ftlc --fix)" : g.help, width);
+        if (!g.help.empty()) append_note_line(out, "help", s.cyan, fixable ? g.help + " (triac --fix)" : g.help, width);
         if (!g.fix.empty()) fix_commit(out, g, width);
     };
     if (!g.help_at) help();
@@ -850,7 +850,7 @@ void diag_driver_message(bool error, StringView text) {
         out += "\"file\":null,\"line\":0,\"col\":0,\"message\":";
         json_str(out, text);
         out += ",\"notes\":[],\"fixits\":[]}\n";
-    } else out = String(error ? "ftlc: error: " : "ftlc: warning: ") + String(text) + "\n";
+    } else out = String(error ? "triac: error: " : "triac: warning: ") + String(text) + "\n";
     std::fwrite(out.data(), 1, out.size(), stderr);
 }
 bool diag_json() { return diag_state().format == DiagFormat::Json; }

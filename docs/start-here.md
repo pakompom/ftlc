@@ -1,7 +1,7 @@
 # First program
 
 [Build the compiler](build.md) and [put it on your PATH](install.md),
-or use `build/ftlc` in place of `ftlc` below.
+or use `build/triac` in place of `triac` below.
 
 Save this as `hello.c`.
 
@@ -11,18 +11,18 @@ int main(void) { puts("hello"); }
 ```
 
 ```sh
-ftlc hello.c -o hello
+triac hello.c -o hello
 ./hello
 ```
 
 For C++, use a `.cpp` file. For [Pascal](pascal.md), pass the main program.
-FTLC defaults to `-O3`. Use `-g` alone for an unoptimized debug build.
+Triac defaults to `-O3`. Use `-g` alone for an unoptimized debug build.
 
 ## Run directly
 
-On Linux and Apple silicon, `ftlc run hello.c` builds and runs the program,
+On Linux and Apple silicon, `triac run hello.c` builds and runs the program,
 reusing the executable when its inputs are unchanged. Put program arguments
-after the filename. For scripts, use `#!/usr/bin/env -S ftlc run` as the
+after the filename. For scripts, use `#!/usr/bin/env -S triac run` as the
 first line.
 
 ## Guides

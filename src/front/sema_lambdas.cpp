@@ -74,7 +74,7 @@ void Parser::outer_auto_use(Var* v, SrcLoc loc) {
 Expr* Parser::use_var(Var* v, SrcLoc loc) {
     if (target_os_macos && v->at_ptr && v->rare.get().byref) [[unlikely]] return block_value(v, loc);
     if (!asm_end_labels_.empty() && contains(asm_end_labels_, v))
-        fatal(loc, "file-scope asm: label '{}' marks the end of the data before it: not supported by FTLC yet",
+        fatal(loc, "file-scope asm: label '{}' marks the end of the data before it: not supported by Triac yet",
               String(interner().name(v->name)));
     if (v->needs_tls_init() && cxx()) {
         Expr* init = parse_setup.native_object && v->undefined ? call(tls_entry(v), {}, loc) : tls_init(loc);
@@ -476,7 +476,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
     if (deduce && fty->base != decltype_auto_ret_ && fty->base != auto_ref_ret_) fty->base = auto_ret_;
     for (Var* p : params)
         if (p->ty == auto_ret_ || p->ty->kind == TypeKind::Void)
-            fatal(p->loc.line ? p->loc : loc, "parameter '{}' of this generic lambda is not supported by FTLC yet",
+            fatal(p->loc.line ? p->loc : loc, "parameter '{}' of this generic lambda is not supported by Triac yet",
                   String(interner().name(p->name)));
     last_ret_cv_ = lambda_ret_cv(fty->base, trailing_ret_, decl_cv);
     Func* f = make_method(st, S_operator_call, fty, params, false);

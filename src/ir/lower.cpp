@@ -861,7 +861,7 @@ class Lowerer {
         file = file.substr(file.rfind('/') + 1);
         usize dot = file.rfind('.');
         if (!best && !g->runtime && dot != StringView::npos && file.substr(dot + 1).starts_with('h'))
-            diag_help("if a library defines it, add the library's sources to the command (FTLC does not link prebuilt "
+            diag_help("if a library defines it, add the library's sources to the command (Triac does not link prebuilt "
                       "libraries)");
         if (use) diag_secondary(name_loc(use->loc, g), 0, "used here, in '{}'", Types::signature(user));
         if (units && !units->empty()) {
@@ -3785,7 +3785,7 @@ class Lowerer {
                 Inst* b = value(e->cargs()[1]);
                 return emit(Op::FFma, Ty::F64, {a, b, value(e->cargs()[2])});
             }
-            case ExprKind::FuncRef: fatal(e->loc, "this use of a function pointer is not supported by FTLC yet");
+            case ExprKind::FuncRef: fatal(e->loc, "this use of a function pointer is not supported by Triac yet");
             case ExprKind::InitList:
             case ExprKind::Desig: fatal(e->loc, "internal: unexpected initializer list");
         }

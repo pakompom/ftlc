@@ -294,7 +294,7 @@ struct Unit {
         in = macho_payload(in);
 #endif
         if (!in.starts_with(magic) && in.starts_with("FTLC-"))
-            return "incompatible FTLC object version or target, rebuild --separate objects and archives";
+            return "incompatible Triac object version or target, rebuild --separate objects and archives";
         if (!in.starts_with(magic) || in.size() < header_size) return "invalid native unit";
         u32 ns = get_le<u32>(in, 8);
         ne = get_le<u32>(in, 12);

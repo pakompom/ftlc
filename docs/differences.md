@@ -1,16 +1,16 @@
-# How FTLC differs from GCC and Clang
+# How Triac differs from GCC and Clang
 
-FTLC compiles ordinary C23 and C++23 as GCC and Clang do. The differences below are deliberate. A feature FTLC
+Triac compiles ordinary C23 and C++23 as GCC and Clang do. The differences below are deliberate. A feature Triac
 does not support gives one error (the few noted below throw at run time instead):
 
-    error: FTLC does not support <feature>
+    error: Triac does not support <feature>
 
 ## Building
 
 - The default build optimizes all inputs together. See [incremental builds](command-line.md#incremental-builds)
   for per-file machine code and [libraries](command-line.md#libraries) for supported link inputs.
 - A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty and `__has_include` gives 0.
-  On Linux it gives 1 for the kernel and glibc headers FTLC provides, including `<linux/input.h>`,
+  On Linux it gives 1 for the kernel and glibc headers Triac provides, including `<linux/input.h>`,
   `<linux/netlink.h>` and `<sys/xattr.h>`.
 - `-f` options are a fixed list: an unknown one is an error. `-ffast-math` has no effect.
 - `-fno-rtti` has no effect. See [optimization options](command-line.md#speed) for floating-point contraction and exceptions.
@@ -52,7 +52,7 @@ does not support gives one error (the few noted below throw at run time instead)
 
 ## Numbers
 
-- Math results can differ from glibc's in the last digit; FTLC's are usually the correctly rounded ones.
+- Math results can differ from glibc's in the last digit; Triac's are usually the correctly rounded ones.
 - Math functions report errors through the floating-point flags. A few also set `errno`: sin, cos, tan, sincos,
   sinh, cosh, acosh, atanh, log10, erfc, tgamma, lgamma, and their `float` forms but sinf, cosf and sincosf; the
   `long double` forms do not.
@@ -67,7 +67,7 @@ does not support gives one error (the few noted below throw at run time instead)
 ## Libraries
 
 - `rand()` is a PCG generator: seeded sequences differ from GCC's. Fast engines: `ftl::pcg32`, `ftl::pcg64`.
-- FTLC's own additions (`<ftl/debug.h>`, `<ftl/sha256.h>`, the PCG engines): [library additions](library.md).
+- Triac's own additions (`<ftl/debug.h>`, `<ftl/sha256.h>`, the PCG engines): [library additions](library.md).
 - A core of the library needs no `#include`: `std::string`, `std::vector`, `std::function`, `uint32_t`, `size_t` (in C too) compile without their headers, which GCC and Clang reject. The rest (`std::map`, `std::optional` ...) needs its header.
 - Seeded `<random>` distributions, `std::shuffle` and `std::sample` print other values than GCC's, also under `-fstrict-std`; the engines (`std::mt19937` ...), `std::seed_seq` and `std::generate_canonical` match.
 - `std::sort`, `std::partial_sort`, `std::nth_element` and the heap functions may leave equal elements (`-0.0` and `0.0`, records with equal keys) in another order than GCC, and make a different number of copies and moves.
@@ -81,10 +81,10 @@ does not support gives one error (the few noted below throw at run time instead)
   containers and strings, the program stops.
 - Project definitions of C functions such as `getopt_long` and `strnlen` take precedence over the runtime.
   Literal `printf` and `scanf` formats can expand directly, bypassing a replacement function.
-- Global C++ allocation and deallocation replacements can come from another source or FTLC archive.
+- Global C++ allocation and deallocation replacements can come from another source or Triac archive.
 - Containers, strings, `std::make_shared` and `std::function` do not call a replaced `operator new`.
 - A program that defines its own `malloc` and `free` gets the library's allocations through them too.
-  If the replacement heap cannot satisfy an `aligned_alloc` request, FTLC releases that block and
+  If the replacement heap cannot satisfy an `aligned_alloc` request, Triac releases that block and
   reports `ENOMEM`. Supply a matching `aligned_alloc` for stronger alignment guarantees.
 - `std::vector<bool>` stores one byte per element.
 - `sizeof` of library types differs (`std::string` is 24 bytes).

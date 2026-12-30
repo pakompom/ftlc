@@ -1,4 +1,4 @@
-# pakompom/ftlc
+# Triac
 
 A compiler for C23, C++23 and a subset of Delphi and Free Pascal. One
 executable includes the optimizer, linker, runtime and standard libraries.
@@ -6,15 +6,15 @@ executable includes the optimizer, linker, runtime and standard libraries.
 [Build from source](docs/build.md) · [First program](docs/start-here.md) ·
 [Command line](docs/command-line.md) · [Targets](docs/targets.md) · [Tests](docs/build.md#regression-tests)
 
-## Two ways to build
+## Whole-program and incremental builds
 
-By default, FTLC optimizes all inputs together at `-O3`. For frequent edits,
+By default, Triac optimizes all inputs together at `-O3`. For frequent edits,
 `--separate` caches machine code on disk between builds on Linux and Apple
 silicon. No compiler process needs to stay running.
 
 ```sh
-ftlc main.cpp render.cpp -o app
-ftlc --separate --time main.cpp render.cpp -o app
+triac main.cpp render.cpp -o app
+triac --separate --time main.cpp render.cpp -o app
 ```
 
 Edit `render.cpp` and repeat the second command. The
@@ -24,7 +24,7 @@ Edit `render.cpp` and repeat the second command. The
 ## Working with existing code
 
 For C and C++ projects, start with the [differences from GCC and Clang](docs/differences.md).
-FTLC uses its own object format and standard libraries.
+Triac uses its own object format and standard libraries.
 
 - [Link native libraries](docs/command-line.md#libraries) through C interfaces
   on Linux and macOS. On Apple silicon you can also build dylibs, link
@@ -41,7 +41,6 @@ FTLC uses its own object format and standard libraries.
 
 This project is maintained independently and builds on
 [FTLC 0.5.5](https://github.com/rysana-os/ftlc/tree/0.5.5) by Rysana.
-FTLC and its logo are trademarks of Rysana, Inc.
 
 The [MIT license](LICENSE) includes a runtime exception for compiled programs.
 Some math routines come from LLVM and Arm under Apache 2.0 with LLVM exceptions.

@@ -96,7 +96,7 @@ static void native_link_option(Options& o, String& pending, const String& arg) {
 #endif
     else if (shared_library_path(arg)) o.libs.push_back({o.inputs.size(), arg, LinkLibrary::File});
     else if (arg == "-shared" || arg == "--shared" || arg == "-Bshareable")
-        option_error("'%s': FTLC does not produce shared libraries", arg.c_str());
+        option_error("'%s': Triac does not produce shared libraries", arg.c_str());
     else if (arg.starts_with("--export=") || arg.starts_with("--stack-size="))
         option_error("'%s': unsupported linker option for this target", arg.c_str());
 #if defined(FTL_OS_MACOS)

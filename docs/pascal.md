@@ -1,9 +1,9 @@
 # Pascal
 
-FTLPas is the experimental Pascal frontend in `ftlc`. It supports a subset
+Triac’s experimental Pascal frontend supports a subset
 of Delphi and Free Pascal on [Linux and Apple silicon](targets.md).
 The runtime and [library units](../src/pascal/rtl/units) are built in.
-Save this as `hello.pas` and run `ftlc run hello.pas`.
+Save this as `hello.pas` and run `triac run hello.pas`.
 
 ```pascal
 program Hello;
@@ -15,14 +15,14 @@ end.
 
 ## Building a project
 
-Pass one main program. FTLC follows its `uses` clauses and searches unit
+Pass one main program. Triac follows its `uses` clauses and searches unit
 directories in command-line order. It reads `.pas`, `.pp`, `.p`, `.dpr`
 and `.lpr` files as Pascal. Use `-x pascal` for other extensions.
 
 ```sh
-ftlc -Fusrc -Fusrc/io -Fiinclude -dTRACE main.dpr -o app
-ftlc -Mobjfpc --separate --time main.lpr -o app
-ftlc -Wall -Werror -fsyntax-only main.pas
+triac -Fusrc -Fusrc/io -Fiinclude -dTRACE main.dpr -o app
+triac -Mobjfpc --separate --time main.lpr -o app
+triac -Wall -Werror -fsyntax-only main.pas
 ```
 
 - `-Mdelphi` is the default. Use `-Mobjfpc`, `-Mfpc` or a unit's `{$mode ...}`
@@ -37,7 +37,7 @@ ftlc -Wall -Werror -fsyntax-only main.pas
 ## Incremental builds
 
 `--separate` caches groups of units in `<output>.ftlc/`. An unchanged build
-skips the frontend. After an edit, FTLC reads declarations across the program
+skips the frontend. After an edit, Triac reads declarations across the program
 and compiles only the affected groups, in parallel. `--time=json` reports
 object counts and time in the Pascal frontend.
 
@@ -73,9 +73,9 @@ are source dependencies, with no separate binary unit format.
 
 ## Inspecting generated code
 
-FTLC resolves Pascal types, layouts and overloads before passing generated
+Triac resolves Pascal types, layouts and overloads before passing generated
 C++ to the optimizer in memory. To inspect the whole program and runtime,
-use `ftlc --emit-cpp main.pas -o main.cpp` or omit `-o` for standard output.
+use `triac --emit-cpp main.pas -o main.cpp` or omit `-o` for standard output.
 
 For a comparison build with GNU C++23, use the same native libraries and
 `-ffp-contract=off -fwrapv -fno-delete-null-pointer-checks -fno-strict-aliasing`.
