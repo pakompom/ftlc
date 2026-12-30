@@ -998,7 +998,9 @@ struct ConstEval {
         B.written = true;
         if (lasting && !B.lasting) B.lasting = true, keep_floor = std::max<usize>(keep_floor, b + 1);
     }
-    bool lendable(const Var* v) const { return v->ty->size >= borrow_bytes && v->ty->size <= eval_max_block_bytes; }
+    bool lendable(const Var* v) const {
+        return (v->ty->size >= borrow_bytes || !v->crelocs().empty()) && v->ty->size <= eval_max_block_bytes;
+    }
     void lend_relocs(u32 b, Var* v) {
         mem[b].filled = u32(lenders.size());
         lenders.push_back(v);
@@ -1875,7 +1877,7 @@ struct ConstEval {
             {"memset", NatMemset}, {"strlen", NatStrlen}, {"memchr", NatMemchr}, {"__ftl_memchr_long", NatMemchr},
             {"memcmp", NatMemcmp}, {"__ftl_mismatch32", NatMismatch}, {"__ftl_mismatch16", NatMismatch}, {"__ftl_memeq32", NatMemeq},
             {"__ftl_find_any32", NatFindAny}, {"__ftl_rfind_any32", NatRfindAny}, {"__ftl_find_swar", NatFindSwar},
-            {"__builtin_is_constant_evaluated", NatIsConst}, {"is_constant_evaluated", NatIsConst}};
+            {"__builtin_is_constant_evaluated", NatIsConst}};
         //@end
         for (auto& [name, kind] : names)
             if (n == name) return kind;
@@ -2913,7 +2915,7 @@ Parser::ConstVal Parser::const_value(Expr* e, ConstVal::Mode mode) {
 bool Parser::const_eval_data(Expr* e, Type* t, Vec<u8>& out, Vec<Var::Reloc>* relocs_out) {
     ce_hard_ = ce_off_end_ = false;
     ce_last_ = {1, e, t, nullptr};
-    if ((!cxx() && !c_constexpr_) || !t->is_aggregate() || t->is_string() || t->is_vector()) return false;
+    if ((!cxx() && !c_constexpr_) || !t->is_aggregate() || t->is_owning()) return false;
     ConstEval ev{this};
     u32 b = ev.start(1, e, t, nullptr);
     ev.no_leak(e->loc);

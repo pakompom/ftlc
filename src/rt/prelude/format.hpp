@@ -807,6 +807,7 @@ template <class Ctx> struct basic_format_args {
     }
   }
 };
+template <unsigned long N> basic_format_args(const __ftl_fmt_store<N>&) -> basic_format_args<format_context>;
 inline long __ftl_fmt_nargs(const format_args* a) { return a->__n; }
 inline basic_format_arg<format_context> format_context::arg(unsigned long id) const noexcept {
   if (!__args || (long)id >= __args->__n) return {};
@@ -1133,7 +1134,7 @@ template <class C, class P> requires requires(C& c) { c.begin() + 1; } auto eras
   long n = c.size(), w = 0;
   for (long i = 0; i < n; i++)
     if (!p(c[i])) {
-      if (w != i) c[w] = move(c[i]);
+      if (w != i) c[w] = std::move(c[i]);
       w++;
     }
   c.erase(c.begin() + w, c.end());
@@ -1143,7 +1144,7 @@ template <class C, class T> auto erase(C& c, const T& v) {
   long n = c.size(), w = 0;
   for (long i = 0; i < n; i++)
     if (!(c[i] == v)) {
-      if (w != i) c[w] = move(c[i]);
+      if (w != i) c[w] = std::move(c[i]);
       w++;
     }
   c.erase(c.begin() + w, c.end());

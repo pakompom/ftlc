@@ -2203,6 +2203,7 @@ template <class T> concept __ranges_sized_range =
     && (!__ftl_unsized_it<decltype(begin(declval<T&>()))> || requires { requires remove_cvref_t<T>::__st; })
     && requires(T& t) { __ranges_size(t); };
 template <class T> concept __ranges_input_range = __ranges_range<T> && input_iterator<decltype(begin(declval<T&>()))>;
+template <class R, class T> concept __ftl_compat_range = __ranges_input_range<R> && is_convertible_v<decltype(*begin(declval<R&>())), T>;
 template <class T> concept __ranges_forward_range = __ranges_input_range<T> && forward_iterator<decltype(begin(declval<T&>()))>;
 template <class T> concept __ranges_bidirectional_range = __ranges_forward_range<T> && bidirectional_iterator<decltype(begin(declval<T&>()))>;
 template <class T> concept __ranges_random_access_range = __ranges_bidirectional_range<T> && random_access_iterator<decltype(begin(declval<T&>()))>;
@@ -4341,7 +4342,7 @@ constexpr auto __ranges_data(R&& r) {
 }
 template <class R> requires __ftl_borrowable<R> auto __ranges_cdata(R&& r) { return static_cast<add_const_t<remove_pointer_t<decltype(__ranges_data(__ftl_pconst(r)))>>*>(__ranges_data(__ftl_pconst(r))); }
 template <class I, class S, class P> constexpr bool __ranges_flat_v =
-    is_same_v<I, S> && is_same_v<P, identity> && __ftl_scalar_ptr_v<I> && !is_volatile_v<remove_pointer_t<I>>;
+    is_same_v<I, S> && is_same_v<P, identity> && __ftl_scalar_ptr_v<I> && !is_volatile_v<__ftl_elem_t<I>>;
 template <class I, class S, class T, class P = identity> I __ranges_find(I b, S e, const T& v, P p = {}) requires (__ftl_in_it<I, S> && __ftl_ieq<I, P, T>) {
   if constexpr (__ranges_flat_v<I, S, P>)
     if (!__builtin_is_constant_evaluated()) return std::find(b, e, v);
@@ -4523,7 +4524,7 @@ bool __ranges_lexicographical_compare(I1 i, S1 ie, I2 j, S2 je, C c = {}, P1 p1 
   requires (__ftl_in_it<I1, S1> && __ftl_in_it<I2, S2> && __ftl_ibpred<C, I1, P1, I2, P2> && __ftl_ibpred<C, I2, P2, I1, P1>)
 {
   if constexpr (__ranges_flat_v<I1, S1, P1> && __ranges_flat_v<I2, S2, P2> && is_same_v<C, __ranges_less>
-                && __ftl_bytes_v<I1, I2> && is_unsigned_v<remove_cv_t<remove_pointer_t<I1>>>)
+                && __ftl_bytes_v<I1, I2> && is_unsigned_v<remove_cv_t<__ftl_elem_t<I1>>>)
     if (!__builtin_is_constant_evaluated()) return std::lexicographical_compare(i, ie, j, je);
   for (; i != ie && j != je; ++i, (void)++j) {
     if (invoke(c, invoke(p1, *i), invoke(p2, *j))) return true;
@@ -4741,7 +4742,7 @@ template <class T, class C = __ranges_less, class P = identity> auto __ranges_mi
   return __ranges_min_max_result<const T&>{a, b};
 }
 template <class I, class S, class C = __ranges_less, class P = identity> I __ranges_max_element(I b, S e, C c = {}, P p = {}) requires (__ftl_fw_it<I, S> && __ftl_ibpred<C, I, P, I, P>) {
-  if constexpr (is_same_v<I, S> && is_same_v<C, __ranges_less> && is_same_v<P, identity>) return max_element(b, e);
+  if constexpr (is_same_v<I, S> && is_same_v<C, __ranges_less> && is_same_v<P, identity>) return std::max_element(b, e);
   I best = b;
   if (b == e) return best;
   for (++b; b != e; ++b)
@@ -4750,7 +4751,7 @@ template <class I, class S, class C = __ranges_less, class P = identity> I __ran
 }
 template <class R, class C = __ranges_less, class P = identity> __ranges_borrowed_iterator_t<R> __ranges_max_element(R&& r, C c = {}, P p = {}) requires (__ftl_fw_rng<R> && __ftl_ibpred<C, __ftl_it_t<R>, P, __ftl_it_t<R>, P>) { return __ranges_max_element(begin(r), end(r), c, p); }
 template <class I, class S, class C = __ranges_less, class P = identity> I __ranges_min_element(I b, S e, C c = {}, P p = {}) requires (__ftl_fw_it<I, S> && __ftl_ibpred<C, I, P, I, P>) {
-  if constexpr (is_same_v<I, S> && is_same_v<C, __ranges_less> && is_same_v<P, identity>) return min_element(b, e);
+  if constexpr (is_same_v<I, S> && is_same_v<C, __ranges_less> && is_same_v<P, identity>) return std::min_element(b, e);
   I best = b;
   if (b == e) return best;
   for (++b; b != e; ++b)
@@ -4807,9 +4808,9 @@ template <class R, class C, class P> concept __ftl_sort_rng = __ftl_rng<R>
     && __ftl_sort_it<__ftl_it_t<R>, __ftl_se_t<R>, C, P>;
 template <class I, class S, class C = __ranges_less, class P = identity> I __ranges_sort(I b, S s, C c = {}, P p = {}) requires __ftl_sort_it<I, S, C, P> {
   I e = __ftl_last(b, s);
-  if constexpr (is_same_v<P, identity> && is_same_v<C, __ranges_less>) sort(b, e);
-  else if constexpr (is_same_v<P, identity> && !is_member_pointer_v<C>) sort(b, e, c);
-  else sort(b, e, __ftl_mk_pcmp(c, p));
+  if constexpr (is_same_v<P, identity> && is_same_v<C, __ranges_less>) std::sort(b, e);
+  else if constexpr (is_same_v<P, identity> && !is_member_pointer_v<C>) std::sort(b, e, c);
+  else std::sort(b, e, __ftl_mk_pcmp(c, p));
   return e;
 }
 template <class R, class C = __ranges_less, class P = identity> __ranges_borrowed_iterator_t<R> __ranges_sort(R&& r, C c = {}, P p = {}) requires __ftl_sort_rng<R, C, P> { return __ranges_sort(begin(r), end(r), c, p); }
@@ -4818,9 +4819,9 @@ template <class I, class S, class C = __ranges_less, class P = identity> I __ran
   I e = __ftl_last(b, s);
   if constexpr (__builtin_ftl_user_class(b))
     if (__ftl_ssort_im(b, e, c, p)) return e;
-  if constexpr (is_same_v<P, identity> && is_same_v<C, __ranges_less>) stable_sort(b, e);
-  else if constexpr (is_same_v<P, identity> && !is_member_pointer_v<C>) stable_sort(b, e, c);
-  else stable_sort(b, e, __ftl_mk_pcmp(c, p));
+  if constexpr (is_same_v<P, identity> && is_same_v<C, __ranges_less>) std::stable_sort(b, e);
+  else if constexpr (is_same_v<P, identity> && !is_member_pointer_v<C>) std::stable_sort(b, e, c);
+  else std::stable_sort(b, e, __ftl_mk_pcmp(c, p));
   return e;
 }
 template <class R, class C = __ranges_less, class P = identity> __ranges_borrowed_iterator_t<R> __ranges_stable_sort(R&& r, C c = {}, P p = {}) requires __ftl_sort_rng<R, C, P> { return __ranges_stable_sort(begin(r), end(r), c, p); }
@@ -4837,7 +4838,7 @@ template <class I, class S, class C = __ranges_less, class P = identity> I __ran
   for (I i = mid; i != e; ++i)
     if (pc(*i, *b)) {
       std::pop_heap(b, mid, pc);
-      iter_swap(mid - 1, i);
+      __ftl_iswap(mid - 1, i);
       std::push_heap(b, mid, pc);
     }
   std::sort_heap(b, mid, pc);
@@ -4849,7 +4850,7 @@ __ranges_borrowed_iterator_t<R> __ranges_partial_sort(R&& r, decltype(begin(decl
 }
 template <class I, class S, class C = __ranges_less, class P = identity> I __ranges_nth_element(I b, I nth, S s, C c = {}, P p = {}) requires __ftl_sort_it<I, S, C, P> {
   I e = __ftl_last(b, s);
-  nth_element(b, nth, e, __ftl_mk_pcmp(c, p));
+  std::nth_element(b, nth, e, __ftl_mk_pcmp(c, p));
   return e;
 }
 template <class R, class C = __ranges_less, class P = identity> requires __ftl_sort_rng<R, C, P>
@@ -4891,14 +4892,14 @@ template <class I, class S, class F, class P = identity> I __ranges_partition_po
   return b;
 }
 template <class I, class S, class T, class C = __ranges_less, class P = identity> I __ranges_lower_bound(I b, S e, const T& v, C c = {}, P p = {}) requires (__ftl_fw_it<I, S> && __ftl_vcmp<C, I, P, T>) {
-  if constexpr (is_pointer_v<I> && is_same_v<I, S> && is_same_v<P, identity> && __ftl_cheap_cmp<remove_cvref_t<decltype(*b)>, C>)
+  if constexpr (__ftl_direct_v<I> && is_same_v<I, S> && is_same_v<P, identity> && __ftl_cheap_cmp<remove_cvref_t<decltype(*b)>, C>)
     return __ftl_bound_flat<false>(b, e, v, c);
   else
     return __ranges_partition_point(b, e, [&](auto&& x) -> bool { return invoke(c, static_cast<decltype(x)&&>(x), v); }, p);
 }
 template <class R, class T, class C = __ranges_less, class P = identity> __ranges_borrowed_iterator_t<R> __ranges_lower_bound(R&& r, const T& v, C c = {}, P p = {}) requires (__ftl_fw_rng<R> && __ftl_vcmp<C, __ftl_it_t<R>, P, T>) { return __ranges_lower_bound(begin(r), end(r), v, c, p); }
 template <class I, class S, class T, class C = __ranges_less, class P = identity> I __ranges_upper_bound(I b, S e, const T& v, C c = {}, P p = {}) requires (__ftl_fw_it<I, S> && __ftl_vcmp<C, I, P, T>) {
-  if constexpr (is_pointer_v<I> && is_same_v<I, S> && is_same_v<P, identity> && __ftl_cheap_cmp<remove_cvref_t<decltype(*b)>, C>)
+  if constexpr (__ftl_direct_v<I> && is_same_v<I, S> && is_same_v<P, identity> && __ftl_cheap_cmp<remove_cvref_t<decltype(*b)>, C>)
     return __ftl_bound_flat<true>(b, e, v, c);
   else
     return __ranges_partition_point(b, e, [&](auto&& x) -> bool { return !invoke(c, v, static_cast<decltype(x)&&>(x)); }, p);
@@ -5110,14 +5111,14 @@ template <class I, class S, class F = __ranges_equal_to, class P = identity> aut
 template <class R, class F = __ranges_equal_to, class P = identity> auto __ranges_unique(R&& r, F f = {}, P p = {}) requires (__ftl_rng<R> && permutable<__ftl_it_t<R>> && sentinel_for<__ftl_se_t<R>, __ftl_it_t<R>> && __ftl_ibpred<F, __ftl_it_t<R>, P, __ftl_it_t<R>, P>) { return __ftl_dng<R>([&] { return __ranges_unique(begin(r), end(r), f, p); }); }
 template <class I, class S> I __ranges_reverse(I b, S e) requires (bidirectional_iterator<I> && sentinel_for<S, I> && permutable<I>) {
   I last = __ftl_last(b, e);
-  if constexpr (is_pointer_v<I>) reverse(b, last);
+  if constexpr (__ftl_direct_v<I> && (is_pointer_v<I> || is_arithmetic_v<__ftl_elem_t<I>>)) std::reverse(__ftl_raw_it(b), __ftl_raw_it(last));
   else for (I l = last; b != l && b != --l; ++b) __ftl_iswap(b, l);
   return last;
 }
 template <class R> __ranges_borrowed_iterator_t<R> __ranges_reverse(R&& r) requires (__ftl_rng<R> && bidirectional_iterator<__ftl_it_t<R>> && sentinel_for<__ftl_se_t<R>, __ftl_it_t<R>> && permutable<__ftl_it_t<R>>) { return __ranges_reverse(begin(r), end(r)); }
 template <class I, class S> requires(permutable<I> && sentinel_for<S, I>) auto __ranges_rotate(I b, I mid, S e) {
   I last = __ftl_last(mid, e);
-  return __ftl_mk_sub(rotate(b, mid, last), last);
+  return __ftl_mk_sub(std::rotate(b, mid, last), last);
 }
 template <class R> requires(__ftl_rng<R> && permutable<__ftl_it_t<R>>) auto __ranges_rotate(R&& r, __ftl_it_t<R> mid) {
   return __ftl_dng<R>([&] { return __ranges_rotate(begin(r), mid, end(r)); });
@@ -5141,7 +5142,7 @@ template <class R, class F, class P> concept __ftl_part_rng =
     __ftl_rng<R> && __ftl_part_it<decltype(begin(declval<R&>())), decltype(end(declval<R&>())), F, P>;
 template <class I, class S, class F, class P = identity> requires __ftl_part_it<I, S, F, P> auto __ranges_partition(I b, S s, F f, P p = {}) {
   I e = __ftl_last(b, s);
-  I m = partition(b, e, __ftl_mk_ppred(f, p));
+  I m = std::partition(b, e, __ftl_mk_ppred(f, p));
   return __ftl_mk_sub(m, e);
 }
 template <class R, class F, class P = identity> requires __ftl_part_rng<R, F, P> auto __ranges_partition(R&& r, F f, P p = {}) { return __ftl_dng<R>([&] { return __ranges_partition(begin(r), end(r), f, p); }); }
@@ -5412,7 +5413,7 @@ template <class I, class S, class C = __ranges_less, class P = identity>
   requires (bidirectional_iterator<I> && sentinel_for<S, I> && sortable<I, C, P>)
 I __ranges_inplace_merge(I b, I mid, S e, C c = {}, P p = {}) {
   I last = __ftl_last(b, e);
-  inplace_merge(b, mid, last, __ftl_mk_pcmp(c, p));
+  std::inplace_merge(b, mid, last, __ftl_mk_pcmp(c, p));
   return last;
 }
 template <class R, class C = __ranges_less, class P = identity>
@@ -5559,12 +5560,12 @@ __FTL_RG_OBJ(set_symmetric_difference) __FTL_RG_OBJ(merge)
 __FTL_RG_OBJ(next) __FTL_RG_OBJ(prev) __FTL_RG_OBJ(iter_swap) __FTL_RG_OBJ(iter_move)
 //@section memory ranges algorithm numeric functional ?ranges ?views
 template <class O> using __ftl_uval = remove_cvref_t<decltype(*declval<O&>())>;
-template <class I, class S> requires is_nothrow_destructible_v<__ftl_uval<I>> I __ranges_destroy(I b, S e) { for (; b != e; ++b) destroy_at(std::addressof(*b)); return b; }
+template <class I, class S> requires is_nothrow_destructible_v<__ftl_uval<I>> I __ranges_destroy(I b, S e) { for (; b != e; ++b) std::destroy_at(std::addressof(*b)); return b; }
 template <class R> requires __ftl_rng<R> __ranges_borrowed_iterator_t<R> __ranges_destroy(R&& r) { return __ranges_destroy(begin(r), end(r)); }
-template <class I, class N> requires is_nothrow_destructible_v<__ftl_uval<I>> I __ranges_destroy_n(I b, N n) { for (; n > 0; ++b, (void)--n) destroy_at(std::addressof(*b)); return b; }
-template <class T> requires is_nothrow_destructible_v<T> constexpr void __ranges_destroy_at(T* p) { destroy_at(p); }
+template <class I, class N> requires is_nothrow_destructible_v<__ftl_uval<I>> I __ranges_destroy_n(I b, N n) { for (; n > 0; ++b, (void)--n) std::destroy_at(std::addressof(*b)); return b; }
+template <class T> requires is_nothrow_destructible_v<T> constexpr void __ranges_destroy_at(T* p) { std::destroy_at(p); }
 template <class T, class... A> requires(!is_function_v<T> && requires(void* p, A&&... a) { ::new (p) T(static_cast<A&&>(a)...); })
-constexpr T* __ranges_construct_at(T* p, A&&... a) { return construct_at(p, static_cast<A&&>(a)...); }
+constexpr T* __ranges_construct_at(T* p, A&&... a) { return std::construct_at(p, static_cast<A&&>(a)...); }
 #define __FTL_UNINIT(cond, step, make)                                                                                 \
   O s = o;                                                                                                             \
   try {                                                                                                                \

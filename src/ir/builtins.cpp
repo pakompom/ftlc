@@ -732,7 +732,7 @@ bool lower_builtin_calls(const Module& m, Function& f) {
         }
     if (any) rep.apply(f);
     if (!memcmps.empty() && lower_small_memcmp(m, f, memcmps)) any = true;
-    for (Inst* c : strcmps) any |= lower_literal_strcmp(m, f, c);
+    for (usize k = strcmps.size(); k-- > 0;) any |= lower_literal_strcmp(m, f, strcmps[k]);
     if (!tested.empty() && lower_zero_tested_string_calls(m, f, tested)) any = true;
     return any;
 }

@@ -372,46 +372,35 @@ Expr* Parser::builtin_member_pointer() {
     if (toks_[k].kind != Tok::Ident) return nullptr;
     const Entry* ent = lookup(toks_[k].sym);
     bool vtpl = ent && ent->kind == EntryKind::Template && is_vector_template(static_cast<TemplateDef*>(ent->p));
-    bool str = ent && ent->kind == EntryKind::Type && static_cast<Type*>(ent->p)->is_string();
-    bool vec = vtpl || (ent && ent->kind == EntryKind::Type && static_cast<Type*>(ent->p)->is_vector());
-    return str || vec ? builtin_member_pointer_of(k + 1, ent, vtpl, str) : nullptr;
+    bool own = ent && ent->kind == EntryKind::Type && static_cast<Type*>(ent->p)->is_owning();
+    return own || vtpl ? builtin_member_pointer_of(k + 1, ent, vtpl) : nullptr;
 }
-Expr* Parser::builtin_member_pointer_of(usize k, const Entry* ent, bool vtpl, bool str) {
-    bool vbool = !str && (vtpl ? toks_[k + 1].kind == Tok::KwBool && toks_[k + 2].kind == Tok::Gt
-                               : static_cast<Type*>(ent->p)->base->kind == TypeKind::Bool);
+Expr* Parser::builtin_member_pointer_of(usize k, const Entry* ent, bool vtpl) {
+    usize lt = k;
     if (vtpl && (toks_[k].kind != Tok::Lt || !(k = angle_end(k)))) return nullptr;
     if (toks_[k].kind != Tok::ColonColon || toks_[k + 1].kind != Tok::Ident) return nullptr;
     if (toks_[k + 2].kind == Tok::LParen || toks_[k + 2].kind == Tok::ColonColon) return nullptr;
-    static const char* const both = "assign assign_range get_allocator at front back data begin cbegin end cend rbegin "
-                                    "crbegin rend crend empty size max_size reserve capacity shrink_to_fit clear insert "
-                                    "insert_range erase push_back pop_back append_range resize swap";
-    StringView nm = interner().name(toks_[k + 1].sym);
-    if (!in_list(nm, both)
-        && !in_list(nm, str ? "c_str length append replace replace_with_range copy resize_and_overwrite find rfind "
-                              "find_first_of find_first_not_of find_last_of find_last_not_of compare starts_with "
-                              "ends_with contains substr npos"
-                            : vbool ? "emplace emplace_back flip" : "emplace emplace_back")) {
-        SrcLoc at = toks_[k + 1].loc();
-        usize lt = pos_ + (toks_[pos_].sym == S_std ? 3 : 1);
+    Type* t = static_cast<Type*>(ent->p);
+    if (vtpl) {
+        auto* td = static_cast<TemplateDef*>(ent->p);
+        Override o(pos_, lt);
+        t = instantiate_class(td, template_args(td, parse_template_arg_list(td)));
+    }
+    u32 name = toks_[k + 1].sym;
+    SrcLoc at = toks_[k + 1].loc();
+    if (name == S_npos && t->is_string()) {
+        pos_ = k + 2;
+        Type* host = owning_host(string_type);
+        i64 i = host ? static_slot(host->sd, name, false) : -1;
+        Expr* v = i >= 0 ? var_ref(host->sd->statics[i].second, at) : static_member(t, name, at);
+        return cast(addr_of(v), ptr(Types::qual(ulong_type, Type::cv_const)));
+    }
+    StringView nm = interner().name(name);
+    if (nm.starts_with("__") || !owning_member_host(t, name)
+        || (nm == "flip" && (!t->is_vector() || t->base->kind != TypeKind::Bool))) {
         pos_ = k + 2;
         if (sfinae_fails()) return int_lit(0, int_type, at);
-        Type* t = static_cast<Type*>(ent->p);
-        if (vtpl) {
-            auto* td = static_cast<TemplateDef*>(ent->p);
-            Override o(pos_, lt);
-            t = instantiate_class(td, template_args(td, parse_template_arg_list(td)));
-        }
         fatal(at, "no member named '{}' in '{}'", nm, Types::display(t));
-    }
-    if (str && nm == "npos") {
-        pos_ = k + 2;
-        Var*& g = var_tmpl_objects_["string_npos"];
-        if (!g) {
-            g = new_global("__ftl_string_npos", Types::qual(ulong_type, Type::cv_const));
-            g->data().assign(8, 0xff);
-            g->has_init = g->is_const = g->ro_image = true;
-        }
-        return addr_of(var_ref(g, toks_[k + 1].loc()));
     }
     Token base = toks_[k + 1];
     auto tok = [&](Tok kind) {

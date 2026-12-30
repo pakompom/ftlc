@@ -1391,7 +1391,7 @@ void Parser::check_template_names() {
 
 bool Parser::costly_copy(Type* t) {
     if (!t) return false;
-    if (t->is_string() || t->is_vector()) return true;
+    if (t->is_owning()) return true;
     if (!t->is_struct() || !t->sd || !copyable_class(t)) return false;
     return t->size > 64 || t->needs_zero_init();
 }
@@ -1933,7 +1933,7 @@ void Parser::check_trivial_dtor(Type* st, usize from, usize to) {
 
 bool Parser::nothrow_move_type(Type* t) {
     if (!t) return false;
-    if (t->is_scalar() || t->is_string() || t->is_vector()) return true;
+    if (t->is_scalar() || t->is_owning()) return true;
     if (!t->is_class() || !t->sd || !t->sd->complete) return false;
     if (trivially_copyable(t)) return true;
     String n = Types::display(t);

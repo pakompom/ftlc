@@ -3867,30 +3867,12 @@ class Lowerer {
             if (has_side_effects(x)) return true;
         return has_side_effects(e->a) || has_side_effects(e->b) || has_side_effects(e->third());
     }
-    static bool scalar_temporaries_only(const Expr* e) {
-        if (!e) return true;
-        switch (e->kind) {
-            case ExprKind::StmtExpr:
-            case ExprKind::InitList: return false;
-            case ExprKind::Call:
-                if (e->ty->is_aggregate() || (e->fn && (e->fn->is_ctor || e->fn->ty->base->is_aggregate())))
-                    return false;
-                break;
-            case ExprKind::Assign:
-            case ExprKind::Cond:
-                if (e->ty->is_aggregate()) return false;
-                break;
-            default: break;
-        }
-        for (const Expr* x : e->cargs())
-            if (!scalar_temporaries_only(x)) return false;
-        return scalar_temporaries_only(e->a) && (e->kind == ExprKind::Call || scalar_temporaries_only(e->b))
-            && scalar_temporaries_only(e->third());
-    }
 
     Inst* conditional_value(Expr* e) {
         Ty ty = value_ty(e->ty);
         if (e->ty->kind == TypeKind::Void) ty = Ty::None;
+        if (e->kind == ExprKind::Cond && e->eager_select)
+            return emit(Op::Select, ty, {value(e->a), value(e->b), value(e->c)});
         if (e->kind == ExprKind::Cond && (ty == Ty::I32 || ty == Ty::I64) && e->b->kind == ExprKind::Int
             && e->c->kind == ExprKind::Int && e->a->kind == ExprKind::Var && !e->a->ty->is_float() && in_loop_cond_) {
             return emit(Op::Select, ty, {zero_test(value(e->a)),iconst(e->b->ival, ty), iconst(e->c->ival, ty)});

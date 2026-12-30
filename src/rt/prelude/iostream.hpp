@@ -1713,6 +1713,7 @@ template <> class basic_stringbuf<char, char_traits<char>, allocator<char>> : pu
 #define __FTL_SSTREAM(N, S, D, ADD)                                                                                  \
   template <> class N<char, char_traits<char>, allocator<char>> : public S {                                        \
    public:                                                                                                           \
+    using allocator_type = allocator<char>;                                                                          \
     N() : N(D) {}                                                                                                    \
     explicit N(int m) : S(&__b), __b(m ADD) {}                                                                       \
     explicit N(const string& s, int m = D) : S(&__b), __b(s, m ADD) {}                                               \

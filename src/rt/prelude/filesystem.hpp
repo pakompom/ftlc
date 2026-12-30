@@ -95,10 +95,10 @@ class path {
       __s = __narrow(w.data(), w.size());
     }
   }
-  basic_string<wchar_t> wstring() const { return __widen<wchar_t>(__s); }
-  basic_string<char16_t> u16string() const { return __widen<char16_t>(__s); }
-  basic_string<char32_t> u32string() const { return __widen<char32_t>(__s); }
-  basic_string<wchar_t> generic_wstring() const { return generic_string<wchar_t>(); }
+  auto wstring() const { return __widen<wchar_t>(__s); }
+  auto u16string() const { return __widen<char16_t>(__s); }
+  auto u32string() const { return __widen<char32_t>(__s); }
+  auto generic_wstring() const { return generic_string<wchar_t>(); }
   template <class C, class Tr = char_traits<C>, class A = allocator<C>> basic_string<C, Tr, A> string(const A& a = A()) const {
     if constexpr (is_same_v<basic_string<C, Tr, A>, basic_string<C>> && sizeof(C) == 1)
       return basic_string<C>((const C*)__s.data(), __s.size());
@@ -111,8 +111,8 @@ class path {
   }
   template <class C, class Tr = char_traits<C>, class A = allocator<C>>
   basic_string<C, Tr, A> generic_string(const A& a = A()) const { return path(generic_string()).string<C, Tr, A>(a); }
-  basic_string<char16_t> generic_u16string() const { return generic_string<char16_t>(); }
-  basic_string<char32_t> generic_u32string() const { return generic_string<char32_t>(); }
+  auto generic_u16string() const { return generic_string<char16_t>(); }
+  auto generic_u32string() const { return generic_string<char32_t>(); }
   const __str& native() const noexcept { return __s; }
   __str __ftl_fmt_path(int t) const { return t == '?' || t == 'G' ? __ftl_fmt_quoted(__s) : __s; }
   const char* c_str() const noexcept { return __s.c_str(); }

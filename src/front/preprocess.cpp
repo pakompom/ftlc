@@ -410,7 +410,8 @@ bool gnu_type_trait_name(StringView name) {
         "__has_trivial_assign", "__has_trivial_constructor", "__has_trivial_copy", "__has_trivial_destructor",
         "__has_virtual_destructor", "__is_pod", "__is_literal_type",
         "__is_trivially_assignable", "__is_trivially_constructible", "__is_nothrow_assignable",
-        "__is_nothrow_constructible", "__is_assignable", "__is_constructible", "__is_convertible",
+        "__is_nothrow_constructible", "__is_nothrow_convertible",
+        "__is_assignable", "__is_constructible", "__is_convertible",
         "__is_convertible_to", "__is_same", "__is_same_as"};
     if (std::ranges::contains(gnu, name)) return true;
     if (!name.starts_with("__is_") && !name.starts_with("__has_")) return false;
@@ -3058,6 +3059,7 @@ struct Preprocessor {
     Vec<SrcLoc> open_ifs;
     Vec<u8> had_else;
     bool group_else = false;
+    bool no_open_if() const { return open_ifs.size() == (frames.empty() ? 0 : frames.back().ifs); }
     void open_if(SrcLoc loc) {
         open_ifs.push_back(loc);
         had_else.resize(open_ifs.size());
@@ -3545,7 +3547,7 @@ struct Preprocessor {
             group_else = false;
             if (eval_condition() || skip_group(loc)) open_if(loc);
         } else if (d == "else" || d == "elif" || d == "elifdef" || d == "elifndef") {
-            if (open_ifs.empty() && strict_directives)
+            if (no_open_if() && strict_directives)
                 fatal(loc, "#{} without #if", d);
             SrcLoc open = open_ifs.empty() ? loc : open_ifs.back();
             group_else = !open_ifs.empty() && had_else[open_ifs.size() - 1];
@@ -3565,7 +3567,7 @@ struct Preprocessor {
             if (ex.size() >= 2 && ex[1].kind == Tok::StrLit) st->name = lx.strings[ex[1].str];
             lx.line_marks.push_back({loc.line, st->delta, st->name});
         } else if (d == "endif") {
-            if (open_ifs.empty() && strict_directives) fatal(loc, "#endif without #if");
+            if (no_open_if() && strict_directives) fatal(loc, "#endif without #if");
             if (!open_ifs.empty()) open_ifs.pop_back();
             skip_line();
         } else if (d == "embed") {
@@ -3987,23 +3989,22 @@ struct Preprocessor {
                 seq.push_back(b[j]);
                 if (carry) seq.back().space = true, carry = false;
             }
-            usize removed = 0;
-            for (usize k = 0; k < pastes.size(); ++k) {
-                usize p = pastes[k] - removed;
-                if (p == 0 || p >= seq.size()) continue;
-                if (seq[p].kind != Tok::Eof) {
-                    bool space = seq[p - 1].space;
-                    seq[p - 1] = seq[p - 1].kind == Tok::Eof ? seq[p] : paste(seq[p - 1], seq[p]);
-                    seq[p - 1].space = space;
-                    if (pasted_two) {
-                        seq[p] = pasted_second;
-                        pasted_two = false;
-                        continue;
-                    }
+            if (pastes.empty()) return;
+            usize kept = 0;
+            for (usize k = 0, next = 0; k < seq.size(); ++k) {
+                bool pasting = false;
+                for (; next < pastes.size() && pastes[next] == k; ++next) pasting = kept > 0;
+                if (!pasting) {
+                    seq[kept++] = seq[k];
+                } else if (seq[k].kind != Tok::Eof) {
+                    Token& left = seq[kept - 1];
+                    bool space = left.space;
+                    left = left.kind == Tok::Eof ? seq[k] : paste(left, seq[k]);
+                    left.space = space;
+                    if (exchange(pasted_two, false)) seq[kept++] = pasted_second;
                 }
-                seq.erase(seq.begin() + p);
-                ++removed;
             }
+            seq.resize(kept);
         };
         Vec<Token>& seq = take_seq();
         subst(subst, 0, b.size(), seq);

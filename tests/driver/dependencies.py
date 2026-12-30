@@ -3,6 +3,16 @@ import subprocess
 from separate_support import check, macos, only
 
 
+def test_dependency_stdout(compiler, work):
+    (work / "n.h").write_text("#define N 42\n")
+    (work / "value.c").write_text('#include "n.h"\nint value(void) { return N; }\n')
+    for mode in ([], ["--separate"]):
+        cmd = [compiler, *mode, "--cache", "-c", "-MMD", "-MF", "-", "value.c"]
+        rule = subprocess.check_output(cmd, cwd=work, text=True)
+        assert "value.o:" in rule and "n.h" in rule, rule
+        assert subprocess.check_output(cmd, cwd=work, text=True) == rule
+
+
 @only(not macos)
 def test_system_includes(compiler, work):
     # Duplicate search paths must not shadow the built-in stdio.h, even

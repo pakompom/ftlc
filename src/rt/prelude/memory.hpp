@@ -749,7 +749,7 @@ template <class U, class A, bool Ov> struct __ftl_cb_allocn {
       allocator_traits<decltype(ra)>::__dealloc(ra, s, k);
     } else {
       for (long i = s->n; i-- > 0;)
-        if constexpr (Ov) destroy_at((U*)s->st + i);
+        if constexpr (Ov) std::destroy_at((U*)s->st + i);
         else __ftl_al_destroy(s->a, (U*)s->st + i);
     }
   }

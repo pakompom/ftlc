@@ -310,10 +310,12 @@ static bool foldable_load_type(const Inst* i, bool& vec, bool& flt) {
             && (i->mem == Ty::I8 || i->mem == Ty::I16 || i->mem == Ty::I32 || i->mem == Ty::I64));
 }
 static bool may_fold_to_address(const Inst* a) {
-    while ((a->op == Op::Add && (a->ops[1]->is_const() || a->ops[1]->op == Op::Load))
-           || (a->op == Op::Load && a->ty == ptr_ty && a->mem == ptr_mem_ty))
+    int depth = 0;
+    while (++depth < 64
+           && ((a->op == Op::Add && (a->ops[1]->is_const() || a->ops[1]->op == Op::Load))
+               || (a->op == Op::Load && a->ty == ptr_ty && a->mem == ptr_mem_ty)))
         a = a->ops[0];
-    return a->op == Op::GlobalAddr || a->op == Op::StrAddr;
+    return depth == 64 || a->op == Op::GlobalAddr || a->op == Op::StrAddr;
 }
 bool fold_candidate(const Inst* i) {
     const Inst* a = i->ops[0];

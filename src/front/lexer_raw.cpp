@@ -1515,10 +1515,7 @@ struct RawLexer {
             sym = e.sym;
             return true;
         }
-        StringView name(s, n);
-        u64 h = Interner::hash(name);
-        sym = chunk ? chunk->local(s, n, h) : serial_sym(name, h);
-        e = {lo, hi, sym};
+        sym = short_miss(s, n, e, lo, hi);
         return true;
     }
     void ident(Token& t, int first = 1) {

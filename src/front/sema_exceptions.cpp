@@ -228,7 +228,7 @@ Expr* Parser::throw_expr(SrcLoc loc) {
             const Entry* d = lookup(v->name);
             return d && d->kind == EntryKind::Var && d->p == v && d->depth > try_depth_;
         };
-        MoveSource ms = cxx() && fn_ && (t->is_struct() || t->is_owning()) && !e->xvalue ? move_source(e) : MoveSource{};
+        MoveSource ms = cxx() && fn_ && t->is_struct() && !e->xvalue ? move_source(e) : MoveSource{};
         if ((ms.kind == MoveSource::Param && try_fn_ != fn_)
             || ((ms.kind == MoveSource::Local || ms.kind == MoveSource::RRef) && (try_fn_ != fn_ || in_try(ms.v)))) {
             if (t->is_owning()) e = steal_owning(e, loc);
@@ -387,7 +387,7 @@ Stmt* Parser::try_stmt(SrcLoc loc, Vec<Stmt*>* prefix, bool rethrow, const TryPa
                         ptr(base)
                     );
                 Stmt* d = mk_stmt(StmtKind::Decl, hl);
-                if (!by_ref && base->is_struct() && !base->is_owning()) {
+                if (!by_ref && base->is_class()) {
                     Var* v = add_local(name, base, hl);
                     d->var = v;
                     d->expr = copy_into(var_ref(v, hl), deref(objp, hl), hl, true);

@@ -40,7 +40,7 @@ Triac uses its own object format and standard libraries.
 ## Origins and license
 
 This project is maintained independently and builds on
-[FTLC 0.5.5](https://github.com/rysana-os/ftlc/tree/0.5.5) by Rysana.
+[FTLC 0.5.6](https://github.com/rysana-os/ftlc/tree/0.5.6) by Rysana.
 
 The [MIT license](LICENSE) includes a runtime exception for compiled programs.
 Some math routines come from LLVM and Arm under Apache 2.0 with LLVM exceptions.

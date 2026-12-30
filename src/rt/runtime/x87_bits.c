@@ -467,7 +467,7 @@ struct __ftl_ld __ftl_x87_cbrtl(struct __ftl_ld a) {
   }
   struct __ftl_ld r, third = __ftl_ld_div(__ftl_ldc(1), __ftl_ldc(3));
   __FTL_X87(18, &m, &third, &r);
-  r = __ftl_ld_sub(r, __ftl_ld_div(__ftl_ld_sub(__ftl_ld_mul(__ftl_ld_mul(r, r), r), m), __ftl_ld_mul(__ftl_ldc(3), __ftl_ld_mul(r, r))));
+  r = __ftl_ld_sub(r, __ftl_ld_div(__ftl_ld_sub(r, __ftl_ld_div(m, __ftl_ld_mul(r, r))), __ftl_ldc(3)));
   r.se |= a.se & 0x8000;
   return r;
 }

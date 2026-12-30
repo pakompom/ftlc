@@ -776,7 +776,7 @@ class discrete_distribution {
     __init();
   }
   template <class It> discrete_distribution(It f, It l) {
-    if constexpr (forward_iterator<It>) __pr.reserve((unsigned long)distance(f, l));
+    if constexpr (forward_iterator<It>) __pr.reserve((unsigned long)std::distance(f, l));
     for (; f != l; ++f) __pr.push_back((double)*f);
     __init();
   }
@@ -1451,7 +1451,7 @@ template <class It, class G> void shuffle(It first, It last, G&& g) {
   auto left = last - first;
   if (left < 2) return;
   for (--left; left > 0; --left)
-    iter_swap(first + left, first + (decltype(left))__ftl_uniform_u(g, (unsigned long)left));
+    std::iter_swap(first + left, first + (decltype(left))__ftl_uniform_u(g, (unsigned long)left));
 }
 //@section random
 template <class R>

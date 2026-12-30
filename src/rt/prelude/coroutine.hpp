@@ -278,7 +278,7 @@ template <class P, class... A> void* __ftl_co_frame_mem(unsigned long n, A&... _
   else if constexpr (requires { P::operator new(n); }) return P::operator new(n);
   else return __ftl_co_alloc(n);
 }
-template <class A, class... R> void* __ftl_co_first(A& a, R&...) { return (void*)addressof(a); }
+template <class A, class... R> void* __ftl_co_first(A& a, R&...) { return (void*)std::addressof(a); }
 template <class R, class P, class M, class... A> R __ftl_co_run(M&& mk, A&... __a) {
   using B = decltype(mk());
   using F = __ftl_co_frame<P, B>;

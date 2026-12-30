@@ -538,7 +538,7 @@ void __ftl_stable_sort_cmp(T* first, T* last, C cmp) {
 }
 template <class T>
 void __ftl_stable_sort_lt(T* first, T* last) {
-  if constexpr (is_integral_v<T>) sort(first, last);
+  if constexpr (is_integral_v<T>) std::sort(first, last);
   else __ftl_stable_sort_cmp(first, last, less<T>());
 }
 

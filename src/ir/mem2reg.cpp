@@ -28,7 +28,7 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     slot_of.assign(n, -1);
     struct Slot {
         Ty mem = Ty::None, val = Ty::None;
-        u8 ok = 1, punned = 0, wide8 = 0;
+        u8 ok = 1, punned = 0, wide8 = 0, live_in = 0;
         i8 load_signed = -1;
         i32 promo = -1, last_store = -1;
     };
@@ -55,6 +55,7 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
                     sl[s].last_store = i->block->id;
                     stores.push_back({s, i->block});
                 }
+                if (i->op == Op::Load && sl[s].last_store != i->block->id) sl[s].live_in = 1;
                 lifetime_seen |= i->lifetime;
                 if (i->mem == Ty::I8 || i->mem == Ty::I16) narrow.push_back(i);
                 Ty vt = i->op == Op::Load ? i->ty : i->ops[1]->ty;
@@ -139,7 +140,7 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     placed.assign(nb, {});
     for (usize k = 0; k < allocas.size(); ++k) {
         i32 p = sl[k].promo;
-        if (p < 0) continue;
+        if (p < 0 || !(sl[k].live_in || sl[k].punned & 2)) continue;
         work.assign(def_blocks.begin() + def_at[p], def_blocks.begin() + def_at[p + 1]);
         for (Block* b : work) placed[b->id].work = p;
         while (!work.empty()) {

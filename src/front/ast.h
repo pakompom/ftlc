@@ -144,7 +144,7 @@ struct Field {
     u8 bit_group = 0;
     bool variant : 1 = false, in_union : 1 = false, uses_this : 1 = false, is_mutable : 1 = false;
     bool is_volatile : 1 = false, is_const : 1 = false, zero_size : 1 = false, no_unique : 1 = false;
-    bool init_throws : 1 = false;
+    bool init_throws : 1 = false, intrinsic_base : 1 = false;
     u16 packed_align = 0;
     Type* ty = nullptr;
     Expr* init = nullptr;
@@ -570,6 +570,7 @@ struct Expr {
     bool vec_elem : 1 = false;
     FpBuiltin builtin_fp : 3 = FpBuiltin::None;
     MemBuiltin builtin_mem : 2 = MemBuiltin::None;
+    bool eager_select : 1 = false;
     SrcLoc loc;
     Type* ty;
     union {
@@ -694,7 +695,7 @@ struct Func {
     u8 written_auto : 3 = 0, default_cmp_fn : 2 = 0, default_cmp_ok : 2 = 0;
     bool inline_read = false; // Its address identifies reads that supplied 'inline'.
     u8 lib_nodiscard : 4 = 0;
-    bool address_used : 1 = false, fp_wide : 1 = false;
+    bool address_used : 1 = false, fp_wide : 1 = false, intrinsic_member : 1 = false;
     bool may_throw = false, exc_checks = false;
     bool runtime : 1 = false, user_def : 1 = false, c_runtime : 1 = false, hides_rt : 1 = false;
     bool referenced : 1 = false, extern_c : 1 = false, body_errors : 1 = false, own_entry : 1 = false;
@@ -877,5 +878,6 @@ bool points_to_vol(const Expr* p);
 bool trivially_copyable(Type* t);
 const Type* a64_record_lane(Type* t); // Null for an indirect argument or result.
 namespace IR { u32 darwin_vararg_base(const Func& src); }
+bool scalar_temporaries_only(const Expr* e);
 
 }

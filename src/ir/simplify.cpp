@@ -1728,6 +1728,14 @@ bool simplify(Function& f, bool lower_div, OfferedUses* offered) {
                 changed = replaced(rep, i, i->ops[0]->ops[0]);
                 continue;
             }
+            if (i->op == Op::Trunc && i->ty == Ty::I32 && i->ops[0]->op == Op::Ctz && i->ops[0]->imm == 0
+                && i->ops[0]->ops[0]->op == Op::ZExt && i->ops[0]->ops[0]->ops[0]->ty == Ty::I32) {
+                i->set_op(Op::Ctz);
+                set_imm(i, 0);
+                set_operands(i, {i->ops[0]->ops[0]->ops[0]});
+                changed = true;
+                continue;
+            }
             if (((i->op == Op::Shr && i->ops[1]->is_const()) || i->op == Op::Trunc)
                 && peel_demanded_operands(f, b, k, i, rep, nuses)) {
                 changed = true;
@@ -2798,11 +2806,6 @@ bool simplify(Function& f, bool lower_div, OfferedUses* offered) {
                                && (n->ops[0]->op == Op::Ctz || n->ops[0]->op == Op::Clz) && n->ops[0]->ops[0] == x) {
                         set_imm(n->ops[0], 1);
                         scan = n;
-                    } else if (n->op == Op::Trunc && i->ty == Ty::I32 && x->ty == Ty::I32 && z->imm == 32
-                               && n->ops[0]->op == Op::Ctz && n->ops[0]->ops[0]->op == Op::ZExt
-                               && n->ops[0]->ops[0]->ops[0] == x) {
-                        scan = IRBuilder(f).at(b, k).make(Op::Ctz, Ty::I32, {x});
-                        set_imm(scan, 1);
                     }
                     if (scan) {
                         changed = replaced(rep, i, scan);

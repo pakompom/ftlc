@@ -112,7 +112,6 @@ double fmod(double x, double y) {
         return copysign(r, x);
       }
     }
-    return __ftl_fmod_bits(x, y);
   }
   return __ftl_fmod_bits(x, y);
 }

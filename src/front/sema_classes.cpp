@@ -106,7 +106,9 @@ void Parser::drop_base_copy_assigns(Type* cls, Vec<Func*>& cands) const {
 }
 
 Expr* Parser::noted_call(usize rec, Expr* call) {
-    if (rec < view_calls_.size() && call && call->kind == ExprKind::Call && call->fn) view_calls_[rec].callee = call->fn;
+    if (rec < view_calls_.size() && call && call->kind == ExprKind::Call && call->fn
+        && !(view_calls_[rec].object && !call->fn->cls))
+        view_calls_[rec].callee = call->fn;
     return call;
 }
 
@@ -480,7 +482,7 @@ parse_init:
     bool constexpr_class = deduced_once && (declared_constexpr || vds.is_constexpr) && init->ty->is_struct()
         && !init->ty->is_owning();
     bool dynamic_auto = deduced_once && !declared_constexpr && !vds.is_constexpr && !ref_decl && init->ty->kind != TypeKind::Array
-        && init->ty->kind != TypeKind::Ref && (init->ty->is_scalar() || init->ty->is_string() || init->ty->is_struct());
+        && init->ty->kind != TypeKind::Ref && (init->ty->is_scalar() || init->ty->is_struct());
     if (constexpr_class || dynamic_auto) {
         once = true;
         if (dynamic_auto) mutable_var = !init->ty->is_struct();
@@ -1317,6 +1319,8 @@ Expr* Parser::static_member(Type* cls, u32 name, SrcLoc loc) {
         const StructDef::Enumerator& e = cls->sd->enumerators[i];
         return enum_const_lit({EntryKind::EnumConst, 0, e.ty ? e.ty : int_type, e.v}, loc);
     }
+    if (name == S_npos && (cls->is_string() || (cls->sd->lib_base && cls->sd->lib_base->is_string())))
+        if (Type* host = owning_host(string_type)) return static_member(host, name, loc);
     if (branches(cls->sd)) return static_member_branched(cls, name, loc);
     if (cls->sd->bases.empty() || cls->sd->nested_named(name) || !methods_named(cls->sd, name).empty())
         return nullptr;
@@ -2170,7 +2174,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 pack_bases(n0, {is_virt, hide, dep});
                 continue;
             }
-            if ((b->is_vector() || b->is_string()) && cxx() && !sd->lib_base) {
+            if (b->is_owning() && cxx() && !sd->lib_base) {
                 sd->lib_base = b;
                 if (hide)
                     sd->nonpub.push_back({interner().intern("__ftl_lib_base_access"), hide});
@@ -2203,7 +2207,7 @@ Type* Parser::class_body(Type* st, u32 name) {
     for (usize i = 0; i < bases.size() && poly_base == bases.size(); ++i)
         if (bases[i]->sd->polymorphic && !flags[i].is_virtual) poly_base = i;
     bool base_poly = poly_base < bases.size();
-    if (base_poly && sd->lazy_members && !sd->vec_members) sd->lazy_members = nullptr;
+    if (base_poly && sd->lazy_members) sd->lazy_members = nullptr;
     if (!sd->vbases.empty()) declares_virtual = true;
     u32 off = 0, align = 1, union_size = 0;
     u64 bit_pos = 0;
@@ -2277,6 +2281,7 @@ Type* Parser::class_body(Type* st, u32 name) {
     if (sd->lib_base) {
         off = layout_round(off, 8);
         sd->fields.push_back({S___base, sd->lib_base, off});
+        sd->fields.back().intrinsic_base = true;
         mark_member_name(S___base);
         off = layout_add(off, sd->lib_base->size);
         align = max(align, 8u);
@@ -2944,7 +2949,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 if (!g.anon_of) g.anon_of = ds.ty->sd;
                 g.top_anon = ds.ty;
                 Type* vt = g.ty->elem();
-                if (ds.ty->sd->is_union && (vt->is_struct() || vt->is_owning())) g.variant = true;
+                if (ds.ty->sd->is_union && vt->is_struct()) g.variant = true;
                 g.in_union |= ds.ty->sd->is_union;
                 if (cxx() && laid_out_early(sd, g.ty))
                     laid_out_with_[g.ty->elem()->sd].push_back(st);
@@ -3007,7 +3012,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 sd->fields.push_back({interner().intern(base + std::to_string(i)), els[i], offs[i], zero});
                 mark_member_name(sd->fields.back().name);
                 if (!pod_layout_type(els[i])) sd->pod_layout = false;
-                if (sd->is_union) sd->fields.back().variant = els[i]->is_struct() || els[i]->is_owning();
+                if (sd->is_union) sd->fields.back().variant = els[i]->is_struct();
                 if (cxx() && els[i]->kind != TypeKind::Ref && (els[i]->elem()->cv & Type::cv_const))
                     sd->const_fields = sd->fields.back().is_const = true;
             }
@@ -3329,7 +3334,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     continue;
                 }
                 if (init && dyn
-                    && (ft->is_string() || ft->is_vector()
+                    && (ft->is_owning()
                         || (ft->is_struct()
                             && (needs_construction(ft) || !constant_init(init) || ft->needs_zero_init()
                                 || (init->kind == ExprKind::InitList && !ft->sd->bases.empty()))))) {
@@ -3664,7 +3669,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             if (fvol && !in_runtime()) prog_.has_volatile = true;
             if (sd->is_union && cxx()) {
                 Type* vt = ft->elem();
-                sd->fields.back().variant = vt->is_struct() || vt->is_owning();
+                sd->fields.back().variant = vt->is_struct();
             }
             if (!(no_unique && empty_class(ft) && !sd->is_union)) {
                 u32 ext = no_unique && cxx() && !sd->is_union && ft->is_struct() ? base_extent(ft) : ft->size;
@@ -4201,7 +4206,7 @@ void Parser::lazy_named_slow(StructDef* sd, u32 sym) {
         }
         for (Func* m : ms) settle_nx(m);
     }
-    if (!sd->lazy_members || !sd->lazy_members->undeclared || !sd->complete || sd->vec_members) return;
+    if (!sd->lazy_members || !sd->lazy_members->undeclared || !sd->complete) return;
     if (sym) declare_lazy_members(sd->lazy_members->cls, sym);
     else declare_all_lazy_members(sd);
 }
@@ -4225,12 +4230,7 @@ void Parser::declare_lazy_decls(Type* st, const Vec<usize>& todo) {
     SavedState s = enter_template(td->ns);
     cur_class_ = nullptr;
     this_var_ = nullptr;
-    if (st->sd->vec_members) {
-        bind_template_params(st->sd->bindings);
-        declare(td->name, EntryKind::Type, st, 0, {});
-    } else {
-        enter_class_scope(st);
-    }
+    enter_class_scope(st);
     Type* sv_body = body_class_;
     body_class_ = st;
     bool sv_s = sfinae_, sv_pat = in_pattern_;
@@ -5319,7 +5319,7 @@ bool Parser::value_init_zeroes(Type* cls) {
 }
 
 bool Parser::default_inits_all(Type* cls, int depth) {
-    if (cls->is_string() || cls->is_vector()) return true;
+    if (cls->is_owning()) return true;
     if (!cls->is_struct() || !cls->sd || cls->sd->is_union || depth > 8) return false;
     for (Func* m : cls->sd->methods)
         if (m->is_ctor && m->ty->params.size() == m->hidden && !m->defaulted && !outranked_ctor(m)) return false;
@@ -5331,7 +5331,7 @@ bool Parser::default_inits_all(Type* cls, int depth) {
 }
 
 bool Parser::zero_default_ctor(Type* cls, int depth) {
-    if (cls->is_string() || cls->is_vector()) return true;
+    if (cls->is_owning()) return true;
     if (!cxx() || !cls->is_struct() || !cls->sd || !cls->sd->complete || cls->sd->is_union || cls->sd->polymorphic
         || !cls->sd->vbases.empty() || cls->sd->lib_base || cls->sd->is_closure || depth > 8
         || deleted_default_ctors_.contains(cls->sd))
@@ -5638,7 +5638,7 @@ Expr* Parser::list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k
                          && et->is_class() && !probe_convertible(a->ty, et))
                     && !(a->ty && a->ty->kind == TypeKind::Array && a->kind != ExprKind::InitList && et->is_class()
                          && !probe_convertible(a->is_lvalue() || a->kind == ExprKind::Str ? lvalue_of(a) : a->ty, et))
-                    && !(a->kind == ExprKind::InitList && et->is_struct() && et->sd && !is_init_list(et) && !et->is_owning()
+                    && !(a->kind == ExprKind::InitList && et->is_class() && et->sd && !is_init_list(et)
                          && !has_user_ctor(et) && !et->sd->polymorphic && !list_fits_aggregate(a, et))
                     && !(a->kind == ExprKind::InitList && et->is_struct() && et->sd && et->sd->user_class
                          && !is_init_list(et) && has_user_ctor(et) && !list_converts(et, a));
@@ -5822,7 +5822,7 @@ void Parser::mark_value_bytes(Type* t, usize at, Vec<u8>& used) {
         return;
     }
     if (is_ld(t)) return mark(at, 10);
-    if (!t->is_struct() || !t->sd || t->is_string() || t->is_vector() || is_i128(t)) return mark(at, t->size);
+    if (!t->is_class() || !t->sd || is_i128(t)) return mark(at, t->size);
     if (t->sd->polymorphic) mark(at, 8);
     for (const BaseSpec& b : t->sd->bases) mark_value_bytes(b.ty, at + b.offset, used);
     for (const Field& f : t->sd->fields)
@@ -6504,7 +6504,7 @@ Func* Parser::elem_copy_helper(Type* et, bool construct, Type* whole, const Expr
     );
     usize tm = temps_.size();
     usize mark = live_.size();
-    if (construct && has_exc_ && cxx() && (et->is_struct() || et->is_vector()) && elem_needs_dtor(et)) {
+    if (construct && has_exc_ && cxx() && et->is_struct() && elem_needs_dtor(et)) {
         live_.push_back({f->params[0], depth(), true, false, true, i});
     }
     ElemCopyUse saved_use = elem_copy_use_;
@@ -6562,7 +6562,7 @@ Expr* Parser::copy_array(Expr* dst, Expr* src, SrcLoc loc, bool construct, bool 
             track_constructed(seq, index(dst, int_lit(i - 1, long_type), loc), et, loc);
         if (et->is_class()) seq = comma(seq, element_full_expr(copy_into(di, vi, loc, construct, InitKind::Direct, part), tm));
         else if (et->kind == TypeKind::Array) seq = comma(seq, copy_array(di, vi, loc, construct, true, part));
-        else if (xv && !(et->cv & Type::cv_const) && (et->is_string() || et->is_vector()))
+        else if (xv && !(et->cv & Type::cv_const) && et->is_owning())
             vi->xvalue = false, seq = comma(seq, assign(di, steal_owning(vi, loc)));
         else seq = comma(seq, copy_owning(di, vi, loc, construct));
     }
@@ -6738,7 +6738,7 @@ bool Parser::default_ctor_deleted(Type* t) {
 
 bool Parser::special_deleted(Type* t, bool construct, bool move) {
     t = t->elem();
-    if (!t->is_struct() || !t->sd || t->is_owning()) return false;
+    if (!t->is_class() || !t->sd) return false;
     StructDef* m = t->sd;
     if (deleted_copy_member(m, construct, move)) return true;
     u8 key = u8((construct ? 2 : 0) + (move ? 1 : 0));
@@ -7130,7 +7130,7 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
             sp->a = s;
             sp->ival = f.offset;
             seq = comma(seq, bin(ExprKind::Assign, f.ty, dp, sp));
-        } else if (steal_buffers && !f.is_const && (f.ty->is_string() || f.ty->is_vector())) {
+        } else if (steal_buffers && !f.is_const && f.ty->is_owning()) {
             v->xvalue = false;
             seq = comma(seq, assign(d, steal_owning(v, loc)));
         } else {
@@ -7161,7 +7161,7 @@ Func* Parser::full_dtor_slow(Type* cls) {
         if (f.variant) continue;
         Type* t = f.ty->elem();
         if (full_dtor(t)) needs = true, observable |= t->sd->dtor_observable;
-        if (vec_needs_dtor(t)) needs = true, observable |= t->is_vector() && destroy_runs_code(t);
+        if (t->is_owning()) needs = true, observable |= t->is_vector() && destroy_runs_code(t);
     }
     sd->dtor_observable = observable;
     if (!needs) return nullptr;
@@ -7214,11 +7214,11 @@ void Parser::destroy_member_parts(Type* cls, Expr* obj, SrcLoc loc, Vec<Pair<Exp
         if (f.ty->is_class()) {
             if (full_dtor(f.ty)) seq = comma(seq, destroy(member(obj, f.offset, f.ty), false));
             flush(f.ty);
-        } else if (vec_needs_dtor(f.ty)) {
+        } else if (f.ty->is_owning()) {
             seq = comma(seq, destroy_any(member(obj, f.offset, f.ty)));
         } else if (f.ty->kind == TypeKind::Array) {
             Type* et = f.ty->elem();
-            if (!vec_needs_dtor(et) && (!et->is_struct() || !full_dtor(et))) continue;
+            if (!elem_needs_dtor(et)) continue;
             if (Expr* c = array_helper_call(member(obj, f.offset, f.ty), true, loc)) {
                 seq = comma(seq, c);
                 flush(et);
@@ -7250,8 +7250,7 @@ void Parser::destroy_member_parts(Type* cls, Expr* obj, SrcLoc loc, Vec<Pair<Exp
     flush(nullptr);
 }
 
-bool Parser::vec_needs_dtor(Type* t) { return t->is_vector() || t->is_string(); }
-bool Parser::elem_needs_dtor(Type* t) { return (t->is_struct() && full_dtor(t)) || vec_needs_dtor(t); }
+bool Parser::elem_needs_dtor(Type* t) { return (t->is_struct() && full_dtor(t)) || t->is_owning(); }
 bool Parser::destroy_runs_code(Type* t) {
     for (t = t->elem(); t->is_vector(); t = t->base->elem()) {}
     if (!t->is_struct()) return false;
@@ -7431,7 +7430,7 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
     auto track = [&](Expr* obj, Type* t, bool sub = false, Var* vb_cond = nullptr) {
         Type* et = t->elem();
         if ((f->is_ctor && !track_members) || !elem_needs_dtor(et) || !et->size
-            || (t->kind == TypeKind::Array && (t->count <= 0 || (f->is_ctor && !et->is_class() && !vec_needs_dtor(et)))))
+            || (t->kind == TypeKind::Array && (t->count <= 0 || (f->is_ctor && !et->is_struct()))))
             return;
         Var* pv = new_temp(ptr(et), loc);
         Var* cnt = t->kind == TypeKind::Array ? new_temp(long_type, loc) : nullptr;
@@ -9723,7 +9722,7 @@ Expr* Parser::field_init(const Field& f, Type* cls) {
     init_class_ = sv_init;
     if (scoped) pop_scope();
     restore(st);
-    if (e->kind == ExprKind::InitList && e->args().empty() && (f.ty->is_string() || f.ty->is_vector()))
+    if (e->kind == ExprKind::InitList && e->args().empty() && f.ty->is_owning())
         return nullptr;
     if (e->kind != ExprKind::InitList && f.ty->is_scalar()) e = cast(e->kind == ExprKind::FuncRef ? e : rvalue(e), f.ty);
     else if (e->kind == ExprKind::InitList && e->args().size() == 1 && f.ty->is_scalar() && e->args()[0]->ty->is_class()

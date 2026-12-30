@@ -1203,7 +1203,7 @@ struct __ftl_chrono_t {
   bool yset = false, centset = false;
   long sunw = -1, monw = -1;
   const char* zone = "UTC";
-  long y = -1, m = -1, d = -1, wd = -1, yday = -1, h = -1, mi = -1, sec = -1, sub = 0;
+  long y = -32768, m = -1, d = -1, wd = -1, yday = -1, h = -1, mi = -1, sec = -1, sub = 0;
   long cent = -1, yy = -1;
   long isoy = -1, isow = -1;
   int subw = 0;
@@ -1552,11 +1552,11 @@ inline long __ftl_iso_week1(long y) {
   return j4 - ((j4 + 3) % 7 + 7) % 7;
 }
 inline bool __ftl_parsed_days(const __ftl_chrono_t& c, long& out) {
-  if (c.y != -1 && c.m >= 0 && c.d >= 0) {
+  if (c.y != -32768 && c.m >= 0 && c.d >= 0) {
     year_month_day d(year((int)c.y), month((unsigned)c.m), day((unsigned)c.d));
     if (!d.ok()) return false;
     out = sys_days(d).__d.count();
-  } else if (c.y != -1 && c.yday >= 1 && c.yday <= 366) {
+  } else if (c.y != -32768 && c.yday >= 1 && c.yday <= 366) {
     year_month_day j(year((int)c.y), month(1), day(1));
     out = sys_days(j).__d.count() + c.yday - 1;
     if (c.yday > (j.year().is_leap() ? 366 : 365)) return false;
@@ -1593,11 +1593,11 @@ template <class R, class P> bool __ftl_parse_store(const __ftl_chrono_t& c, long
   x = duration_cast<duration<R, P>>(seconds(__ftl_parsed_secs(c) + (c.yday < 0 ? 0 : c.yday * 86400))) + duration_cast<duration<R, P>>(nanoseconds(c.sub));
   return true;
 }
-inline bool __ftl_parse_store(const __ftl_chrono_t& c, long, year& x) { return c.y != -1 && (x = year((int)c.y), true); }
+inline bool __ftl_parse_store(const __ftl_chrono_t& c, long, year& x) { return c.y != -32768 && (x = year((int)c.y), true); }
 inline bool __ftl_parse_store(const __ftl_chrono_t& c, long, month& x) { return c.m >= 0 && (x = month((unsigned)c.m), true); }
 inline bool __ftl_parse_store(const __ftl_chrono_t& c, long, day& x) { return c.d >= 0 && (x = day((unsigned)c.d), true); }
 inline bool __ftl_parse_store(const __ftl_chrono_t& c, long, weekday& x) { return c.wd >= 0 && (x = weekday((unsigned)c.wd), true); }
-inline bool __ftl_parse_store(const __ftl_chrono_t& c, long, year_month& x) { return c.y != -1 && c.m >= 0 && (x = year_month(year((int)c.y), month((unsigned)c.m)), true); }
+inline bool __ftl_parse_store(const __ftl_chrono_t& c, long, year_month& x) { return c.y != -32768 && c.m >= 0 && (x = year_month(year((int)c.y), month((unsigned)c.m)), true); }
 inline bool __ftl_parse_store(const __ftl_chrono_t& c, long, month_day& x) {
   return c.m >= 0 && c.d >= 0 && month_day(month((unsigned)c.m), day((unsigned)c.d)).ok()
       && (x = month_day(month((unsigned)c.m), day((unsigned)c.d)), true);

@@ -2030,7 +2030,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         [&] { if (streams) name_wide_streams(src, wide); },
         [&] { if (fmt) wide_text = names_wide_text(src); },
         [&] { unordered = unordered && (src.contains("unordered_") || src.contains("boyer_moore")); },
-        [&] { ranges = ranges && (src.contains("ranges::") || src.contains("std::ranges;")); },
+        [&] { ranges = ranges && (src.contains("ranges::") || src.contains("std::ranges;") || src.contains("from_range")); },
         [&] { want_buf = want_buf && src.contains("rdbuf"); },
         [&] { if (errors) error_code = src.contains("error_c"); },
         [&] { if (errors) io_error = src.contains("io_errc"); },
@@ -3605,8 +3605,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         dep_list(rule, includes, load_deps, opt.dep_phony ? &phony : nullptr);
         rule += "\n" + phony;
         String to = opt.dep_file.empty() ? drop_ext(named) + ".d" : opt.dep_file;
-        if (to == "-") return write_stdout(rule);
-        write_whole(to, rule);
+        if (to == "-") write_stdout(rule), to = "/dev/stdout";
+        else write_whole(to, rule);
         if (cache_session) cache_session->wrote('f', to, std::move(rule));
     };
     if (opt.preprocess) {
@@ -4613,9 +4613,9 @@ int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
 
 #if defined(__FTLC__) && defined(__x86_64__) && defined(__linux__)
 #if defined(__AVX2__) && defined(__BMI2__)
-#define FTL_GATE_HEAD "ftlc: this build needs a CPU with AVX2 and BMI2 (Intel Haswell, 2013, or newer); missing:"
+#define FTL_GATE_HEAD "triac: this build needs a CPU with AVX2 and BMI2 (Intel Haswell, 2013, or newer); missing:"
 #else
-#define FTL_GATE_HEAD "ftlc: this build needs a newer CPU; missing:"
+#define FTL_GATE_HEAD "triac: this build needs a newer CPU; missing:"
 #endif
 #define FTL_CPUID(leaf, a, b, c, d) __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(leaf), "c"(sub))
 __attribute__((target("arch=x86-64"), noinline)) static void gate_say(const char* s, long n) {

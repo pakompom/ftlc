@@ -235,10 +235,10 @@ template <class C, class Tr, class A> class basic_string {
   using size_type = unsigned long;
   using pointer = C*;
   using const_pointer = const C*;
-  using iterator = C*;
-  using const_iterator = const C*;
-  using reverse_iterator = __ftl_rev<C>;
-  using const_reverse_iterator = __ftl_rev<const C>;
+  using iterator = __ftl_contig_iter<C>;
+  using const_iterator = __ftl_contig_iter<const C>;
+  using reverse_iterator = std::reverse_iterator<iterator>;
+  using const_reverse_iterator = std::reverse_iterator<const_iterator>;
   static const size_type npos = (size_type)-1;
   basic_string() noexcept { term(); }
   basic_string(const basic_string&) = default;
@@ -263,7 +263,7 @@ template <class C, class Tr, class A> class basic_string {
   template <class It> requires __ftl_iter_arg<It> basic_string(It b, It e, const A&) : basic_string(b, e) {}
   basic_string(initializer_list<C> l) : d(l.begin(), l.end()) { term(); }
   template <class T> static constexpr bool __svl = __ftl_usv_like<T, C, Tr> && !is_convertible_v<const T*, const basic_string*>;
-  template <class P> static constexpr bool __itp = is_pointer_v<P> && is_convertible_v<P, const C*>;
+  template <class P> static constexpr bool __itp = is_convertible_v<P, __ftl_contig_iter<const C>>;
   template <class T> static basic_string __sv(const T& t) {
     __ftl_ustring_view<C, Tr> v = t;
     return basic_string(v.data(), v.size());
@@ -281,7 +281,7 @@ template <class C, class Tr, class A> class basic_string {
   template <class T, class... X> requires __svl<T> basic_string& replace(size_type p, size_type n, const T& t, X... x) {
     return replace(p, n, __sv(t), x...);
   }
-  template <class P, class T> requires(__itp<P> && __svl<T>) basic_string& replace(P f, const C* l, const T& t) {
+  template <class P, class T> requires(__itp<P> && __svl<T>) basic_string& replace(P f, const_iterator l, const T& t) {
     return replace(f, l, __sv(t));
   }
   template <class T, class... X> requires __svl<T> int compare(size_type p, size_type n, const T& t, X... x) const {
@@ -311,10 +311,10 @@ template <class C, class Tr, class A> class basic_string {
   C* data() { return d.data(); }
   const C* data() const { return d.data(); }
   const C* c_str() const { return d.data(); }
-  C* begin() { return d.data(); }
-  C* end() { return d.data() + size(); }
-  const C* begin() const { return d.data(); }
-  const C* end() const { return d.data() + size(); }
+  iterator begin() { return iterator(d.data()); }
+  iterator end() { return iterator(d.data() + size()); }
+  const_iterator begin() const { return const_iterator(d.data()); }
+  const_iterator end() const { return const_iterator(d.data() + size()); }
   C& operator[](size_type i) { return d[i]; }
   const C& operator[](size_type i) const { return d[i]; }
   C& at(size_type i) {
@@ -458,10 +458,10 @@ template <class C, class Tr, class A> class basic_string {
     erase(pos, n);
     return insert(pos, o);
   }
-  auto rbegin() { return ++d.rbegin(); }
-  auto rend() { return d.rend(); }
-  auto rbegin() const { return ++d.rbegin(); }
-  auto rend() const { return d.rend(); }
+  reverse_iterator rbegin() { return reverse_iterator(end()); }
+  reverse_iterator rend() { return reverse_iterator(begin()); }
+  const_reverse_iterator rbegin() const { return const_reverse_iterator(end()); }
+  const_reverse_iterator rend() const { return const_reverse_iterator(begin()); }
   bool starts_with(const basic_string& o) const { return o.size() <= size() && compare_at(0, o); }
   bool ends_with(const basic_string& o) const { return o.size() <= size() && compare_at(size() - o.size(), o); }
   bool compare_at(size_type pos, const basic_string& o) const {
@@ -478,10 +478,10 @@ template <class C, class Tr, class A> class basic_string {
   basic_string(const basic_string& o, size_type pos, size_type n = npos)
       : basic_string(o.data() + o.__pos(pos, "basic_string::basic_string: __pos (which is %lu) > this->size() (which is %lu)"),
                      o.__lim(pos, n)) {}
-  const C* cbegin() const { return begin(); }
-  const C* cend() const { return end(); }
-  auto crbegin() const { return rbegin(); }
-  auto crend() const { return rend(); }
+  const_iterator cbegin() const { return begin(); }
+  const_iterator cend() const { return end(); }
+  const_reverse_iterator crbegin() const { return rbegin(); }
+  const_reverse_iterator crend() const { return rend(); }
   A get_allocator() const { return A(); }
   size_type copy(C* p, size_type n, size_type pos = 0) const {
     __pos(pos, "basic_string::copy: __pos (which is %lu) > this->size() (which is %lu)");
@@ -510,23 +510,23 @@ template <class C, class Tr, class A> class basic_string {
     o.__pos(pos2, "basic_string::insert: __pos (which is %lu) > this->size() (which is %lu)");
     return insert(pos, basic_string(o, pos2, n));
   }
-  C* insert(const C* p, C c) { return insert(p, 1, c); }
-  template <class P> requires __itp<P> C* insert(P p, size_type n, C c) {
-    size_type at = p - data();
+  iterator insert(const_iterator p, C c) { return insert(p, 1, c); }
+  template <class P> requires __itp<P> iterator insert(P p, size_type n, C c) {
+    size_type at = p - cbegin();
     insert(at, n, c);
-    return data() + at;
+    return begin() + at;
   }
-  template <class It> requires __ftl_iter_arg<It> C* insert(const C* p, It f, It l) {
-    size_type at = p - data();
+  template <class It> requires __ftl_iter_arg<It> iterator insert(const_iterator p, It f, It l) {
+    size_type at = p - cbegin();
     insert(at, basic_string(f, l));
-    return data() + at;
+    return begin() + at;
   }
-  C* insert(const C* p, initializer_list<C> l) { return insert(p, l.begin(), l.end()); }
-  template <class P> requires __itp<P> C* erase(P p) { return erase(p, p + 1); }
-  template <class P> requires __itp<P> C* erase(P f, const C* l) {
-    size_type at = f - data();
+  iterator insert(const_iterator p, initializer_list<C> l) { return insert(p, l.begin(), l.end()); }
+  template <class P> requires __itp<P> iterator erase(P p) { return erase(p, p + 1); }
+  template <class P> requires __itp<P> iterator erase(P f, const_iterator l) {
+    size_type at = f - cbegin();
     erase(at, l - f);
-    return data() + at;
+    return begin() + at;
   }
   basic_string& replace(size_type pos, size_type n, const C* p) { return replace(pos, n, basic_string(p)); }
   basic_string& replace(size_type pos, size_type n, const C* p, size_type n2) { return replace(pos, n, basic_string(p, n2)); }
@@ -535,12 +535,12 @@ template <class C, class Tr, class A> class basic_string {
     o.__pos(pos2, "basic_string::replace: __pos (which is %lu) > this->size() (which is %lu)");
     return replace(pos, n, basic_string(o, pos2, n2));
   }
-  template <class P> requires __itp<P> basic_string& replace(P f, const C* l, const basic_string& o) { return replace(f - data(), l - f, o); }
-  template <class P> requires __itp<P> basic_string& replace(P f, const C* l, const C* p) { return replace(f - data(), l - f, basic_string(p)); }
-  template <class P> requires __itp<P> basic_string& replace(P f, const C* l, const C* p, size_type n) { return replace(f - data(), l - f, basic_string(p, n)); }
-  template <class P> requires __itp<P> basic_string& replace(P f, const C* l, size_type n, C c) { return replace(f - data(), l - f, basic_string(n, c)); }
-  template <class It> requires __ftl_iter_arg<It> basic_string& replace(const C* f, const C* l, It b, It e) {
-    return replace(f - data(), l - f, basic_string(b, e));
+  template <class P> requires __itp<P> basic_string& replace(P f, const_iterator l, const basic_string& o) { return replace(f - cbegin(), l - f, o); }
+  template <class P> requires __itp<P> basic_string& replace(P f, const_iterator l, const C* p) { return replace(f - cbegin(), l - f, basic_string(p)); }
+  template <class P> requires __itp<P> basic_string& replace(P f, const_iterator l, const C* p, size_type n) { return replace(f - cbegin(), l - f, basic_string(p, n)); }
+  template <class P> requires __itp<P> basic_string& replace(P f, const_iterator l, size_type n, C c) { return replace(f - cbegin(), l - f, basic_string(n, c)); }
+  template <class It> requires __ftl_iter_arg<It> basic_string& replace(const_iterator f, const_iterator l, It b, It e) {
+    return replace(f - cbegin(), l - f, basic_string(b, e));
   }
   size_type find(const C* p, size_type pos, size_type n) const { return find(basic_string(p, n), pos); }
   size_type find(const C* p, size_type pos = 0) const { return find(basic_string(p), pos); }
@@ -849,6 +849,10 @@ template <class C, class Tr = char_traits<C>> class __ftl_ustring_view {
   constexpr size_type find_last_not_of(__ftl_ustring_view s, size_type pos = npos) const {
     return __scan(s, pos, false, true);
   }
+  constexpr size_type find_first_of(const C* p, size_type pos, size_type k) const { return __scan({p, k}, pos, true, false); }
+  constexpr size_type find_last_of(const C* p, size_type pos, size_type k) const { return __scan({p, k}, pos, true, true); }
+  constexpr size_type find_first_not_of(const C* p, size_type pos, size_type k) const { return __scan({p, k}, pos, false, false); }
+  constexpr size_type find_last_not_of(const C* p, size_type pos, size_type k) const { return __scan({p, k}, pos, false, true); }
   constexpr size_type find_first_of(C c, size_type pos = 0) const { return __scan(__ftl_ustring_view(&c, 1), pos, true, false); }
   constexpr size_type find_last_of(C c, size_type pos = npos) const { return __scan(__ftl_ustring_view(&c, 1), pos, true, true); }
   constexpr size_type find_first_not_of(C c, size_type pos = 0) const {

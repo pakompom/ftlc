@@ -852,7 +852,7 @@ bool Parser::class_arg_mismatch(TemplateDef* td, const Vec<Expr*>& args) {
 }
 
 int Parser::instance_in_hierarchy(Type* t, TemplateDef* x) {
-    if (!t->is_struct() || !t->sd || t->sd->lazy || t->is_string() || t->is_vector() || t->sd->lib_base) return -1;
+    if (!t->is_class() || !t->sd || t->sd->lazy || t->sd->lib_base) return -1;
     int r = (t->sd->spec_of ? t->sd->spec_of : t->sd->tmpl) == x || t->sd->tmpl == x;
     for (const BaseSpec& b : t->sd->bases) {
         int rb = b.ty ? instance_in_hierarchy(b.ty, x) : -1;

@@ -2,88 +2,45 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 //@section *
-[[ftl::hooks(lib_make_rev = __ftl_make_rev, lib_range_assign = __ftl_range_assign, lib_vec_assign_il = __ftl_vec_assign_il,
+[[ftl::hooks(lib_range_assign = __ftl_range_assign, lib_vec_assign_il = __ftl_vec_assign_il,
              lib_vec_copy_assign = __ftl_vec_copy_assign)]];
+template <class C> struct __ftl_contig_iter {
+  using __ftl_lazy_class = void;
+  using iterator_concept = contiguous_iterator_tag;
+  using iterator_category = random_access_iterator_tag;
+  using value_type = remove_cv_t<C>;
+  using difference_type = long;
+  using pointer = C*;
+  using reference = C&;
+  C* p = nullptr;
+  constexpr __ftl_contig_iter() = default;
+  constexpr explicit __ftl_contig_iter(C* q) noexcept : p(q) {}
+  template <class U> requires (is_same_v<C, const U> && !is_same_v<C, U>)
+  constexpr __ftl_contig_iter(__ftl_contig_iter<U> i) noexcept : p(i.p) {}
+  constexpr C& operator*() const noexcept { return *p; }
+  constexpr C* operator->() const noexcept { return p; }
+  constexpr C& operator[](long n) const noexcept { return p[n]; }
+  constexpr __ftl_contig_iter& operator++() noexcept { ++p; return *this; }
+  constexpr __ftl_contig_iter& operator--() noexcept { --p; return *this; }
+  constexpr __ftl_contig_iter operator++(int) noexcept { auto i = *this; ++p; return i; }
+  constexpr __ftl_contig_iter operator--(int) noexcept { auto i = *this; --p; return i; }
+  constexpr __ftl_contig_iter& operator+=(long n) noexcept { p += n; return *this; }
+  constexpr __ftl_contig_iter& operator-=(long n) noexcept { p -= n; return *this; }
+  constexpr __ftl_contig_iter operator+(long n) const noexcept { return __ftl_contig_iter(p + n); }
+  constexpr __ftl_contig_iter operator-(long n) const noexcept { return __ftl_contig_iter(p - n); }
+  friend constexpr __ftl_contig_iter operator+(long n, __ftl_contig_iter i) noexcept { return i + n; }
+  template <class U> requires is_same_v<remove_cv_t<U>, value_type>
+  constexpr long operator-(__ftl_contig_iter<U> i) const noexcept { return p - i.p; }
+  template <class U> requires is_same_v<remove_cv_t<U>, value_type>
+  constexpr bool operator==(__ftl_contig_iter<U> i) const noexcept { return p == i.p; }
+  template <class U> requires is_same_v<remove_cv_t<U>, value_type>
+  constexpr auto operator<=>(__ftl_contig_iter<U> i) const noexcept { return p <=> i.p; }
+};
+template <class C> using __ftl_string_iter = __ftl_contig_iter<C>;
 template <class It> class reverse_iterator;
-template <class T>
-struct __ftl_rev { using __ftl_vt_deref = void;
-  using difference_type = long;
-  T* p;
-  __ftl_rev() = default;
-  explicit __ftl_rev(T* b) : p(b) {}
-  template <class U> requires(is_convertible_v<U*, T*>) __ftl_rev(const reverse_iterator<U*>& o) : p(o.base()) {}
-  template <class U> requires(is_same_v<const U, T> && !is_same_v<U, T>) __ftl_rev(const __ftl_rev<U>& o) : p(o.p) {}
-  T& operator*() const { return *(p - 1); }
-  T* operator->() const { return p - 1; }
-  __ftl_rev& operator++() { --p; return *this; }
-  __ftl_rev operator++(int) { __ftl_rev o = *this; --p; return o; }
-  __ftl_rev& operator--() { ++p; return *this; }
-  __ftl_rev operator--(int) { __ftl_rev o = *this; ++p; return o; }
-  __ftl_rev& operator+=(long n) { p -= n; return *this; }
-  __ftl_rev& operator-=(long n) { p += n; return *this; }
-  T* base() const { return p; }
-  template <class U> requires is_convertible_v<T*, U> operator reverse_iterator<U>() const { return reverse_iterator<U>(p); }
-  __ftl_rev operator+(long n) const { __ftl_rev r; r.p = p - n; return r; }
-  friend __ftl_rev operator+(long n, const __ftl_rev& __i) { return __i + n; }
-  __ftl_rev operator-(long n) const { __ftl_rev r; r.p = p + n; return r; }
-  T& operator[](long i) const { return *(p - 1 - i); }
-  long operator-(const __ftl_rev& o) const { return o.p - p; }
-  bool operator==(const __ftl_rev& o) const { return p == o.p; }
-  bool operator!=(const __ftl_rev& o) const { return p != o.p; }
-  bool operator<(const __ftl_rev& o) const { return o.p < p; }
-  bool operator>(const __ftl_rev& o) const { return p < o.p; }
-  bool operator<=(const __ftl_rev& o) const { return p >= o.p; }
-  bool operator>=(const __ftl_rev& o) const { return p <= o.p; }
-  auto operator<=>(const __ftl_rev& o) const { return o.p <=> p; }
-  template <class U> requires(!is_same_v<U, T> && is_same_v<remove_const_t<U>, remove_const_t<T>>)
-  long operator-(const __ftl_rev<U>& o) const { return o.p - p; }
-  template <class U> requires(!is_same_v<U, T> && is_same_v<remove_const_t<U>, remove_const_t<T>>)
-  bool operator==(const __ftl_rev<U>& o) const { return p == o.p; }
-  template <class U> requires(!is_same_v<U, T> && is_same_v<remove_const_t<U>, remove_const_t<T>>)
-  auto operator<=>(const __ftl_rev<U>& o) const { return o.p <=> p; }
-};
-template <class It>
-struct __ftl_rev_it { using __ftl_vt_deref = void;
-  using difference_type = long;
-  It it;
-  __ftl_rev_it() : it() {}
-  explicit __ftl_rev_it(It i) : it(i) {}
-  template <class I2> requires(is_convertible_v<I2, It>) __ftl_rev_it(const reverse_iterator<I2>& o) : it(o.base()) {}
-  template <class I2> requires(!is_same_v<I2, It> && is_convertible_v<I2, It>) __ftl_rev_it(const __ftl_rev_it<I2>& o) : it(o.it) {}
-  template <class I2> requires(!is_same_v<I2, It>) bool operator==(const __ftl_rev_it<I2>& o) const { return it == o.it; }
-  template <class I2> requires(!is_same_v<I2, It>) bool operator!=(const __ftl_rev_it<I2>& o) const { return it != o.it; }
-  auto& operator*() const { It t = it; --t; return *t; }
-  auto operator->() const {
-    It t = it;
-    --t;
-    if constexpr (requires { t.operator->(); }) return t.operator->();
-    else return &*t;
-  }
-  __ftl_rev_it& operator++() { --it; return *this; }
-  __ftl_rev_it operator++(int) { __ftl_rev_it o = *this; --it; return o; }
-  __ftl_rev_it& operator--() { ++it; return *this; }
-  __ftl_rev_it operator--(int) { __ftl_rev_it o = *this; ++it; return o; }
-  It base() const { return it; }
-  template <class I2> requires is_convertible_v<It, I2> operator reverse_iterator<I2>() const { return reverse_iterator<I2>(it); }
-  bool operator==(const __ftl_rev_it& o) const { return it == o.it; }
-  bool operator!=(const __ftl_rev_it& o) const { return it != o.it; }
-  __ftl_rev_it operator+(long n) const requires requires(It a) { a - n; } { __ftl_rev_it r; r.it = it - n; return r; }
-  friend __ftl_rev_it operator+(long n, const __ftl_rev_it& __i) requires requires(It a) { a - n; } { return __i + n; }
-  __ftl_rev_it operator-(long n) const requires requires(It a) { a + n; } { __ftl_rev_it r; r.it = it + n; return r; }
-  __ftl_rev_it& operator+=(long n) requires requires(It a) { a -= n; } { it -= n; return *this; }
-  __ftl_rev_it& operator-=(long n) requires requires(It a) { a += n; } { it += n; return *this; }
-  template <class I2> long operator-(const __ftl_rev_it<I2>& o) const requires requires(It a, I2 b) { b - a; } { return o.it - it; }
-  auto& operator[](long n) const requires requires(It a) { a - n; } { return *(*this + n); }
-  template <class I2> bool operator<(const __ftl_rev_it<I2>& o) const requires requires(It a, I2 b) { b < a; a < b; } { return o.it < it; }
-  template <class I2> bool operator>(const __ftl_rev_it<I2>& o) const requires requires(It a, I2 b) { b < a; a < b; } { return it < o.it; }
-  template <class I2> bool operator<=(const __ftl_rev_it<I2>& o) const requires requires(It a, I2 b) { b < a; a < b; } { return !(it < o.it); }
-  template <class I2> bool operator>=(const __ftl_rev_it<I2>& o) const requires requires(It a, I2 b) { b < a; a < b; } { return !(o.it < it); }
-};
-template <class T> __ftl_rev<T> __ftl_make_rev(T* p) {
-  __ftl_rev<T> r;
-  r.p = p;
-  return r;
-}
+template <class T> using __ftl_rev = reverse_iterator<T*>;
+template <class It> using __ftl_rev_it = reverse_iterator<It>;
+template <class T> constexpr __ftl_rev<T> __ftl_make_rev(T* p) { return __ftl_rev<T>(p); }
 inline bool __ftl_sv_eq(const char* a, long an, const char* b, long bn) {
   if (an != bn) return false;
   if ((__builtin_ftl_isa() & 256) && bn >= 32) return __ftl_memeq32(a, b, bn);
@@ -316,6 +273,11 @@ template <class C, class Tr> class __ftl_ustring_view;
 template <class C, class Tr = char_traits<C>> using basic_string_view = string_view;
 template <class Tr> basic_ostream<char, Tr>& operator<<(basic_ostream<char, Tr>& os, string_view s);
 inline string_view operator""sv(const char* s, unsigned long n) { return string_view(s, n); }
+template <class It> requires (__ftl_direct_v<It> && is_same_v<remove_const_t<__ftl_elem_t<It>>, char>)
+inline void __ftl_range_assign(string& v, reverse_iterator<It> f, reverse_iterator<It> l) {
+  v.assign(__ftl_raw_it(l.base()), f.base() - l.base());
+  __ftl_reverse(v.data(), v.size(), 1);
+}
 inline void __ftl_range_assign(string& v, string_view s, unsigned long pos, unsigned long n = (unsigned long)-1) {
   s = s.substr(pos, n);
   v.assign(s.data(), s.size());
@@ -337,16 +299,20 @@ template <class It> constexpr bool __ftl_fwd20() {
 template <class T, class It> void __ftl_vec_extend(vector<T>& v, It f, It l, unsigned long k) {
   __ftl_vec* r = (__ftl_vec*)(void*)&v;
   T* d = (T*)r->p + r->n;
-  if constexpr (is_pointer_v<It> && is_same_v<remove_const_t<remove_pointer_t<It>>, T> && is_trivially_constructible_v<T, decltype(*f)>) {
-    if (k) __builtin_memcpy((void*)d, (const void*)f, k * sizeof(T));
+  if constexpr (__ftl_direct_v<It> && is_same_v<remove_const_t<__ftl_elem_t<It>>, T> && is_trivially_constructible_v<T, decltype(*f)>) {
+    if (k) __builtin_memcpy((void*)d, (const void*)__ftl_raw_it(f), k * sizeof(T));
     r->n += (long)k;
   } else if constexpr (is_scalar_v<T>) {
+    constexpr bool ok = is_constructible_v<T, decltype(*f)>;
+    constexpr bool drops = is_pointer_v<T> && is_convertible_v<decltype(*f), const volatile remove_pointer_t<T>*>;
+    static_assert(ok || !drops, "invalid conversion of the range's element to the vector's pointer element type (it drops a qualifier)");
+    static_assert(ok || drops, "invalid conversion of the range's element to the vector's element type (no direct-initialization of the element from it)");
     if constexpr (requires { typename It::__ftl_seg; })
       for (long i = 0, m; i < (long)k; i += m, f += m) {
         m = f.last - f.cur < (long)k - i ? f.last - f.cur : (long)k - i;
         for (long j = 0; j < m; j++) d[i + j] = static_cast<T>(f.cur[j]);
       }
-    else if constexpr (is_pointer_v<It>) for (unsigned long i = 0; i < k; i++) d[i] = static_cast<T>(f[i]);
+    else if constexpr (__ftl_direct_v<It>) for (unsigned long i = 0; i < k; i++) d[i] = static_cast<T>(f[i]);
     else for (unsigned long i = 0; i < k; i++, (void)++f) d[i] = static_cast<T>(*f);
     r->n += (long)k;
   } else if constexpr (is_rvalue_reference_v<decltype(*f)> && is_move_constructible_v<T>) {
@@ -359,9 +325,10 @@ template <class T, class It> void __ftl_vec_extend(vector<T>& v, It f, It l, uns
   }
 }
 template <class V, class It, bool R20 = false> requires requires(It i) { *i; ++i; i != i; } void __ftl_range_assign(V& v, It f, It l) {
-  if constexpr (is_same_v<V, string> && is_pointer_v<It> && sizeof(remove_cvref_t<decltype(*f)>) == 1
-                && !is_same_v<remove_cvref_t<decltype(*f)>, bool>) {
-    v.assign((const char*)f, (unsigned long)(l - f));
+  using E = remove_cvref_t<decltype(*f)>;
+  if constexpr (is_same_v<V, string> && __ftl_direct_v<It> && sizeof(E) == 1 && (is_integral_v<E> || is_enum_v<E>)
+                && !is_same_v<E, bool> && is_convertible_v<E, char>) {
+    v.assign((const char*)__ftl_raw_it(f), (unsigned long)(l - f));
     return;
   }
   if constexpr (is_same_v<V, string> && __ftl_seg_v<It> && is_same_v<remove_cvref_t<decltype(*f)>, char>) {
@@ -397,7 +364,7 @@ template <class V, class It, bool R20 = false> requires requires(It i) { *i; ++i
       }
     else __ftl_vec_extend(v, f, l, n);
   } else {
-    if constexpr (is_pointer_v<It>) {
+    if constexpr (__ftl_direct_v<It>) {
       if (l - f > 0) v.reserve((unsigned long)(l - f));
     } else if constexpr (R20 ? __ftl_fwd20<It>() : __ftl_fwd17<It>()) {
       unsigned long n = 0;
@@ -418,7 +385,7 @@ template <class V, class R> void __ftl_range_assign(V& v, from_range_t, R&& r) {
   else v.append_range(r);
 }
 template <class T, class It, bool R20 = false, bool Copy = false> void __ftl_vec_assign(vector<T>& v, It f, It l) {
-  constexpr bool bytes = is_pointer_v<It> && is_trivially_copyable_v<T> && is_same_v<remove_cv_t<remove_pointer_t<It>>, T>;
+  constexpr bool bytes = __ftl_direct_v<It> && is_trivially_copyable_v<T> && is_same_v<remove_cv_t<__ftl_elem_t<It>>, T>;
   if constexpr (R20 ? __ftl_fwd20<It>() : __ftl_fwd17<It>()) {
     unsigned long n = 0;
     if constexpr (requires { l - f; }) n = (unsigned long)(l - f);
@@ -433,9 +400,9 @@ template <class T, class It, bool R20 = false, bool Copy = false> void __ftl_vec
     }
     unsigned long s = v.size(), k = n < s ? n : s;
     if constexpr (bytes) {
-      if (k) memmove((void*)v.data(), (const void*)f, k * sizeof(T));
+      if (k) memmove((void*)v.data(), (const void*)__ftl_raw_it(f), k * sizeof(T));
       f += k;
-    } else if constexpr (is_scalar_v<T> && is_pointer_v<It>) {
+    } else if constexpr (is_scalar_v<T> && __ftl_direct_v<It>) {
       T* d = v.data();
       for (unsigned long i = 0; i < k; ++i) d[i] = f[i];
       f += k;
@@ -474,8 +441,14 @@ template <class T> void __ftl_vec_assign_n(vector<T>& v, unsigned long n, const 
 template <class T> constexpr bool __ftl_is_tup = false;
 template <class... Ts> constexpr bool __ftl_is_tup<tuple<Ts...>> = true;
 template <class It, class C> void __ftl_sort_tup(It first, It last, C c);
+template <bool im = false, class T, class F>
+void __ftl_staged(__ftl_contig_iter<T> first, __ftl_contig_iter<T> last, F f) {
+  static_assert(!is_const_v<T> || is_move_assignable_v<T>, "sorting requires writable elements");
+  f(first.p, last.p);
+}
 template <bool im = false, class It, class F> void __ftl_staged(It first, It last, F f) {
   using V = __ftl_val_t<It>;
+  static_assert(is_assignable_v<decltype(*first), V&&>, "sorting requires writable elements");
   vector<V> t;
   if constexpr (requires { last - first; }) t.reserve((unsigned long)(last - first));
   for (It i = first; i != last; ++i) {
@@ -488,24 +461,9 @@ template <bool im = false, class It, class F> void __ftl_staged(It first, It las
 }
 template <class It, class... C> void __ftl_sort_any(It first, It last, C... c) {
   if constexpr (!__ftl_is_tup<remove_cvref_t<decltype(*first)>> || __builtin_ftl_lvalue(*first))
-    __ftl_staged(first, last, [&](auto* b, auto* e) { sort(b, e, c...); });
+    __ftl_staged(first, last, [&](auto* b, auto* e) { std::sort(b, e, c...); });
   else if constexpr (sizeof...(C)) __ftl_sort_tup(first, last, c...);
   else __ftl_sort_tup(first, last, [](const auto& x, const auto& y) { return x < y; });
-}
-
-[[ftl::hooks(lib_str_rfind = __ftl_str_rfind, lib_str_find_of = __ftl_str_find_of,
-             lib_str_find_of_n = __ftl_str_find_of_n)]];
-unsigned long __ftl_str_rfind(string_view s, string_view t, long pos) { return __ftl_sv_rfind(s.__p, s.__n, t.__p, t.__n, pos); }
-unsigned long __ftl_str_rfind(string_view s, char c, long pos) { return __ftl_sv_rfind_char(s.__p, s.__n, c, pos); }
-unsigned long __ftl_str_rfind(string_view s, const char* t, long pos, long m) { return __ftl_sv_rfind(s.__p, s.__n, t, m, pos); }
-unsigned long __ftl_str_find_of(string_view s, string_view set, long pos, bool in, bool fwd) {
-  return __ftl_sv_find_of(s.__p, s.__n, set.__p, set.__n, pos, in, fwd);
-}
-unsigned long __ftl_str_find_of_n(string_view s, const char* set, long n, long pos, bool in, bool fwd) {
-  return __ftl_str_find_of(s, string_view(set, (unsigned long)n), pos, in, fwd);
-}
-unsigned long __ftl_str_find_of(string_view s, char c, long pos, bool in, bool fwd) {
-  return __ftl_sv_find_char_of(s.__p, s.__n, c, pos, in, fwd);
 }
 
 //@section array span spanstream mdspan functional ranges chrono format print regex thread iostream istream ostream sstream

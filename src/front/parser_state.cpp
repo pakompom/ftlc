@@ -166,6 +166,7 @@ Parser::SavedState Parser::enter_template(u32 ns) {
     no_odr_use_fn_ = nullptr;
     push_floor_scope();
     fn_ = nullptr;
+    live_floor_ = exc_boundary_ = live_.size();
     cur_ns_ = ns;
     decl_ns_ = -1;
     qual_class_ = nullptr;
@@ -500,18 +501,6 @@ bool Parser::vector_size_marker(usize k) const {
                                              || is_ident(S___ftl_ext_vector, k) || is_ident(S___ftl_mode, k));
 }
 
-bool Parser::own_npos(usize k, int ns) const {
-    const Entry* e = ns >= 0 ? lookup_in(u32(ns), peek(k).sym) : ns == -1 ? lookup(peek(k).sym) : nullptr;
-    if (!e || e->rt) return false;
-    if (e->kind == EntryKind::Namespace) return lookup_in(u32(e->value), peek(k + 2).sym);
-    if (e->kind != EntryKind::Type) return false;
-    const Type* t = static_cast<const Type*>(e->p);
-    if (t->is_enum) return true;
-    if (!t->is_struct() || !t->sd) return false;
-    if (contains(t->sd->statics, peek(k + 2).sym, &PlainPair<u32, Var*>::first)) return true;
-    return !t->sd->lib_derived();
-}
-
 int Parser::qual_chain_slow(usize k, usize* end, int ns) const {
     if (peek(k).kind == Tok::ColonColon && peek(k + 1).kind == Tok::Ident) {
         ns = 0;
@@ -520,9 +509,7 @@ int Parser::qual_chain_slow(usize k, usize* end, int ns) const {
     while (peek(k).kind == Tok::Ident && peek(k + 1).kind == Tok::ColonColon) {
         u32 s = peek(k).sym;
         const Entry* own_std = s == S_std && ns > 0 ? lookup_in(u32(ns), s) : nullptr;
-        if ((s == S_std && !(own_std && own_std->kind == EntryKind::Namespace))
-            || (is_ident(S_npos, k + 2) &&
-                peek(k + 3).kind != Tok::LParen && !own_npos(k, ns))) {
+        if (s == S_std && !(own_std && own_std->kind == EntryKind::Namespace)) {
             if (ns < 0) ns = -2;
             k += 2;
             continue;

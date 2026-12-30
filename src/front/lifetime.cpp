@@ -144,7 +144,7 @@ void Parser::note_move(Expr* x) {
                               "any", "future", "shared_future", "promise", "packaged_task"})
             if (tn == n) return;
     }
-    bool observable = t->is_string() || t->is_vector()
+    bool observable = t->is_owning()
         || (t->is_struct() && t->sd && !t->sd->is_closure && any_of(t->sd->methods, [&](const Func* m) {
                return m->is_ctor && m->ty->params.size() == 2u && m->ty->params[1]->kind == TypeKind::Ref
                    && m->ty->params[1]->rref && m->ty->params[1]->base->is_struct()

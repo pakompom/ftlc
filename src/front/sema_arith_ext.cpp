@@ -1571,7 +1571,7 @@ Expr* Parser::materialize(Expr* e) {
         temp_dtor(t);
         return comma(bin(ExprKind::Assign, e->ty, var_ref(t, e->loc), e), var_ref(t, e->loc));
     }
-    if (cxx() && vec_needs_dtor(e->ty) && !last->is_lvalue()) temp_dtor(t);
+    if (cxx() && e->ty->is_owning() && !last->is_lvalue()) temp_dtor(t);
     return comma(assign(var_ref(t, e->loc), e), var_ref(t, e->loc));
 }
 

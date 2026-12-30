@@ -776,11 +776,11 @@ template <class It, class D> constexpr void advance(It& a, D d) {
   }
 }
 template <class It> constexpr It next(It a, typename __ftl_itd<It>::type n = 1) {
-  advance(a, n);
+  std::advance(a, n);
   return a;
 }
 template <class It> constexpr It prev(It a, typename __ftl_itd<It>::type n = 1) {
-  advance(a, -n);
+  std::advance(a, -n);
   return a;
 }
 template <class T> concept __ftl_bit_uint = is_unsigned_v<T> && !is_same_v<T, bool> && !is_same_v<T, char8_t>
@@ -848,7 +848,7 @@ template <class It, class It2, class T, class F = __ftl_add, class G = __ftl_mul
 template <class It> void __ftl_rot_flip(It a, It b) {
   while (a != b) {
     if (a == --b) break;
-    iter_swap(a, b);
+    std::iter_swap(a, b);
     ++a;
   }
 }
@@ -864,15 +864,15 @@ template <class It> It rotate(It first, It mid, It last) {
     It at = first;
     while (p != q) {
       if (p < q) {
-        for (long i = 0; i < p; i++) iter_swap(at + i, at + q + i);
+        for (long i = 0; i < p; i++) std::iter_swap(at + i, at + q + i);
         q -= p;
       } else {
-        for (long i = 0; i < q; i++) iter_swap(at + i, at + p + i);
+        for (long i = 0; i < q; i++) std::iter_swap(at + i, at + p + i);
         at += q;
         p -= q;
       }
     }
-    for (long i = 0; i < p; i++) iter_swap(at + i, at + p + i);
+    for (long i = 0; i < p; i++) std::iter_swap(at + i, at + p + i);
   } else if constexpr (requires(It i) { --i; }) {
     __ftl_rot_flip(first, mid);
     __ftl_rot_flip(mid, last);
@@ -882,7 +882,7 @@ template <class It> It rotate(It first, It mid, It last) {
     for (;;) {
       It a = lo, b = cut;
       while (a != cut && b != last) {
-        iter_swap(a, b);
+        std::iter_swap(a, b);
         ++a;
         ++b;
       }
@@ -899,20 +899,20 @@ template <class It> It rotate(It first, It mid, It last) {
 }
 template <class It> It shift_left(It f, It l, long n) {
   if (n <= 0) return l;
-  if (n >= distance(f, l)) return f;
+  if (n >= std::distance(f, l)) return f;
   It out = f;
-  for (It s = next(f, n); s != l; ++s, (void)++out) *out = move(*s);
+  for (It s = std::next(f, n); s != l; ++s, (void)++out) *out = std::move(*s);
   return out;
 }
 template <class It> It shift_right(It f, It l, long n) {
   if (n <= 0) return f;
-  long len = distance(f, l);
+  long len = std::distance(f, l);
   if (n >= len) return l;
   if constexpr (!requires(It i) { --i; }) {
-    return std::rotate(f, next(f, len - n), l);
+    return std::rotate(f, std::next(f, len - n), l);
   } else {
     It out = l;
-    for (It s = prev(l, n); s != f;) *--out = move(*--s);
+    for (It s = std::prev(l, n); s != f;) *--out = std::move(*--s);
     return out;
   }
 }
@@ -965,20 +965,20 @@ template <class T> void nth_element(T* first, T* nth, T* last) { nth_element(fir
 template <class It> concept __ftl_rand_obj_it = !is_pointer_v<It> && requires(It a, It b) { a - b; a[0]; };
 template <__ftl_rand_obj_it It, class... C> void nth_element(It first, It nth, It last, C... c) {
   long k = nth - first;
-  __ftl_staged(first, last, [&](auto* b, auto* e) { nth_element(b, b + k, e, c...); });
+  __ftl_staged(first, last, [&](auto* b, auto* e) { std::nth_element(b, b + k, e, c...); });
 }
 template <__ftl_rand_obj_it It, class... C> void partial_sort(It first, It mid, It last, C... c) {
   long k = mid - first;
-  __ftl_staged(first, last, [&](auto* b, auto* e) { partial_sort(b, b + k, e, c...); });
+  __ftl_staged(first, last, [&](auto* b, auto* e) { std::partial_sort(b, b + k, e, c...); });
 }
 template <__ftl_rand_obj_it It, class C = __ftl_lt> void push_heap(It first, It last, C c = C()) {
   __ftl_heap_grow<__ftl_val_t<It>>(first, last - first, c);
 }
 template <__ftl_rand_obj_it It> requires(!requires(It a) { a.__p; }) void stable_sort(It first, It last) {
-  __ftl_staged(first, last, [&](auto* b, auto* e) { stable_sort(b, e); });
+  __ftl_staged(first, last, [&](auto* b, auto* e) { std::stable_sort(b, e); });
 }
 template <__ftl_rand_obj_it It, class C> requires(!requires(It a) { a.__p; }) void stable_sort(It first, It last, C c) {
-  __ftl_staged(first, last, [&](auto* b, auto* e) { stable_sort(b, e, c); });
+  __ftl_staged(first, last, [&](auto* b, auto* e) { std::stable_sort(b, e, c); });
 }
 template <class T> const T& clamp(const T& v, const T& lo, const T& hi) { return v < lo ? lo : hi < v ? hi : v; }
 template <class T, class C> const T& clamp(const T& v, const T& lo, const T& hi, C c) { return c(v, lo) ? lo : c(hi, v) ? hi : v; }
