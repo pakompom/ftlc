@@ -3,10 +3,13 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <thread>
 #include <time.h>
+#include <unistd.h>
 
 extern "C" int next();
+extern "C" int watch_fork(), fork_stage();
 extern char** environ;
 extern "C" void host_exit(void*);
 extern pthread_key_t key;
@@ -16,6 +19,12 @@ void drop(void*);
 void* visit(void*);
 
 int main(int, char**, char** envp) {
+    // fork must run the shared library's handlers in both processes.
+    if (watch_fork()) return 12;
+    pid_t pid = fork();
+    if (pid == 0) _exit(fork_stage() != 1);
+    int status;
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || status || fork_stage() != 3) return 13;
     if (pthread_key_create(&key, drop) || next() != 31) return 1;
     void* h = dlopen("libworker.so", RTLD_NOW);
     if (!h || dlsym(h, "missing") || !dlerror() || dlerror()) return 2;

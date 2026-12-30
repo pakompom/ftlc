@@ -657,6 +657,12 @@ class Lowerer {
         lower_host_names(prog, mod,
                          [](const Func* f) { return f->lower_node ? LowerShared::node_of(f).irf : nullptr; });
 #endif
+        for (auto [address, f] : prog.callbacks)
+            if (address->lower_node && f->lower_node)
+                mod.callbacks.push_back({LowerShared::node_of(address).irf, LowerShared::node_of(f).irf});
+        auto elsewhere = [&](const Function* f) {
+            return mod.host_imports.contains(f) || any_of(mod.callbacks, [&](const auto& c) { return c.first == f; });
+        };
         if (prog.large_strings) [[unlikely]]
             for (usize k = 0; k < mod.strings.size(); ++k)
                 if (mod.strings[k].capacity() >= Program::large_string && !mod.string_used[k])
@@ -668,7 +674,7 @@ class Lowerer {
         if (!mod.native_object && !undefined.empty()) uncallable = never_taken(sh, mod, seen, undefined);
         for (auto [g, u] : undefined) {
             Function* irf = LowerShared::node_of(g).irf;
-            if (uncallable.contains(g)) {
+            if (uncallable.contains(g) && !elsewhere(irf)) {
                 trap_body(irf);
                 mod.funcs.push_back(irf);
                 continue;
@@ -676,7 +682,7 @@ class Lowerer {
             irf->undefined = true;
             if (!opts.undefined) continue;
             if (g->runtime && target_host_function(irf->name)) continue;
-            if (mod.host_imports.contains(irf)) continue;
+            if (elsewhere(irf)) continue;
             opts.undefined->push_back({g, u, irf});
         }
         if (opts.debug) {
@@ -3616,7 +3622,8 @@ class Lowerer {
                 f_->calls_vec_alloc |= callee->vec_alloc;
                 Inst* c = f_->new_inst(Op::Call, callee->ret_ty);
                 if (e->bit_offset == Expr::musttail_call) [[unlikely]] mark_musttail(*f_, c, e->loc);
-                if (callee->is_runtime && callee->name == "__ftl_fnptr_raw")
+                bool raw_call = callee->is_runtime && callee->name.starts_with("__ftl_fnptr_raw");
+                if (raw_call)
                     c->ty = e->ty->kind == TypeKind::Void ? Ty::None : abi_ty(e->ty);
                 bool checked = e->b && prog_.exc_active && e->fn->may_throw && handlers();
                 Inst *ret_dst = nullptr, *ret_tmp = nullptr;
@@ -3668,10 +3675,11 @@ class Lowerer {
                         ret_dst = v;
                         v = ret_tmp = new_alloca(e->fn->ty->base->size, e->fn->ty->base->align);
                     }
-                    bool f32 = k < callee->params.size() ? callee->params[k] == Ty::F32
-                        : a->ty->kind == TypeKind::Float && callee->is_runtime && callee->name == "__ftl_fnptr_raw";
-                    if (f32 && v->ty == Ty::F64)
-                        v = to_f32(v);
+                    // Raw trampolines only declare the target address. The
+                    // dispatched arguments retain the original call's types.
+                    bool f32 = raw_call && k ? a->ty->is_float() && a->ty->size == 4
+                                            : k < callee->params.size() && callee->params[k] == Ty::F32;
+                    if (f32 && v->ty == Ty::F64) v = to_f32(v);
                     c->ops.push_back(v);
                 }
                 for (usize k = c->ops.size(); e->fn->link && k < callee->params.size(); ++k)

@@ -28,5 +28,5 @@ first line.
 ## Guides
 
 - [Command line](command-line.md) · [Diagnostics and fixes](diagnostics.md) · [Targets](targets.md)
-- [Differences from GCC and Clang](differences.md) · [Library additions](library.md)
-- [Plugins](plugins.md) · [Coding agents](agents.md) · [Upstream changes](changes.md)
+- [Differences from GCC and Clang](differences.md) · [Library additions](library.md) · [Shared libraries](shared-libraries.md)
+- [Plugins](plugins.md) · [Coding agents](agents.md) · [Upstream changes](changes/)

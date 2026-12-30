@@ -4793,6 +4793,14 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
             a.ins(w);
         return true;
     }
+    if (n == "__ftl_fnptr_raw_wide") {
+        for (u32 w : {0xF140401Fu, 0x54000323u, 0xA9BF7BFDu, 0x910003FDu, 0xD10103FFu, 0xAA0003F0u, 0xA941ABA9u, 0xA9002BE9u,
+                      0xA942ABA9u, 0xA9012BE9u, 0xA943ABA9u, 0xA9022BE9u, 0xF94027A9u, 0xF9001BE9u, 0xAA0103E0u, 0xAA0203E1u,
+                      0xAA0303E2u, 0xAA0403E3u, 0xAA0503E4u, 0xAA0603E5u, 0xAA0703E6u, 0xF9400BA7u, 0xD63F0200u, 0x910003BFu,
+                      0xA8C17BFDu, 0xD65F03C0u, 0xD2800000u, 0x2F00E400u, 0xD65F03C0u})
+            a.ins(w);
+        return true;
+    }
     if (!target_os_macos && (n == "__ftl_clone" || n == "__ftl_spawn_clone")) {
         a.ins(mov_reg(1, T0, 5));
         a.ins(mov_reg(1, T1, 3));
@@ -5307,6 +5315,16 @@ void Executable::write(const char* path) {
         add(base, fc.data, fc.calls, m.funcs[k]);
         for (auto [at, to] : fc.code_words)
             link.relocs.push_back({u32(base + at), RelocKind::Abs32Code, false, -1, i64(base + to)});
+    }
+    for (const auto& [address, f] : m.callbacks) {
+        // The helper returns the address of the branch immediately after it.
+        // Keep all three words together if a branch island is due.
+        link.branches.before(text, 3 * 4, 4);
+        address->text_pos = i64(text.size() * 4);
+        text.push_back(adr(X0, 8));
+        text.push_back(ret());
+        link.relocs.push_back({u32(text.size() * 4), RelocKind::A64Call26, false, -1, 0, f});
+        text.push_back(b(0));
     }
     if (!target_os_macos && opts_.pie && !m.native_object) {
         StartFixups need = start_fixups(link, m);

@@ -850,6 +850,7 @@ struct Program {
     Vec<Func*> roots;
     Vec<Pair<u32, Func*>> startup; // priority, initializer
     UnorderedMap<const Func*, Array<u32, 3>> host_names;
+    Vec<Pair<Func*, Func*>> callbacks;
 
     Var* exc_active = nullptr;
     Var* exc_parked = nullptr;

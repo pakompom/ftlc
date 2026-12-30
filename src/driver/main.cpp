@@ -210,6 +210,7 @@ struct LinkFlags {
     bool debug = false;
     bool ssp = false, ssp_strong = false, ssp_all = false;
     bool hardened = false;
+    bool dlopen = false;
     bool common = false;
     bool frame_pointer = false;
     bool pie = false;
@@ -251,7 +252,7 @@ struct Options {
     Vec<String> rpaths;
     String interpreter;
     Ftl::Backend::NativeOptions native_options() const {
-        Ftl::Backend::NativeOptions n{dylibs, rpaths, interpreter, link.pie};
+        Ftl::Backend::NativeOptions n{dylibs, rpaths, interpreter, link.pie, link.dlopen, no_dlopen};
 #if defined(FTL_OS_MACOS)
         n.sdk = headers.sdk;
         if (dylib) n.dylib_output = {install_name.empty() ? StringView(output) : StringView(install_name),
@@ -278,6 +279,7 @@ struct Options {
     int opt_level = 0;
     u32 quote_count = 0;
     u32 system_from = 0, builtin_from = Ftl::target_os_linux && Ftl::native_target ? 0u : ~0u;
+    bool no_dlopen = false;
     bool level_default = false;
     bool level_given = false;
     bool deps_only = false;
@@ -452,7 +454,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-pie\tload the program at a random address\n"
 #else
      "-l<name>, -L<dir>\tlink lib<name>.a, made by triac, from <dir>; -lm,\n"
-     "\t-lpthread, -lstdc++ need nothing\n"
+     "\t-lpthread, -ldl, -lstdc++ need nothing\n"
      "-Wl,<options>\tlinker options: -l, -L and, on Linux, -pie, -no-pie\n"
      "-static, -s\thave no effect: Triac's programs are static\n"
      "-pie\tload the program at a random address (Linux)\n"
@@ -601,6 +603,8 @@ String target_topic() {
                "-Wl,--export=<name>\texport the function <name> from the module\n") +
             (Ftl::target_ptr_size == 8 ? "\tthe engine needs memory64, simd128 and (-O3) tail calls\n"
                                        : "\tthe engine needs simd128 and (-O3) tail calls\n"));
+    if (Ftl::target_os_linux)
+        t += "-fdlopen\tenable dlopen without linking a specific shared library\n";
     t += "-fsanitize=undefined\tcheck for undefined behavior while the program\n"
          "\truns (gcc's checks and names)\n"
          "-ftrapv\tsigned overflow ends the program\n"
@@ -1153,7 +1157,7 @@ Options parse_args(int argc, char** argv) {
                 e = min(a.find(',', at), a.size()), v = at + 2;
                 StringView flag = StringView(a).substr(at, e - at);
                 if (flag == "-shared" || flag == "--shared" || flag == "-Bshareable")
-                    option_error("'%s': Triac does not support shared libraries (it writes static executables)", a.c_str());
+                    option_error("'%s': Triac does not produce shared libraries", a.c_str());
                 if (Ftl::target_os_windows && (stack_size || flag == "--stack" || flag.starts_with("--stack="))) {
                     String n(stack_size ? flag : flag.substr(min<usize>(8, flag.size())));
                     stack_size = flag == "--stack";
@@ -1205,6 +1209,11 @@ Options parse_args(int argc, char** argv) {
             o.link.ssp_all = a == "-fstack-protector-all";
             if (!Ftl::target_has_stack_protector && a[2] != 'n' && !contains(ignored_hardening, a))
                 ignored_hardening.push_back(a);
+        } else if (f_switch("dlopen", o.link.dlopen)) {
+            if (o.link.dlopen && !Ftl::target_os_linux && !Ftl::target_loads_libraries)
+                option_error("Triac does not support '%s' on this target", a.c_str());
+            o.no_dlopen = !o.link.dlopen;
+            o.link.dlopen &= Ftl::target_os_linux;
         } else if (a == "-fhardened") o.link.hardened = true;
         else if (a.starts_with("-fsanitize") || a.starts_with("-fno-sanitize"))
             sanitize_option(a);
@@ -1470,6 +1479,10 @@ Options parse_args(int argc, char** argv) {
     // Build systems usually pass -fPIE only on the compile step and -pie
     // on the final link. Separate .o files already contain machine code.
     if (Ftl::target_os_linux && o.separate && o.compile_only && o.pic) o.link.pie = true;
+#if defined(FTL_OS_LINUX)
+    if (o.static_link && o.link.dlopen) option_error("'-fdlopen' requires dynamic linking and conflicts with '-static'");
+    o.no_dlopen |= o.static_link;
+#endif
     if (!pic_option.empty() && !o.link.pie && !Ftl::target_os_macos)
         note_no_effect(pic_option + (Ftl::target_can_pie ? " only defines its macros: -pie makes a position-independent executable"
                                                          : " has no effect: Triac's executables load at a fixed address"));
@@ -1508,7 +1521,8 @@ Options parse_args(int argc, char** argv) {
             Ftl::fatal("'%s': assembly source files are supported on x86-64 only (this compiler targets %s)", o.inputs[k],
                        Ftl::target_name().c_str());
         if (by_ext && (elf_library_path(base) || base.ends_with(".dylib")))
-            Ftl::fatal("'%s': Triac does not support shared libraries", o.inputs[k]);
+            Ftl::fatal("'%s': cannot link shared libraries on this target%s", o.inputs[k],
+                       Ftl::target_os_windows ? "; use dlopen at runtime" : "");
     }
 #if defined(__ftl_windows__)
     if (o.output_set && !o.compile_only && !o.assembly && !o.preprocess && !o.syntax_only
@@ -2169,7 +2183,7 @@ constexpr LinkFlagField link_flag_fields[] = {
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
     {"common", &LinkFlags::common, false},       {"noexc", &LinkFlags::exceptions, true},
     {"fp", &LinkFlags::frame_pointer, false},    {"blocks", &LinkFlags::blocks, false},
-    {"hidden", &LinkFlags::hidden, false},
+    {"hidden", &LinkFlags::hidden, false},       {"dlopen", &LinkFlags::dlopen, false},
 };
 
 void code_flags(const Options& opt) {
@@ -3426,6 +3440,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         opt.link.fp_contract = std::ranges::all_of(*units, [](const Unit& u) { return u.link.fp_contract; });
         opt.link.builtin = std::ranges::all_of(*units, [](const Unit& u) { return u.link.builtin; });
         opt.link.exceptions = std::ranges::any_of(*units, [](const Unit& u) { return u.cxx && u.link.exceptions; });
+        if (opt.no_dlopen) opt.link.dlopen = false;
         code_flags(opt);
         opt.input = (u0.shown.empty() ? u0.path : u0.shown).c_str();
         every_header = !pull_units(*units, plan, main_lines);
@@ -3693,8 +3708,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     // A standalone --separate source already contains the complete link.
     bool native_object = opt.separate && object;
 #if defined(FTL_NATIVE_LINK)
-    // dlsym returns real code addresses and dladdr consumes them, even
-    // without a -l flag. Select the representation before parsing &f.
+    // dlsym returns real code addresses and callbacks pass them to the host.
+    // Select the representation before parsing &f, even without a -l flag.
     bool native_link = false;
     if (!object && !opt.assembly) {
         auto mentions = [&](StringView name) {
@@ -3705,8 +3720,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             return std::any_of(lx.tokens.begin() + user_start, lx.tokens.end(),
                                [&](const Token& t) { return t.kind == Tok::Ident && t.sym == id; });
         };
-        native_link = opt.pascal_program || opt.dylib || opt.link.blocks || !opt.dylibs.empty() || !opt.rpaths.empty()
-            || (target_os_macos && (mentions("dlsym") || mentions("dladdr")));
+        native_link = opt.pascal_program || opt.dylib || opt.link.blocks || opt.link.dlopen || !opt.dylibs.empty() || !opt.rpaths.empty()
+            || (target_os_macos && (mentions("dlsym") || mentions("dladdr") || mentions("__builtin_ftl_callback")));
         if (native_link && !opt.live.empty()) fatal("--live does not support dynamic linking");
         native_object |= native_link;
     }
@@ -3845,6 +3860,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
     mod.dylib_entry = parse_setup.dylib_entry;
     mod.darwin_blocks = opt.link.blocks;
+    mod.dlopen = opt.link.dlopen;
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
     if (Edit::active()) Edit::lowered(prog, mod);
 #endif

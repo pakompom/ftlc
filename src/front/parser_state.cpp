@@ -1072,8 +1072,13 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
     if (tu_main_lines_ && depth() == 0 && class_body_depth_ == 0) {
         SrcLoc at = loc.line ? loc : peek().loc();
         bool header_static = false;
-        if ((kind != EntryKind::Namespace || p) && in_tu_main(at)
-            && ((kind != EntryKind::Func && kind != EntryKind::Var) || decl_internal_)) {
+        // A private variable template can have a different initializer on
+        // every header read, even within a group of same-language units.
+        auto* td = kind == EntryKind::Template ? static_cast<TemplateDef*>(p) : nullptr;
+        if (td && td->is_var && private_template(td)) {
+            tu_local_.push_back({sym, p});
+        } else if ((kind != EntryKind::Namespace || p) && in_tu_main(at)
+                   && ((kind != EntryKind::Func && kind != EntryKind::Var) || decl_internal_)) {
             tu_local(sym, p, at);
             header_static = kind == EntryKind::Var && cxx() && !bringing_ && in_group_header(at);
             if (Type* ty = cxx() ? nullptr : kind == EntryKind::Type ? static_cast<Type*>(p)

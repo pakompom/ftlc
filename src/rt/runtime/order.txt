@@ -29,5 +29,6 @@ vector.c
 wchar.c
 posix.c
 posix_more.c
+dlopen.c
 wide_io.c
 sha256.c

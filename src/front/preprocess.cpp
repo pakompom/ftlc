@@ -5926,8 +5926,8 @@ struct Preprocessor {
         Vec<u8> braces;
         usize inside = 0, parens = 0;
         bool is_static = false, is_const = false, call = false, ns = false, first = true, init = false;
-        bool shared = false;
-        auto fresh = [&] { is_static = is_const = shared = call = ns = init = false, parens = 0, first = true; };
+        bool shared = false, tmpl = false;
+        auto fresh = [&] { is_static = is_const = shared = tmpl = call = ns = init = false, parens = 0, first = true; };
         for (usize k = 0; k < s.size(); ++k) {
             Tok t = s[k].kind;
             if (t == Tok::Hash && s[k].line_start) {
@@ -5953,7 +5953,7 @@ struct Preprocessor {
             if (t == Tok::KwNamespace && k + 1 < s.size() && s[k + 1].kind == Tok::LBrace) return 2;
             if (t == Tok::KwNamespace || (t == Tok::KwExtern && first)) ns = true;
             else if (t == Tok::KwStatic) is_static = true;
-            else if (t == Tok::KwInline || t == Tok::KwTemplate) shared = true;
+            else if (t == Tok::KwInline || t == Tok::KwTemplate) shared = true, tmpl |= t == Tok::KwTemplate;
             else if (t == Tok::KwConst || t == Tok::KwConstexpr) is_const = true;
             else if (t == Tok::Star && !init) is_const = false;
             else if (t == Tok::Comma && parens == 0) init = false;
@@ -5962,9 +5962,9 @@ struct Preprocessor {
             first = false;
             if (t == Tok::Assign && parens == 0) init = true;
             bool ends = t == Tok::Semi || (parens == 0 && (t == Tok::Assign || t == Tok::LBrace));
-            // Even a stateless static function has a distinct address
-            // in each input. It can be a non-type template argument.
-            if (ends && !inside && is_static && (!is_const || (call && t == Tok::LBrace))) return 2;
+            // Static functions and variable templates have distinct addresses
+            // per input. Parentheses in a template can also be from decltype.
+            if (ends && !inside && is_static && (!is_const || tmpl || (call && t == Tok::LBrace))) return 2;
             // A namespace-scope const lambda can have internal linkage
             // even without the static keyword. Its closure type is private.
             if (!inside && t == Tok::Assign && (is_static || (is_const && !shared))

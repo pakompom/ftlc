@@ -13,6 +13,7 @@ __attribute__((noinline)) void longjmp(long* env, int v) { __builtin_syscall(__F
 int sigsetjmp(long* env, int savemask) { return (int)__builtin_syscall(__FTL_NR_getpid) & 0; }
 long __ftl_vdso_call(long id, long* ts, long fn) { return __builtin_syscall(__FTL_NR_clock_gettime, id, (long)ts, fn); }
 #endif
+__attribute__((noinline, cold)) long __ftl_fnptr_raw_wide(long id) { return __builtin_syscall(__FTL_NR_getpid, id); }
 __attribute__((noinline, cold)) long __ftl_fnptr_raw(long id) { return __builtin_syscall(__FTL_NR_getpid, id); }
 void _Exit(int code) { __builtin_syscall(__FTL_NR_exit_group, code); }
 void _exit(int code) { __builtin_syscall(__FTL_NR_exit_group, code); }
@@ -726,7 +727,15 @@ static int __ftl_fork_signal(long sig) {
   __ftl_flush();
   errno = e;
   __ftl_fork_prepare();
-  long r = __builtin_syscall(__FTL_NR_clone, sig, 0, 0, 0, 0);
+  long r;
+#ifdef __FTL_HOSTED
+  // Only libc can run the atfork handlers registered by shared libraries.
+  if (__FTL_HOSTED && sig == 17) {
+    r = __ftl_linux_fork();
+    if (r < 0) r = -*__ftl_linux___errno_location();
+  } else
+#endif
+    r = __builtin_syscall(__FTL_NR_clone, sig, 0, 0, 0, 0);
   __ftl_fork_after(r == 0);
   return (int)__ftl_sysret(r);
 }

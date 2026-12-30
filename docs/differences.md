@@ -8,7 +8,8 @@ does not support gives one error (the few noted below throw at run time instead)
 ## Building
 
 - The default build optimizes all inputs together. See [incremental builds](command-line.md#incremental-builds)
-  for per-file machine code and [libraries](command-line.md#libraries) for supported link inputs.
+  for per-file machine code, [library inputs](command-line.md#libraries) for link options
+  and [shared libraries](shared-libraries.md) for runtime loading.
 - A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty and `__has_include` gives 0.
   On Linux it gives 1 for the kernel and glibc headers Triac provides, including `<linux/input.h>`,
   `<linux/netlink.h>` and `<sys/xattr.h>`.

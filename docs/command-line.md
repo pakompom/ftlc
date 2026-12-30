@@ -57,8 +57,9 @@ triac --separate main.c -Llib -lengine -Wl,-rpath,'$ORIGIN/lib' -o app
 
 - Native builds search the distribution's include directories for headers outside
   Triac's standard library. `-nostdinc` skips this search.
-- Use `-ldl` for `dlopen` and `dlsym` if no other shared library is linked.
-  The loader uses the library's SONAME when present. Override the default
+- Use `-fdlopen` or `-ldl` for [runtime loading](shared-libraries.md) if no other
+  shared library is linked.
+- The loader uses the library's SONAME when present. Override the default
   glibc loader with `-Wl,--dynamic-linker,/path/to/ld-linux.so`.
 - Without a shared library the executable is static. Use `-static` to require this.
   Request a position-independent executable with `-pie` or `-static-pie`.

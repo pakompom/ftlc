@@ -233,7 +233,7 @@ void write(const char* path, LinkImage& img, Module& m) {
     String header(magic);
     put_le(header, u32(syms.size())), put_le(header, u32(edges.size()));
     put_le(header, u32(m.startup.size())), put_le(header, img.startup_at);
-    if constexpr (target_os_linux) put_le(header, img.dynamic_entry), put_le(header, u32(img.pie));
+    if constexpr (target_os_linux) put_le(header, img.dynamic_entry), put_le(header, u32(img.pie) | u32(m.dlopen) << 1);
     else put_le(header, u32(m.darwin_blocks));
     for (auto [priority, f] : m.startup)
         put_le(header, priority), put_le(header, funcs.at(f));
@@ -288,7 +288,7 @@ struct Unit {
     Vec<Node*> nodes, exports;
     StringView bytes;
     u32 ne, ni, startup_at, dynamic_entry = 0;
-    bool pie = false, blocks = false;
+    bool pie = false, dlopen = false, blocks = false;
     const char* read(StringView in) {
 #if defined(FTL_OS_MACOS)
         in = macho_payload(in);
@@ -299,8 +299,11 @@ struct Unit {
         u32 ns = get_le<u32>(in, 8);
         ne = get_le<u32>(in, 12);
         ni = get_le<u32>(in, 16), startup_at = get_le<u32>(in, 20);
-        if constexpr (target_os_linux) dynamic_entry = get_le<u32>(in, 24), pie = get_le<u32>(in, 28);
-        else blocks = get_le<u32>(in, 24);
+        if constexpr (target_os_linux) {
+            dynamic_entry = get_le<u32>(in, 24);
+            u32 flags = get_le<u32>(in, 28);
+            pie = flags & 1, dlopen = flags & 2;
+        } else blocks = get_le<u32>(in, 24);
         usize to_syms = header_size + ni * sizeof(Startup);
         usize to_edges = to_syms + ns * sizeof(Symbol), end = to_edges + ne * sizeof(Edge);
         if (end > in.size()) return "truncated native unit";
@@ -404,6 +407,13 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeOpt
     // Code that only receives Blocks can still call Block_copy or dispatch.
     // Preserve the implicit SDK dependency even on an object-only link.
     if (any_of(objects, &Unit::blocks)) libs.add(String(options.sdk) + "/usr/lib/libSystem.tbd");
+#elif defined(FTL_OS_LINUX)
+    // The dynamic linker fills the runtime's dlfcn and pthread slots.
+    // Request the pre-glibc 2.34 sonames too, without needing a sysroot
+    // just to enable -fdlopen. Explicit libraries retain lookup priority.
+    if (!options.no_dlopen && (options.dlopen || any_of(objects, &Unit::dlopen)))
+        for (StringView name : {"libdl.so.2", "libpthread.so.0"})
+            if (none_of(libs.ids, [&](const auto& id) { return id.name == name; })) libs.ids.push_back({name, {}});
 #endif
     img.dylib_ids = libs.ids;
     img.rpaths = options.rpaths;

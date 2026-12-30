@@ -2002,8 +2002,22 @@ class Parser : TokenCursor, ParseState, SoftState {
     static constexpr usize fp_wide_ints = 6, fp_wide_sses = 8;
     static bool fp_words(const Type* t);
     Expr* fp_wide_call(Expr* id, const Vec<Expr*>& args, bool sse, SrcLoc loc);
-    Expr* fp_raw_call(Func* raw, Func* in, Type* rt, SrcLoc loc);
-    Stmt* fp_raw_test(Func* raw, Func* in, Type* rt, SrcLoc loc);
+    Expr* fp_raw_call(Func* raw, Func* in, Type* rt, SrcLoc loc, const Var* skip = nullptr);
+    Func* foreign_call(const Type* fty);
+    bool loads_libraries() const;
+    struct Callbacks {
+        Func* fn = nullptr;
+        Type* fty = nullptr;
+        usize built = SIZE_MAX;
+    };
+    Func* callback_converter(Type* fty);
+    Expr* call_variadic_pointer(Expr* fp, Type* fty, const Vec<Expr*>& args, SrcLoc loc);
+    Expr* callback_address(Expr* fp, SrcLoc loc);
+    Func* callback_entry(Func* f);
+    bool build_callbacks();
+    OrderedMap<String, Callbacks> callbacks_;
+    UnorderedMap<Func*, Func*> callback_entries_;
+    Stmt* fp_raw_test(Func* raw, Func* in, Type* rt, SrcLoc loc, const Var* skip = nullptr);
     bool build_fp_wide();
     Func* fp_wide_[2] = {nullptr, nullptr};
     Vec<Func*> fp_wide_fns_, fp_data_fns_;
@@ -3621,6 +3635,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<String, Vec<Func*>> addr_taken_;
     StringSet fp_open_;
     StringSet fp_raw_;
+    UnorderedMap<String, Func*> foreign_calls_;
     bool fp_to_data_ = false;
     StringSet fp_vals_to_data_;
     UnorderedMap<String, StringSet> fp_cast_from_;

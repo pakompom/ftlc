@@ -3988,6 +3988,18 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
     }
     if (nullary("__builtin_ftl_optimizing")) return int_lit(lex_options.optimize ? 1 : 0, bool_type, loc);
     if (nullary("__builtin_ftl_cxx26")) return int_lit(lex_options.cxx26 ? 1 : 0, bool_type, loc);
+    if (name == "__builtin_ftl_callback" && peek(1).kind == Tok::LParen) {
+        auto a = call_args();
+        Expr* f = a.size() == 1 ? decay(rvalue(a[0])) : nullptr;
+        if (f && f->kind == ExprKind::FuncRef) f = func_address(f->fn, loc);
+        if (!f || f->ty->kind != TypeKind::Ptr || f->ty->mem_of || !f->ty->base || f->ty->base->kind != TypeKind::Func)
+            fatal(loc, "'__builtin_ftl_callback' takes one pointer to a function");
+        // Native pointers already name callable entries. WebAssembly has
+        // only its own table indices and no native callback addresses.
+        if (parse_setup.native_object || arch_info.arch == Arch::Wasm) return f;
+        fp_raw_.insert(sig_key(f->ty->base));
+        return callback_address(f, loc);
+    }
     if (nullary("__builtin_ftl_stack_protector")) return int_lit(stack_protector, int_type, loc);
     if (nullary("__builtin_ftl_hardened")) {
         hard_off_seen_ = !lex_options.hardened;

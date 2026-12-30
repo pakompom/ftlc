@@ -12,7 +12,8 @@ wasmtime run hello.wasm
 
 A compiler that runs on Linux and writes modules is [built from source](../build.md).
 
-- Output: one `.wasm` module.
+- Output is one `.wasm` module. On wasm32, imported and exported functions pass
+  pointers as `i32` (JavaScript `Number`) and `long long` as `i64` (`BigInt`).
 - No processes, pipes or sockets: using one is a compile error. No threads: `pthread_create` returns `EAGAIN` and
   `std::thread` throws `std::system_error`; `std::async` without a launch policy runs the task.
 - The engine needs simd128 (wasm64 also memory64); `-O3` uses tail calls; `longjmp` needs exception handling.
@@ -20,3 +21,4 @@ A compiler that runs on Linux and writes modules is [built from source](../build
 - `-Wl,--max-memory=N` sets the module's memory maximum (a multiple of 64 KiB; at most 4 GiB on wasm32): past it
   `malloc` returns NULL.
 - No `-S`, `triac run` or `--diff-opt`; `-g` writes no debug information.
+- `dlopen` returns null. Use `dlerror` for the diagnostic.

@@ -264,6 +264,7 @@ struct NativeOptions {
     Span<const String> rpaths;
     StringView interpreter;
     bool pie = false;
+    bool dlopen = false, no_dlopen = false;
 #if defined(FTL_OS_MACOS)
     LinkImage::DylibId dylib_output{};
     StringView sdk;

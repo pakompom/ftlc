@@ -5,6 +5,25 @@ import sys
 from separate_support import check
 
 
+def test_dlopen(compiler, work):
+    flags = ["-fdlopen", "-pie", "main.c", "compare.c"]
+    check(compiler, work, flags, 2, "3 5 7\n")
+    assert (work / "test").read_bytes()[16:18] == b"\x03\0"  # ET_DYN
+    source = work / "compare.c"
+    source.write_text(source.read_text().replace("x - y", "y - x"))
+    check(compiler, work, flags, 1, "7 5 3\n")
+
+    # An object can request the loader even when the link line omits it.
+    # The final link can also override the request without recompiling.
+    for mode in ([], ["--separate"]):
+        def build(*args):
+            subprocess.run([compiler, *mode, *args], cwd=work, check=True)
+        build("-c", "-fdlopen", "main.c")
+        for extra, output in [([], "7 5 3\n"), (["-fno-dlopen"], "static\n"), (["-static"], "static\n")]:
+            build(*extra, "main.o", "compare.c", "-o", "app")
+            assert subprocess.check_output(["./app"], cwd=work, text=True) == output
+
+
 def test_interpreter(compiler, work):
     # Use the host's actual glibc loader under a nonstandard path.
     def interpreter(exe):
