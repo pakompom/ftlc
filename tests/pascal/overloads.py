@@ -327,3 +327,35 @@ begin
   Fill(N); WriteLn(PByte(@N)^)
 end.
 """, "1: 97 98\n0: 120\n0: 113\n113 0\nTRUE\nTRUE\nTRUE\nTRUE\n9\n250\n")
+
+
+def test_distinct_type_ranking(compiler, work):
+    # "type T" overloads with T, and either variable fits a parameter of the other.
+    check(compiler, work, """
+program Distinct;
+{$mode objfpc}{$H+}
+type
+  TNumber = type Integer;
+  TReal = type Double;
+  TLetter = type WideChar;
+  TName = type AnsiString;
+  TFlag = type Boolean;
+procedure P(X: TNumber); overload; begin Write('new ') end;
+procedure P(X: Integer); overload; begin Write('old ') end;
+procedure P(X: Double); overload; begin Write('old ') end;
+procedure P(X: TReal); overload; begin Write('new ') end;
+procedure P(X: WideChar); overload; begin Write('old ') end;
+procedure P(X: TLetter); overload; begin Write('new ') end;
+procedure P(X: AnsiString); overload; begin Write('old ') end;
+procedure P(X: TName); overload; begin Write('new ') end;
+procedure P(X: Boolean); overload; begin Write('old ') end;
+procedure P(X: TFlag); overload; begin Write('new ') end;
+procedure Q(var X: Integer); overload; begin Inc(X); Write('var ') end;
+procedure Q(X: Int64); overload; begin Write('int64 ') end;
+var
+  A: TNumber; B: Integer; C: TReal; D: Double; E: TLetter; F: WideChar; G: TName; H: AnsiString; I: TFlag; J: Boolean;
+begin
+  P(A); P(B); P(C); P(D); P(E); P(F); P(G); P(H); P(I); P(J); WriteLn;
+  A := 4; Q(A); WriteLn(A)
+end.
+""", "new old new old new old new old new old \nvar 5\n")

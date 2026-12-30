@@ -262,6 +262,8 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
         if (a != t) return Conversion{a->reference ? Widened : Adapted};
     }
     if (a == t) return Conversion{};
+    // The type under the name used in the program comes first.
+    if (renamed(a, t)) return Conversion{None, 1};
     if (a->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped && (t != c.b.ptr || delphi)) {
         if (!a->params.empty() && !a->params[0].def) return {};
         Fit value = fit(p, Expr(a->result, {}), t, ref);
@@ -495,9 +497,9 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
         return {e, t, pass, e.type->kind == Kind::Dynamic ? Actual::Dynamic : Actual::Array};
     }
     if (ref) {
-        if (same_storage(e.type, t) || (t->object_type && object_upcast(e.type, t)))
+        if (same_storage(e.type, t) || (e.type->cpp == t->cpp && renamed(e.type, t)) || (t->object_type && object_upcast(e.type, t)))
             return {e, t, pass, Actual::Variable};
-        if (e.type->kind == Kind::Untyped || untyped_pointer(p.c, e.type, t) || part_of(e.type, t)) return {e, t, pass, Actual::Reinterpret};
+        if (e.type->kind == Kind::Untyped || untyped_pointer(p.c, e.type, t) || part_of(e.type, t) || renamed(e.type, t)) return {e, t, pass, Actual::Reinterpret};
         error(*at, "wrong variable type for '" + param->name + "', expected '" + display_type(t) +
               "' but got '" + display_type(e.type) + "'", param->at, "parameter declared here");
     }

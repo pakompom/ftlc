@@ -830,6 +830,7 @@ Type* signature_type(Parser& p);
 Convention routine_convention(Parser& p);
 i64 type_bytes(Type* t);
 i64 delphi_stride(Type* t);
+bool renamed(const Type* a, const Type* b);
 bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b);
 bool matching(const Vec<Param>& a, const Vec<Param>& b);
 bool is_intrinsic(StringView name);

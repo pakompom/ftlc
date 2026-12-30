@@ -524,17 +524,25 @@ Routine* Compiler::routine(At at) {
     return r;
 }
 
+// A type declared as "type T" has the values of T but overloads with it.
+bool renamed(const Type* a, const Type* b) {
+    if (a == b || (!a->alias_of && !b->alias_of)) return false;
+    while (a->alias_of) a = a->alias_of;
+    while (b->alias_of) b = b->alias_of;
+    return a == b;
+}
+
 bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b) {
     if (a.size() != b.size()) return false;
     for (usize i = 0; i < a.size(); ++i)
-        if (!same_storage(a[i].type, b[i].type)) return false;
+        if (!same_storage(a[i].type, b[i].type) || renamed(a[i].type, b[i].type)) return false;
     return true;
 }
 
 bool matching(const Vec<Param>& a, const Vec<Param>& b) {
-    if (!same_parameter_types(a, b)) return false;
+    if (a.size() != b.size()) return false;
     for (usize i = 0; i < a.size(); ++i)
-        if (a[i].pass != b[i].pass) return false;
+        if (a[i].pass != b[i].pass || !same_storage(a[i].type, b[i].type)) return false;
     return true;
 }
 
