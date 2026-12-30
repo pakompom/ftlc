@@ -240,7 +240,8 @@ var
 procedure Abort;
 procedure OutOfMemoryError;
 procedure FreeAndNil(var Obj);
-function IntToStr(Value: Int64): string; external name 'ps_int_to_str';
+function IntToStr(Value: Int64): string; overload; external name 'ps_int_to_str';
+function IntToStr(Value: QWord): string; overload; external name 'ps_uint_to_str';
 function UIntToStr(Value: QWord): string; external name 'ps_uint_to_str';
 function IntToHex(Value: Int64; Digits: Integer): string; overload; external name 'ps_int_to_hex';
 function IntToHex(Value: QWord; Digits: Integer): string; overload; external name 'ps_int_to_hex';

@@ -1,5 +1,5 @@
 // MIT License, see LICENSE
-#include "pascal/model.h"
+#include "pascal/variants.h"
 
 namespace Ftl::Pascal {
 
@@ -7,6 +7,7 @@ CaseLabels::CaseLabels(Parser& parser) : p(parser), value(p.fresh()) {
     At at = p.pos;
     selector = p.expression();
     bool delphi = at->mode.delphi;
+    if (selector.type == p.b.variant) selector = p.convert(std::move(selector), p.b.i64);
     Type* t = selector.type;
     if (!t || selector.is_type || !(t->ordinal() || (!delphi && t->str())))
         error(*at, delphi ? "case selector must be an ordinal value" : "case selector must be an ordinal or string value");
@@ -278,6 +279,7 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         } else if (!at->mode.pointer_math && !t->pointer_math && t->base->kind != Kind::Char)
             error(*at, "indexing '" + display_type(t) + "' requires {$POINTERMATH ON}");
     }
+    if (index.type == p.b.variant && !index.is_type) index = p.convert(std::move(index), t->index ? t->index : p.b.i64);
     if (index.is_type || !index.type->ordinal()) p.fail("expected an ordinal index");
     if (t->index ? !compatible_ordinal(index.type, t->index) : index.type->kind != Kind::Int)
         p.fail("incompatible index type");
@@ -465,6 +467,7 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
 
 static Type* choice_type(Parser& p, At at, Type* a, Type* b) {
     if (!a || a == b) return b;
+    if (a == p.b.variant || b == p.b.variant) return p.b.variant;
     if (a->kind == Kind::Nil) return b;
     if (b->kind == Kind::Nil) return a;
     if (a->kind == Kind::Int && b->kind == Kind::Int) {
@@ -506,6 +509,7 @@ static Expr choice(Parser& p, Type* expected) {
     usize selected = ~usize(0);
     if (p.take("if")) {
         selector = p.expression(0, p.b.boolean);
+        if (selector.type == p.b.variant) selector = p.convert(std::move(selector), p.b.boolean);
         if (selector.type->kind != Kind::Bool || selector.is_type) error(*at, "expected a Boolean condition");
         if (selector.constant) selected = selector.value ? 0 : 1;
         p.expect("then");
@@ -708,6 +712,7 @@ Expr Parser::field(Expr base, At name, bool type_query) {
             return generic_member(&base, found, name);
     }
     Symbol* sym = scope->member(base.type, name->text(), binding_limit);
+    if (!sym && base.type == b.variant) error(*name, "calling a method of a Variant needs OLE automation, which this target does not have");
     if (!sym) scope->unknown(name, base.type, false, binding_limit);
     if (type_query && base.is_type && sym->role == Role::Field) {
         scope->require_access(sym, name, nullptr, base.type);
@@ -1021,6 +1026,13 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
                 continue;
             }
             At bracket = next();
+            if (t == b.variant && !e.is_type) {
+                Vec<Expr> indices;
+                do indices.push_back(expression()); while (take(","));
+                expect("]");
+                e = variant::element(*this, std::move(e), std::move(indices), bracket);
+                continue;
+            }
             do {
                 Expr index = expression();
                 e = expr::indexed(*this, std::move(e), std::move(index), bracket);

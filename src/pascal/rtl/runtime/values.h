@@ -1,3 +1,5 @@
+struct PsVariant; // only programs that use it include its definition
+
 // Each managed value occupies one pointer, pointing directly at element zero.
 // The reference count and length live before the pointer, including on 64-bit.
 // A negative count marks static data that is shared and never released.

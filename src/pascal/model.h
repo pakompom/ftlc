@@ -48,7 +48,7 @@ struct Names {
 enum class Kind : u8 {
     Void, Untyped, Int, Bool, Char, Float, Enum, String, ShortString, Pointer,
     Record, Class, ClassRef, Interface, Array, Dynamic, Open, Set, Proc, Opaque, Nil, Forward, Helper,
-    Generic
+    Generic, Variant
 };
 enum class Role : u8 { Type, Var, Const, Routine, Field, Property, Result, Unit, Intrinsic, Label };
 enum class Visibility : u8 { Public, Published, Private, Protected, StrictPrivate, StrictProtected };
@@ -577,6 +577,7 @@ struct Builtins {
     Type *nothing, *untyped, *nil, *boolean, *ch, *wch, *str, *wide, *ptr, *pchar, *pwide;
     Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended, *currency;
     Type *object, *metaclass, *vararg, *set, *text_file, *binary_file, *pending_type;
+    Type *variant;
     Type *guid, *iinterface; // from the source of System
 };
 
@@ -693,6 +694,8 @@ struct Compiler {
     static String finish_variable(const Symbol* v);
     String import_scope(Scope* s, const Mentions& used);
     Module* load(const String& path, const String& builtin = {});
+    void load_variants(Module* m);
+    bool uses_variants() const;
     void implementation(Module* m);
     void visit(Module* m);
 };
@@ -861,5 +864,6 @@ StringView library_unit(StringView name);
 StringView library_name(StringView name);
 StringView runtime();
 StringView image_runtime();
+StringView variant_runtime();
 
 } // namespace Ftl::Pascal

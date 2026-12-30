@@ -93,7 +93,7 @@ static bool holds_references(Type* t) {
     if (t->kind == Kind::Record)
         return (t->base && holds_references(t->base)) ||
                std::ranges::any_of(t->fields, [](Symbol* f) { return holds_references(f->type); });
-    return t->kind == Kind::String || t->kind == Kind::Dynamic || (t->kind == Kind::Interface && !t->raw_interface) ||
+    return t->kind == Kind::String || t->kind == Kind::Dynamic || t->kind == Kind::Variant || (t->kind == Kind::Interface && !t->raw_interface) ||
            (t->kind == Kind::Proc && t->reference);
 }
 
@@ -139,6 +139,7 @@ static String format(Parser& p, const Expr& e, String& code, String& width, bool
         return "PsStr((char)(" + x + "))";
     }
     if (t->str()) return "PsStr(" + x + ")";
+    if (t == p.b.variant) return p.convert(Expr(t, std::move(x)), p.b.str).code;
     if ((t->kind == Kind::Pointer || t->kind == Kind::Array) && t->base && t->base->kind == Kind::Char)
         return p.convert(Expr(t, std::move(x)), p.b.str).code;
     error(*at, "cannot write value of type '" + display_type(t) + "'");
@@ -601,7 +602,7 @@ Expr Builtin::magnitude() {
     numeric();
     if (a.real) if (auto folded = intr::fold_real(b, name, *a.real, pc)) return *folded;
     if (t->currency) return pure(t, "ps_" + name + "(" + x + ")", 1);
-    Type* r = t->ordinal() && t->bytes < 4 ? b.i32 : t == b.u32 && !pos->mode.integer32 ? b.i64 : t;
+    Type* r = t->ordinal() && t->bytes < 4 ? b.i32 : t == b.u32 && !pos->mode.integer32 ? b.i64 : t->real() && t->bytes == 8 ? b.extended : t;
     if (a.constant) {
         u64 v = u64(a.value);
         if (name == "sqr") v *= v;
@@ -860,7 +861,9 @@ Optional<Expr> Builtin::join_arrays() {
 
 Expr Builtin::position_of() {
     Type* s = text_type();
-    return pure(b.i64, "ps_pos(" + as(0, s) + "," + as(1, s) + (n > 2 ? "," + integer(2) : "") + ")");
+    Expr e = pure(b.i64, "ps_pos(" + as(0, s) + "," + as(1, s) + (n > 2 ? "," + integer(2) : "") + ")");
+    e.invoked = true; // an ordinary function of System, which can also be a statement
+    return e;
 }
 
 Expr Builtin::concat() {
@@ -1061,6 +1064,12 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     auto entry = builtins().find(name);
     if (entry == builtins().end()) fail("unknown intrinsic '" + name + "'");
     const auto& [least, most, emit] = entry->second;
+    // These take a Variant as text or as a real number.
+    static constexpr StringView numeric[] = {"abs", "sqr", "sqrt", "sin", "cos", "arctan", "exp", "ln", "int", "frac"};
+    bool text = name == "length" || name == "pos";
+    if (c.uses_variants() && (text || contains(numeric, name)))
+        for (Expr& e : args)
+            if (e.type == b.variant && !e.is_type) e = convert(std::move(e), text ? b.str : b.extended);
     Builtin call(*this, name, args, at ? at : pos);
     // Type inquiries are special forms. In a value position a type's C++
     // spelling must never be treated as an expression by a runtime helper.

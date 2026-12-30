@@ -1,6 +1,7 @@
 // MIT License, see LICENSE
 #include "pascal/arguments.h"
 #include "pascal/groups.h"
+#include "pascal/variants.h"
 
 namespace Ftl::Pascal {
 
@@ -17,6 +18,7 @@ enum class Loss : u8 {
     Approximate, // an integer as Double, or text for another alphabet
     Foreign,     // hardly related types
     Untyped,     // a parameter without a type, or text cut to a ShortString
+    Boxed,       // to or from a Variant
     Custom       // an assignment operator of the program
 };
 
@@ -32,12 +34,12 @@ using Fit = Optional<Conversion>; // empty if the argument cannot be passed
 // The sum over all arguments. The counts of each kind of loss share one
 // integer, the worst kind in the highest digits.
 struct Score {
-    u64 losses = 0;
+    u128 losses = 0;
     u32 preferred = 0;
     u128 distance = 0;
     u32 ties = 0;
     void add(const Conversion& x) {
-        if (x.loss != Loss::None) losses += u64{1} << (8 * (u32(x.loss) - 1));
+        if (x.loss != Loss::None) losses += u128{1} << (8 * (u32(x.loss) - 1));
         preferred += x.preferred;
         distance += x.distance;
         ties += x.ties;
@@ -204,6 +206,25 @@ static Fit fit_reference(Parser& p, const Expr& arg, Type* a, Type* t) {
     return {};
 }
 
+// The preferred parameter for a Variant is the smallest number.
+static Fit fit_boxed(const Type* t) {
+    auto rank = [&]() -> int {
+        switch (t->kind) {
+            case Kind::Bool: return 1;
+            case Kind::Enum: return 8;
+            case Kind::Int: return t->bytes == 1 ? 1 : t->bytes == 2 ? 2 : t->bytes == 4 ? 3 : 9;
+            case Kind::Float: return t->bytes == 4 ? 4 : 5;
+            case Kind::String: return t->wide ? 6 : 7;
+            case Kind::ShortString: return 8;
+            case Kind::Char: return 9;
+            case Kind::Interface: return t->raw_interface ? 0 : 10;
+            case Kind::Dynamic: return 11;
+            default: return 0;
+        }
+    }();
+    return rank ? Fit(Conversion{Loss::Boxed, u128(rank)}) : Fit();
+}
+
 static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref);
 
 // The type itself, or a subrange stored like it with some of its values.
@@ -285,6 +306,8 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
         for (Type* parent = a->base; parent && parent != t; parent = parent->base) ++generations;
         return Conversion{Adapted, ref ? 0 : generations};
     }
+    if (!ref && a == c.b.variant) return fit_boxed(t);
+    if (!ref && t == c.b.variant) return variant::from_value(p, arg) ? Fit(Conversion{Boxed}) : Fit();
     if (ref) return untyped_pointer(c, a, t) ? Fit(Conversion{Adapted}) : Fit();
     if ((a->kind == Kind::Int || a->real()) && (t->kind == Kind::Int || t->real())) return fit_number(a, t);
     if (Fit text = fit_text(arg, a, t)) return text;

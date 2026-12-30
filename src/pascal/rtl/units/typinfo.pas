@@ -222,6 +222,15 @@ function GetInterfaceProp(Instance: TObject; PropInfo: PPropInfo): IInterface; o
 function GetInterfaceProp(Instance: TObject; const PropName: string): IInterface; overload;
 procedure SetInterfaceProp(Instance: TObject; PropInfo: PPropInfo; const Value: IInterface); overload;
 procedure SetInterfaceProp(Instance: TObject; const PropName: string; const Value: IInterface); overload;
+function GetVariantProp(Instance: TObject; PropInfo: PPropInfo): Variant; overload;
+function GetVariantProp(Instance: TObject; const PropName: string): Variant; overload;
+procedure SetVariantProp(Instance: TObject; PropInfo: PPropInfo; const Value: Variant); overload;
+procedure SetVariantProp(Instance: TObject; const PropName: string; const Value: Variant); overload;
+{ Any property as a Variant. Enumerations and sets are text on request. }
+function GetPropValue(Instance: TObject; PropInfo: PPropInfo; PreferStrings: Boolean): Variant; overload;
+function GetPropValue(Instance: TObject; const PropName: string; PreferStrings: Boolean = True): Variant; overload;
+procedure SetPropValue(Instance: TObject; PropInfo: PPropInfo; const Value: Variant); overload;
+procedure SetPropValue(Instance: TObject; const PropName: string; const Value: Variant); overload;
 
 implementation
 
@@ -773,4 +782,71 @@ procedure SetInterfaceProp(Instance: TObject; PropInfo: PPropInfo; const Value: 
 begin specialize TAccess<IInterface>.Put(Instance,PropInfo,Value) end;
 procedure SetInterfaceProp(Instance: TObject; const PropName: string; const Value: IInterface);
 begin SetInterfaceProp(Instance,FindPropInfo(Instance,PropName),Value) end;
+
+function GetVariantProp(Instance: TObject; PropInfo: PPropInfo): Variant;
+begin Result := specialize TAccess<Variant>.Get(Instance,PropInfo) end;
+function GetVariantProp(Instance: TObject; const PropName: string): Variant;
+begin Result := GetVariantProp(Instance,FindPropInfo(Instance,PropName)) end;
+procedure SetVariantProp(Instance: TObject; PropInfo: PPropInfo; const Value: Variant);
+begin specialize TAccess<Variant>.Put(Instance,PropInfo,Value) end;
+procedure SetVariantProp(Instance: TObject; const PropName: string; const Value: Variant);
+begin SetVariantProp(Instance,FindPropInfo(Instance,PropName),Value) end;
+
+procedure WrongType(const Routine: string; PropInfo: PPropInfo);
+begin
+  raise EPropertyConvertError.CreateFmt('%s: Invalid Property Type %s',[Routine, GetTypeName(PropInfo^.PropType)])
+end;
+function GetPropValue(Instance: TObject; PropInfo: PPropInfo; PreferStrings: Boolean): Variant;
+begin
+  case PropInfo^.PropType^.Kind of
+    tkInteger, tkChar, tkWChar, tkClass, tkBool, tkInt64: Result := GetOrdProp(Instance,PropInfo);
+    tkQWord: Result := QWord(GetOrdProp(Instance,PropInfo));
+    tkEnumeration: if PreferStrings then Result := GetEnumProp(Instance,PropInfo) else Result := GetOrdProp(Instance,PropInfo);
+    tkSet: if PreferStrings then Result := GetSetProp(Instance,PropInfo,False) else Result := GetOrdProp(Instance,PropInfo);
+    tkFloat: Result := GetFloatProp(Instance,PropInfo);
+    tkSString, tkLString, tkAString: Result := GetStrProp(Instance,PropInfo);
+    tkWString, tkUString: Result := GetUnicodeStrProp(Instance,PropInfo);
+    tkVariant: Result := GetVariantProp(Instance,PropInfo);
+    tkInterface: Result := GetInterfaceProp(Instance,PropInfo);
+    else WrongType('GetPropValue',PropInfo)
+  end
+end;
+function GetPropValue(Instance: TObject; const PropName: string; PreferStrings: Boolean): Variant;
+begin Result := GetPropValue(Instance,FindPropInfo(Instance,PropName),PreferStrings) end;
+
+procedure SetPropValue(Instance: TObject; PropInfo: PPropInfo; const Value: Variant);
+var Data: PTypeData; Number: Int64; IsText: Boolean;
+begin
+  Data := GetTypeData(PropInfo^.PropType);
+  IsText := (TVarData(Value).VType = varString) or (TVarData(Value).VType = varOleStr);
+  case PropInfo^.PropType^.Kind of
+    tkInteger, tkChar, tkWChar, tkBool, tkEnumeration:
+      if IsText and (PropInfo^.PropType^.Kind = tkEnumeration) then SetEnumProp(Instance,PropInfo,Value)
+      else begin
+        case PropInfo^.PropType^.Kind of
+          tkBool: Number := Ord(Boolean(Value));
+          tkChar, tkWChar: if IsText then Number := Ord(WideChar(Value)) else Number := Value;
+          else Number := Value
+        end;
+        if PropInfo^.PropType^.Kind = tkBool then begin
+          if not IsText then Number := Abs(Int64(Value));
+          if Number > 1 then raise ERangeError.Create('Range error')
+        end
+        else if (Data^.OrdType <> otULong) and ((Number < Data^.MinValue) or (Number > Data^.MaxValue)) then
+          raise ERangeError.Create('Range error');
+        SetOrdProp(Instance,PropInfo,Number)
+      end;
+    tkSet: if IsText then SetSetProp(Instance,PropInfo,Value) else SetOrdProp(Instance,PropInfo,Value);
+    tkInt64: SetOrdProp(Instance,PropInfo,Value);
+    tkQWord: SetOrdProp(Instance,PropInfo,Int64(QWord(Value)));
+    tkFloat: SetFloatProp(Instance,PropInfo,Value);
+    tkSString, tkLString, tkAString: SetStrProp(Instance,PropInfo,Value);
+    tkWString, tkUString: SetUnicodeStrProp(Instance,PropInfo,Value);
+    tkVariant: SetVariantProp(Instance,PropInfo,Value);
+    tkInterface: SetInterfaceProp(Instance,PropInfo,Value);
+    else WrongType('SetPropValue',PropInfo)
+  end
+end;
+procedure SetPropValue(Instance: TObject; const PropName: string; const Value: Variant);
+begin SetPropValue(Instance,FindPropInfo(Instance,PropName),Value) end;
 end.

@@ -304,7 +304,7 @@ void Compiler::prepare_types() {
             for (auto* m : t->methods) m->slot = slot++;
         }
         if (t->kind == Kind::Record || t->kind == Kind::Array || t->kind == Kind::Proc) t->bytes = type_bytes(t);
-        t->releases_interfaces = t->kind == Kind::Interface && !t->raw_interface;
+        t->releases_interfaces = t->kind == Kind::Variant || (t->kind == Kind::Interface && !t->raw_interface);
         t->custom_lifetime = objects::own_lifetime(t);
         t->managed = t->custom_lifetime || t->releases_interfaces || t->reference || t->kind == Kind::String || t->kind == Kind::Dynamic;
     }

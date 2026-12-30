@@ -255,6 +255,9 @@ PS_RTL bool ps_try_float(PsStr s, double& out,char separator='.') {
             if (s[i]==separator) s.write(i)='.';
         }
     }
+    const char* digits=s.data();
+    while (*digits==' ' || *digits=='-' || *digits=='+') ++digits;
+    if (digits[0]=='0' && (digits[1]|32)=='x') return false; // C also reads hexadecimal
     char* end=nullptr;
     errno=0;
     double v=strtod(s.data(), &end);

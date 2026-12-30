@@ -83,6 +83,11 @@ to a property that supplies another object. An interface that an expression
 only uses is released when its routine returns, as in Free Pascal, so
 destructors run in the same order.
 
+`Variant` is a type of the compiler, but its conversions and operators are
+Pascal routines of the `Variants` unit. A program that mentions the type
+loads that unit, whether it uses it or not. Methods called through a Variant
+would need OLE automation and are rejected.
+
 The library units are ordinary Pascal in `src/pascal/rtl/units`, including
 `FGL` and `Generics.Collections`. They cover commonly used declarations, not
 the complete Free Pascal or Delphi interfaces.

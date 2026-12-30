@@ -755,6 +755,7 @@ void Compiler::setup() {
             u64 mask = ~u64(0) >> (64 - bytes * 8);
             t->high = i64(uns ? mask : mask >> 1);
             t->low = uns ? 0 : -t->high - 1;
+            if (k == Kind::Bool && uns) t->high = 1;
         }
         return t;
     };
@@ -767,7 +768,6 @@ void Compiler::setup() {
     b.i64 = scalar(Kind::Int, "int64_t", 8);
     b.u64 = scalar(Kind::Int, "uint64_t", 8, true);
     b.boolean = scalar(Kind::Bool, "bool", 1, true);
-    b.boolean->high = 1;
     b.ch = scalar(Kind::Char, "char", 1, true);
     b.wch = scalar(Kind::Char, "char16_t", 2, true);
     b.wch->wide = true;
@@ -799,18 +799,26 @@ void Compiler::setup() {
     bind(b.u32, {"cardinal","dword","longword","uint32"});
     bind(b.i64, {"int64","nativeint","ptrint","sizeint","intptr"});
     bind(b.u64, {"qword","uint64","nativeuint","ptruint","sizeuint","uintptr","tthreadid","tfpresourcehmodule"});
-    bind(b.boolean, {"boolean"});
+    bind(b.boolean, {"boolean","boolean8"});
     bind(scalar(Kind::Bool,"int8_t",1), {"bytebool"});
     bind(scalar(Kind::Bool,"int16_t",2), {"wordbool"});
     bind(scalar(Kind::Bool,"int32_t",4), {"longbool"});
+    bind(scalar(Kind::Bool,"int64_t",8), {"qwordbool"});
+    // These hold one bit of truth in more bytes.
+    bind(scalar(Kind::Bool,"uint16_t",2,true), {"boolean16"});
+    bind(scalar(Kind::Bool,"uint32_t",4,true), {"boolean32"});
+    bind(scalar(Kind::Bool,"uint64_t",8,true), {"boolean64"});
     bind(b.ch, {"char","ansichar"});
     bind(b.wch, {"widechar","unicodechar"});
     bind(b.single, {"single"});
-    bind(b.dbl, {"double","real","valreal","tdatetime","tdate","ttime"});
+    bind(b.dbl, {"double","real","valreal"});
     bind(b.extended, {"extended","cextended"});
     b.currency = scalar(Kind::Float, "PsCurrency", 8);
     b.currency->currency = true;
     bind(b.currency, {"currency"});
+    b.variant = scalar(Kind::Variant, "PsVariant", 24);
+    bind(b.variant, {"variant","olevariant"});
+    bind(pointer(b.variant, true), {"pvariant","polevariant"});
     // Comp is only a floating point type on x87.
     bind(scalar(Kind::Int, "int64_t", 8), {"comp"});
     bind(b.str, {"string","ansistring","utf8string","rawbytestring"});
