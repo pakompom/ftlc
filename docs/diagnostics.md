@@ -64,13 +64,16 @@ calls not inlined and why); `-Winclude` finds includes that are not needed or mi
 
 Warnings also have `flag` (`"-Wunused-variable"`), some have `help`; `notes` hold `{kind, file, line, col,
 message}`; a fix-it replaces `len` bytes at its place with `text`, and `applies` says whether `--fix` makes it.
-Columns count bytes from 1. A command-line error (exit 2) and an internal error (exit 4) are plain text.
+Columns count bytes from 1. Without a source location, `file` is null and `line`
+is 0. With `--fix`, the last object has `kind` set to `fix_summary` and a
+`text` field. Command-line and internal errors use plain text.
 
 ## Exit codes
 
-- 0: success (warnings allowed).
-- 1: errors in the program (with `-Werror`, warnings too).
-- 2: a wrong command line; nothing was compiled.
-- 4: an internal compiler error: please [report it](https://rysana.com/ftlc/issues).
+- **0** Success, possibly with warnings.
+- **1** Source errors, including warnings promoted with `-Werror`.
+- **2** Invalid command line.
+- **4** [Internal compiler error](agents.md#report-a-problem).
 
-`ftlc run` returns the program's own exit code.
+After a successful build, `ftlc run` returns the program's exit code
+or 128 plus the signal number if a signal terminated it.

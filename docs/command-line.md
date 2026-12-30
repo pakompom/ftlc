@@ -2,56 +2,15 @@
 
 ```sh
 ftlc [options] <file.c|file.cpp|file.o>...
+ftlc [options] <program.pas|program.dpr>
 ftlc run [options] <file> [args]...      # several files: ftlc run <files>... -- [args]...
 ftlc upgrade [<version>] [--check] [--force]
 ftlc help [<topic>]
 ```
 
-Options follow GCC's spelling, so most build systems work with `CC=ftlc CXX=ftlc`. `ftlc help all` lists the main
-ones.
-
-## Pascal
-
-The Pascal frontend is available on x86-64 and arm64 Linux and arm64 macOS.
-Pass one main program with a `.pas`, `.pp`, `.p`, `.dpr` or `.lpr`
-extension. Use `-x pascal` for another extension. The compiler follows
-the program's `uses` clauses. Supply unit directories in search order.
-Use library flags for native dependencies. A Pascal invocation accepts
-one program, without additional C or C++ source files.
-
-```sh
-ftlc run hello.pas
-ftlc -Mdelphi -Fusrc -Fusrc/io -Fiinclude -dTRACE -O3 main.dpr -o app
-ftlc -Mobjfpc --separate --time main.lpr -o app
-ftlc -Wall -Werror -fsyntax-only main.pas
-ftlc --emit-cpp main.pas -o main.cpp
-```
-
-- `-Mdelphi` is the default. `-Mobjfpc` and `-Mfpc` select supported
-  dialect differences. A unit can set its own mode with `{$mode ...}`.
-  The [Pascal design notes](pascal.md) describe the compatibility goals.
-- `-Fu` adds a unit directory, `-Fi` an include directory and `-I` both.
-  `-dNAME` or `-DNAME` defines a conditional symbol and `-UNAME` undefines
-  it. Names are case insensitive. Use UTF-8 source with `-FcUTF8`.
-- Conditional compilation targets the FPC 3.3.1 dialect. In `{$if}` and
-  `{$elseif}`, `FPC_VERSION`, `FPC_RELEASE`, `FPC_PATCH` and `FPC_FULLVERSION`
-  evaluate to 3, 3, 1 and 30301. This compatibility level selects source
-  branches. Support for individual language and library features varies.
-  Use `{$ifdef FTLPAS}` to identify this compiler.
-- `{$R file.res}` embeds compiled Win32 resources in the executable.
-  `Classes.TResourceStream` reads them by name or ID. The compiler looks
-  beside the source and in `-Fi` directories. `{$R *.res}` uses the
-  module's basename and allows the default file to be absent. Compile
-  resource scripts to `.res` before using them here.
-- `--separate` caches groups of Pascal units under `<output>.ftlc`.
-  `--time=json` reports native object counts and time in the Pascal
-  frontend. A one-program `--separate -c` produces one native object.
-  Standalone Pascal unit files are not binary inputs to later builds.
-- `--emit-cpp` writes the whole program and runtime as a single C++ source
-  file. Omit `-o` for standard output. Native dependencies still need
-  their link options. To compare against a host compiler, use GNU C++23
-  with `-ffp-contract=off -fwrapv -fno-delete-null-pointer-checks
-  -fno-strict-aliasing`. Host compiler and runtime behavior can differ.
+For C and C++ builds, try `CC=ftlc CXX=ftlc`. Run `ftlc help all` for
+options or `ftlc help pascal` for [Pascal](#pascal) flags.
+[Upgrades](install.md) fetch upstream binaries.
 
 ## Output
 
@@ -64,9 +23,9 @@ ftlc -E main.c              # preprocess only
 ftlc -MD -MF dep.d main.c   # make dependencies (also -MMD -MT -MP)
 ```
 
-By default `-c` preserves source text, absolute paths and `-D` definitions for a later
-whole-program link. Treat these objects and their archives as source. To distribute
-a program without its sources, ship the executable.
+For C and C++, `-c` normally stores source text, absolute paths and `-D`
+definitions for a whole-program link. Treat these objects and archives as
+source. To distribute a program without its sources, ship the executable.
 
 For `#embed` and `__has_embed`, add resource directories with `--embed-directory assets`.
 FTLC searches these in command-line order after the normal include paths. Each source object
@@ -142,6 +101,7 @@ when using the QuartzCore wrappers.
 ## Incremental builds
 
 On Linux and Apple silicon, repeat the same command after each edit.
+C and C++ cache individual files. [Pascal caches groups of units](pascal.md#incremental-builds).
 
 ```sh
 ftlc --separate --time main.cpp physics.cpp sound.c -o app
@@ -155,10 +115,10 @@ Use `--time=json` for rebuild counts and phase times or `--cache=off` to
 force a rebuild.
 
 The default mode allows cross-file inlining and can be faster on clean builds.
-With one source and no external link inputs, `--separate` caches a whole-program
-executable. For optimized sources of at least 4 MiB without debug info, FTLC can
-reuse individual functions after inlining. `FTLC_CACHE_DIR` selects that cache.
-Look for `functions_reused` and `functions_generated` in the timing output.
+With one C or C++ source and no external link inputs, `--separate` caches the
+executable. For optimized sources of at least 4 MiB without debug info, FTLC
+can reuse individual functions after inlining. Look for `functions_reused`
+and `functions_generated` in the timing output.
 
 For separate objects, pass `--separate` at both compile and link time.
 
@@ -209,22 +169,25 @@ ftlc --facts=facts.json main.c   # what the optimizer did, as JSON
   and rejects `throw` and `try`. Use it only when exceptions cannot cross those calls.
   `-fexceptions` restores the default.
 
-On Linux, `FTLC_UNIT_JOBS=4 ftlc -j8 -c a.c b.c c.c d.c` compiles up to four of the sources at once (largest
-first), each with its share of the threads (here two); `-fsyntax-only` too. The default is one source at a time.
-Diagnostics show in the order the command names the sources, and the exit status is the worst. Each source
-compiling at once takes its own memory. A command that writes other files (`-o` with `-c`, `-MD`, `--fix`,
-`--plugin-out`), reads standard input or names one object twice (`a/x.c b/x.c`) compiles one source at a time.
+`FTLC_CACHE_DIR` selects the shared cache for `--cache`, `ftlc run` and function
+reuse. It defaults to `$XDG_CACHE_HOME/ftlc` or `~/.cache/ftlc`. The per-output
+`.ftlc/` directory stays beside the executable.
 
-See [targets](targets.md) for the debug information available with `-g` on each platform.
+On Linux, `FTLC_UNIT_JOBS=4 ftlc -j8 -c a.c b.c c.c d.c` splits eight threads
+across four concurrent compiles, largest first. This also works with
+`-fsyntax-only`. Each compile needs its own memory. Diagnostics follow input
+order. Standard input, duplicate output names or extra outputs (`-o` with
+`-c`, `-MD`, `--fix`, `--plugin-out`) force the default of one source at a time.
 
-`--facts=<file>` writes one JSON object, `{"ftlc_facts": 1, "opt": 3, "functions": [...]}`, with an entry for
-each function in the program: its `name`, where it is defined (`at`, as `file:line`), its size before and after
-optimization (`ir_before`, `ir_after`) and in machine code (`code_bytes`), the calls it inlined (`inlined`), the
-calls left and why each was not inlined (`calls`, e.g. `"callee too large (76 > 60 IR instructions)"`), its loops
-and whether each was vectorized, or why not (`loops`), and whether it may throw, allocate or make a system call
-(`may_throw`, `allocates`, `syscall`: `null`, or the call or instruction that does). `runtime` is `true` for the
-standard library's own functions. The program is the same as without `--facts`. The file is written at the link:
-with `-c` there is nothing to write.
+### Optimizer report
+
+`--facts=<file>` writes JSON at link time without changing the program.
+The object contains `ftlc_facts` (format version), `opt` and `functions`.
+Each entry includes the function's `name`, location (`at`), library flag
+(`runtime`) and sizes (`ir_before`, `ir_after`, `code_bytes`). Inspect
+`inlined`, `calls` and `loops` for inlining and vectorization decisions.
+`may_throw`, `allocates` and `syscall` identify the relevant instruction or
+call, or contain `null`.
 
 ## Language and target
 
@@ -236,6 +199,15 @@ ftlc -march=x86-64 main.c               # any x86-64 CPU (default: haswell)
 ftlc -fsanitize=undefined main.c        # check for undefined behavior at run time
 ```
 
+## Pascal
+
+```sh
+ftlc -Fusrc -Fiinclude main.dpr -o app
+```
+
+Pass the main program once. FTLC follows `uses` clauses to find units.
+See [Pascal](pascal.md) for dialects, search paths and `--emit-cpp`.
+
 ## Warnings and diagnostics
 
 ```sh
@@ -246,8 +218,4 @@ ftlc --fix main.c               # apply the suggested fixes, build nothing (--fi
 ftlc --diagnostics-format=json main.c   # one JSON object per diagnostic
 ```
 
-See [diagnostics](diagnostics.md).
-
-## Other commands
-
-For `ftlc upgrade` and `--check`, see [installing upstream FTLC](install.md).
+See [diagnostics](diagnostics.md) and [debug support by target](targets.md).

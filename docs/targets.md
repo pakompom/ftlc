@@ -1,15 +1,18 @@
 # Targets
 
-| Target | Upstream status | Page |
-|---|---|---|
-| x86-64 Linux | stable; the released binary | [x64-linux](targets/x64-linux.md) |
-| arm64 Linux | experimental; a released binary | [a64-linux](targets/a64-linux.md) |
-| macOS (Apple silicon) | experimental; a released binary | [a64-macos](targets/a64-macos.md) |
-| Windows (x64) | experimental; a released binary | [x64-windows](targets/x64-windows.md) |
-| WebAssembly (WASI) | experimental; released as modules | [wasm](targets/wasm.md) |
+Each compiler binary targets one platform. See [building for other targets](build.md#other-targets)
+to build a cross compiler. All targets support C and C++.
 
-Each target has its own compiler binary. See [building from source](build.md)
-for this fork. Experimental targets have had less real-world use.
+| Target | Output | Build modes |
+|---|---|---|
+| [x86-64 Linux](targets/x64-linux.md) | Static or dynamic ELF executable | Whole program, incremental |
+| [arm64 Linux](targets/a64-linux.md) | Static or dynamic ELF executable | Whole program, incremental |
+| [macOS on Apple silicon](targets/a64-macos.md) | Mach-O executable or dylib | Whole program, incremental |
+| [Windows x64](targets/x64-windows.md) | PE executable | Whole program |
+| [WebAssembly](targets/wasm.md) | WASI module (32 or 64 bit) | Whole program |
+
+[Pascal](pascal.md) runs on both Linux targets and Apple silicon.
+Upstream considers x86-64 Linux stable and the other targets experimental.
 
 ## Arm SIMD
 

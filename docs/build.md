@@ -3,7 +3,7 @@
 Run this from the checkout in Bash or zsh. On Linux use Clang 20 or newer
 with a C++23 standard library, or set `CXX=ftlc` to reuse an installed compiler.
 On Apple silicon use an installed arm64 FTLC or the [Clang build](#apple-silicon)
-below. The result should print `pakompom fork`.
+below. See [installation](install.md) to use the result outside the checkout.
 
 ```sh
 (
@@ -30,11 +30,11 @@ below. The result should print `pakompom fork`.
 )
 ```
 
-Regenerate the embedded image after changing the C/C++ runtime, headers or
-front end. For Pascal library edits, rerun `build/mkembed src build/gen "$target"`
-before rebuilding `src/unity.cpp`. The tool picks up lowercase `.pas` files
-in `src/pascal/rtl/units` and joins the shared runtime in `runtime/order.txt`
-order. For a backend-only edit, repeating the `src/unity.cpp` build is enough.
+For backend edits, rebuild `src/unity.cpp` alone. After changing Pascal
+library sources, rerun `mkembed` for the target first. It picks up lowercase
+`.pas` files in `src/pascal/rtl/units` and assembles the runtime according to
+`src/pascal/rtl/runtime/order.txt`. C/C++ frontend, header or runtime edits
+also require regenerating the image with `mkimage`.
 
 ## Apple silicon
 
@@ -61,14 +61,13 @@ python3 -B tests/separate.py build/ftlc driver.header_search
 python3 -B tests/separate.py build/ftlc pascal
 ```
 
-macOS scans every new program before it starts, which takes most of the time.
-With `--reuse DIR` a program that passed before is not started again as long
-as its bytes and its inputs are the same. Run without it before a release.
+Use `-j` to limit parallel cases, or pass a group or `group.case` name.
+`--reuse DIR` skips running previously passing binaries with unchanged
+contents and inputs. Omit it before a release.
 
-Each case has a fresh directory and cache. Use `-j` to set the number of cases
-in parallel or pass the `group.case` name printed on failure to rerun one.
-See [the C++ tests](../tests/cpp/cases.py) for examples of `Program` and
-`check`. For an edit, check both the output and how many files recompiled.
+Each case has its own directory and cache. See the [C++](../tests/cpp/cases.py)
+and [Pascal](../tests/pascal/driver.py) examples. For edits, check both
+program output and the number of files recompiled.
 
 ## Other targets
 
