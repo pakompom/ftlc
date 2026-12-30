@@ -8,7 +8,7 @@ namespace Ftl::Pascal {
 // Group small units so the cost of parsing the shared declarations stays
 // bounded on large projects. Any unit that changes places rebuilds two
 // groups, and one move causes others. Rounded sizes keep nearly every edit
-// from moving any.
+// from moving any, and all small units count the same.
 static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& functions) {
     UnorderedMap<Module*, usize> sizes;
     for (auto* r : functions) {
@@ -23,9 +23,9 @@ static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& funct
         if (m->initialization || m->finalization) ++sizes[m];
         usize& size = sizes[m];
         if (!size) continue;
-        usize step = 1;
+        usize step = 16;
         while (step * 2 <= size) step *= 2;
-        size = size - step > step / 2 ? step * 2 : step;
+        size = size > step && size - step > step / 2 ? step * 2 : step;
         total += size;
         units.push_back(m);
     }

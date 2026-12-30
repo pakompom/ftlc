@@ -1181,3 +1181,23 @@ end.
     build(1, "4 8 4 6\n")
     data("A, B")
     build(2, "4 8 8 6\n")
+
+
+def test_stable_groups(compiler, work):
+    # Another private method does not move its unit or any other.
+    names = [f"U{i}" for i in range(12)]
+    for name in names:
+        (work / f"{name}.pas").write_text(
+            f"unit {name};\ninterface\nfunction Get{name}: Integer;\nimplementation\n"
+            f"function Get{name}: Integer; begin Result := 1 end;\nend.\n")
+    (work / "main.pas").write_text(
+        f"program Main; uses {', '.join(names)}; begin WriteLn({' + '.join('Get' + n for n in names)}) end.\n")
+    build = _track_objects(compiler, work, 5)
+    build(5, "12\n")
+    edited = work / "U7.pas"
+    text = edited.read_text()
+    for count in 1, 2, 3:
+        extra = "".join(f"type T{i} = class procedure Act; end;\nprocedure T{i}.Act; begin end;\n" for i in range(count))
+        edited.write_text(text.replace("implementation\n", "implementation\n" + extra))
+        # The new class also changes the tables that the program owns.
+        build(2, "12\n")
