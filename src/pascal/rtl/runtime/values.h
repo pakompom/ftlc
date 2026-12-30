@@ -1,16 +1,14 @@
-struct PsVariant; // only programs that use it include its definition
+struct PsVariant; // defined only when Variant is used
 
-// Each managed value occupies one pointer, pointing directly at element zero.
-// The reference count and length live before the pointer, including on 64-bit.
-// A negative count marks static data that is shared and never released.
+// Managed strings and arrays point to element zero. The header precedes
+// the data. A negative reference count marks static storage.
 struct PsStringHeader {
     uint16_t codepage, width;
     int32_t refs;
     intptr_t length;
 };
 
-// Storage of a string literal. Reading one costs no allocation, and a copy
-// shares the characters until its first write.
+// String literals use static storage with copy-on-write semantics.
 template<class C, intptr_t N> struct PsLiteral {
     PsStringHeader header;
     C text[N + 1];
@@ -18,8 +16,7 @@ template<class C, intptr_t N> struct PsLiteral {
 #define PS_LITERAL(name) (*(const PsStr*)&name)
 #define PS_WIDE_LITERAL(name) (*(const PsWide*)&name)
 
-// Retaining is a few instructions and stays inline. Almost every string
-// operation ends in a release, so its slow part has a single shared body.
+// Inline retain and share the slow release path across string operations.
 inline void* ps_retain(void* text) {
     if (text) {
         auto* h = (PsStringHeader*)text - 1;
@@ -29,7 +26,7 @@ inline void* ps_retain(void* text) {
 }
 PS_LOCAL __attribute__((noinline)) void ps_release_text(void* text) noexcept {
     auto* h = (PsStringHeader*)text - 1;
-    // The only owner needs no atomic update before returning the block.
+    // Skip the atomic decrement for a unique owner.
     int32_t refs = __atomic_load_n(&h->refs, __ATOMIC_ACQUIRE);
     if (refs < 0) return;
     if (refs == 1 || __atomic_fetch_sub(&h->refs, 1, __ATOMIC_ACQ_REL) == 1) ps_dealloc(h);
@@ -145,8 +142,8 @@ template<class T> struct PsProjected {
     void* address;
 };
 
-// References preserve aliases; values own computed operands. Deduction keeps
-// constness without repeating an arbitrarily large operand in decltype.
+// Deduce references for aliases and values for temporaries to avoid
+// duplicating the operand in decltype.
 template<class T> struct PsOperand { T value; };
 template<bool Ref, class T> auto ps_operand(T&& value) {
     using Saved = std::conditional_t<Ref, T&, std::remove_cvref_t<T>>;
@@ -234,7 +231,7 @@ template<class C> struct PsText {
     template<int N> explicit PsText(const PsShort<N>& s) {
         *this = PsText<C>(PsText<char>(s.data(), s.size()));
     }
-    // Between UTF-8 and UTF-16, reading a narrow string by its own code page.
+    // Decode narrow strings using the source code page.
     template<class D> explicit PsText(const PsText<D>& s) {
         intptr_t n = s.size(), len = 0, i = 0;
         if (!n) return;
@@ -281,7 +278,7 @@ template<class C> struct PsText {
         uint16_t cp = header()->codepage;
         return cp ? cp : ps_default_codepage;
     }
-    // Equal bytes can mean different characters. Neither string is empty.
+    // Compare decoded characters when code pages differ.
     bool mixed(const PsText& b) const {
         if constexpr (sizeof(C) != 1) return false;
         else return ptr && b.ptr && header()->codepage != b.header()->codepage && code_page() != b.code_page();
@@ -332,8 +329,8 @@ template<class C> struct PsPart {
 PS_LOCAL void ps_set_code_page(PsStr& s, uint16_t cp, bool convert);
 PS_LOCAL char* ps_join_mixed(const PsPart<char>* parts, intptr_t count);
 
-// Copy every operand once into a block of the final size. A sole nonempty
-// operand is shared. The result takes the code page of the first operand.
+// Share a single nonempty operand. Otherwise allocate once for matching
+// code pages and convert mixed encodings separately.
 template<class C> __attribute__((noinline))
 C* ps_join(const PsPart<C>* parts, intptr_t count) {
     intptr_t total = 0, used = 0;
@@ -365,7 +362,7 @@ template<class C, intptr_t N> PsText<C> ps_concat(const PsPart<C> (&parts)[N]) {
 }
 template<class C> PsText<C> operator+(const PsText<C>& a, const PsText<C>& b) { return ps_concat<C>({a, b}); }
 
-// S := S + ... extends a string in place when nothing else shares it.
+// Extend a uniquely owned string in place for S := S + ...
 template<class C> __attribute__((noinline))
 void ps_append_parts(PsText<C>& s, const PsPart<C>* parts, intptr_t count) {
     auto* h = s.ptr ? s.header() : nullptr;
@@ -409,7 +406,7 @@ PS_LOCAL PsStr ps_uint_to_str(uint64_t n, bool negative = false) {
 }
 PS_LOCAL PsStr ps_int_to_str(int64_t n) { return ps_uint_to_str(n < 0 ? 0 - uint64_t(n) : uint64_t(n), n < 0); }
 
-// A character that the code page lacks becomes a question mark.
+// Substitute '?' for unrepresentable characters.
 PS_LOCAL PsStr ps_encode_text(const PsWide& text, uint16_t cp) {
     PsStr out;
     if (cp == 1251 || cp == 1252) {
@@ -427,7 +424,7 @@ PS_LOCAL PsStr ps_encode_text(const PsWide& text, uint16_t cp) {
     else throw std::invalid_argument("Unsupported code page");
     return out;
 }
-// An assignment follows the selected code page, unlike files and the console.
+// Wide-to-narrow assignment uses the default code page independently of file and console I/O.
 inline PsStr ps_narrow(const PsWide& s) {
     return ps_default_codepage == 65001 ? PsStr(s) : ps_encode_text(s, ps_default_codepage);
 }
@@ -455,7 +452,7 @@ PS_LOCAL void ps_set_code_page(PsStr& s, uint16_t cp, bool convert) {
     ps_unique(s);
     s.header()->codepage = cp;
 }
-// Text in several encodings is joined in the default one.
+// Normalize mixed encodings to the default code page before concatenation.
 PS_LOCAL __attribute__((noinline, cold)) char* ps_join_mixed(const PsPart<char>* parts, intptr_t count) {
     PsStr all;
     for (intptr_t i = 0; i < count; ++i) {
@@ -508,8 +505,7 @@ void ps_insert(const PsText<C>& src, PsText<C>& dst, intptr_t start) {
     else dst = ps_copy(dst, 1, start - 1) + src + ps_copy(dst, start);
 }
 
-// Short strings own exactly N+1 bytes. Pascal s[0] denotes the length byte
-// and there need not be room for a trailing zero when the value is full.
+// ShortString[N] stores a length byte at s[0] and N data bytes, with no reserved terminator.
 template<int N> struct PsShort {
     static_assert(N >= 0 && N <= 255);
     char bytes[N + 1];
@@ -535,7 +531,7 @@ template<int N> struct PsShort {
     char& write(intptr_t i) { return bytes[i + 1]; }
     template<int M> int compare(const PsShort<M>& s) const {
         intptr_t n = size(), m = s.size();
-        // Counted bytes include embedded zeroes; memcmp orders bytes unsigned.
+        // memcmp includes embedded zeros and compares unsigned bytes.
         int order = memcmp(data(), s.data(), n < m ? n : m);
         return order ? order : (n > m) - (n < m);
     }
@@ -564,8 +560,7 @@ template<int N> void ps_insert(const PsStr& src, PsShort<N>& dst, intptr_t start
     dst = PsShort<N>(text);
 }
 
-// Index rebasing for fixed arrays belongs to the Pascal frontend. The storage
-// here has no prefix or hidden pointer, even in a packed record.
+// The frontend rebases indices. Fixed arrays store only elements, even in packed records.
 template<class T, intptr_t N> struct PsArray {
     T elements[N];
     void ps_clear() { for (intptr_t i = 0; i < N; ++i) elements[i].ps_clear(); }
@@ -585,8 +580,8 @@ template<class A, class C> A ps_char_array(const PsText<C>& s) {
     return result;
 }
 
-// Clear observable elements before delete runs the fixed array's reverse
-// C++ destruction order. The ordinary dispose path still accounts for it.
+// Clear elements in Pascal order before C++ destroys them in reverse.
+// Use ps_dispose for heap accounting.
 template<class T, intptr_t N> void ps_dispose_ordered(PsArray<T,N>* p) {
     if (p) p->ps_clear();
     ps_dispose(p);
@@ -654,7 +649,7 @@ template<class T> struct PsDyn {
     T* data() const { return ptr; }
     T& operator[](intptr_t i) const { return ptr[i]; }
 
-    // A new block without elements, which are then added in order.
+    // Allocate uninitialized storage. append constructs elements in order.
     PsDyn& reserve(intptr_t n) {
         if (n <= 0) return *this;
         auto h = (PsDynHeader*)ps_value_alloc(n, sizeof(T), sizeof(PsDynHeader));
@@ -668,7 +663,7 @@ template<class T> struct PsDyn {
         else for (intptr_t i = 0; i < n; ++i) ::new ((void*)(ptr + ++header()->high)) T(from[i]);
         return *this;
     }
-    // Pascal values can move as bytes. The old block must be freed as such.
+    // Transfer ownership bytewise. Free the source block without destroying moved elements.
     PsDyn& take(const T* from, intptr_t n) {
         if (n > 0) {
             memcpy((void*)(ptr + size()), (const void*)from, n * sizeof(T));
@@ -677,16 +672,15 @@ template<class T> struct PsDyn {
         return *this;
     }
     bool unique() const { return ptr && __atomic_load_n(&header()->refs, __ATOMIC_ACQUIRE) == 1; }
-    // Replace the block of an array that lost its elements to another one.
+    // All elements of the old block have already been moved or destroyed.
     void adopt(PsDyn& a) {
         ps_dealloc(header());
         ptr = a.ptr;
         a.ptr = nullptr;
     }
 
-    // Element stores share the buffer. Only SetLength makes it unique, even
-    // if the element count stays the same. Construct new elements as T() so
-    // nested strings, arrays and records take part in normal value lifetimes.
+    // Element writes modify shared storage. SetLength detaches shared buffers
+    // even when the length is unchanged. Value-initialize new elements.
     void resize(intptr_t n) {
         if (!n) { ps_clear(); return; }
         intptr_t old = size(), keep = old < n ? old : n;
@@ -712,7 +706,7 @@ template<class T> struct PsDyn {
     }
 };
 
-// Only a join of two nonempty arrays makes a new one.
+// Concatenating with an empty array shares the other operand's storage.
 template<class T> PsDyn<T> ps_concat(const PsDyn<T>& a, const PsDyn<T>& b) {
     if (!b.size()) return a;
     if (!a.size()) return b;
@@ -736,8 +730,8 @@ template<class T> struct PsOpen {
     void ps_clear() { for (intptr_t i = 0; i < count; ++i) ptr[i].ps_clear(); }
 };
 
-// Bound to owned values after all locals are initialized. Emit these guards
-// in reverse order so both Exit and an exception clear in declaration order.
+// Emit guards in reverse order after local initialization so Exit and
+// exceptions both finalize locals in declaration order.
 template<class T> struct PsOrderedClear {
     T& value;
     ~PsOrderedClear() { value.ps_clear(); }
@@ -797,7 +791,7 @@ template<class T> void ps_delete(PsDyn<T>& a, intptr_t start, intptr_t count) {
     a.adopt(result.take(from, start).take(rest, tail));
 }
 
-// The value can be an element of the array.
+// The inserted value may alias an existing element.
 template<class T> void ps_insert(const T& value, PsDyn<T>& a, intptr_t start) {
     intptr_t size = a.size();
     if (start < 0) start = 0;

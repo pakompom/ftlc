@@ -11,8 +11,7 @@
 namespace Ftl::Pascal {
 
 static SrcLoc source_location(const Token& at) {
-    // Register original source lines lazily. Successful builds shouldn't
-    // pay to keep a second copy of every unit for diagnostic formatting.
+    // Load source lines on demand to avoid duplicating every unit for diagnostics.
     static thread_local StringMap<u32> starts;
     if (at.file && at.line) {
         auto& start = starts[*at.file];
@@ -97,12 +96,12 @@ const Lexeme* Words::find(const Lexeme* first, const Lexeme* last, u64 hash, Str
     return nullptr;
 }
 
-// Entries never move or change once other threads can see them.
+// Published lexemes have stable addresses.
 static const Lexeme* insert(std::atomic<const Lexeme*>& bucket, Lexeme* word, const Lexeme* seen, auto&& find) {
     for (;;) {
         word->next = seen;
         if (bucket.compare_exchange_weak(word->next, word, std::memory_order_release, std::memory_order_acquire)) return word;
-        // Only the words that others just added in front are new.
+        // Recheck only entries inserted since the last lookup.
         const Lexeme* now = word->next;
         if (auto* other = find(now, seen)) {
             delete word;
@@ -191,8 +190,7 @@ static String lookup(Scanner& scan, const String& dir, String name) {
         if (Track::on()) Track::add(Track::Folded, path + "/" + key, entry);
         return entry;
     };
-    // Most directories have nothing like a plain name. The listing tells
-    // without asking the system about each one.
+    // Use the cached directory listing to skip filesystem probes for missing files.
     if (name.find('/') == String::npos && entry_of(dir, fold(name)).empty()) return {};
     if (regular(exact)) return exact;
     if (name.find('/') != String::npos) Track::probe(exact);
@@ -376,14 +374,14 @@ static Optional<bool> switch_flag(Mode& m, StringView key, const Token* at = nul
     return {};
 }
 
-// Settings that only decide how text becomes tokens.
+// Lexer-only settings.
 struct Lexical {
     static constexpr u16 trim_all = 0xffff;
     bool multiline = true, macros = false, goto_labels = true;
-    bool legacy_ifend = false; // $IF ends with $IFEND, the others with $ENDIF
+    bool legacy_ifend = false; // require $IFEND for $IF and $ENDIF otherwise
     bool trim_auto = false; // strip continuation lines to the opening quote's column
     u16 trim = 0; // leading blanks to drop from each continuation line
-    StringView newline = "\n"; // written for each line end, empty to keep the source's
+    StringView newline = "\n"; // replacement line ending, empty to preserve the original
     bool operator==(const Lexical&) const = default;
 };
 
@@ -454,7 +452,6 @@ struct Input {
         }
         return value;
     }
-    // Copy one line end, normalized unless the source's own is wanted.
     void line_end(String& value) {
         usize start = pos;
         take();
@@ -462,7 +459,7 @@ struct Input {
     }
     bool at_line_end() const { return peek() == '\r' || peek() == '\n'; }
 
-    // `...` spans lines and doubles any backtick inside.
+    // Multiline backtick strings escape a backtick by doubling it.
     void backtick(const Token& start, String& value) {
         auto trim = [&] {
             for (u32 n = lexical->trim_auto ? start.column : lexical->trim; n && (peek() == ' ' || peek() == '\t'); --n) take();
@@ -485,9 +482,8 @@ struct Input {
         }
     }
 
-    // An odd run of at least three quotes at the end of a line opens a text
-    // block. A line with the same quotes closes it, and their indentation is
-    // removed from every line. The outermost line ends are not included.
+    // An odd run of at least three quotes opens a text block. Strip the
+    // closing delimiter's indentation and both outer line breaks.
     usize block_quotes() const {
         usize n = 0;
         while (peek(n) == '\'') ++n;
@@ -615,13 +611,11 @@ struct Input {
     }
 };
 
-// The preprocessor compatibility level follows the supported FPC dialect.
-// It is independent of the compiler used to build FTLPas.
+// FPC dialect version exposed to the preprocessor.
 static constexpr int fpc_version = 3, fpc_release = 3, fpc_patch = 1;
 
-// Use the normal lexer and source locations. Fold the preprocessor-only
-// operands as we read them, so a condition that waits for declarations sees
-// the symbols in force where it was written.
+// Fold preprocessor operands during scanning so deferred conditions
+// use the symbol values at the directive's source position.
 struct Condition {
     const Token& at;
     const Defines& defines;
@@ -629,9 +623,9 @@ struct Condition {
     Vec<Token> tokens;
     Token current;
     bool decimal = false;
-    bool undecided = false; // needs declarations, or a symbol that depends on them
-    const UnorderedSet<String>* unsettled = nullptr; // such symbols
-    // For the second reading, of the tokens of the first.
+    bool undecided = false; // requires parser context
+    const UnorderedSet<String>* unsettled = nullptr; // symbols affected by deferred directives
+    // Replay the saved tokens during parsing.
     const Vec<Token>* saved = nullptr;
     ConditionOperands* operands = nullptr;
     usize next = 0;
@@ -777,7 +771,7 @@ struct Condition {
         if (current.kind == TK::Id) {
             usize start = tokens.size();
             const auto& name = identifier();
-            // A constant, or a function such as High.
+            // Pascal constant or intrinsic such as High.
             auto operand = [&]() -> Value {
                 for (int depth = 0; current.kind != TK::End && (depth || current.text() == "(" || current.text() == ".");) {
                     if (current.text() == ".") advance();
@@ -906,8 +900,7 @@ struct Condition {
     }
 };
 
-// Whether "^x" in front of the input is a control character. After a value it
-// dereferences, and in a type it forms a pointer.
+// Distinguish control characters (^M) from pointer types and dereferences.
 static bool control_character(const Input& input, const Vec<Token>& before) {
     char after = input.peek(2);
     if (input.peek() != '^' || before.empty() || letter(after) || digit(after)) return false;
@@ -916,8 +909,7 @@ static bool control_character(const Input& input, const Vec<Token>& before) {
     const String& s = last.text();
     if (last.kind != TK::Symbol || s == ")" || s == "]" || s == "^" || s == "." || s == "@" || s == ":") return false;
     if (s != "=") return true;
-    // "X = ^M" depends on the kind of the declaration. Parameters have a
-    // "const" of their own.
+    // In X = ^M, check for a type declaration. Ignore const inside parameter lists.
     int depth = 0;
     for (usize i = before.size(); i--;) {
         const String& word = before[i].text();
@@ -933,14 +925,14 @@ struct Branch {
     Token at;
     bool parent, taken, saw_else = false;
     bool expression = false; // opened by $IF
-    bool deferred = false; // until the declarations in its condition are known
-    // The switches in front of a deferred conditional.
+    bool deferred = false; // condition depends on declarations
+    // Switch state at entry to a deferred conditional.
     Mode mode = {};
     Lexical lexical = {};
     usize saved = 0;
 };
 
-// A state is shared by textual includes but never by separate units.
+// Includes share scanner state with the containing unit.
 struct State {
     Scanner& scanner;
     const String& unit;
@@ -953,7 +945,7 @@ struct State {
     // {$define name := text}. Expanded where the name occurs.
     StringMap<String> macros;
     unsigned expansions = 0;
-    Vec<Mode> saved; // {$push} covers the switches on tokens alone, as in FPC
+    Vec<Mode> saved; // {$push} saves per-token switches only
     Vec<Branch> branches;
     bool active = true;
 
@@ -982,7 +974,7 @@ struct State {
     State(Scanner& s, const Token& at, StringView initial_mode) : scanner(s), unit(*at.file) {
         for (auto* name : {"fpc", "ftlpas", "endian_little", "fpc_little_endian", "conditionalexpressions"})
             defines.try_emplace(name);
-        // What the library and the language can do, for portable sources.
+        // Predefined feature symbols.
         for (auto* name : {"console", "cpuint64", "fpc_has_type_single", "fpc_has_type_double", "fpc_has_cextended",
                            "fpc_currency_is_int64", "fpc_comp_is_int64", "fpc_has_unicodestring", "fpc_has_cpstring",
                            "fpc_widestring_equal_unicodestring", "fpc_has_ansichar_char", "fpc_has_constref",
@@ -1017,7 +1009,6 @@ struct State {
         for (const String& sym : s.options.undefines) defines.erase(fold(sym));
     }
 
-    // A condition that needs declarations sets `deferred`, and is saved.
     bool test(const Token& at, StringView cmd, StringView source, Branch& branch, Vec<Token>* tokens = nullptr) {
         String arg = fold(source);
         if (arg.empty()) error(at, "expected conditional expression");
@@ -1061,7 +1052,7 @@ struct State {
         tokens.push_back(std::move(at));
         return *result.conditionals.emplace_back(std::move(entry));
     }
-    // Messages in a branch that has not been chosen yet wait for that.
+    // Emit diagnostics only for the selected branch.
     void fail(const Token& at, StringView message) {
         if (!waiting()) error(at, String(message));
         mark(at, Conditional::Failure, {}, message);
@@ -1074,7 +1065,7 @@ struct State {
     void define(const Token& at, const String& name, bool defined, Optional<int> value = {}, Optional<StringView> macro = {}) {
         check_symbol(at, name);
         if (waiting() || unsettled.contains(name)) {
-            // The names in the text that follows are read before the choice.
+            // Macro expansion runs before the parser selects a branch.
             if (lexical.macros && (macro || macros.contains(name)))
                 fail(at, "a macro cannot depend on declarations");
             if (auto it = defines.find(name); unsettled.insert(name).second && it != defines.end()) result.symbols.insert(*it);
@@ -1087,8 +1078,7 @@ struct State {
         else macros.erase(name);
     }
 
-    // The tokens after a conditional carry the switches from before it, which
-    // is wrong if the branch that is chosen leaves others behind.
+    // Each deferred branch must restore the switch state used to scan subsequent tokens.
     void leave(const Token& at, const Branch& b) {
         if (!b.deferred) return;
         if (mode.key() == b.mode.key() && lexical == b.lexical && saved.size() == b.saved) return;
@@ -1157,7 +1147,7 @@ struct State {
         return true;
     }
 
-    // Settings without an effect on the programs built here.
+    // Accepted for compatibility. These settings have no effect.
     static bool ignored(StringView cmd) {
         static const UnorderedSet<StringView> names = {
             "codepage", "apptype", "imagebase", "asmmode", "setpeflags", "setpeosversion",
@@ -1198,8 +1188,7 @@ struct State {
         else error(at, "unknown line ending '" + arg + "'");
     }
 
-    // Extended type information is only visible through the RTTI unit, which
-    // the library does not have. Check the directive and leave it at that.
+    // Validate the directive only. Extended RTTI requires the unsupported RTTI unit.
     void rtti(const Token& at, Token first, StringView value) {
         Input input{scanner.words, at.file, value, 0, first.line, first.column};
         Token next;
@@ -1248,8 +1237,7 @@ struct State {
             error(at, "unknown message level '" + level + "'");
     }
 
-    // The text of a macro takes the place of its name. Its tokens keep the
-    // position of that name.
+    // Assign the macro invocation's source location to each expanded token.
     void expand(const Token& at, const String& text, unsigned depth) {
         if (++expansions > 64) error(at, "macro '" + at.spelling() + "' expands without end");
         usize first = tokens.size();
@@ -1337,7 +1325,7 @@ struct State {
             if (scanner.options.verbose)
                 std::fprintf(stderr, "%s:%u:%u: %s\n", at.file->c_str(), at.line, at.column, String(value).c_str());
         } else if (cmd == "mode") {
-            // A mode also defines symbols, and changes most switches.
+            // Mode changes reset most switches and define conditional symbols.
             if (waiting()) fail(at, "a mode cannot depend on declarations");
             else dialect(at, arg);
         }

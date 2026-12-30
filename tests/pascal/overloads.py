@@ -193,7 +193,7 @@ end.
 
 
 def test_currency_ranking(compiler, work):
-    # Integers prefer Currency to the real types, other reals do not.
+    # Integer arguments prefer Currency over floating-point overloads.
     kinds = ("Currency", "Single", "Double", "Int64", "Integer", "QWord")
     expected = {
         ("Currency", "Single"): ("Currency", "Single", "Single", "Currency", "Currency", None),
@@ -217,8 +217,7 @@ def test_currency_ranking(compiler, work):
     reject(compiler, work, header + "begin CurrencyOrSingle(VQWord) end.\n", "ambiguous call")
 
 
-# The expected choices were found by compiling and running the same calls with
-# Free Pascal.
+# Expected overloads from running the same calls with Free Pascal.
 RANKING = """
 program Ranking;
 {$mode %s}{$H+}
@@ -330,7 +329,7 @@ end.
 
 
 def test_distinct_type_ranking(compiler, work):
-    # "type T" overloads with T, and either variable fits a parameter of the other.
+    # Strong aliases support distinct overloads and assignment-compatible arguments.
     check(compiler, work, """
 program Distinct;
 {$mode objfpc}{$H+}

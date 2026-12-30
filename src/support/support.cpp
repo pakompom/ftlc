@@ -219,8 +219,7 @@ void front_end_cache_group(bool on) {
     }
 }
 bool in_parallel_job() { return in_job; }
-// Only the calling thread exists in a forked child. Another one may have held
-// any of these locks at that moment, and the pool would wait for its workers.
+// After fork, the child has no worker threads and may inherit locked mutexes.
 void restart_threads_after_fork() {
     pool();
     current_pool = new Pool;

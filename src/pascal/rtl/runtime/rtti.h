@@ -1,5 +1,4 @@
-// Type information in the layout that the TypInfo unit declares. The data
-// follows the name at the next multiple of eight bytes.
+// Match TypInfo's 8-byte alignment for data following the type name.
 template<int Name, class Data> struct PsType {
     void* self;
     struct { uint8_t kind, length; char name[Name]; alignas(8) Data data; } info;
@@ -31,7 +30,7 @@ struct PsClassHeader {
     PsVmt* type;
     PsTypeCell base;
     const void* const* properties;
-    const PsPublished *methods, *fields; // up to an empty name
+    const PsPublished *methods, *fields; // terminated by an empty name
     int32_t own;
     int16_t reserved, count;
 };
@@ -40,8 +39,7 @@ template<int N> struct PsClassData { PsClassHeader head; char unit[N]; };
 inline char* ps_type_data(void* info) {
     return (char*)(((uintptr_t)info + 3 + ((uint8_t*)info)[1] + 7) & -(uintptr_t)8);
 }
-// A class without a description gets one that has only its name. The name of
-// its unit comes after that of the class.
+// Build minimal RTTI on demand. The VMT stores the unit name after the class name.
 PS_RTL void* ps_class_info(PsVmt* c) {
     if (!c) return nullptr;
     if (void* known = __atomic_load_n(&c->info, __ATOMIC_ACQUIRE)) return known;

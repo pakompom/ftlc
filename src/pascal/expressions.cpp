@@ -115,8 +115,7 @@ static int precedence(At at) {
 }
 
 static void capture_storage(Routine* proc, Symbol* s, At at) {
-    // An absolute alias has no cell. Its expression names the original
-    // storage, possibly through a chain of record or array aliases.
+    // Resolve absolute aliases before capturing storage.
     while (s && s->absolute) s = s->absolute_target;
     if (!s || !s->frame()) return;
     for (auto* r = proc; r != s->frame(); r = r->parent) {
@@ -127,7 +126,7 @@ static void capture_storage(Routine* proc, Symbol* s, At at) {
     }
 }
 
-// A class or class reference type can also stand for its metaclass value.
+// In value context, class names denote metaclass values.
 static String type_code(const Type* t) {
     const Type* cls = t->kind == Kind::ClassRef ? t->base : t;
     return cls->kind == Kind::Class ? cls->class_table() : t->cpp;
@@ -140,7 +139,7 @@ static Expr symbol(Parser& p, Symbol* s, At at) {
     if (s->role == Role::Const && !s->typed_const) {
         Expr e = *s->value;
         e.origin = nullptr; // diagnose at this use, not the constant's initializer
-        e.array_constructor = false; // a named set has already acquired its element domain
+        e.array_constructor = false; // a named set already has an element type
         e.readonly = true;
         e.invoked = false;
         return e;
@@ -173,8 +172,7 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
     p.scope->require_access(sym, at, accessor, base.type);
     base = p.hold(std::move(base));
     if (sym->composed) {
-        // Composition exposes members with the visibility of "contains".
-        // Its backing field can independently be strict private.
+        // Use the visibility of "contains" even if the backing field is strict private.
         Expr child = member(p, std::move(base), sym->composed, at, sym->scope->owner);
         return member(p, std::move(child), sym->composed->type->member(sym->name), at);
     }
@@ -218,8 +216,7 @@ static Expr property(Parser& p, Expr e, const Symbol::Accessor& accessor, bool w
     if (accessor.empty()) p.fail(write ? "property is read-only" : "property is write-only");
     At at = e.origin ? e.origin : p.pos;
     if (e.items.size() != e.sym->indices.size()) error(*at, "wrong number of property indices");
-    // Accessors belong to the declaration. A new field or nonvirtual
-    // method on a descendant cannot redirect an inherited property.
+    // Resolve inherited accessors in the declaring type to avoid shadowing.
     Type* declaring = accessor.owner;
     Expr dest = e.receiver_value ? *e.receiver_value : Expr(declaring, e.receiver, true);
     dest.type = declaring;
@@ -231,8 +228,7 @@ static Expr property(Parser& p, Expr e, const Symbol::Accessor& accessor, bool w
     dest.origin = at;
     if (dest.sym && dest.sym->role == Role::Routine) {
         dest.bound_routine = true;
-        // Fixed selectors follow any explicit indices and precede the
-        // setter value. Field-backed accessors take no implicit argument.
+        // Pass the fixed index after explicit indices and before the setter value.
         if (e.sym->fixed_index) e.items.push_back(*e.sym->fixed_index);
         if (value) e.items.push_back(*value);
         return p.call(std::move(dest), std::move(e.items));
@@ -242,8 +238,7 @@ static Expr property(Parser& p, Expr e, const Symbol::Accessor& accessor, bool w
     return dest;
 }
 
-// A field, pointee or element selected from a type in an inquiry has
-// neither a storage location nor a runtime expression.
+// Type queries can select fields or elements without evaluating a base expression.
 static Expr selected_type(Type* t) {
     Expr selected(t, {});
     selected.is_type = true;
@@ -271,8 +266,7 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
     if (t->kind == Kind::Pointer) {
         if (t == p.b.ptr || e.untyped_address)
             error(*at, "cannot index an untyped pointer");
-        // With AUTODEREF, p[i] indexes p^ itself. Otherwise it indexes
-        // successive pointed-to values, which may each be an entire array.
+        // AUTODEREF indexes p^ as an array. Otherwise p[i] uses pointer arithmetic.
         if (at->mode.auto_deref && t->base->array()) {
             e = dereference(p, e);
             t = e.type;
@@ -310,8 +304,7 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
                 if (index.type->bytes == 8) index.demand.score |= 0xc00;
             }
         }
-        // An index can replace the array or pointer itself. Capture only
-        // the index, then obtain the address of the selected element.
+        // An index evaluated first may reassign the base. Defer the address calculation.
         if (!fixed && (e.effect || index.effect) &&
             !left_first("[]", e.demand, index.demand)) {
             index_first = true;
@@ -342,8 +335,7 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         if (index_first) r.code = "(*(" + elem->cpp + "*)" + r.borrow->project(p, t) + ")";
     }
     if ((t->kind == Kind::Array || t->kind == Kind::ShortString) && index.constant) r.storage = e.storage;
-    // A const dynamic array protects its handle, not the shared elements.
-    // A fixed or open array parameter and a string protect their elements.
+    // A const dynamic array still allows element writes through its handle.
     r.readonly = e.readonly && !indirect;
     if (p.pos->mode.range_check && t->kind != Kind::Pointer) {
         String low = t->str() ? "1" : std::to_string(t->low);
@@ -384,7 +376,7 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
             Expr method = p.postfix(p.field(std::move(place), p.ident()));
             if (!method.invoked) p.fail("expected a constructor or destructor call");
             method.receiver = object.code;
-            method.type = p.b.boolean; // whether construction succeeded, never a plain procedure
+            method.type = p.b.boolean; // constructor success flag
             args.push_back(std::move(method));
             continue;
         }
@@ -395,8 +387,7 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
             if (s && s->routine) params = &s->routine->params;
             else if (callee->type->kind == Kind::Proc) params = &callee->type->params;
             if (params && args.size() < params->size()) hint = (*params)[args.size()].type;
-            // Leave bare routines unresolved when any candidate accepts a
-            // callback. The other actuals can decide the winning signature.
+            // Defer callback resolution until all arguments determine the overload.
             if (s && s->routine) {
                 Overloads choices(*callee);
                 choices.next();
@@ -413,8 +404,7 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
         }
         const auto* sym = callee ? callee->sym : nullptr;
         bool intrinsic = sym && sym->role == Role::Intrinsic;
-        // Type inquiries and disabled assertions bind and typecheck the
-        // argument, but do not evaluate even its innermost calls or reads.
+        // Type-check unevaluated arguments without recording reads or writes.
         auto* uses = p.uses_in_statement;
         const auto* facts = intrinsic ? builtin_facts(sym->name) : nullptr;
         bool type_query = facts && facts->type_only, bound = facts && facts->extent;
@@ -423,8 +413,7 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
         Expr a = p.expression(0, hint, type_query || bound ? Designator::TypeQuery : Designator::Value);
         p.uses_in_statement = uses;
         if (bound && uses) {
-            // Some queries depend on the type alone, even if the argument
-            // contains a call, an array index or a dereference.
+            // Discard operand uses if the type determines the bound.
             Kind k = a.type->kind;
             if (k == Kind::Array || (sym->name == "high" ?
                     a.type->ordinal() || k == Kind::Set || k == Kind::ShortString : k == Kind::Char)) {
@@ -535,16 +524,14 @@ static Expr choice(Parser& p, Type* expected) {
         p.expect("end");
         selector = std::move(labels.selector);
     }
-    // Require constant values in all arms, even unreachable ones. Convert
-    // every arm before folding so type errors there still get diagnosed.
+    // Check all branches before folding, including unreachable ones.
     bool fold = p.constant_context && selected < branches.size();
     for (auto& arm : branches) {
         fold &= arm.value.is_constant();
         arm.value = p.convert(std::move(arm.value), result);
     }
     if (fold) return std::move(branches[selected].value);
-    // Keep every branch's temporaries inside it. Evaluating either expression
-    // before testing the selector would leak side effects from unchosen arms.
+    // Evaluate temporaries only in the selected branch.
     Expr e(result, {});
     e.effect = selector.effect;
     e.demand = {selector.demand.score, result->extended};
@@ -567,7 +554,7 @@ Symbol* Parser::find_generic(At name, Type* receiver) const {
     return receiver ? scope->visible_member(receiver, key) : scope->lookup(key, binding_limit);
 }
 
-// Bind "Name<...>", or leave the arguments to be deduced from the call.
+// Bind explicit generic arguments or defer deduction until the call.
 Expr Parser::generic_member(const Expr* base, Symbol* found, At at) {
     Expr e;
     if (is("<")) e = specialized_routine(found, at);
@@ -600,8 +587,7 @@ Expr Parser::lookup(At at) {
     const String& name = at->text();
     if (c.generic_routines && !is(".")) {
         auto* found = find_generic(at);
-        // A plain routine of the same name wins, unless it is only the one
-        // that System declares for everybody.
+        // A local generic takes precedence over a non-generic System routine.
         auto deducible = [&] {
             if (!at->mode.implicit_generics || !is("(")) return false;
             auto* plain = scope->lookup(name, binding_limit);
@@ -609,9 +595,8 @@ Expr Parser::lookup(At at) {
         };
         if (found && (generic_arity(true) || deducible())) return generic_member(nullptr, found, at);
     }
-    // A handler nested inside a with can introduce a nearer binding.
-    // Conversely, fields added by a nested with hide the handler variable
-    // and may also hide a unit qualifier.
+    // Search local scopes and with receivers in nesting order. Either can
+    // shadow a handler variable or unit name.
     Scope* layer = scope;
     for (usize i = withs.size(); i; --i) {
         const auto& receiver = withs[i - 1];
@@ -633,7 +618,7 @@ Expr Parser::lookup(At at) {
     }
     const String& id = at->text();
     if (!qualified) {
-        // A function's own name on the left hand side is its result cell.
+        // Inside a function, its unqualified name can refer to Result.
         if (!is("(")) {
             for (auto* s = scope; s && s->routine; s = s->parent) {
                 if (s->routine->scope == s && s->routine->name == id && s->local("result"))
@@ -647,8 +632,7 @@ Expr Parser::lookup(At at) {
     if (!sym && (!qualified || where == &c.system) && builtin_facts(id))
         sym = c.define(&c.system, nullptr, Role::Intrinsic, b.nothing, id);
     if (!sym) {
-        // The receiver of a with statement can have a type that depends on
-        // a parameter, and provide the name.
+        // The receiver type in a with statement may depend on a generic parameter.
         Independent report(c, withs.empty());
         where->unknown(at, nullptr, qualified, binding_limit);
     }
@@ -665,8 +649,7 @@ Expr Parser::lookup(At at) {
         c.overload_sets.emplace_back(new Vec<Symbol*>(std::move(candidates)));
         e.candidates = c.overload_sets.back().get();
     }
-    // A direct floating load occupies no address register. Reaching an
-    // enclosing frame or a by-reference argument does.
+    // Only indirect floating-point loads need an address register.
     if (e.lvalue && e.type->real() && sym->frame()) {
         if (sym->frame() != proc) e.demand.score |= 0x40;
         else for (const Param& p : proc->params)
@@ -828,8 +811,7 @@ Expr Parser::primary(Type* expected) {
         if (!s) error(*at, "unknown inherited method '" + id + "'");
         if (s->role == Role::Field) error(*at, "inherited requires a method or property");
         Expr e = expr::member(*this, expr::symbol(*this, frame->local("self"), at), s, at);
-        // A helper extends the class itself, so its inherited call is an
-        // ordinary one and still reaches an override in the instance.
+        // A helper's inherited call to the extended class still uses virtual dispatch.
         e.inherited = !helper || (s->routine && s->routine->owner->kind == Kind::Helper);
         if (named) return e;
         Vec<Expr> args;
@@ -873,9 +855,8 @@ Expr Parser::primary(Type* expected) {
     fail("expected expression");
 }
 
-// An anonymous routine is bound where it appears, like a nested routine
-// that has exactly one use. The enclosing storage it needs moves into a
-// counted box, so the resulting closure can outlive the enclosing call.
+// Store captured variables in reference-counted boxes so they can outlive
+// the enclosing routine.
 Expr Parser::anonymous(At keyword) {
     if (!withs.empty()) error(*keyword, "an anonymous routine inside a with statement is unsupported");
     bool function = keyword->text() == "function";
@@ -892,8 +873,7 @@ Expr Parser::anonymous(At keyword) {
     }
     while (pos->kind == TK::Id && (is("cdecl") || is("stdcall") || is("register"))) r->convention = routine_convention(*this);
     {
-        // Its names belong to this point of the enclosing body, before any
-        // global that is declared later.
+        // Only declarations visible at the closure definition are in scope.
         FrozenOrder order(c, binding_limit);
         c.open_routine(scope, r);
         Parser body(c, r->scope, pos, end);
@@ -936,13 +916,11 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             }
             if (is(":=")) return e;
             e = expr::property(*this, e, e.sym->reader, false);
-            // Method-backed reads are calls and may be used for side effects.
-            // An underlying field is never a var argument via its property.
+            // A property cannot be a var argument even when backed by a field.
             e.lvalue = false;
             continue;
         }
-        // In "type of x(y)" only a callable x consumes the arguments.
-        // Otherwise the parentheses cast y to the inferred type.
+        // In "type of x(y)", a non-callable x means a cast of y to the type of x.
         if (context == Designator::TypeOf && is("(") && !routine && e.type->kind != Kind::Proc && !e.is_type) return e;
         if (type_query && e.is_type && e.code.empty() && is("(")) fail("expected a type name for cast");
         if (take("(")) {
@@ -968,13 +946,12 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
         }
         if (routine) {
             if (e.sym->routine && (address || (expected && expected->kind == Kind::Proc))) {
-                // Only a nested procedural type can hold the frame as well.
+                // Only nested procedural types store a frame pointer.
                 bool framed = e.sym->routine->nested && !e.sym->routine->external;
                 if (framed && !pos->mode.nested_procvars)
                     error(*(e.origin ? e.origin : pos), "cannot take the address of a nested routine");
                 e.address = true;
-                // Keep the routine symbol until the enclosing overload is
-                // selected. Its first candidate need not have the right signature.
+                // Keep the symbol until overload resolution determines the callback type.
                 e.untyped_address = address;
                 if (!framed) c.reference(e.sym->routine);
                 e.code = "((void*)&" + e.sym->routine->cpp + ")";
@@ -992,8 +969,7 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             e.origin = field_name;
             continue;
         }
-        // A type may be followed through a field, index or pointer in
-        // SizeOf and similar queries. It never denotes runtime storage.
+        // Type queries allow indexing and dereferencing a type without a value.
         if (!type_query && e.is_type && (is("^") || is("[")))
             error(*(e.origin ? e.origin : pos), "expected a variable, got a type");
         if (take("^")) {
@@ -1011,8 +987,7 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
                         if (h->default_prop) { implicit = h->default_prop; break; }
                 }
             if (implicit) {
-                // FPC permits the implicit [] accessor independently of
-                // whether the property name is visible at this site.
+                // FPC allows [] even when the default property name is inaccessible.
                 e = expr::member(*this, e, implicit, pos, implicit->scope->owner);
                 continue;
             }
@@ -1041,8 +1016,7 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
                 ref.untyped_address = true;
                 return ref;
             }
-            // Pascal const restricts the parameter, not the pointer type
-            // produced by @. Keep that distinction across the ABI boundary.
+            // Taking the address of a const parameter still yields a mutable pointer.
             Type* ptr = c.pointer(e.type, pos->mode.pointer_math);
             access(e, Access::Address);
             Expr ref(ptr, "((" + ptr->cpp + ")&(" + (e.readonly ? e.code : e.target()) + "))");
@@ -1078,8 +1052,7 @@ Expr Parser::expression(int min_precedence, Type* expected, Designator context) 
     At start = pos;
     Expr e = primary(expected);
     if (!e.origin) e.origin = start;
-    // An address of a routine has already been resolved, including the
-    // receiver of a bound method. Don't implicitly call it again.
+    // Skip implicit calls for resolved routine addresses.
     if (!e.address) e = postfix(std::move(e), expected, context);
     while (!done() && expr::precedence(pos) >= min_precedence) {
         At op = next();
@@ -1097,8 +1070,8 @@ Expr Parser::expression(int min_precedence, Type* expected, Designator context) 
     return e;
 }
 
-// Whether a call can produce its interface directly in this variable: one of
-// the routine that the call itself does not use.
+// Write interface results directly to locals or value parameters only
+// if the call does not reference the destination.
 static bool receives(const Expr& dest, const Expr& value) {
     Symbol* s = dest.sym;
     Routine* r = s && dest.code == s->cpp ? s->frame() : nullptr;
@@ -1129,7 +1102,7 @@ Assignment Parser::assignment(Expr dest, Expr value) {
     Expr rhs = convert(std::move(value), dest.type);
     if (rhs.interface_result && !receives(dest, rhs)) rhs = hold(std::move(rhs));
     if (rhs.concat && !dest.effect && rhs.concat->parts[0].code == dest.code && dest.write.empty() && !dest.borrow) {
-        // Appending can reuse the destination's own block.
+        // In-place concatenation can reuse the destination buffer.
         String append = "ps_assign_concat<" + String(dest.type->wide ? "char16_t" : "char") + ">(" + dest.code + "," + rhs.concat->list() + ")";
         rhs.code = sequenced(rhs.concat->prefix, append);
         return {Assignment::Setter, std::move(dest), std::move(rhs)};

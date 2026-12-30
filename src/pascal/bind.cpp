@@ -95,21 +95,18 @@ String quoted(StringView s) {
 Symbol* Scope::local(const String& name, u32 limit) const {
     auto it = names.find(name);
     if (it == names.end()) return nullptr;
-    // Overloads are prepended. A deferred body sees exactly the head
-    // present when its declarations were complete.
+    // Skip overloads added after the deferred body was declared.
     Symbol* sym = it->second;
     while (sym && sym->declared_at > limit) sym = sym->overload;
     return sym;
 }
 
-// Type names overload by the number of generic arguments. A declaration
-// with another arity does not hide one from an enclosing scope or unit.
-// The type whose declaration directly contains another one. A method body
-// sees the types, constants and class variables of all enclosing types.
+// Methods can access members of all enclosing types.
 static Type* enclosing_type(const Type* t) {
     return t->members && t->members->parent ? t->members->parent->owner : nullptr;
 }
 
+// A type with a different generic arity does not hide an outer declaration.
 Symbol* Scope::type(const String& name, usize arity, u32 limit, bool qualified) const {
     Symbol* nearest = nullptr;
     auto visit = [&](Symbol* sym) -> Symbol* {
@@ -117,7 +114,7 @@ Symbol* Scope::type(const String& name, usize arity, u32 limit, bool qualified) 
         if (!nearest) nearest = sym;
         for (auto* s = sym; s; s = s->overload)
             if ((s->type->kind == Kind::Generic ? s->type->generic->parameters.size() : 0) == arity) return s;
-        // Inside a specialization the plain name also stands for the generic.
+        // The unqualified name inside a specialization also denotes the generic.
         return sym->type->instance && sym->type->instance->self == sym &&
                sym->type->instance->arguments.size() == arity ? sym : nullptr;
     };
@@ -126,7 +123,7 @@ Symbol* Scope::type(const String& name, usize arity, u32 limit, bool qualified) 
         if (!qualified)
             for (Type* t = s->owner; t; t = enclosing_type(t))
                 if (auto* found = visit(visible_member(t, name))) return found;
-        // The unit's own interface comes before what its implementation uses.
+        // Search the unit interface before implementation imports.
         bool implementation = s->module && s == s->module->impl;
         if (implementation)
             if (auto* found = visit(s->module->exports->local(name, limit))) return found;
@@ -137,8 +134,7 @@ Symbol* Scope::type(const String& name, usize arity, u32 limit, bool qualified) 
     return nearest;
 }
 
-// The compiler's module table includes transitive dependencies and units
-// imported by unrelated modules. Only a direct uses clause grants access.
+// Only direct imports are visible, even if other units are loaded.
 Scope* Scope::unit(const String& name) const {
     for (auto* s = this; s && s->module; s = s->parent) {
         Module* m = s->module;
@@ -163,8 +159,7 @@ bool Scope::accessible(Symbol* sym, Type* receiver, Type* accessor) const {
     if (v == Visibility::Private) return sym->scope->module == here;
     if (receiver && receiver->kind == Kind::ClassRef) receiver = receiver->base;
     if (!receiver) receiver = declaring;
-    // A unit can access protected members inherited by a descendant
-    // declared there, even when the caller itself is not a method.
+    // The receiver's unit has access to inherited protected members.
     if (v == Visibility::Protected && (sym->scope->module == here ||
         (receiver->members && receiver->members->module == here && inherits(receiver, declaring)))) return true;
     for (auto* s = this; !accessor && s; s = s->parent) accessor = s->owner;
@@ -173,8 +168,7 @@ bool Scope::accessible(Symbol* sym, Type* receiver, Type* accessor) const {
         Scope* enclosing = t->members ? t->members->parent : nullptr;
         t = enclosing ? enclosing->owner : nullptr;
     }
-    // A child method may use strict protected members via Self or an
-    // ancestor-typed expression. A sibling receiver does not qualify.
+    // Strict protected access requires a receiver typed as Self or an ancestor.
     return v != Visibility::StrictPrivate && accessor &&
            inherits(accessor, receiver) && inherits(receiver, declaring);
 }
@@ -191,8 +185,7 @@ void Scope::require_access(Symbol* sym, At at, Type* accessor, Type* receiver) c
 }
 
 Symbol* Scope::visible_member(Type* receiver, const String& name) const {
-    // Inaccessible declarations do not hide visible ancestors, enclosing
-    // variables in a with statement, or a public overload of the same name.
+    // Inaccessible declarations do not shadow visible names.
     for (auto* t = receiver; t; t = t->ancestor())
         if (t->members)
             for (auto* s = t->members->local(name); s; s = s->overload)
@@ -202,8 +195,7 @@ Symbol* Scope::visible_member(Type* receiver, const String& name) const {
 
 Symbol* Scope::lookup(const String& name, u32 limit, Vec<Symbol*>* candidates, bool qualified) const {
     Symbol* first = nullptr;
-    // Keep declaration chains local. Linking an implementation's private
-    // overloads onto its interface would expose them to every importer.
+    // Keep private overloads out of the interface chain used by importers.
     auto visit = [&](Symbol* group, bool private_part = false) {
         if (!group) return false;
         if (!first) first = group;
@@ -251,9 +243,8 @@ Symbol* Type::member(const String& name) const {
     return nullptr;
 }
 
-// A helper extends lookup in the scopes where it is visible. Only the
-// nearest applicable helper of a type participates, even if another defines
-// the name. Helpers of an ancestor class come after the class itself.
+// Only the nearest applicable helper participates, even if it lacks
+// the requested member. Search the class before ancestor helpers.
 Type* Scope::helper(Type* extended, u32 limit) const {
     if (!extended->has_helpers) return nullptr;
     auto active = [&](const Scope* s) -> Type* {
@@ -311,8 +302,8 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     if (!at) at = synthetic(as);
     String name = as.empty() ? at->text() : fold(as);
     Symbol* prev = s->local(name);
-    // The implementation extends its own interface. Imports remain
-    // shadowable, and routine overloads keep separate visibility chains.
+    // Check duplicates against the unit interface, keeping private and
+    // exported overload chains separate.
     if (!prev && s->module && s == s->module->impl) {
         Symbol* api = s->module->exports->local(name);
         if (api && (role != Role::Routine || api->role != Role::Routine)) prev = api;
@@ -339,10 +330,8 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     if (s != &system) sym->declared_at = binding_limit();
     sym->at = at;
     sym->name = name;
-    // Body edits must not rename subsequent globals or unrelated routines.
-    // Nested procedures can refer to their parent's local storage.
-    // declare() supplies the routine's actual name. A discarded name here
-    // would still renumber every subsequent global in a separate build.
+    // In separate builds, declare() assigns routine names. A temporary
+    // name here would renumber unrelated globals after a body edit.
     if (!split_units || role != Role::Routine) {
         if (s->routine && role != Role::Field)
             sym->cpp = s->routine->cpp + "_v" + std::to_string(++s->routine->locals);
@@ -372,8 +361,7 @@ Type* Compiler::type(Kind k, At at, String cpp) {
     Names* own = names ? names : active_module;
     if (!split_units || !own) t->tag = "PsT" + std::to_string(types.size());
     else {
-        // Only a repeated or missing name needs a number. Local types can
-        // repeat the names of others without affecting them.
+        // Number only duplicate and anonymous types.
         t->tag = own->prefix + "T";
         if (at && at->kind == TK::Id) t->tag += at->text();
         unsigned& used = own->types[t->tag];
@@ -391,8 +379,7 @@ Type* Compiler::type(Kind k, At at, String cpp) {
     return t;
 }
 
-// Array and pointer spellings depend on the referenced type, which can
-// change as forward references are resolved at the end of a type section.
+// Recompute array and pointer names after resolving forward references.
 void Type::refresh_cpp() {
     if (kind == Kind::Pointer) cpp = base->cpp + "*";
     else if (array()) {
@@ -429,8 +416,7 @@ Type* Compiler::integer(int bytes, bool uns) {
     }
 }
 
-// A literal, including the result of folding, has the smallest ordinal
-// type that holds its value. Prefer signed when both ranges fit.
+// Use the smallest ordinal type for folded literals, preferring signed types.
 Expr Compiler::integer_literal(At at, __int128 value, bool unsigned_bits) {
     for (int bytes = 1; bytes <= 8; bytes *= 2) {
         __int128 sign = __int128(1) << (bytes * 8 - 1);
@@ -442,8 +428,7 @@ Expr Compiler::integer_literal(At at, __int128 value, bool unsigned_bits) {
     error(*at, "integer overflow in constant expression");
 }
 
-// Two independent mixes make an accidental collision between the literals
-// of one program negligible. Lengths separate prefixes.
+// Combine two hashes to reduce collisions between literals.
 static String literal_name(const char* prefix, StringView bytes) {
     u64 a = 0xcbf29ce484222325 ^ bytes.size(), b = 0x9e3779b97f4a7c15;
     for (u8 c : bytes) {
@@ -496,8 +481,8 @@ Type* Compiler::array(Kind k, Type* base, i64 lo, i64 hi) {
 
 Type* Compiler::set_type(Type* base, i64 lo, i64 hi, At at) {
     if (lo < 0 || hi > 255 || hi < lo) error(*at, "set elements must be in 0..255");
-    // Fixed sets start at bit zero. PACKSET n rounds each end out to an
-    // n-byte boundary, preserving the declared range for source layout.
+    // PACKSET n aligns storage to n-byte boundaries without changing the
+    // declared element range. Unpacked sets start at bit zero.
     i64 first = 0;
     int bytes = hi < 32 ? 4 : 32;
     if (int pack = at->mode.pack_set) {
@@ -524,7 +509,7 @@ Routine* Compiler::routine(At at) {
     return r;
 }
 
-// A type declared as "type T" has the values of T but overloads with it.
+// Overload resolution distinguishes "type T" from T.
 bool renamed(const Type* a, const Type* b) {
     if (a == b || (!a->alias_of && !b->alias_of)) return false;
     while (a->alias_of) a = a->alias_of;
@@ -556,8 +541,7 @@ static bool same_default(const Expr& a, const Expr& b) {
     return a.code == b.code;
 }
 
-// Other objects refer to a routine by its generated name. Derive it from the
-// declaration alone, so inserting another one never renames its neighbors.
+// Base linkage names on declarations so unrelated edits leave them stable.
 static String routine_name(const String& prefix, const Symbol* sym) {
     String name = prefix;
     for (u8 c : sym->name) {
@@ -574,9 +558,8 @@ static String routine_name(const String& prefix, const Symbol* sym) {
     return index ? name + "_o" + std::to_string(index) : name;
 }
 
-// Keep declaration matching local. Direct calls follow the ancestor link
-// only for overload groups, while a method pointer searches by signature
-// in the complete hierarchy after the name itself has been resolved.
+// Match declarations locally. Direct calls search ancestors for overloads,
+// but method pointers search the full hierarchy by signature.
 static void link_methods(Routine* r) {
     Type* owner = r->owner;
     if (!owner->ancestor()) return;
@@ -586,8 +569,7 @@ static void link_methods(Routine* r) {
     while (tail->overload) tail = tail->overload;
     tail->ancestor = parent;
     if (r->is_overload) tail->extends_overloads = true;
-    // An overloaded virtual passes its overload directive to a descendant
-    // declaration even when that declaration only says "override".
+    // An override inherits the overload directive.
     for (auto* s = parent; s; s = s->overload) {
         if (s->routine->is_virtual && s->routine->is_overload && owner->members->accessible(s, owner)) {
             tail->extends_overloads = r->is_overload = true;
@@ -682,8 +664,7 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
                   old->at, "previous declaration");
         r->sym = define(dest, r->at, Role::Routine, r->result, r->name);
         r->sym->routine = r;
-        // Allocate once, at the first declaration. A forward's implementation
-        // and a nested routine must not consume top-level names.
+        // Allocate top-level names once, including for forward declarations.
         if (split_units && s->module) {
             Module* m = s->module;
             r->implementation_only = !r->owner && !r->nested && s == m->impl && !m->program && !m->builtin;
@@ -710,7 +691,6 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
     return r;
 }
 
-// Create the scope of a routine's body with its parameters, Result and Self.
 void Compiler::open_routine(Scope* s, Routine* r) {
     Scope* body = r->scope = scope(s);
     body->routine = r;
@@ -738,8 +718,8 @@ void Compiler::open_routine(Scope* s, Routine* r) {
         body->vars.pop_back();
         self->cpp = record ? "(*ps_self)" : "ps_self";
     }
-    // Parameters were checked against the members visible at the method
-    // declaration. Locals must see the completed class, including later fields.
+    // Check parameters against members visible at declaration time and
+    // locals against the completed class.
     body->owner = r->owner;
 }
 
@@ -804,7 +784,7 @@ void Compiler::setup() {
     bind(scalar(Kind::Bool,"int16_t",2), {"wordbool"});
     bind(scalar(Kind::Bool,"int32_t",4), {"longbool"});
     bind(scalar(Kind::Bool,"int64_t",8), {"qwordbool"});
-    // These hold one bit of truth in more bytes.
+    // Boolean16/32/64 store 0 or 1 at the declared width.
     bind(scalar(Kind::Bool,"uint16_t",2,true), {"boolean16"});
     bind(scalar(Kind::Bool,"uint32_t",4,true), {"boolean32"});
     bind(scalar(Kind::Bool,"uint64_t",8,true), {"boolean64"});
@@ -819,7 +799,7 @@ void Compiler::setup() {
     b.variant = scalar(Kind::Variant, "PsVariant", 24);
     bind(b.variant, {"variant","olevariant"});
     bind(pointer(b.variant, true), {"pvariant","polevariant"});
-    // Comp is only a floating point type on x87.
+    // Comp is a floating-point type only on x87.
     bind(scalar(Kind::Int, "int64_t", 8), {"comp"});
     bind(b.str, {"string","ansistring","utf8string","rawbytestring"});
     bind(b.wide, {"widestring","unicodestring"});
@@ -833,8 +813,7 @@ void Compiler::setup() {
     bind(scalar(Kind::Opaque,"PsCritical",8), {"trtlcriticalsection"});
     b.text_file = scalar(Kind::Opaque,"PsFile",24);
     b.binary_file = scalar(Kind::Opaque,"PsBinaryFile",16);
-    // FPC reserves variable names before their type is known. A size
-    // inquiry during that brief interval sees one byte.
+    // FPC returns 1 for SizeOf before resolving the variable type.
     b.pending_type = scalar(Kind::Forward, "void", 1);
     bind(b.text_file, {"text","textfile"});
     bind(b.binary_file, {"file"});
@@ -913,9 +892,8 @@ void Compiler::setup() {
     pi.literal = pi.demand.constant = true;
     setup_objects();
     setup_platform();
-    // The runtime defines the storage of the variables above.
+    // The runtime provides storage for these variables.
     system.vars.clear();
-    // The rest is ordinary Pascal, declared in the same scope.
     load("<system>", String(library_unit("system")));
     b.vararg = system.local("tvarrec")->type;
     b.guid = system.local("tguid")->type;

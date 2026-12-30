@@ -703,7 +703,7 @@ procedure TPersistent.AssignTo(Dest: TPersistent);
 begin Dest.AssignError(Self) end;
 procedure TPersistent.Assign(Source: TPersistent);
 begin
-  { Let the source handle a conversion the destination does not know. }
+  { Delegate unsupported conversions to the source's AssignTo method. }
   if Source = nil then AssignError(nil)
   else Source.AssignTo(Self)
 end;

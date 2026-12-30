@@ -130,8 +130,8 @@ end.
 
 
 def test_text_and_character_order(compiler, work):
-    # The default comparer agrees with the comparison operators, and its
-    # hash with its equality, also between code pages.
+    # Default comparison must match the operators. Equal strings must hash
+    # identically across code pages.
     check(compiler, work, """
 program Keys;
 {$mode delphi}
@@ -158,8 +158,8 @@ end.
 
 
 def test_list_moves(compiler, work):
-    # Items move as bytes, which must keep every reference counted once. The
-    # program itself holds the last one until it ends.
+    # Bytewise moves must preserve reference counts. The program retains
+    # the final reference until exit.
     check(compiler, work, """program Moves;
 {$mode delphi}
 uses Classes, Generics.Collections;

@@ -3,8 +3,6 @@
 
 namespace Ftl::Pascal {
 
-// The bodies of classes, records, objects, interfaces and helpers.
-
 namespace decl {
 
 static void field_group(Parser& p, Type* t, int arm, StringView terminator) {
@@ -29,8 +27,8 @@ static void field_group(Parser& p, Type* t, int arm, StringView terminator) {
         }
         Type* nested = child->type;
         if (nested->kind != Kind::Record || nested == t) error(*site, "expected a nested record");
-        // Only the container contributes storage. Lookup follows the field
-        // each time to preserve the correct Self for methods and properties.
+        // Only the containing field occupies storage. Resolve the field path
+        // on each access to bind Self correctly.
         for (const auto& entry : nested->members->names) {
             Symbol* member = entry.second;
             if (member->role != Role::Field && member->role != Role::Routine && member->role != Role::Property) continue;
@@ -185,7 +183,7 @@ static void property(Parser& p, Type* t, bool class_member) {
     }
     Symbol* prop = p.c.define(t->members, id, Role::Property, type);
     prop->class_member = class_member;
-    // Delphi mode leaves out an enumeration without type information.
+    // Delphi excludes properties of enum types without RTTI from the published list.
     if (prop->visibility == Visibility::Published && t->kind == Kind::Class && !class_member &&
         !(id->mode.delphi && type->kind == Kind::Enum && !rtti::publishable(type))) t->published.push_back(prop);
     prop->indices = std::move(indices);
@@ -197,7 +195,7 @@ static void property(Parser& p, Type* t, bool class_member) {
     if (p.take("read")) prop->reader = {t, property_path(p, t, prop, false)};
     if (p.take("write")) prop->writer = {t, property_path(p, t, prop, true)};
     if (prop->reader.empty() && prop->writer.empty()) p.fail("expected property accessor");
-    // These are streaming metadata, not instance initializers.
+    // These directives control property streaming only.
     if (class_member && (p.is("stored") || p.is("default") || p.is("nodefault")) )
         p.fail("a class property has no streaming metadata");
     auto streaming = std::make_shared<Symbol::Streaming>();
@@ -305,7 +303,7 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         bool object = target == Kind::Class || target == Kind::Interface;
         if (keyword->text() == "record" ? object : keyword->text() == "class" && target != Kind::Class)
             error(*id, "invalid target for a " + keyword->text() + " helper");
-        // A child helper extends the same type, or a descendant of it.
+        // A derived helper may target the same type or a descendant.
         if (type->parent_helper) {
             if (keyword->text() == "record" && keyword->mode.delphi) error(*id, "a record helper cannot have a parent helper");
             Type* extended = type->parent_helper->base;
@@ -321,7 +319,7 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         type->raw_interface = true;
         type->cpp = "PsRawInterface";
     } else if (k == Kind::Interface) {
-        type->base = p.b.iinterface; // nullptr for that one itself
+        type->base = p.b.iinterface; // null when declaring IInterface itself
     }
     if (keyword->text() == "objcclass") {
         p.expect("external");

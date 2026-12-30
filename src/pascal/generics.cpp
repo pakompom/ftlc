@@ -3,15 +3,12 @@
 
 namespace Ftl::Pascal {
 
-// A generic keeps the tokens of its declaration and of any separate method
-// bodies. Each specialization parses them again in a scope that binds the
-// parameters to its arguments. Constants, layouts and overloads that depend
-// on a parameter therefore follow the rules of ordinary declarations. Names
-// outside that scope still resolve as of the original declaration.
+// Reparse the generic declaration and method bodies with parameters bound
+// to the specialization arguments. Resolve outer names at the original
+// declaration site.
 namespace generic {
 
-// All names of a replayed declaration share the generic's own position in
-// the binding order.
+// Reuse the generic's declaration order during replay.
 struct Replay : Scoped {
     Compiler& c;
     FrozenOrder order;
@@ -30,7 +27,7 @@ static bool same_argument(const Argument& a, const Argument& b) {
     return a.type == b.type || (a.type->name.empty() && b.type->name.empty() && same_storage(a.type, b.type));
 }
 
-// Parameters are visible to the declaration and to every separate body.
+// Expose generic parameters in separately defined bodies.
 static void bind_names(Instance& instance, Scope* scope) {
     for (const auto& [name, symbol] : instance.scope->names) scope->names[name] = symbol;
 }
@@ -52,7 +49,7 @@ static void check_constraint(Compiler& c, Instance& instance, usize i, At at) {
         } else if (p.take("constructor")) {
             if (t->kind != Kind::Class) fail("a class with a constructor");
         } else if (p.take("record")) {
-            // Delphi describes any value type without a nil state.
+            // Delphi's record constraint also accepts objects and scalar value types.
             bool value = t->kind == Kind::Record && !t->object_type;
             if (parameter.at->mode.delphi) value |= t->object_type || t->ordinal() || t->real();
             if (!value) fail("a record");
@@ -60,7 +57,7 @@ static void check_constraint(Compiler& c, Instance& instance, usize i, At at) {
             At name = p.pos;
             Type* base = p.parse_type();
             if (base->kind != Kind::Class && base->kind != Kind::Interface) error(*name, "a type constraint must be a class or interface");
-            // A forward declaration only guarantees its root.
+            // For incomplete types only the root ancestor is known.
             bool root = !t->members && t->kind == base->kind && !base->base;
             bool lists = t->kind == Kind::Class && base->kind == Kind::Interface ? implements(t, base) : inherits(t, base);
             if (!root && !lists) fail("a descendant of '" + display_type(base) + "'");
@@ -74,9 +71,8 @@ static void check_constraint(Compiler& c, Instance& instance, usize i, At at) {
 Generic::Generic() = default;
 Generic::~Generic() = default;
 
-// A Delphi type name can denote an ordinary type and several generics.
-// Choose the visible chain first, then resolve arity after parsing the
-// arguments. Commas in a nested specialization do not count here.
+// Delphi allows generic and non-generic types to share a name. Resolve
+// arity after parsing nested argument lists.
 Symbol* Symbol::type_variant(bool arguments) {
     for (auto* s = this; s; s = s->overload)
         if ((s->type->kind == Kind::Generic) == arguments) return s;
@@ -90,10 +86,10 @@ Generic* Generic::by_arity(usize count) {
     return this;
 }
 
-// A description that is the same in every translation of the program.
+// Stable type identity across translation units.
 String Compiler::type_key(const Type* t) const {
     String key = std::to_string(int(t->kind)) + t->cpp;
-    // A declaration makes a type of its own, whatever it looks like.
+    // Distinct declarations can have identical layouts.
     if (t->at) return key + "@" + t->tag;
     if (t->kind == Kind::Array) key += "[" + std::to_string(t->low) + "]";
     if (t->base && (t->kind == Kind::Pointer || t->array() || t->kind == Kind::Set || t->kind == Kind::ClassRef))
@@ -111,8 +107,8 @@ generic::Instance* Compiler::instantiate(Generic* declaration, Vec<generic::Argu
             same = generic::same_argument(instance->arguments[i], arguments[i]);
         if (same) return instance.get();
     }
-    // A method can request another method with a larger argument type.
-    // The emit queue breaks the C++ call chain, so count both kinds of nesting.
+    // Include queued methods in the nesting limit. Recursive specialization
+    // can continue after the original call returns.
     if (method_depth + specialization_depth >= 64) error(*at, "generic specialization nesting exceeds 64");
     declaration->instances.push_back(std::make_unique<generic::Instance>());
     auto* instance = declaration->instances.back().get();
@@ -152,8 +148,7 @@ void Compiler::define_specialization(Parser& p) {
     auto* instance = p.instance;
     Type* result = p.parse_type(instance->declaration->at);
     instance->self->type = result;
-    // An alias may simply return an argument or a previously declared
-    // type. Only a new type belongs to this specialization's identity.
+    // Aliases retain the identity of the original type, including type arguments.
     if (result->at == instance->declaration->at && !result->instance) instance->identify(result);
 }
 
@@ -169,8 +164,8 @@ void Compiler::complete_forward(Generic* declaration) {
     }
 }
 
-// Specialize a generic that nothing uses with plausible arguments, to find
-// names that do not exist. Whether it worked says nothing about the generic.
+// Use trial arguments to detect unresolved names in unused generics.
+// Ignore errors that depend on the chosen arguments.
 bool Compiler::try_generic(Generic* declaration) {
     trial = true;
     Quiet quiet;
@@ -196,7 +191,7 @@ bool Compiler::try_generic(Generic* declaration) {
         instantiate(declaration, std::move(arguments), declaration->at);
         return true;
     } catch (const Error&) {
-        // Leave the incomplete types behind. Nothing refers to them.
+        // Skip layout for incomplete trial types.
         pending_generics.clear();
         prepared_types = types.size();
         return false;
@@ -210,8 +205,8 @@ void generic::Instance::identify(Type* type) {
 }
 
 void Compiler::prepare_generics() {
-    // A specialization can precede its method definitions. Complete it
-    // once the defining unit is bound, including any newly requested types.
+    // Complete pending specializations after binding method definitions.
+    // This can enqueue further specializations.
     for (usize i = 0; i < pending_generics.size(); ++i) {
         auto* instance = pending_generics[i];
         for (const auto& definition : instance->declaration->definitions) {
@@ -266,9 +261,8 @@ Vec<Generic::Parameter> Parser::generic_parameters() {
     return result;
 }
 
-// Count the arguments in "<...>" without binding them. Outside a type
-// position "<" can also be a comparison, so strict mode requires a complete
-// list of names and constants followed by something other than an operand.
+// Disambiguate type arguments from comparisons. In expressions, require
+// a complete argument list with no operand immediately after it.
 usize Parser::generic_arity(bool strict) const {
     if (!is("<")) return 0;
     usize count = 1;
@@ -354,11 +348,10 @@ Type* Parser::specialization(Type* type, At at, bool explicit_specialize) {
     return c.use_type(instance->self->type);
 }
 
-// Generic routines share a hidden name, apart from ordinary overloads.
+// Use a separate overload set for generic routines.
 String generic_name(const String& name) { return "$generic " + name; }
 
-// Every declaration with the right number of parameters takes part in the
-// overload resolution of an explicit specialization.
+// Consider all visible overloads with the requested generic arity.
 Expr Parser::specialized_routine(Symbol* first, At at) {
     auto arguments = generic_arguments(first->type->generic);
     Vec<Symbol*> found;
@@ -380,8 +373,7 @@ Expr Parser::overload_set(Vec<Symbol*> found, At at) {
     return e;
 }
 
-// The type of a variable or parameter that takes its type from a value. An
-// untyped constant gets the default type for its value.
+// Infer the default type of an untyped constant from its value.
 Type* Compiler::value_type(const Expr& e) const {
     Type* t = e.type;
     if (e.is_type || !t || t == b.nothing || t == b.nil || t == b.set) return nullptr;
@@ -393,8 +385,7 @@ Type* Compiler::value_type(const Expr& e) const {
 
 namespace generic {
 
-// Deduce parameters by matching the declared type of each formal, still in
-// token form, against the type of its actual argument.
+// Deduce type parameters by matching formal parameter tokens against argument types.
 struct Deduction {
     Compiler& c;
     Generic* g;

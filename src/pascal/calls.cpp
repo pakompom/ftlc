@@ -7,32 +7,30 @@ namespace Ftl::Pascal {
 
 namespace calls {
 
-// What a conversion can lose, from the least to the most. A call with fewer
-// losses of the worst kind is better, whatever happens to its other arguments.
+// Order conversions by increasing cost, based on reference compiler tests.
 enum class Loss : u8 {
     None,
-    Widened,     // a larger range of the same kind of number
-    Adapted,     // another view of the same value, or Currency for an integer
-    Rebuilt,     // text or an amount in a new representation of its size
-    Narrowed,    // a type without room for every value
-    Approximate, // an integer as Double, or text for another alphabet
-    Foreign,     // hardly related types
-    Untyped,     // a parameter without a type, or text cut to a ShortString
+    Widened,     // wider numeric range
+    Adapted,     // compatible view or integer to Currency
+    Rebuilt,     // e.g. Char to string or Currency to Double
+    Narrowed,    // smaller range
+    Approximate, // e.g. integer to Double or narrow to wide string
+    Foreign,     // e.g. class to Pointer
+    Untyped,     // untyped parameter or string to ShortString
     Boxed,       // to or from a Variant
-    Custom       // an assignment operator of the program
+    Custom       // user-defined assignment operator
 };
 
 struct Conversion {
     Loss loss = Loss::None;
-    u128 distance = 0; // within one kind of loss, e.g. the numbers added to a range
-    u32 ties = 0;      // only decides between otherwise equal calls
-    bool preferred = false; // before any distance, for literals and lists without a type of their own
+    u128 distance = 0; // cost within a conversion class
+    u32 ties = 0;      // final tie-breaker, e.g. signedness
+    bool preferred = false; // literal and list preferences take priority over distance
 };
 static Conversion preferred(Loss loss) { return {loss, 0, 0, true}; }
 using Fit = Optional<Conversion>; // empty if the argument cannot be passed
 
-// The sum over all arguments. The counts of each kind of loss share one
-// integer, the worst kind in the highest digits.
+// Pack one count per byte. Compare the most expensive conversions first.
 struct Score {
     u128 losses = 0;
     u32 preferred = 0;
@@ -58,12 +56,11 @@ static Type* argument_type(Compiler& c, const Expr& e) {
     return e.type;
 }
 
-// A subrange is a view of the type that stores it, a signed one if all its values fit.
+// Subranges use signed storage when all values fit.
 static bool stored_unsigned(const Type* t) { return t->uns && (!t->base || u64(t->high) >> (8 * t->bytes - 1)); }
 
-// Conversions between numbers. A wider range costs the numbers it adds, so the
-// nearest type wins, and a change of sign settles a draw. Among the real types
-// one more step up counts as 1 and one down as 16.
+// Prefer the smallest enclosing integer range, then matching signedness.
+// For real types, widening costs 1 and narrowing costs 16.
 static Fit fit_number(const Type* a, const Type* t) {
     if (a->kind == Kind::Int && t->kind == Kind::Int) {
         bool fits = t->uns ? (a->uns || a->low >= 0) && u64(a->high) <= u64(t->high) && u64(a->low) >= u64(t->low)
@@ -85,7 +82,6 @@ static Fit fit_number(const Type* a, const Type* t) {
     return Conversion{Loss::Widened, t->bytes > a->bytes ? 1u : 16u};
 }
 
-// Text comes as characters, strings, pointers and arrays of characters.
 enum class Text : u8 { None, Char, WideChar, Short, Narrow, Wide, Pointer, WidePointer, Array, WideArray };
 static Text text_kind(const Type* t) {
     if (t->kind == Kind::Char) return t->wide ? Text::WideChar : Text::Char;
@@ -114,7 +110,7 @@ static Fit fit_text(const Expr& arg, Type* a, Type* t) {
         }
     };
     if (arg.literal && a->str()) {
-        // A literal has no representation yet. One character is a Char first.
+        // Prefer Char over WideChar for single-character literals.
         if (to == Text::Char || to == Text::WideChar) {
             if (utf16_literal(arg.text).size() != 1) return {};
             return Conversion{to == Text::Char ? None : Adapted};
@@ -156,8 +152,7 @@ static Fit fit_text(const Expr& arg, Type* a, Type* t) {
     }
 }
 
-// Classes, interfaces and pointers. Each generation between a class and its
-// ancestor counts like one number of a range.
+// Class conversions cost one unit per inheritance level.
 static Fit fit_reference(Parser& p, const Expr& arg, Type* a, Type* t) {
     Compiler& c = p.c;
     const bool delphi = p.pos->mode.delphi;
@@ -206,7 +201,7 @@ static Fit fit_reference(Parser& p, const Expr& arg, Type* a, Type* t) {
     return {};
 }
 
-// The preferred parameter for a Variant is the smallest number.
+// Lower nonzero ranks are better matches for a Variant.
 static Fit fit_boxed(const Type* t) {
     auto rank = [&]() -> int {
         switch (t->kind) {
@@ -227,7 +222,7 @@ static Fit fit_boxed(const Type* t) {
 
 static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref);
 
-// The type itself, or a subrange stored like it with some of its values.
+// A subrange must fit the parameter range and use the same storage.
 static bool part_of(const Type* part, const Type* t) {
     if (part == t) return true;
     if (!part->base || part->kind != t->kind || part->bytes != t->bytes) return false;
@@ -235,13 +230,11 @@ static bool part_of(const Type* part, const Type* t) {
     return part->low >= t->low && part->high <= t->high;
 }
 
-// A variable of type Pointer and one of another pointer type share a layout.
 static bool untyped_pointer(Compiler& c, const Type* a, const Type* t) {
     return a->kind == Kind::Pointer && t->kind == Kind::Pointer && (a == c.b.ptr || t == c.b.ptr);
 }
 
-// A bracketed list counts as one more kind of loss than the worst conversion
-// of its elements. A dynamic array also has to be allocated.
+// Penalize lists that require element conversions or dynamic allocation.
 static Fit fit_list(Parser& p, const Expr& arg, Type* t) {
     if (t->base == p.b.vararg) return Conversion{Loss::Widened};
     Loss worst = Loss::None;
@@ -255,22 +248,20 @@ static Fit fit_list(Parser& p, const Expr& arg, Type* t) {
     return worst == Loss::None ? Conversion{} : preferred(min(worst, Loss::Untyped));
 }
 
-// How well an argument suits a parameter. The order of all these conversions
-// was measured with test programs on the reference compiler.
 static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
     Compiler& c = p.c;
     using enum Loss;
     Type* a = argument_type(c, arg);
     const bool delphi = p.pos->mode.delphi;
     if (ref && !arg.writable_argument(t)) return {};
-    // Delphi's long strings make a ShortString variable an open parameter.
+    // Delphi treats a var ShortString parameter as an open string.
     if (ref && delphi && a == t && a->kind == Kind::ShortString) return Conversion{None, 1};
     if (ref && a != t && part_of(a, t)) return Conversion{None, u128(u64(a->low) - u64(t->low)) + (u64(t->high) - u64(a->high))};
     if (t->kind == Kind::Proc && arg.sym && arg.sym->routine &&
         (arg.sym->routine->result->kind != Kind::Proc || callback_target(arg, t)))
         return callback_target(arg, t) ? Fit(Conversion{arg.untyped_address ? Adapted : Widened}) : Fit();
     if (arg.bare_routine()) {
-        // The name of a function without arguments stands for its result.
+        // Try the result type of an implicit zero-argument call.
         Overloads choices(arg);
         while (auto* s = choices.next())
             if (auto& params = s->routine->params; params.empty() || params[0].def)
@@ -283,7 +274,7 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
         if (a != t) return Conversion{a->reference ? Widened : Adapted};
     }
     if (a == t) return Conversion{};
-    // The type under the name used in the program comes first.
+    // Prefer an exact match over a distinct type declared with "type T".
     if (renamed(a, t)) return Conversion{None, 1};
     if (a->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped && (t != c.b.ptr || delphi)) {
         if (!a->params.empty() && !a->params[0].def) return {};
@@ -299,7 +290,7 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
         if (a->array() && same_storage(a->base, t->base)) return Conversion{a->kind == Kind::Dynamic ? Rebuilt : Widened};
         return same_storage(a, t->base) ? Fit(Conversion{Narrowed}) : Fit();
     }
-    // Different names of one type, such as Double and Extended.
+    // Equivalent representations include Double and Extended.
     if (same_storage(a, t)) return Conversion{a->real() || a->str() ? None : Widened};
     if (object_upcast(a, t)) {
         u32 generations = 1;
@@ -349,12 +340,11 @@ static bool same_call_signature(const Vec<Param>& a, const Vec<Param>& b) {
     return true;
 }
 
-// A subrange and the type that stores it count as the same parameter type, so
-// a routine declared after one for part of its range is never chosen.
 static bool by_value(Pass pass) { return pass == Pass::Value || pass == Pass::Const; }
+// An earlier subrange overload hides the corresponding full-range overload.
 static bool covers(const Symbol* one, const Symbol* two) {
     const Vec<Param>&earlier = one->routine->params, &later = two->routine->params;
-    // The search starts in the nearest scope, which was declared last.
+    // Prefer earlier declarations in the same scope and nearer ones otherwise.
     if ((one->declared_at < two->declared_at) != (one->scope == two->scope) || earlier.size() != later.size()) return false;
     bool part = false;
     for (usize i = 0; i < earlier.size(); ++i) {
@@ -376,17 +366,16 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
     Score best;
     Overloads choices(callee);
     const bool multiple = choices.multiple();
-    // A unit's overload group belongs to the interface if it first
-    // declared the name, even when the implementation adds more choices.
     bool operation = !sym->routine->operation.empty();
     bool method = sym->routine->owner && !operation;
-    // Each specialization has its own scope. For overloading it belongs to
-    // the scope of its declaration.
+    // Rank specializations in the scope of the generic declaration.
     auto home = [](Symbol* item) {
         auto* instance = item->routine->instance;
         return instance ? instance->declaration->scope : item->scope;
     };
     Scope* nearest = method ? nullptr : home(sym);
+    // An exported overload group belongs to the interface even if the
+    // implementation adds overloads.
     if (!method && callee.candidates) {
         Module* unit = nearest->module;
         if (unit && nearest == unit->impl && unit->exports->local(sym->name, p.binding_limit))
@@ -410,8 +399,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
         Routine* r = item->routine;
         auto& params = r->params;
         if (!multiple) return r;
-        // The nearest class is the first with a visible candidate of the
-        // right arity. Suppress redeclarations only after both checks.
+        // Check visibility and arity before hiding inherited methods.
         if (!nearest) nearest = home(item);
         if (method && home(item) != nearest) {
             Overloads earlier(callee);
@@ -434,9 +422,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
             auto& param = params[i];
             bool ref = param.pass == Pass::Var || param.pass == Pass::Out;
             Fit fits = fit(p, args[i], param.type, ref);
-            // Probe a single implicit conversion without binding a call or
-            // reporting failures in discarded candidates. A conversion's
-            // own argument must be accepted without another user conversion.
+            // Probe silently. User-defined conversions cannot be chained.
             if (!fits && !ref && !probe &&
                 p.overloadable(":=", param.type, args[i].type) &&
                 r->operation != ":=" && r->operation != "explicit" &&
@@ -446,9 +432,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
             score.add(*fits);
         }
         if (!valid) continue;
-        // FPC adds one unit of ordinal distance outside the scope that
-        // supplied the name. An outer value parameter can still win when
-        // a nearer var parameter cannot accept the actual.
+        // FPC adds one unit of distance for candidates outside the nearest scope.
         if (!operation && (method || callee.candidates) && home(item) != nearest) ++score.distance;
         int how = found ? score.compare(best) : -1;
         if (how < 0) {
@@ -475,8 +459,8 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
     if (pass == Pass::Out) p.access(e, Access::Write);
     if (t->kind == Kind::Untyped) {
         if (!e.lvalue && !e.is_type) {
-            // Plain text literals supply their bytes. An ordinary function
-            // result supplies the cell, even when it holds a string handle.
+            // Pass literal bytes directly. Function results require storage,
+            // even for string handles.
             if (e.type->str() && e.literal && !e.typed_text) return {e, t, pass, Actual::TextData};
             if (e.type->str() || (e.invoked && e.type != p.b.nothing)) return {e, t, pass, Actual::Temporary};
         }
@@ -505,7 +489,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
         }
         if (same_storage(argument_type(p.c, e), t->base)) {
             if (e.lvalue) return {e, t, pass, Actual::Element};
-            // A computed singleton needs a real cell for the callee.
+            // A computed value needs backing storage for a one-element open array.
             Expr item = p.convert(std::move(e), t->base);
             e = Expr(t, {});
             e.effect = item.effect;
@@ -600,8 +584,8 @@ String Projection::capture(Parser& p, String& prefix, const String& held) const 
         prefix += "auto " + name + "=(" + value + ");";
         return name;
     };
-    // Descend from the outermost operator, then project from the base out.
-    // Evaluate each index on the side of its base selected by Pascal order.
+    // Save indices scheduled before their base from outermost to innermost.
+    // Then apply offsets starting at the base.
     Vec<String> early(offsets.size());
     for (usize i = offsets.size(); i; --i)
         if (offsets[i - 1].index_first) early[i - 1] = save(offsets[i - 1].index);
@@ -617,8 +601,7 @@ String Projection::capture(Parser& p, String& prefix, const String& held) const 
 }
 
 String Projection::project(Parser& p, Type* pointer) const {
-    // A statement expression ends before its consumer. Carry the allocation
-    // out alongside the address when the offset needs ordered evaluation.
+    // Return the owner with the pointer so it outlives the statement expression.
     String prefix, held = p.fresh();
     String ptr = capture(p, prefix, held);
     String pair = "PsProjected<" + owner->cpp + ">{std::move(" + held + ")," + ptr + "}";
@@ -638,8 +621,7 @@ Expr Parser::project(Expr e, Vec<Expr> operands, Vec<String> names) {
             const Expr& operand = plan->operands[i];
             const String& value = write ? operand.target() : operand.code;
             if (i) values += ",";
-            // Deduce cv-qualification without spelling the expression twice.
-            // Braced initialization fixes the order of the saved operands.
+            // Braces preserve operand order. Deduce cv-qualifiers from each operand once.
             values += "ps_operand<" + String(operand.lvalue ? "true" : "false") + ">(" + value + ")";
             bindings += "auto&& " + plan->names[i] + "=ps_view." + (i ? "second" : "first") + ".value;";
         }
@@ -666,8 +648,7 @@ String Parser::capture(String& prefix, const Expr& e, Type* t, const String& val
         prefix += String(ref ? "auto&& " : "auto ") + temp + "=(" + code + ");";
         return temp;
     }
-    // A pointer into a computed string or array cannot outlive the full
-    // expression that made it. Save its owner through the consuming operation.
+    // Keep the temporary string or array alive while the pointer is in use.
     if (e.borrow) {
         if (e.lvalue && ref) return "(*(" + t->cpp + "*)" + e.borrow->capture(*this, prefix, temp) + ")";
         if (!e.lvalue && t->kind == Kind::Pointer)
@@ -678,15 +659,13 @@ String Parser::capture(String& prefix, const Expr& e, Type* t, const String& val
 }
 
 String Parser::sequenced(const String& prefix, const String& code) const {
-    // FTLC supports statement expressions inside functions. Sequence the
-    // locals in this frame to avoid a closure and a function per expression.
+    // Inside functions, use a statement expression to avoid generating a lambda.
     return proc ? "({" + prefix + code + ";})" : "([&](){" + prefix + "return " + code + ";}())";
 }
 
 String nested_frame(Routine* caller, Routine* target, At at) {
     if (caller == target->parent) return caller->cpp + "_env";
-    // Siblings (including mutually recursive routines) are methods on the
-    // same frame. Only calls further out need explicit links between frames.
+    // Sibling routines share a frame. Only outer calls need parent links.
     String path;
     for (auto* r = caller; ; r = r->parent) {
         if (!r || !r->parent) error(*at, "nested routine is outside its enclosing scope");
@@ -740,7 +719,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     bool pascal = cc == Convention::Pascal;
     bool cdecl = !pascal && cc != Convention::Default && cc != Convention::Register;
     Module* unit = r && r->sym ? r->sym->scope->module : nullptr;
-    // Only an inline routine that precedes this one has been expanded yet.
+    // Only earlier routines are eligible for inline expansion here.
     if (delphi && r && !r->nested && r->body && r->saves_selector() && r->order < c.current_order)
         c.groups->prepare(r);
     bool selector = r && (r->saved_selector ||
@@ -780,9 +759,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
                 demand.calllike = false;
             }
             if (t->ordinal() && e.type->bytes != t->bytes) {
-                // An implicit conversion, e.g. Integer to Word, prevents
-                // early capture before a later conditional inline. A bound
-                // may still have its original source width on this target.
+                // Width conversions normally prevent early capture before an
+                // inline conditional. Bounds and lengths may retain their original width.
                 if (!demand.bound && !demand.string_length) demand.calllike = false;
                 demand.score |= 0x40;
                 if (t->bytes == 1) demand.score |= 4;
@@ -796,9 +774,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         effects |= e.effect;
     }
 
-    // Expand saved inline results in declaration order before planning
-    // register or stack arguments. For a nested call only its preparations
-    // move here. Its own invocation still competes with the other arguments.
+    // Prepare inline results in declaration order. For nested calls, hoist
+    // only the setup and schedule the call with the other arguments.
     auto early = [&](usize i) {
         return i < prepared && ((args[i].prepared_call && info[i].demand.selector) ||
             (i + 1 < prepared && info[i].demand.calllike));
@@ -812,18 +789,16 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         info[i].demand.score = 0;
     }
 
-    // Preserve Pascal evaluation order explicitly while keeping references
-    // bound to the original storage, including unaligned and aliased values.
+    // Preserve argument order and keep references bound to the original storage.
     String prefix, finalize;
     Vec<String> saved, output_locations;
     bool receiver = delphi && r && reserved && !callee.receiver.empty() &&
         callee.receiver != "ps_self" && !r->constructor;
     bool sequence = effects && (args.size() > 1 ||
         (!args.empty() && (!r || receiver || (delphi && actual[0].split_bound()))));
-    // Ordinarily the caller finalizes each managed out argument before
-    // evaluating ordinary arguments. Delphi scheduling captures addresses
-    // alongside the other arguments first, then clears in declaration order.
-    // Keep both phases inside this call, even when it is itself an argument.
+    // Normally, clear managed out arguments first. In Delphi order,
+    // evaluate their addresses with the other arguments, then clear
+    // them in declaration order before this call.
     for (usize i = 0; i < args.size(); ++i) {
         if (!actual[i].managed_out()) continue;
         Type* t = params[i].type;
@@ -848,8 +823,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         if (scheduled) {
             for (usize i = 0; i < actual.size(); ++i) {
                 if (actual[i].split_bound()) lengths[i] = fresh("len");
-                // Array-valued calls materialize a result slot before the
-                // address and high bound enter the normal argument queue.
+                // Evaluate an array result once before scheduling its address and bound.
                 if (actual[i].array_result() && actuals[i].empty() && !early(i)) {
                     usize start = prefix.size();
                     actuals[i] = actual[i].lower(*this, &prefix);
@@ -875,8 +849,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
                 continue;
             }
             if (step.part == calls::Step::Target) {
-                // Evaluate a field's base now but use the pointer held in
-                // that field at call time. Indexed targets save the value.
+                // Read the field at call time. Capture indexed targets by value.
                 bool field = callee.sym && callee.sym->role == Role::Field;
                 callee.code = capture(prefix, callee, callee.type, callee.code, field);
                 continue;
@@ -961,8 +934,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         std::ranges::none_of(params, [](const Param& p) {
             return p.pass == Pass::Var || p.pass == Pass::Out || p.type->kind == Kind::Pointer || p.type->kind == Kind::Proc;
         });
-    // The address and high bound also contribute to the pressure of this
-    // call when it is itself a subexpression of another ordered operation.
+    // Include hidden open array bounds in the register demand of nested calls.
     if (delphi) for (const auto& a : actual) if (a.open()) info.push_back({a.bound_demand()});
     e.demand = call_demand(info, reserved, cdecl || pascal, r ? 0 : callee.demand.score, bound);
     if (r && reserved) e.demand.score |= callee.demand.score;

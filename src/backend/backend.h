@@ -190,9 +190,7 @@ Vec<Pair<const char*, String>> dwarf_sections(
     const LinkImage& img, u64 text, const IR::Module& m, const Vec<u64>& glob_addr
 );
 
-// Nearly every function that calls another looks at the state of a pending
-// exception. The Darwin linker keeps these variables next to the thread
-// pointer, where a single instruction reaches them.
+// Place small exception flags near the Darwin thread pointer for single-instruction TLS access.
 inline bool near_thread_pointer(const IR::Global& g) {
     return target_os_macos && g.tls && g.zero && g.size <= 8 && g.name.starts_with("__ftl_exc_");
 }

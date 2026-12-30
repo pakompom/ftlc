@@ -1,8 +1,6 @@
 
-// Default comparison, equality and hashing of any type in the generic
-// containers. Text compares by content and numbers by value. A dynamic array
-// compares the bytes of its elements. References compare by identity and
-// every other type by its bytes.
+// Compare strings by content, numbers by value and references by identity.
+// Compare dynamic arrays by element bytes and other values by raw storage.
 template<class T> constexpr bool ps_is_dynamic = false;
 template<class T> constexpr bool ps_is_dynamic<PsDyn<T>> = true;
 template<class T> int ps_compare_values(const T& a, const T& b) {

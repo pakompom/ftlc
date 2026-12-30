@@ -1,14 +1,9 @@
 // MIT License, see LICENSE
 #include "pascal/declarations.h"
 
-// Type information, as TypeInfo returns it and the TypInfo unit reads it.
-//
-// Every type described is a PsType variable of its own, named after the type
-// so that all objects of a program share one. It starts with a pointer to
-// the description that follows, and others refer to it by the address of that
-// pointer. The table of a class has such a pointer too. Descriptions of
-// classes accompany the tables, and list the published properties only if the
-// program uses TypInfo.
+// RTTI references use the address of a type info pointer (PPTypeInfo).
+// Each type has one shared PsType::self slot across objects. Classes use
+// the VMT's info slot and include published properties when TypInfo is linked.
 namespace Ftl::Pascal {
 
 namespace rtti {
@@ -56,8 +51,7 @@ static String name(const Type* t) {
     return t->name;
 }
 
-// Enumerations with gaps have no type information in FPC. The values that it
-// numbers by itself start at zero, so a later start counts as a gap.
+// Enum RTTI requires contiguous ordinals. A positive first ordinal counts as a gap.
 bool contiguous(const Type* t) {
     i64 next = min<i64>(0, t->fields[0]->value->value);
     for (auto* v : t->fields)
@@ -73,7 +67,7 @@ static const Type* enumeration(const Type* t) {
     return t;
 }
 
-// Text with its length in front, like a ShortString. It leaves out the quotes.
+// Encode a ShortString as octal escapes without surrounding quotes.
 static String counted(const String& text) {
     String out;
     String s = char(min<usize>(text.size(), 255)) + text.substr(0, 255);
@@ -87,7 +81,7 @@ String unit_title(const Type* t) {
 }
 static String unit_name(const Type* t) { return counted(unit_title(t)); }
 
-// The value of a "var" of TVarType that a dynamic array of these would have.
+// TVarType code for a dynamic array element.
 static int variant_type(const Type* t) {
     switch (t->kind) {
         case Kind::Int: return t->uns ? (t->bytes == 1 ? 17 : t->bytes == 2 ? 18 : t->bytes == 4 ? 19 : 21)
@@ -105,8 +99,7 @@ struct Describer {
     String cell(Type* t) { return c.type_cell(t); }
 
     String parameters(const Type* t) {
-        // Two bytes of TParamFlags, then the names of the parameter and its
-        // type, padded to an even length.
+        // Two bytes of TParamFlags followed by parameter and type names, padded to even length.
         String out;
         int n = 0;
         auto add = [&](int flags, const String& name, const String& type) {
@@ -146,7 +139,7 @@ struct Describer {
         switch (t->kind) {
             case Kind::Int:
                 if (t->bytes == 8) return {"PsWideOrdinal", t->uns ? "{0,-1}" : "{INT64_MIN,INT64_MAX}"};
-                // A subrange is only unsigned if it has to be.
+                // Use unsigned RTTI only if the upper bound exceeds the signed range.
                 return {"PsOrdinal", bounds(ordinal(t->bytes, t->high >= i64(1) << (8 * t->bytes - 1)), t->low, t->high)};
             case Kind::Char: return {"PsOrdinal", bounds(ordinal(t->bytes, true), t->low, t->high)};
             case Kind::Bool:
@@ -198,7 +191,7 @@ struct Describer {
             case Kind::Record: {
                 String fields;
                 usize n = 0;
-                // The fields of an unnamed "contains" record count as its own.
+                // Flatten anonymous contains records into the enclosing record.
                 auto list = [&](auto& self, const Type* record, const String& path) -> void {
                     for (auto* f : record->fields) {
                         if (f->name[0] == '$' && f->type->kind == Kind::Record) self(self, f->type, path + f->cpp + ".");
@@ -222,7 +215,7 @@ struct Describer {
     }
 };
 
-// One accessor of a property, in the encoding of TPropInfo.PropProcs.
+// Encode a property accessor for TPropInfo.PropProcs.
 enum { Field, Static, Virtual, Constant };
 struct Access { int kind; String value; };
 
@@ -238,7 +231,7 @@ static Access access(Compiler& c, const Symbol::Accessor& a) {
     return {Field, "(intptr_t)__builtin_offsetof(" + a.owner->tag + "," + path + ")"};
 }
 
-// The published properties of a class by name, in the order of their indices.
+// Republished properties retain their inherited index.
 static Vec<Symbol*> properties(Type* t) {
     Vec<Symbol*> out;
     if (t->base) out = properties(t->base);
@@ -271,7 +264,7 @@ String Compiler::type_cell(Type* t) {
     if (!kind || (t->kind == Kind::Enum && !rtti::contiguous(rtti::enumeration(t)))) return "nullptr";
     char name[32];
     std::snprintf(name, sizeof name, "ps_type_%016llx", (unsigned long long)Words::hash(type_key(t)));
-    // Types can refer to each other. The entry exists before its contents.
+    // Insert before recursion to handle mutually recursive types.
     if (auto [it, fresh] = type_infos.try_emplace(name); fresh) {
         auto [type, data] = rtti::Describer{*this}.data(t);
         String text = rtti::name(t).substr(0, 255);
@@ -283,7 +276,7 @@ String Compiler::type_cell(Type* t) {
     return String("&") + name + ".self";
 }
 
-// The value of TypeInfo(T), or nothing for a type without any.
+// Return nullopt for types without RTTI.
 Optional<Expr> Compiler::type_info(Type* t) {
     if (t->kind == Kind::Class) return Expr(b.ptr, "ps_class_info(" + t->class_table() + ")");
     String cell = type_cell(t);
@@ -293,7 +286,7 @@ Optional<Expr> Compiler::type_info(Type* t) {
     return e;
 }
 
-// Definitions of the type information that some generated text refers to.
+// Emit the transitive closure of RTTI references in generated code.
 String Compiler::emit_type_infos(InitList<StringView> texts) const {
     constexpr usize length = 8 + 16;
     OrderedMap<String, const TypeInfo*> used;
@@ -312,10 +305,9 @@ String Compiler::emit_type_infos(InitList<StringView> texts) const {
     return declarations + definitions;
 }
 
-// Whether the tables of classes describe their properties.
 bool Compiler::describes_classes() const { return units.contains("typinfo"); }
 
-// The description of a class, unless its name says it all.
+// Omit class metadata when no published members or TypInfo queries require it.
 String Compiler::class_info(Type* t, const String& linkage) {
     using namespace rtti;
     String methods, fields, list, out;

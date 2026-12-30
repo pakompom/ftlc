@@ -4,9 +4,8 @@
 
 namespace Ftl::Pascal {
 
-// What an object was made from. A group keeps its object as long as its own
-// tokens, the declarations it can see and what it imported stay the same.
-// Token text determines meaning, positions only matter to debuggers.
+// Object cache keys cover local tokens, visible declarations and imports.
+// Include line numbers only when emitting source locations.
 
 Hash128 Groups::hash(Range range, Vec<Range> skip) const {
     std::sort(skip.begin(), skip.end(), [](const Range& a, const Range& b) { return a.begin < b.begin; });
@@ -44,16 +43,14 @@ void Groups::hash_units() {
             unit.gaps.push_back({r.begin, before});
             if (r.end > last) before += usize(r.end - max(r.begin, last)), last = r.end;
         }
-        // The same header can mean something else on the other side of a
-        // constant or a type, but not of another routine.
+        // Moving a header across a type or constant declaration can change name lookup.
         for (const Range& range : headers) {
             Hash128 text = hash(range);
             unit.exported.push_back(Hasher().add_u64(text.lo).add_u64(text.hi).add_u64(unit.place(begin, range.begin)).finish());
         }
         unit.interface = hash({begin, middle}, std::move(headers));
         unit.implementation = hash({middle, end});
-        // Bodies and private routine headers only matter to their own group
-        // and to those that import from it, which record them separately.
+        // Importers track private routines and bodies separately.
         Vec<Range> bodies = m->routines;
         if (m->initialization) bodies.push_back(m->initialization);
         if (m->finalization) bodies.push_back(m->finalization);
@@ -65,14 +62,12 @@ void Groups::hash_units() {
     hash_contracts();
 }
 
-// The implementation can bind a routine to an external one, ask for inlining
-// or start with a raise. Callers elsewhere are compiled for one of these, and
-// their own headers say nothing about it.
+// Hash implementation details that affect code generation at call sites.
 void Groups::hash_contracts() {
     for (usize i = 0; i < known_functions; ++i) {
         const Routine* r = c.functions[i];
         if (r->implementation_only && !r->operation.empty()) units.at(r->sym->scope->module).operators.push_back(r);
-        auto* m = r->sym && r->sym->scope ? r->sym->scope->module : nullptr; // an external one has no scope of its own
+        auto* m = r->sym && r->sym->scope ? r->sym->scope->module : nullptr; // external routines have no body scope
         if (!m || m->builtin || r->nested || r->specialization_depth) continue;
         bool diverges = never_returns(r);
         if (!r->external && !r->inline_hint && !r->no_inline && !diverges && r->convention == Convention::Default) continue;
@@ -85,18 +80,16 @@ void Groups::hash_contracts() {
     }
 }
 
-// The number of tokens before a routine that belong to other declarations.
+// Count preceding tokens outside routine ranges.
 usize Groups::Unit::place(At begin, At at) const {
     auto gap = std::partition_point(gaps.begin(), gaps.end(), [&](const Gap& g) { return g.at < at; });
     if (gap == gaps.end() || gap->at != at) return 0; // written elsewhere, inside a class
     return usize(at - begin) - gap->before;
 }
 
-// A copied body refers to declarations of its own unit. The headers of its
-// routines, both private and exported, decide which overload it means and
-// supply default arguments. Any with a matching name count, and so does
-// whether the body comes after the declaration. Operators have no name, and
-// neither does a helper that replaces a method, so the position counts too.
+// Overload resolution and default arguments depend on which declarations
+// are visible in the original unit. Include matching headers from both
+// scopes and all operators, which bypass name lookup.
 Hash128 Groups::hash(Routine* r) const {
     Hasher h;
     Hash128 text = hash(r->source);
@@ -131,7 +124,7 @@ Hash128 Groups::hash(Routine* r) const {
     return h.finish();
 }
 
-// The table's order depends on addresses, the sum does not.
+// Sum the hashes to ignore pointer-dependent iteration order.
 template<class F> void Groups::add_contracts(Hasher& h, const Unit& unit, F&& relevant) {
     u64 lo = 0, hi = 0;
     for (const auto& [name, contract] : unit.contracts)
@@ -139,7 +132,7 @@ template<class F> void Groups::add_contracts(Hasher& h, const Unit& unit, F&& re
     h.add_u64(lo).add_u64(hi);
 }
 
-// The complete unit, as the bodies of its generics see it.
+// Generic bodies can depend on the entire defining unit.
 Hash128 Groups::own(Module* m) const {
     const Unit& unit = hashes(m);
     Hasher h;
@@ -150,9 +143,8 @@ Hash128 Groups::own(Module* m) const {
     return h.finish();
 }
 
-// Every interface that a unit can see, directly or through types. The
-// routines of another unit only matter to code that mentions their names.
-// Operators have no name to look for.
+// Follow transitive interface dependencies. Filter routine headers by
+// identifiers in this unit, but always include operators.
 Hash128 Groups::visible(Module* unit) {
     if (auto it = visible_.find(unit); it != visible_.end()) return it->second;
     Vec<Module*> found;
@@ -186,14 +178,14 @@ String Groups::result(Routine* r) const {
     return Hasher().add(it->second.text).finish().hex();
 }
 
-// An object defines the late specializations it uses and refers to the known
-// ones. A declaration elsewhere can turn one kind into the other.
+// Objects define late specializations and reference known ones. A new
+// declaration in another unit can change which definition to emit.
 String Groups::instances(const Mentions& used) const {
     OrderedMap<String, char> found;
     for (const auto& g : c.generics)
         for (const auto& instance : g->instances)
             if (!known_instances.contains(instance->names.prefix)) found.emplace(instance->names.prefix, 'L');
-    // The prefix ends with a hash of the arguments, between underscores.
+    // The prefix ends in a 16-digit argument hash between underscores.
     constexpr usize suffix = 18;
     if (!known_instances.empty())
         for (StringView name : used.all())
@@ -254,8 +246,7 @@ bool Groups::unchanged(const String& imports) {
             Routine* r = it->second;
             StringView before = value.substr(0, 32);
             if (hash(r).hex() == before) continue;
-            // An edit can leave the imported part alone. Most often the
-            // routine was and still is too large to copy at all.
+            // A changed body may still produce the same inline code or remain too large to copy.
             if (r->inline_hint || !importable(r)) return false;
             examine(r);
             if (value.size() < 34 || result(r) != value.substr(33)) return false;
@@ -274,9 +265,8 @@ bool Groups::unchanged(const String& imports) {
     return true;
 }
 
-// Methods of a specialization live with the generic declaration, but depend
-// on type arguments that its unit might not import. What those mean follows
-// from the declarations of the units that wrote them.
+// Specialized methods depend on the units defining their type arguments,
+// even if the generic's unit doesn't import them.
 void Groups::add_specializations(Hasher& h, usize group) {
     Vec<String> names;
     UnorderedSet<const Module*> from;
@@ -331,10 +321,10 @@ String Groups::key(usize group, const String& imports) {
     }
     add_specializations(h, group);
     if (!group) {
-        // Private constants and helpers leave the shared storage as it is.
+        // Hash emitted storage so unrelated private edits don't invalidate group zero.
         String types = c.emit_types(nullptr, known_types);
         h.field(types).field(root().metadata).field(root().storage);
-        // Code of this group mentions its other callees by name.
+        // Include prototypes referenced by generated declarations and metadata.
         Mentions used;
         for (StringView text : {StringView(types), StringView(root().metadata), StringView(root().storage)}) used.scan(text);
         for (auto* m : c.order) {

@@ -190,8 +190,7 @@ static Hash128 command_key(const Options& opt, int argc, char** argv, bool share
 static int compile_unit(Options& o, Vec<Unit>* units, const char* object, const Config& cfg, Hash128 key,
                         FunctionPack& pack, bool quiet) {
     struct stat st;
-    // Pascal's entry point can be tiny even when the units it imports
-    // contribute tens of thousands of optimized functions.
+    // The main Pascal file size excludes imported units.
     if (cfg.enabled && key != Hash128{} && o.opt_level >= 2 && !o.link.debug
         && (o.pascal_program || (!stat(o.input, &st) && st.st_size >= (4 << 20)))) {
         Hasher object_key;
@@ -205,12 +204,10 @@ static int compile_unit(Options& o, Vec<Unit>* units, const char* object, const 
     return rc;
 }
 
-// A Pascal program names one input. Its unit graph determines the native
-// objects. Record the graph reads once, independently of each object's
-// native include dependencies and stamp. An object's name is the key of its
-// translation, so finding it in the index means the bodies need no binding.
+// Track the Pascal unit graph once and native dependencies per object.
+// Use translation keys as object names so cache hits skip body binding.
 struct PascalBuild {
-    Pascal::Program* program = nullptr; // freeing its graph would only delay the exit
+    Pascal::Program* program = nullptr; // retained until process exit
     Vec<String> names;
     f64 seconds = 0;
 
@@ -239,8 +236,7 @@ struct PascalBuild {
         seconds = std::chrono::duration<f64>(Clock::now() - start).count();
     }
 
-    // What an object imports is only known after translating it, so a fresh
-    // object is named once its worker has written that list.
+    // Compute the final object name once the worker records its imports.
     void name(Vec<String>& out, const String& dir, usize k, bool reuse) {
         String imports, key;
         if (reuse && read_regular_file(imports_path(dir, k), imports)) key = program->key(k, imports);
@@ -355,8 +351,8 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
                               k != count ? key : Hash128{}, pack, opt.time_json || opt.time_phases);
         Track::recorder = nullptr;
         if (dirty.size() == 1) reused = pack.funcs.hits.load(), generated = pack.funcs.misses.load();
-        // The key of a group covers the Pascal sources. The generated text only
-        // borrows the program's path, so the file itself may be replaced.
+        // Generated code reuses the input path. The group key already tracks
+        // Pascal source changes.
         if (opt.pascal_program) erase_if(rec.entries, [&](const auto& e) { return e.path == opt.input; });
         if (!rc && reuse) {
             // Publish after the atomic object rename. Tie the manifest to

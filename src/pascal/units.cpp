@@ -5,9 +5,8 @@
 
 namespace Ftl::Pascal {
 
-// Scans the units of a program on several threads before they are needed.
-// This follows `uses` clauses by their tokens and only guesses. A unit that
-// cannot be scanned silently is left for load() to scan and report.
+// Prescan likely dependencies in parallel using tokens from uses clauses.
+// Retry failures in load() with diagnostics enabled.
 class Preload {
     Scanner& scanner;
     std::mutex lock;
@@ -81,7 +80,7 @@ class Preload {
 public:
     Preload(Scanner& s, const String& path) : scanner(s) {
         queue.push_back({path, {}});
-        // Most programs only have a few units, not worth waking threads for.
+        // Avoid thread startup for small programs.
         work(8);
         if (!queue.empty()) parallel_team(jobs(), 0, [&] { work(SIZE_MAX); });
     }
@@ -95,8 +94,7 @@ public:
     }
 };
 
-// A dotted prefix can be a namespace, a unit, or a unit followed by
-// record/class names. Consume the longest visible unit name only.
+// Match the longest visible unit prefix. Remaining components may name nested types.
 Scope* Parser::unit_qualifier(At first) {
     if (!is(".")) return nullptr;
     String name = first->text();
@@ -148,8 +146,7 @@ void Parser::uses() {
     expect(";");
 }
 
-// Generated names must not depend on which other units a program has, or
-// objects compiled earlier could no longer be linked.
+// Keep symbol names stable across changes to the unit graph for incremental linking.
 static String unit_prefix(const Module& m) {
     if (m.program) return "u0_";
     String prefix = "u_";
@@ -164,8 +161,7 @@ static String unit_prefix(const Module& m) {
     return prefix + "_";
 }
 
-// Register each interface before visiting implementations. The latter may
-// have cycles, including an implementation importing its own dependents.
+// Register interfaces first because implementation dependencies can form cycles.
 Module* Compiler::load(const String& path, const String& builtin) {
     if (options.verbose) std::fprintf(stderr, "Compiling %s\n", path.c_str());
     Module* m = new Module;

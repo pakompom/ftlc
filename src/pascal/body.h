@@ -5,8 +5,7 @@
 
 namespace Ftl::Pascal::body {
 
-// Bound once per routine. Values still have a C++ spelling, but flow and
-// storage decisions use Pascal declarations, types and transfer targets.
+// Flow and storage analysis use Pascal symbols and types for bound expressions.
 enum class Op : u8 {
     Empty, List, Block, Call, Store, Update, If, While, Repeat, Counted, Elements,
     Enumerator, With, Case, Arm, Finally, Except, Handler, Raise, Reraise,
@@ -19,17 +18,17 @@ struct Statement {
     Symbol* symbol = nullptr; // handler variable, label or inline variable
     Type* match = nullptr; // typed exception handler
     Vec<Expr> args;
-    Vec<String> preparations; // owner captures emitted beside each bound reference
+    Vec<String> preparations; // temporaries that keep referenced storage alive
     Vec<Statement> parts;
     Unique<Assignment> store;
     Vec<StorageUse> uses;
-    String temp; // identity shared by implicit expressions in this construct
+    String temp; // shared temporary name for implicit expressions
     bool down = false, exhaustive = false;
 
-    // Filled after binding while the statement tree is stationary.
+    // Set after binding, once statement addresses are stable.
     Statement* parent = nullptr;
     Statement* target = nullptr;
-    u8 transfers = 0; // kinds of jump that must resume after this try
+    u8 transfers = 0; // bitmask of pending transfers through this try block
 
     Statement() = default;
     explicit Statement(Op kind, At origin = nullptr) : op(kind), at(origin) {}

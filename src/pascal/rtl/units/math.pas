@@ -298,8 +298,7 @@ begin
   else if A > B then Result := GreaterThanValue
   else Result := LessThanValue
 end;
-// Without an explicit tolerance, values agree to about four digits as Single
-// and twelve as Double. Below one the tolerance no longer shrinks with them.
+// Scale the default tolerance by the smaller magnitude, with a minimum scale of 1.
 const SingleTolerance = 1E-4; DoubleTolerance = 1E-12;
 function DefaultTolerance(A,B,Relative: Double): Double;
 var Smaller: Double;
@@ -312,7 +311,7 @@ begin Result := SameValue(A,B,DefaultTolerance(A,B,SingleTolerance)) end;
 function SameValue(A,B,Epsilon: Single): Boolean;
 begin
   if Epsilon = 0 then Epsilon := DefaultTolerance(A,B,SingleTolerance);
-  Result := (A = B) or (Abs(A - B) <= Epsilon) // equal infinities have no difference
+  Result := (A = B) or (Abs(A - B) <= Epsilon) // subtracting equal infinities yields NaN
 end;
 function IsZero(A: Single; Epsilon: Single): Boolean;
 begin
@@ -323,7 +322,7 @@ begin Result := SameValue(A,B,DefaultTolerance(A,B,DoubleTolerance)) end;
 function SameValue(A,B,Epsilon: Double): Boolean;
 begin
   if Epsilon = 0 then Epsilon := DefaultTolerance(A,B,DoubleTolerance);
-  Result := (A = B) or (Abs(A - B) <= Epsilon) // equal infinities have no difference
+  Result := (A = B) or (Abs(A - B) <= Epsilon) // subtracting equal infinities yields NaN
 end;
 function IsZero(A: Double; Epsilon: Double): Boolean;
 begin
@@ -336,7 +335,7 @@ begin Result := Ord(X > 0) - Ord(X < 0) end;
 function Sign(X: Single): TValueSign;
 begin Result := Ord(X > 0) - Ord(X < 0) end;
 function SimpleRoundTo(X: Single; Digits: Integer): Single;
-// Halves move away from zero.
+// Round ties away from zero.
 var Units: Single;
 begin
   Units := IntPower(10,-Digits);
@@ -356,7 +355,6 @@ end;
 function Ldexp(X: Single; Exponent: Integer): Single;
 begin Result := X*IntPower(2,Exponent) end;
 function SimpleRoundTo(X: Double; Digits: Integer): Double;
-// Halves move away from zero.
 var Units: Double;
 begin
   Units := IntPower(10,-Digits);
@@ -384,13 +382,12 @@ begin Quotient := Dividend div Divisor; Remainder := Dividend mod Divisor end;
 procedure DivMod(Dividend,Divisor: Cardinal; out Quotient,Remainder: Cardinal);
 begin Quotient := Dividend div Divisor; Remainder := Dividend mod Divisor end;
 function RandomRange(From,Limit: Integer): Integer;
-// Includes the lower of the two bounds and excludes the other.
+// Half-open interval [min, max) regardless of argument order.
 begin
   if From > Limit then Result := Limit + Random(From - Limit)
   else Result := From + Random(Limit - From)
 end;
 function RandomRange(From,Limit: Int64): Int64;
-// Includes the lower of the two bounds and excludes the other.
 begin
   if From > Limit then Result := Limit + Random(From - Limit)
   else Result := From + Random(Limit - From)
@@ -566,16 +563,15 @@ end;
 function Mean(const Data: array of Integer): Double;
 begin if Length(Data) = 0 then Result := 0 else Result := SumInt(Data)/Length(Data) end;
 function RoundTo(X: Double; Digits: Integer): Double;
-// Halves go to the even multiple, as with Round. A decimal fraction has no
-// exact factor, but its reciprocal does.
+// For negative Digits, scale by a positive power of ten to avoid
+// approximating the decimal fraction before rounding to even.
 var Units: Double;
 begin
   Units := IntPower(10,Abs(Digits));
   if Digits < 0 then Result := Round(X*Units)/Units else Result := Round(X/Units)*Units
 end;
 function RoundTo(X: Single; Digits: Integer): Single;
-// The nearest multiple of a power of ten. Each step has Single precision, so
-// a half that Single cannot represent can go either way.
+// Single-precision scaling can move a value across a rounding midpoint.
 var Multiple: Single;
 begin
   Multiple := IntPower(10,Digits);

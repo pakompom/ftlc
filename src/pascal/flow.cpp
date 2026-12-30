@@ -7,7 +7,7 @@ void Parser::intrinsic_access(const String& name, const Vec<Expr>& args) {
     const auto& facts = *builtin_facts(name);
     for (usize i = 0; i < args.size(); ++i) {
         const auto& arg = args[i];
-        // GetMem(Size) is a function. Read can start with a file.
+        // Treat Size in GetMem(Size) and Read's optional file argument as inputs.
         if (!arg.use || (name == "getmem" && args.size() == 1) || (!i && facts.writes == 0xff && arg.type->cpp == "PsFile")) continue;
         if (facts.has(facts.writes, i)) access(arg, Access::Write);
         else if (facts.has(facts.updates, i)) access(arg, Access::Update);
@@ -40,7 +40,6 @@ struct Control {
         return false;
     }
 
-    // Whether a statement follows a declaration in the same block.
     static bool declared_before(const Statement& declaration, const Statement* s) {
         for (; s->parent; s = s->parent)
             if (s->parent == declaration.parent) return &declaration < s;
@@ -54,8 +53,7 @@ struct Control {
             Statement* dest = s->target = pos->second;
             if (region(s) != region(dest))
                 error(*s->at, "goto crosses an exception block boundary", dest->at, "label defined here");
-            // Entry would skip the construction of the loop state, with
-            // receiver or case selector. Exiting these scopes is permitted.
+            // A jump into a loop, with or case would bypass initialization.
             for (auto* outer = dest->parent; outer; outer = outer->parent) {
                 if (outer->op != Op::Counted && outer->op != Op::Elements && outer->op != Op::Enumerator &&
                     outer->op != Op::With && outer->op != Op::Case) continue;
@@ -63,7 +61,6 @@ struct Control {
                 error(*s->at, "unsupported goto into a '" + outer->at->text() + "' statement",
                       dest->at, "label '" + dest->at->spelling() + "' is inside this statement");
             }
-            // The same holds for an inline variable in front of the label.
             for (const Statement* inner = dest; inner->parent; inner = inner->parent)
                 for (const auto& before : inner->parent->parts) {
                     if (&before == inner) break;
@@ -75,8 +72,7 @@ struct Control {
     }
 
     void transfer(Statement& s) {
-        // Only a transfer leaving a protected body goes through its
-        // cleanup. An inner loop still owns its own Break and Continue.
+        // Run cleanup only when the jump leaves the protected block.
         for (auto* child = &s; child->parent; child = child->parent) {
             auto& outer = *child->parent;
             if (outer.loop() && s.op != Op::Exit) {
@@ -117,10 +113,9 @@ struct Control {
     }
 };
 
-// Track possible assignments. A warning means no reachable predecessor
-// supplies a value, including at a join reached via a backwards goto.
-// Taking an address is a possible write. Escaping aliases and captured
-// storage are left out where a local graph cannot see the writer.
+// Warn only if no reachable path assigns a value. Treat address-taking
+// as a possible write and exclude variables that may be written outside
+// the local control-flow graph.
 struct Initialization {
     static constexpr u32 none = UINT32_MAX;
     struct Targets {
@@ -194,7 +189,7 @@ struct Initialization {
             break;
         }
         case Op::Counted: case Op::Elements: case Op::Enumerator: {
-            // Neither bound nor the enumerable is evaluated on a back edge.
+            // Evaluate loop bounds and the enumerable once, before the loop.
             target.stop = next;
             target.again = block();
             edge(i, target.again);
@@ -216,9 +211,8 @@ struct Initialization {
             break;
         }
         case Op::Finally: {
-            // Share the cleanup graph, including nested finally blocks.
-            // Only activate a continuation when its entry was reached.
-            // In particular, rethrowing must not create a normal return.
+            // Share the finally block across exits. Enable each outgoing edge only
+            // if its entry is reachable, so a rethrow cannot imply a normal return.
             u32 resume = block();
             u32 clean = build(s.parts[1], resume, target);
             auto route = [&](u32 destination) {
@@ -283,8 +277,7 @@ struct Initialization {
             }
         }
         u64 warned = 0;
-        // Blocks need not be numbered in source order. The tokens of one
-        // routine, including any included source, form a single sequence.
+        // Use token order for diagnostics. Block numbering may differ from source order.
         At first_read[64]{};
         if (warn_on(Warn::Uninitialized)) for (auto& b : blocks) {
             if (!b.reached || !b.statement) continue;
@@ -339,9 +332,6 @@ struct Initialization {
     }
 };
 
-// A scalar inline whose alternatives both assign the result has a saved
-// result slot in the caller's Delphi argument preparation. Inspect the
-// actual branches rather than just counting writes in the routine.
 static const Statement* single(const Statement& stmt) {
     auto* s = &stmt;
     while ((s->op == Op::Block || s->op == Op::List) && s->parts.size() == 1) s = &s->parts[0];
@@ -352,6 +342,8 @@ static bool writes_result(const Statement* s, Symbol* result) {
     return s->op == Op::Store && s->store->place.sym == result;
 }
 
+// Delphi saves the inline result during argument preparation when both
+// branches assign it.
 static bool selector(const Statement& root, Symbol* result) {
     const auto* s = single(root);
     if (writes_result(s, result)) return s->store->value.demand.selector;
@@ -363,11 +355,9 @@ static bool selector(const Statement& root, Symbol* result) {
 
 bool accessor(const Statement& root, Routine* proc) {
     if (!proc->accessor_candidate() || !proc->at->mode.inlining || !proc->children.empty()) return false;
-    // The library does not change between builds, so copying its small
-    // routines never costs a rebuild.
+    // Inlining small built-ins adds no dependency on another source unit.
     if (proc->scope->module && proc->scope->module->builtin) return proc->body.end - proc->body.begin <= 48;
-    // Accessors have no local state or parameter cleanup. Parameters only
-    // select storage; general arithmetic wrappers keep their unit boundary.
+    // Other accessors must be stateless and use arguments only to select storage.
     for (auto* v : proc->scope->vars)
         if (v->role != Role::Result && v->name != "self" &&
             !std::ranges::any_of(proc->params, [&](const Param& p) { return p.name == v->name; })) return false;

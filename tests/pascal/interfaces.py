@@ -17,7 +17,7 @@ type
     destructor Destroy; override;
     procedure Talk;
   end;
-  { One interface comes from an object, another from an interface. }
+  { Delegate ITalk through class and interface properties. }
   TByClass = class(TInterfacedObject, ITalk, ICount)
     Voice: TVoice;
     function Count: Integer;
@@ -28,7 +28,7 @@ type
     function GetVoice: ITalk;
     property AsTalk: ITalk read GetVoice implements ITalk;
   end;
-  { Shares the count of its owner. }
+  { TPart delegates reference counting to its owner. }
   TPart = class(TAggregatedObject, ITalk)
     procedure Talk;
     destructor Destroy; override;
@@ -135,7 +135,7 @@ type
   generic IBox<T> = interface
     function Get: T;
   end;
-  { Two interfaces want a method with the same name. }
+  { Resolve IRead.Close and IWrite.Close separately. }
   TBoth = class(TInterfacedObject, IRead, IWrite)
     procedure IRead.Close = CloseRead;
     procedure IWrite.Close = CloseWrite;
@@ -158,7 +158,7 @@ type
   INodeEx = interface(INode)
     function Link: INodeEx;
   end;
-  { The inherited Link keeps its own implementation. }
+  { Remap INodeEx.Link without changing INode.Link. }
   TNode = class(TInterfacedObject, INodeEx)
     function INodeEx.Link = LinkEx;
     function Link: INode;
@@ -172,7 +172,7 @@ type
     procedure Put(Value: Integer); overload; virtual;
     procedure Put(const Value: string); overload; virtual;
   end;
-  { Hides one of the methods that the interface needs. }
+  { The override hides the inherited string overload. }
   TPairEx = class(TPair, IPair)
     procedure Put(Value: Integer); override;
   end;
@@ -294,7 +294,7 @@ var Item: TItem;
 begin
   WriteLn('uncounted');
   Item := TItem.Create('f');
-  { The first of these keeps the object for the second. }
+  { The first interface temporary must keep Item alive through the second cast. }
   (Item as IItem).Show;
   (Item as IItem).Show;
   WriteLn('end')
@@ -381,12 +381,12 @@ type
     procedure One;
   end;
   {$interfaces com}
-  { Queries only find the interfaces a class lists. }
+  { Queries must exclude the inherited IOne interface. }
   TTwo = class(TInterfacedObject, ITwo, IText)
     procedure One;
     procedure Two;
   end;
-  { Answers for itself and counts nothing. }
+  { Custom QueryInterface without reference counting. }
   TOwn = class(TObject, IInterface, IOne)
     function QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl;
     function _AddRef: LongInt; cdecl;
@@ -512,8 +512,7 @@ begin T := TTwo.Create; Two := T; One := Two; { here } end.
 
 
 def test_release_with_similar_names(compiler, work):
-    # A call can fill a variable directly even if its argument is a variable
-    # whose generated name starts with the same characters.
+    # A shared name prefix must not count as an alias of the result variable.
     count = range(14)
     check(compiler, work, """program Similar;
 type TItem = class(TInterfacedObject) N: Integer; destructor Destroy; override; end;

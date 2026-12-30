@@ -3,8 +3,7 @@
 
 namespace Ftl::Pascal {
 
-// The library is ordinary source: Pascal units in units/ and the C++ support
-// code they call in runtime/. Add a unit by adding its file and an entry here.
+// Register embedded Pascal units from units/ and C++ runtime helpers from runtime/ here.
 namespace library {
 
 constexpr char basemath[] = {
@@ -155,8 +154,7 @@ StringView library_name(StringView name) {
     return library_unit(known).empty() ? name : known;
 }
 
-// This prelude is compiled with the program. No runtime source search path
-// or Pascal installation is consulted when the compiler is run.
+// Embed the runtime prelude so compilation needs no external Pascal installation.
 StringView runtime() { return {library::prelude, sizeof library::prelude}; }
 StringView variant_runtime() { return {library::variant_storage, sizeof library::variant_storage}; }
 StringView image_runtime() { return {library::jpeg_writer, sizeof library::jpeg_writer}; }

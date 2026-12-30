@@ -1,10 +1,9 @@
-// An object has one table pointer at offset zero. A class reference is
-// the table itself. The first five slots correspond to TObject below.
+// Object offset zero stores the VMT pointer. Class references point directly
+// to the VMT. TObject reserves the first five virtual slots.
 struct PsObject;
 using PsCode = void(*)();
 struct PsInterfaceSlot { PsCode direct; int slot; };
-// TGUID. An interface without one is only the same as itself, and a CORBA
-// interface goes by its text.
+// Identify interfaces by GUID, CORBA string ID or a unique declaration tag.
 struct PsGuid { unsigned char bytes[16]; };
 struct PsInterfaceId {
     PsGuid guid;
@@ -13,9 +12,9 @@ struct PsInterfaceId {
 struct PsInterfaceTable {
     const PsInterfaceId* id;
     const PsInterfaceSlot* methods;
-    // Stores the interface that a property supplies instead of methods.
+    // Property getter for a delegated interface.
     void (*supply)(PsObject*, void*);
-    bool listed; // or just an ancestor of a listed one
+    bool listed; // explicitly listed interfaces support queries
 };
 struct PsVmt {
     PsVmt* parent;
@@ -24,9 +23,9 @@ struct PsVmt {
     PsObject* (*initialize)(PsVmt*);
     void (*finalize)(PsObject*);
     const PsInterfaceTable* interfaces;
-    // The class's own QueryInterface, _AddRef and _Release.
+    // Custom QueryInterface, _AddRef and _Release slots.
     const PsInterfaceSlot* counting;
-    void* info; // see rtti.h, nullptr if the name says it all
+    void* info; // null until RTTI is emitted or requested
     unsigned id, count;
     // Pointers to the virtual methods follow the header.
     PsCode* slots() { return (PsCode*)(this + 1); }
@@ -34,8 +33,7 @@ struct PsVmt {
 template<int N> struct PsClass : PsVmt { PsCode methods[N]; };
 struct PsObject { PsVmt* vmt; };
 
-// A record method can be invoked on a variable, a const parameter, or a
-// temporary returned by a function. Keep that receiver alive for the call.
+// Bind by const reference to accept temporary record receivers for the duration of a call.
 template<class T> T* ps_record_self(const T& value) { return const_cast<T*>(&value); }
 
 inline PsVmt* ps_class(PsObject* obj) { return obj->vmt; }
@@ -45,7 +43,7 @@ inline PsStr ps_class_name(PsVmt* c) { return PsStr(c->name); }
 inline long long ps_instance_size(PsVmt* c) { return c->size; }
 #define PS_UNNUMBERED (~0u)
 #if defined(PS_DYNAMIC_CLASSES)
-// A specialization made by a routine body has no number of its own.
+// Walk unnumbered late specializations before testing the ancestor's ID range.
 inline bool ps_inherits(PsVmt* c, PsVmt* parent) {
     if (!parent) return false;
     while (c && c != parent && c->id == PS_UNNUMBERED) c = c->parent;
@@ -86,8 +84,8 @@ inline void ps_object_destroy(PsObject*) {}
 inline void ps_after_construction(PsObject*) {}
 inline void ps_before_destruction(PsObject*) {}
 
-// Only the outer constructor allocates and only the outer destructor
-// releases storage. An inherited call invokes its method body directly.
+// Only the outermost constructor or destructor manages storage.
+// Inherited calls invoke the method body directly.
 using PsLife = void(*)(PsObject*);
 using PsAllocator = PsObject*(*)(PsVmt*);
 inline void ps_destroy(PsObject* p, bool constructed) {
@@ -126,7 +124,7 @@ inline PsObject* ps_as(PsObject* obj, PsVmt* c) {
     if (obj && !ps_is(obj, c)) ps_invalid_cast();
     return obj;
 }
-// Abstract slots hold a routine that raises, so a call needs no test.
+// Abstract slots point to a shared error handler.
 inline PsCode ps_method(PsVmt* cls, int slot) { return cls->slots()[slot]; }
 template<class T> PsVmt* ps_table(T* p) { return p->vmt; }
 inline PsVmt* ps_table(PsVmt* c) { return c; }
@@ -136,10 +134,7 @@ inline PsCode ps_slot_code(PsObject* obj, const PsInterfaceSlot& entry) {
     return entry.slot >= 0 ? ps_method(obj, entry.slot) : entry.direct;
 }
 
-// The managed interface value has a single owning object pointer. Each
-// implementing class supplies the bindings for its declared interfaces.
-// This is a private Pascal ABI, not a native COM pointer.
-// TInterfacedObject declares the count as its first field.
+// TInterfacedObject stores the reference count immediately after the VMT pointer.
 struct PsCounted : PsObject { int32_t refs; };
 inline PsObject* ps_iface_new(PsVmt* c) {
     auto* obj = (PsCounted*)ps_new_instance(c);
@@ -173,6 +168,7 @@ inline int ps_release(PsObject* obj) {
     auto* own = obj->vmt->counting;
     return __builtin_expect(own != nullptr, 0) ? ps_count_custom(obj, own[2]) : ps_count_down(obj);
 }
+// Managed interfaces store an owning object pointer and dispatch through the class table.
 struct PsInterface {
     PsObject* object;
     PsInterface(decltype(nullptr) = nullptr) : object(nullptr) {}
@@ -202,9 +198,8 @@ struct PsInterface {
     operator PsObject*() const { return object; }
     explicit operator uintptr_t() const { return (uintptr_t)object; }
 };
-// Keeps the result of an expression until the routine returns. An object that
-// does not count references can be freed by hand before that, so remember how
-// to release it.
+// Cache the release callback until routine exit. Manually freed objects
+// may no longer have a valid VMT at that point.
 struct PsHeld {
     PsInterface value;
     int (*release)(PsObject*) = nullptr;
@@ -226,7 +221,7 @@ inline const PsInterface& ps_hold(PsHeld& slot, PsInterface&& next) {
     slot.release = __builtin_expect(own != nullptr, 0) ? (int (*)(PsObject*))ps_slot_code(obj, own[2]) : nullptr;
     return slot.value;
 }
-// A CORBA interface is a plain reference to the object behind it.
+// CORBA interfaces are non-owning object references.
 struct PsRawInterface {
     PsObject* object;
     PsRawInterface(decltype(nullptr) = nullptr) : object(nullptr) {}
@@ -239,8 +234,7 @@ inline bool ps_no_guid(const PsGuid& id) {
     static constexpr PsGuid none{};
     return ps_same_guid(&id, &none);
 }
-// Interfaces are equal if they have the same GUID. Nearly always both sides
-// come from one declaration though, and share its address.
+// Fall back to GUID or string comparison when interface ID addresses differ.
 __attribute__((noinline)) inline const PsInterfaceTable* ps_find_equal(PsVmt* v, const PsInterfaceId* id) {
     for (bool raw = ps_no_guid(id->guid); v; v = v->parent)
         if (auto* i = v->interfaces)
@@ -295,7 +289,6 @@ template<class G> int ps_query_interface(PsObject* obj, const G& id, void* dest)
 template<class G> bool ps_get_interface(PsObject* obj, const G& id, void* dest) {
     return ps_query_interface(obj, id, dest) == 0;
 }
-// Leaves the reference uncounted.
 template<class G> bool ps_get_interface_weak(PsObject* obj, const G& id, void* dest) {
     auto* i = ps_find_guid(obj->vmt, id);
     *(PsRawInterface*)dest = i ? PsRawInterface(ps_interface<PsInterface>(obj, i->id).object) : PsRawInterface();
@@ -307,8 +300,7 @@ template<class S> bool ps_get_interface_by_text(PsObject* obj, const S& text, vo
     else *(PsRawInterface*)dest = i ? ps_interface<PsRawInterface>(obj, i->id) : PsRawInterface();
     return i != nullptr;
 }
-// "as" and casts from another interface ask the object, which can have a
-// QueryInterface of its own.
+// Honor custom QueryInterface implementations for 'as' and interface casts.
 template<class I> I ps_other_interface(PsObject* obj, const PsInterfaceId* id) {
     if (!obj) return {};
     if constexpr (std::is_same_v<I, PsInterface>)
@@ -321,7 +313,7 @@ template<class I> I ps_other_interface(PsObject* obj, const PsInterfaceId* id) {
     if (!ps_supports(obj, id)) ps_invalid_cast();
     return ps_interface<I>(obj, id);
 }
-// A class that lists IInterface has its own way to answer for its objects too.
+// Class casts use QueryInterface when the class explicitly supports IInterface.
 template<class I> I ps_class_interface(PsObject* obj, const PsInterfaceId* id) {
     static constexpr PsInterfaceId base{{{0,0,0,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46}},nullptr};
     if (obj && obj->vmt->counting && ps_supports(obj, &base)) return ps_other_interface<I>(obj, id);
@@ -338,8 +330,8 @@ decltype(auto) ps_interface_call(PsObject* obj, const PsInterfaceId* id, int slo
     return ((F)ps_interface_code(obj, id, slot))(obj, (A&&)args...);
 }
 
-// A destructor that raises replaces the exception that stopped the
-// construction. That is only possible once a handler has caught it.
+// Destroy inside the catch handler so a destructor exception can replace
+// the constructor exception.
 [[noreturn]] __attribute__((noinline, cold)) inline void ps_abandon(PsObject* p, bool constructed) {
     ps_destroy(p, constructed);
     throw;
@@ -362,8 +354,7 @@ template<class F, class T, class... A> decltype(auto) ps_virtual(T* p, int slot,
     F fn = (F)ps_method(ps_table(p), slot);
     return fn(p, (A&&)args...);
 }
-// An old-style object holds its table wherever its first virtual method,
-// constructor or destructor was declared.
+// The first ancestor that requires a VMT determines its offset in an old-style object.
 template<class T, class F, class... A> void ps_object_init(T& p, PsVmt* cls, F fn, A&&... args) {
     p.vmt = cls;
     fn(&p, (A&&)args...);
@@ -384,7 +375,7 @@ template<class F> struct PsMethod {
     }
 };
 
-// Storage of a call that its closures share by reference.
+// Captured frame storage shared by closures.
 template<class T> struct PsBox {
     T* cell;
     explicit PsBox(T* p) : cell(p) {}
@@ -400,8 +391,8 @@ template<class R, class... A> struct PsClosure {
     int refs = 1;
 };
 
-// "reference to function": one counted pointer to a closure. A routine or
-// method pointer converts through a closure that stores it.
+// A reference to function stores one reference-counted closure pointer.
+// Wrap routine and method pointers in closures on conversion.
 template<class R, class... A> struct PsReference {
     using Closure = PsClosure<R, A...>;
     Closure* target = nullptr;

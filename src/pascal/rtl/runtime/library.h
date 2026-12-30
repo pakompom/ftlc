@@ -153,7 +153,7 @@ PS_RTL PsStr ps_trim_range(const PsStr& s, bool left, bool right) {
 PS_RTL PsStr ps_trim_left(const PsStr& s) { return ps_trim_range(s,true,false); }
 PS_RTL PsStr ps_trim_right(const PsStr& s) { return ps_trim_range(s,false,true); }
 PS_RTL PsStr ps_trim(const PsStr& s) { return ps_trim_range(s,true,true); }
-// Only letters between `first` and `last` change, so a string without any is shared.
+// Reuse the input buffer if no character needs conversion.
 PS_LOCAL PsStr ps_change_case(const PsStr& s, char first, char last) {
     intptr_t i=0, n=s.size();
     while (i<n && (s[i]<first || s[i]>last)) ++i;
@@ -167,8 +167,7 @@ PS_LOCAL PsStr ps_change_case(const PsStr& s, char first, char last) {
 PS_RTL PsStr ps_lower_case(const PsStr& s) { return ps_change_case(s,'A','Z'); }
 PS_RTL PsStr ps_upper_case(const PsStr& s) { return ps_change_case(s,'a','z'); }
 
-// Move `count` items of a list from one place to another. Those in between
-// make room. References move along with their bytes.
+// Move a contiguous range by rotating bytes without changing reference counts.
 PS_RTL void ps_move_items(void* items, intptr_t size, intptr_t from, intptr_t to, intptr_t count) {
     if (from == to || count <= 0) return;
     char small[256], *p = (char*)items;
@@ -446,8 +445,7 @@ PS_RTL PsStr ps_current_dir() {
     return PsStr();
 }
 
-// Joining and normalizing the name lexically also works for files that
-// do not exist yet. realpath would require the complete path to exist.
+// Normalize lexically because realpath requires the path to exist.
 PS_RTL PsStr ps_expand_file_name(PsStr p) {
     if (p[0]!='/') p=ps_current_dir()+PsStr("/")+p;
     PsStr r;

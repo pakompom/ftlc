@@ -113,8 +113,8 @@ end.
 
 
 def test_default_code_page(compiler, work):
-    # Assigning wide text uses the selected code page. UTF8Encode and
-    # UTF8Decode name theirs, whatever the operand is marked with.
+    # Wide string assignment uses the selected code page. UTF8Encode and
+    # UTF8Decode explicitly target and read UTF-8, respectively.
     check(compiler, work, """
 program Pages;
 {$mode delphi}
@@ -164,7 +164,7 @@ end.
 
 
 def test_sum_order(compiler, work):
-    # A sum of two reads a variable on the left last. A longer one saves it.
+    # Binary concatenation reads a simple left variable last. Longer chains save it first.
     source = """
 program Order;
 {$mode delphi}
@@ -190,7 +190,7 @@ end.
 
 
 def test_character_tables(compiler, work):
-    # Joined text fills the elements of a character array constant.
+    # Initialize a character array constant from concatenated strings.
     check(compiler, work, """
 program Tables;
 const
@@ -217,7 +217,7 @@ begin
   T := ''; for I := 1 to 1000 do T := T + Chr(97 + I mod 26); WriteLn(S = T);
   SetLength(S, 0); WriteLn(S = '');
   W := 'ab'; UniqueString(W); SetLength(W, 4); W[4] := 'd'; WriteLn(Ord(W[3]), W[4], Length(W));
-  // An unchanged result can share its text, but not a later change.
+  // Unchanged results share storage until the first write.
   S := 'low er'; UniqueString(S); T := LowerCase(S); T[1] := 'L'; WriteLn(S, '|', T);
   T := Trim(S); T[1] := 'T'; WriteLn(S, '|', T);
   WriteLn(UpperCase('aZ[z{1'), LowerCase('Az[Z@1'), Trim('  '), '|')

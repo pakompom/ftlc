@@ -1,9 +1,8 @@
 unit NumberText;
-{ Decimal text of real and Currency values. SysUtils builds its public
-  conversion and formatting routines on these. }
+{ Decimal formatting helpers for SysUtils. }
 interface
 type
-  { The value 0.Digits * 10^Exponent. Zero has no digits. }
+  { Magnitude = 0.Digits * 10^Exponent. Zero has an empty digit string. }
   TDecimal = record
     Digits: AnsiString;
     Exponent: Integer;
@@ -13,28 +12,27 @@ type
 const
   MaxDecimals = 18;
 
-{ False for NaN and the infinities, whose text it returns. }
+{ For nonfinite inputs, set Text and return False. }
 function Finite(Value: Double; out Text: AnsiString): Boolean;
-{ Text of up to 15 digits starts from the value rounded to 15 digits. Only
-  longer text shows all 17 stored ones. Narrow says that the value was a
-  Single, which has 8 and 10 instead. }
+{ Round to 15 significant digits for Double or 8 for Single (Narrow).
+  Higher requested precision uses all 17 or 10 digits respectively. }
 function ToDecimal(Value: Double; Precision: Integer; Narrow: Boolean): TDecimal; overload;
 function ToDecimal(Value: Currency): TDecimal; overload;
 { Keep the first Count digits, rounding half away from zero. }
 procedure RoundDigits(var D: TDecimal; Count: Integer);
 
 function FixedText(Value: Double; Narrow: Boolean; Decimals: Integer): AnsiString; external name 'ps_fixed';
-{ Change the point of a fixed text and separate its thousands. Returns False
-  for a negative value, and always leaves out the sign. }
+{ Apply decimal and thousands separators and strip the sign.
+  Return False for negative nonzero values. }
 function Punctuate(var S: AnsiString; Point, Group: AnsiChar): Boolean;
-{ These two leave out the sign. }
+{ Both formats omit the sign. }
 function ExponentText(D: TDecimal; Precision, ExponentDigits: Integer; Point: AnsiChar): AnsiString;
 function GeneralText(D: TDecimal; Precision: Integer; Point: AnsiChar): AnsiString;
-{ Place an amount and a currency symbol as in TFormatSettings. }
+{ Apply the currency symbol and sign layout from TFormatSettings. }
 function CurrencyText(const Amount, Symbol: AnsiString; Negative: Boolean; Format, NegativeFormat: Byte): AnsiString;
-{ One section of a FormatFloat pattern, applied to the magnitude. }
+{ Format the magnitude using one FormatFloat section. }
 function PatternText(const Pattern: AnsiString; D: TDecimal; Point, Group: AnsiChar): AnsiString;
-{ The section of a pattern for a value, or '' for the general format. }
+{ Select a format section or return '' for general format. }
 function PatternSection(const Pattern: AnsiString; const D: TDecimal; out Signed: Boolean): AnsiString;
 function HasExponent(const Pattern: AnsiString): Boolean;
 
@@ -235,7 +233,7 @@ var
   I, Start, Places, Decimals, FirstZero, LastZero, Position, Exponent: Integer;
   Fraction, Grouped, Scientific, Started, Vanished: Boolean;
 
-  { Digit of the pattern position N, counted down from the point. }
+  { N counts integer digits from the decimal point, starting at 1. }
   procedure Integral(N: Integer);
   begin
     Result := Result + DigitAt(D, D.Exponent - N + 1);
@@ -273,7 +271,7 @@ begin
     end;
     SkipItem(Pattern, I)
   end;
-  { Now the number of integer digits that are always shown. }
+  { Convert the first zero's position to the minimum integer width. }
   if FirstZero > 0 then FirstZero := Places - FirstZero + 1;
   Vanished := Length(D.Digits) > 0;
   Exponent := 0;
@@ -285,7 +283,7 @@ begin
     FirstZero := Places
   end else RoundDigits(D, D.Exponent + Decimals);
   Vanished := Vanished and (Length(D.Digits) = 0);
-  { Decimals after the last required one appear only up to the last digit. }
+  { Suppress trailing optional zeros unless rounding reduced a nonzero value to zero. }
   if Vanished then LastZero := Decimals
   else if Length(D.Digits) - D.Exponent > LastZero then LastZero := Length(D.Digits) - D.Exponent;
 
@@ -301,7 +299,7 @@ begin
           Inc(Position);
           if Position <= LastZero then Result := Result + DigitAt(D, D.Exponent + Position)
         end else begin
-          { The first position also takes the digits in front of it. }
+          { Emit excess leading digits at the first placeholder. }
           Start := Places - Position;
           if not Started and (D.Exponent > Start) then Start := D.Exponent;
           Started := True;

@@ -166,8 +166,7 @@ begin
   if (x <> 1.00000011920928955078125) or (x <> y) or (x <> z) then Halt(8)
 end.
 """)
-    # Sharing is a code size policy. Only the scoped addition may call
-    # the shared helper, even though all three results are identical.
+    # Only the addition inside the directive's scope should call the shared helper.
     cpp = subprocess.check_output([compiler, "--emit-cpp", "main.pas"], cwd=work, text=True)
     body = cpp.split('"<Pascal declarations>"', 1)[1]
     calls = [line for line in body.splitlines() if " = " in line and
@@ -603,7 +602,7 @@ end.
 
 
 def test_checked_steps(compiler, work):
-    # $Q+ covers every way to leave the range of a 64-bit integer.
+    # Check signed and unsigned 64-bit overflow with $Q+.
     check(compiler, work, """
 program Steps;
 {$mode delphi}
@@ -655,8 +654,8 @@ end.
 
 
 def test_mixed_division(compiler, work):
-    # A signed divisor or dividend makes the division signed, unless it is a
-    # constant that fits a QWord. Other operators stay unsigned.
+    # With a QWord operand, a signed Integer forces signed div and mod
+    # unless it's a nonnegative constant.
     check(compiler, work, """
 program Quotient;
 {$mode delphi}

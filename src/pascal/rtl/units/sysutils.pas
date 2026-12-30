@@ -234,7 +234,7 @@ var
   ShortDayNames: TWeekNameArray absolute DefaultFormatSettings.ShortDayNames;
   LongDayNames: TWeekNameArray absolute DefaultFormatSettings.LongDayNames;
   TwoDigitYearCenturyWindow: Word absolute DefaultFormatSettings.TwoDigitYearCenturyWindow;
-  { The accepted spellings. An empty list means TRUE and FALSE. }
+  { Boolean spellings default to TRUE and FALSE for empty lists. }
   TrueBoolStrs, FalseBoolStrs: array of string;
   BackTraceStrFunc: TBackTraceStrFunc;
 procedure Abort;
@@ -391,7 +391,7 @@ function StrRScan(P: PAnsiChar; C: AnsiChar): PAnsiChar;
 function StrPos(P,Part: PAnsiChar): PAnsiChar;
 function StrUpper(P: PAnsiChar): PAnsiChar;
 function StrLower(P: PAnsiChar): PAnsiChar;
-{ These buffers know their size. }
+{ StrAlloc stores the buffer size immediately before the returned pointer. }
 function StrAlloc(Size: Cardinal): PAnsiChar;
 function StrBufSize(P: PAnsiChar): Cardinal;
 function StrNew(P: PAnsiChar): PAnsiChar;
@@ -672,8 +672,7 @@ begin
   Pointer(Obj) := nil;
   Old.Free
 end;
-{ Text of numbers. A fixed style starts from the digits that Write shows, the
-  others from a decimal. }
+{ Fixed formats use the same digits as Write. Other formats use TDecimal. }
 function FixedStyle(S: string; Style: TFloatFormat; const Settings: TFormatSettings): string;
 var Positive: Boolean; Group: Char;
 begin
@@ -919,8 +918,7 @@ begin if not TryStrToCurr(S,Result,Settings) then Result := Default end;
 function StrToCurrDef(const S: string; Default: Currency): Currency;
 begin Result := StrToCurrDef(S,Default,DefaultFormatSettings) end;
 
-{ A specifier is %[index:][-][width][.precision]type. The index also moves the
-  position from which later specifiers take their arguments. }
+{ An explicit index in %[index:][-][width][.precision]type resets the argument cursor. }
 function Format(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string;
 var
   P, Start, Next, Width, Precision: Integer;
@@ -1585,8 +1583,7 @@ begin
 end;
 function Shorter(A, B: Integer): Integer;
 begin if A < B then Result := A else Result := B end;
-{ After an hour, m counts minutes. A separator keeps the context, any other
-  text ends it. }
+{ After an hour field, m denotes minutes. Separators preserve this context. }
 function DateText(const Fmt: string; Value: TDateTime; const Settings: TFormatSettings;
   Options: TFormatDateTimeOptions; ForceTime: Boolean): string;
 var Year,Month,Day,Hour,Minute,Second,MS: Word;
@@ -1735,8 +1732,8 @@ begin Result := DateText('tt',Value,Settings,[],False) end;
 
 type
   TDateParse = (dpValid,dpFormat,dpRange);
-{ Missing fields come from the current date. A year of two digits is the one
-  in the century that starts TwoDigitYearCenturyWindow years ago. }
+{ Default missing fields to the current date. The two-digit year window
+  starts TwoDigitYearCenturyWindow years before the current year. }
 function ParseDate(const S,Pattern: string; Separator: Char; out Value: TDateTime): TDateParse;
 var
   Fields: array[1..3] of Integer;
@@ -1867,7 +1864,7 @@ begin if not TryStrToTime(S,Result,Separator) then InvalidTime(S) end;
 function StrToTime(const S: string; const Settings: TFormatSettings): TDateTime;
 begin if not TryStrToTime(S,Result,Settings) then InvalidTime(S) end;
 
-{ Text without a space is a date, or a time if it has a time separator. }
+{ Parse a single field as a time if it contains a time separator. }
 procedure SplitDateTime(const S: string; Separator: Char; out DatePart,TimePart: string);
 var I: Integer;
 begin
@@ -1946,7 +1943,7 @@ begin Result := (Instance <> nil) and (Instance.QueryInterface(IID,Intf) = S_OK)
 function Supports(const Instance: TObject; const IID: TGUID; out Intf): Boolean;
 var Itself: IInterface;
 begin
-  { An object that lists IInterface can have its own way to answer. }
+  { Use the object's QueryInterface implementation when available. }
   if Instance = nil then Exit(False);
   if Instance.GetInterface(IInterface,Itself) then Result := Itself.QueryInterface(IID,Intf) = S_OK
   else Result := Instance.GetInterface(IID,Intf)
@@ -1969,7 +1966,7 @@ function CreateGUID(out Id: TGUID): Integer;
 var I: Integer; Bytes: array[0..15] of Byte absolute Id;
 begin
   for I := 0 to 15 do Bytes[I] := RandomByte;
-  { Version 4 of the RFC 4122 variant: random. }
+  { Random UUID (RFC 4122 version 4). }
   Id.D3 := Id.D3 and $0FFF or $4000;
   Id.D4[0] := Id.D4[0] and $3F or $80;
   Result := 0

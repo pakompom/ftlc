@@ -5,8 +5,8 @@ namespace Ftl::Pascal {
 
 namespace intr {
 
-// Keep a real literal's low bits until the conversion itself. A value
-// immediately below an integer can become that integer in binary64.
+// Keep binary80 precision until conversion. Rounding to binary64 first
+// can change the integer part.
 static Expr real_constant(Type* t, X87Bits v) {
     Expr e(t, real_code(v));
     e.real = v;
@@ -14,9 +14,8 @@ static Expr real_constant(Type* t, X87Bits v) {
     return e;
 }
 
-// Pure PC24 expressions fold in binary80. Scale the radicand so that its
-// integer square root is a normalized 64-bit significand. Even the square
-// root of a subnormal input has a normal binary80 exponent.
+// Scale the radicand for a normalized 64-bit integer root. Even the
+// smallest positive binary80 subnormal has a normal square root.
 static X87Bits constant_sqrt(X87Bits v) {
     if (v.zero()) return v;
     int exponent = v.se - 16383;
@@ -36,7 +35,7 @@ static X87Bits constant_sqrt(X87Bits v) {
     return {root, u16(16383 + (exponent >> 1))};
 }
 
-// Constants fold in Double. LEGACYPC24 code computed them on the x87.
+// Fold in Double by default and in binary80 for LEGACYPC24.
 static Optional<Expr> fold_real(const Builtins& b, const String& name, X87Bits v, bool x87) {
     if (!x87) v = x87_from_double(x87_to_f64(v));
     if (name == "abs") {
@@ -77,8 +76,7 @@ static bool checked_width(const Type* t, const Mode& mode) {
 }
 static String flag(bool b) { return b ? "true" : "false"; }
 
-// ObjFPC checks embedded storage recursively. Delphi accepts records with
-// file fields, but a file itself is never a Default operand.
+// Default rejects files in both modes. ObjFPC also rejects nested file fields.
 static bool default_field(Type* t, UnorderedSet<Type*>& visited) {
     if (t->kind == Kind::Array) return default_field(t->base, visited);
     if (t->kind == Kind::Record && visited.insert(t).second)
@@ -87,7 +85,7 @@ static bool default_field(Type* t, UnorderedSet<Type*>& visited) {
     return !rtti::file_type(t);
 }
 
-// Whether a value counts references that a plain copy would miss.
+// A bitwise copy would bypass reference counting for these types.
 static bool holds_references(Type* t) {
     if (t->kind == Kind::Array) return holds_references(t->base);
     if (t->kind == Kind::Record)
@@ -111,8 +109,8 @@ static String format(Parser& p, const Expr& e, String& code, String& width, bool
     String x = e.code, precision = "-1";
     width = "-1";
     if (e.format) {
-        // Evaluate calls before simple loads. Write processes the value
-        // before the qualifiers. Str passes its arguments in reverse.
+        // Evaluate calls before simple loads. Write evaluates value, width,
+        // then precision. Str reverses that order.
         auto save = [&](const Expr& part, String& value) {
             if (part.type) value = part.effect ? p.capture(code, part, part.type, part.code) : part.code;
         };
@@ -122,7 +120,7 @@ static String format(Parser& p, const Expr& e, String& code, String& width, bool
         save(f.width, width);
         if (str) save(e, x);
         else save(f.precision, precision);
-        // Both the formatter and the output routine can consume the width.
+        // Both formatting and output may read the width.
         if (!f.width.effect && !f.width.constant)
             width = p.capture(code, f.width, f.width.type, f.width.code);
     }
@@ -168,12 +166,10 @@ static String io(Parser& p, const String& name, const Vec<Expr>& args, const Str
             if (!e.writable()) error(*at, "read requires a variable");
             String dst = e.target();
             if (t->real() || t->kind == Kind::Int) {
-                // FPC reads a native-width number before narrowing it to the
-                // destination. Reuse assignment conversions, including {$R+}.
+                // Read at native width, then apply assignment conversions and range checks.
                 Type* raw = t->real() ? p.b.dbl : t->uns ? p.b.u64 : p.b.i64;
                 if (t->cpp == raw->cpp && !t->base) {
-                    // A direct output parameter is written even when the
-                    // conversion subsequently raises a checked I/O error.
+                    // Direct reads update the destination even on checked I/O errors.
                     code += "ps_read_number(" + file + "," + dst + "," + ck + ");";
                 } else {
                     if (e.effect) dst = p.capture(code, e, t, dst, true);
@@ -199,8 +195,7 @@ static String io(Parser& p, const String& name, const Vec<Expr>& args, const Str
 
 } // namespace intr
 
-// One call of a built-in routine. Each table entry below names the function
-// that checks the arguments of a call and writes its code.
+// Argument checking and code generation for one intrinsic call.
 struct Builtin {
     Parser& p;
     Compiler& c;
@@ -211,7 +206,7 @@ struct Builtin {
     const At at;
     const usize n;
     const Mode& mode;
-    const String ck; // argument for the runtime, whether to raise I/O errors
+    const String ck; // runtime I/O checking flag
     const bool pc;
     Expr none{};
     Expr& a; // the first argument, if any
@@ -226,7 +221,6 @@ struct Builtin {
     [[noreturn]] void wrong_count() const { error(*at, "wrong number of arguments for '" + name + "'"); }
     Expr convert(Expr e, Type* to) { return p.convert(std::move(e), to); }
 
-    // The code of an argument, as it is needed for the call.
     String as(usize i, Type* to) { return convert(args[i], to).code; }
     String integer(usize i) {
         if (args[i].type->kind == Kind::Proc) return as(i, b.i64);
@@ -261,8 +255,6 @@ struct Builtin {
         return b.str;
     }
 
-    // A call with effects of its own, without a value, or with only those
-    // effects that its arguments have.
     Expr result(Type* type, String code) const {
         Expr e(type, std::move(code));
         e.effect = true;
@@ -418,7 +410,7 @@ Expr Builtin::bit_size_of() {
 
 Expr Builtin::type_info() {
     auto info = c.type_info(t);
-    // A specialization can test its argument for having any.
+    // Allow generic code to test for missing RTTI with TypeInfo(T) = nil.
     if (!info && p.proc && p.proc->specialization_depth) return convert(Expr(b.nil, "nullptr"), b.ptr);
     if (!info) error(site(0), "no type information available");
     return std::move(*info);
@@ -433,7 +425,7 @@ Expr Builtin::default_value() {
     if (t->ordinal()) return ordinal_value(t, 0, false);
     if (t->real()) return convert(intr::real_constant(b.extended, x87_from_u64(0, false)), t);
     bool pointer = t->pointer() || (t->kind == Kind::Proc && t->plain_code());
-    // Records with operators start as zeros here, without a call.
+    // Default zeroes records without invoking Initialize.
     if (t->custom_lifetime) return Expr(t, "ps_zeros<" + t->cpp + ">()");
     Expr e(t, pointer ? "((" + t->cpp + ")nullptr)" : t->cpp + "{}");
     e.literal = e.typed_text = t->str();
@@ -446,8 +438,8 @@ Expr Builtin::default_value() {
 Expr Builtin::bounds() {
     bool low = name == "low", length = name == "length";
     if (t == b.set && a.array_constructor) {
-        // The context resolves a plain bracket list as an open array,
-        // including duplicates and heterogeneous, unevaluated elements.
+        // Treat a bracketed list as an open array. Count duplicate and mixed-type
+        // elements without evaluating them.
         i64 size = i64(a.items.size());
         return length ? ordinal_value(b.i64, size, false)
                       : ordinal_value(b.i32, low ? 0 : size - 1, false);
@@ -537,7 +529,7 @@ Expr Builtin::step_variable() {
         return action("ps_step(" + dst + "," + change + delta + ")," + std::to_string(t->low) + ","
             + std::to_string(t->high) + ")");
     }
-    // Narrower integers step in a register that has room for the result.
+    // Only 64-bit steps need overflow checks. Narrower types use a wider register.
     if (intr::checked_width(t, pos->mode))
         return action("ps_checked_step(" + dst + "," + delta + (name == "inc" ? ",false)" : ",true)"));
     return action("((" + dst + ")" + op + "(" + delta + "))");
@@ -558,7 +550,6 @@ Expr Builtin::upcase() {
     return pure(t, t->wide ? "ps_wide_case(" + x + ",true)" : "ps_upcase(" + x + ")");
 }
 
-// Ord and Chr change the type, Succ and Pred the value.
 Expr Builtin::ordinal() {
     if (a.literal && t->str() && name != "chr") {
         a = convert(a, b.wch);
@@ -573,8 +564,7 @@ Expr Builtin::ordinal() {
         return ordinal_value(b.ch, u8(a.value), false);
     }
     if (step && a.constant && t->kind == Kind::Int) {
-        // Pred/Succ on an integer constant produces a new integer
-        // literal. Only a runtime operand keeps its original width.
+        // Infer the result width of constant Pred and Succ calls from the new value.
         __int128 n = t->uns ? __int128(u64(a.value)) : a.value;
         return c.integer_literal(a.origin ? a.origin : pos, n + step);
     }
@@ -592,8 +582,7 @@ Expr Builtin::ordinal() {
 
 Expr Builtin::byte_order() {
     if (t->kind != Kind::Int) error(site(0), "expected an integer value");
-    // All current targets are little-endian. Preserve the conversion
-    // as an rvalue, including when assigned back to its input.
+    // Return an rvalue even when no byte swap is needed on little-endian targets.
     if (a.constant) return a;
     return pure(t, "((" + t->cpp + ")(" + x + "))");
 }
@@ -651,15 +640,13 @@ Expr Builtin::real_function() {
     else if (name == "arctan") fn = "std::atan";
     else if (name == "ln") fn = "std::log";
     else fn = "std::" + name;
-    // A finite binary80 input outside the Double exponent range must
-    // saturate here. Sending an infinity to the PC24 helper would
-    // instead select the nonfinite-input NaN case.
+    // Saturate Exp for finite binary80 inputs that overflow Double.
+    // The PC24 helper treats infinite inputs as NaN.
     if (pc && name == "exp" && a.real && !a.real->top_exponent() && std::isinf(x87_to_f64(*a.real)))
         return Expr(b.extended, a.real->se & 0x8000 ? "0.0" : "__builtin_huge_val()");
     String tail;
     if (pc && name == "exp" && a.real)
         tail = "," + real_code(real_residual(*a.real, x87_to_f64(*a.real)));
-    // The square root of a Single is one too.
     if (!pc && name == "sqrt" && t->real() && t->bytes == 4 && !a.real) return pure(b.single, "std::sqrt(" + x + ")", 1);
     return pure(b.extended, fn + "((double)(" + x + ")" + tail + ")", 1);
 }
@@ -685,8 +672,7 @@ Expr Builtin::pointer_storage() {
     return action("ps_dispose(" + x + ")");
 }
 
-// Initialize and Finalize work on the managed parts of any variable, for
-// storage that did not come from New or a declaration.
+// Initialize and Finalize apply only to managed fields in existing storage.
 static void change_lifetime(Type* t, const String& x, bool start, String& out) {
     if (!t->managed) return;
     if (t->custom_lifetime) out += x + (start ? ".ps_start();" : ".ps_finish();");
@@ -800,8 +786,7 @@ Expr Builtin::set_string() {
         error(site(1), "SetString requires a character pointer or character array");
     if (src->kind == Kind::Array) ptr = "(" + ptr + ").data()";
     if (src->characters() && src->base->wide != t->wide) {
-        // Count is in source characters. Decode only those bytes/units,
-        // including any embedded NULs, before converting to the target.
+        // Count source code units before conversion, including embedded NULs.
         return action("ps_set_transcoded(" + var(0) + "," + ptr + "," + integer(2) + ")");
     }
     return action("ps_setstring(" + var(0) + "," + ptr + "," + integer(2) + ")");
@@ -847,7 +832,7 @@ Optional<Expr> Builtin::join_arrays() {
     auto array = std::ranges::find_if(args, [](const Expr& e) { return e.type->kind == Kind::Dynamic; });
     if (array == args.end()) return {};
     Type* type = array->type;
-    // Read the operands from left to right, before joining any.
+    // Evaluate array operands left to right before concatenation.
     String prefix, code;
     bool sequence = std::ranges::any_of(args, [](const Expr& e) { return e.effect; });
     for (usize i = 0; i < n; ++i) {
@@ -861,15 +846,14 @@ Optional<Expr> Builtin::join_arrays() {
 Expr Builtin::position_of() {
     Type* s = text_type();
     Expr e = pure(b.i64, "ps_pos(" + as(0, s) + "," + as(1, s) + (n > 2 ? "," + integer(2) : "") + ")");
-    e.invoked = true; // an ordinary function of System, which can also be a statement
+    e.invoked = true; // System.Pos is valid as a statement
     return e;
 }
 
 Expr Builtin::concat() {
     if (auto joined = join_arrays()) return std::move(*joined);
     Type* s = text_type();
-    // Two operands are only read by the join. From three on, each keeps
-    // the value it had before the next one was evaluated.
+    // For three or more arguments, capture values before subsequent side effects.
     if (n == 1) return pure(s, as(0, s));
     if (n == 2) return pure(s, "ps_concat(" + as(0, s) + "," + as(1, s) + ")");
     Expr sum = convert(args[0], s);
@@ -894,8 +878,7 @@ Expr Builtin::terminated() {
 }
 
 Expr Builtin::utf8() {
-    // The operation names the encoding, whatever the default code page
-    // is or a narrow operand is marked with.
+    // UTF8Encode targets UTF-8. UTF8Decode interprets input bytes as UTF-8 regardless of their tag.
     bool encode = name == "utf8encode";
     if (a.literal && t->str()) {
         Expr text = convert(a, encode ? b.str : b.wide);
@@ -906,7 +889,6 @@ Expr Builtin::utf8() {
     return pure(b.wide, "ps_utf8_decode(" + as(0, b.str) + ")");
 }
 
-// Every built-in with the number of arguments it takes.
 struct BuiltinEntry {
     u8 least, most;
     Expr (*emit)(Builtin&);
@@ -1075,8 +1057,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
             if (e.type == b.variant && !e.is_type)
                 e = convert(std::move(e), facts.variant == BuiltinFacts::Text ? b.str : b.extended);
     Builtin call(*this, name, args, at ? at : pos);
-    // In a value position a type's C++ spelling must never be treated as an
-    // expression by a runtime helper.
+    // Reject type names in value arguments before emitting runtime calls.
     if (!facts.takes_type) for (usize i = 0; i < args.size(); ++i) {
         if (args[i].is_type && args[i].type->kind != Kind::Class)
             error(call.site(i), "expected a value for '" + name + "', got a type");

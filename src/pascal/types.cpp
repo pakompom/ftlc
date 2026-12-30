@@ -26,7 +26,7 @@ void Compiler::setup_platform() {
 
 namespace objects {
 
-// The methods follow the class header, one load away from the object.
+// Virtual method slots immediately follow the class table header.
 static String class_table(const Type* t) {
     return "PsClass<" + std::to_string(max<usize>(1, t->slots.size())) + "> " + t->tag + "_vmt";
 }
@@ -49,7 +49,7 @@ struct Layout {
 
 static Layout layout(Type*, int, bool);
 
-// The arm directly inside an enclosing one that leads to a nested arm.
+// Find the direct child of enclosing on the path to arm.
 static int outer_arm(Type* t, int arm, int enclosing) {
     while (arm >= 0 && t->arms[arm] != enclosing) arm = t->arms[arm];
     return arm;
@@ -93,8 +93,7 @@ static Layout layout(Type* t, int depth, bool delphi) {
     }
     int word = delphi ? 4 : 8;
     if (delphi) {
-        // Delphi 2007 computes index scaling from the source representation.
-        // Set padding on the target must not feed back into that calculation.
+        // Delphi 2007 computes index strides before target-specific set padding.
         if (t->extended) return {10, 8};
         if (t->kind == Kind::Set) {
             i64 bytes = t->high / 8 - t->low / 8 + 1;
@@ -111,8 +110,7 @@ static Layout layout(Type* t, int depth, bool delphi) {
         case Kind::Array: {
             Layout item = layout(t->base, depth + 1, delphi);
             u64 n = u64(t->high) - u64(t->low) + 1;
-            // Pointer targets may describe the full addressable range of a
-            // table, even if the program allocates just its first few entries.
+            // Pointer targets may declare a larger array than the allocated block.
             if (n == 0 || n > u64(INT64_MAX / max<i64>(item.size, 1))) {
                 if (t->at) error(*t->at, "array type is too large");
                 fatal("array type is too large");
@@ -177,7 +175,7 @@ static String proc_alias(Type* t) {
     return "using " + t->tag + " = " + expr + ";\n";
 }
 
-// Each variant part becomes a union of its arms, which can contain others.
+// Emit nested variant parts as nested unions.
 static void emit_fields(Type* t, usize& i, int arm, String& out) {
     bool variants = false;
     while (i < t->fields.size()) {
@@ -193,9 +191,8 @@ static void emit_fields(Type* t, usize& i, int arm, String& out) {
             continue;
         }
         ++i;
-        // A five-byte set (or an array of such sets) still starts at a
-        // word boundary. Raising the alignment of its type would change
-        // the array stride, so apply it only to the enclosing field.
+        // Apply word alignment to the field so a five-byte set retains its
+        // five-byte stride in arrays.
         Type* elem = f->type;
         while (elem->kind == Kind::Array) elem = elem->base;
         if (elem->kind == Kind::Set && elem->bytes >= 5 && elem->bytes % 8)
@@ -214,9 +211,8 @@ static bool own_lifetime(Type* t) {
     return false;
 }
 
-// The operators of a record become the constructors, assignments and
-// destructor of a struct around its fields. ps_start and ps_finish are the two
-// halves of a lifetime for storage that a variable or the program provides.
+// Map record lifetime operators to C++ special members. Use ps_start
+// and ps_finish for explicit initialization and finalization in existing storage.
 static String emit_lifetime(Type* t) {
     const String &tag = t->tag, data = tag + "_data";
     auto call = [&](StringView name, const String& args) {
@@ -256,7 +252,7 @@ static String emit_struct(Type* t) {
         bool lives = f->type->custom_lifetime;
         start += lives ? f->cpp + ".ps_start();" : "::new((void*)&" + f->cpp + ")" + f->type->cpp + "();";
         finish += f->cpp + (lives ? ".ps_finish();" : ".ps_clear();");
-        // C++ ends these on its own, and only once.
+        // The C++ destructor already finalizes fields with custom lifetime operators.
         if (lives) continue;
         clear += f->cpp + ".ps_clear();";
         order.add(f->type);
@@ -268,8 +264,7 @@ static String emit_struct(Type* t) {
     }
     if (!clear.empty()) {
         if (t->kind == Kind::Record) out += "void ps_clear(){" + clear + (t->base && t->base->managed ? t->base->tag + "::ps_clear();" : "") + "}\n";
-        // A class releases the fields of the most derived class first.
-        // C++ already handles that part, but reverses the order within it.
+        // Release derived fields before base fields, in declaration order within each class.
         if (order.required()) out += "~" + t->tag + "(){" + (t->kind == Kind::Record ? "ps_clear();" : clear) + "}\n";
     }
     if (t->kind == Kind::Class || t->object_type) {
@@ -291,8 +286,7 @@ i64 delphi_stride(Type* t) { return objects::layout(t, 0, true).size; }
 
 void Compiler::prepare_types() {
     prepare_generics();
-    // A routine body can introduce more specializations. Existing layouts
-    // are closed by then, so only new types need lifetime propagation.
+    // Only late specializations need another lifetime pass. Existing layouts are final.
     for (usize i = prepared_types; i < types.size(); ++i) {
         Type* t = types[i].get();
         if ((t->kind == Kind::Class || t->kind == Kind::Interface) && !t->members)
@@ -341,8 +335,7 @@ void Compiler::prepare_types() {
 }
 
 void Compiler::number_classes() {
-    // Number only after the last specialization. Preorder makes descendants
-    // one contiguous interval, independent of the depth of the object's class.
+    // Preorder numbering assigns each class and its descendants a contiguous ID range.
     UnorderedMap<Type*, Vec<Type*>> subclasses;
     for (auto& t : types)
         if (t->kind == Kind::Class) subclasses[t->base].push_back(t.get());
@@ -356,7 +349,7 @@ void Compiler::number_classes() {
     for (auto* root : subclasses[nullptr]) visit(visit, root);
 }
 
-// Classes past the known ones get their tables from the group itself.
+// Each group emits inline vtables for its late specializations.
 String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
     String out;
     bool objc = false;
@@ -374,9 +367,8 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
     if (objc) out += "extern \"C\" void* objc_getClass(const char*);\n"
                      "extern \"C\" void* sel_registerName(const char*);\n"
                      "extern \"C\" void objc_msgSend(void*,void*);\n";
-    // All records and class tags are known here. A field by value requires a
-    // complete type. References and pointer parameters may name a later class.
-    // Binding a body again repeats the types that were declared inside it.
+    // Emit by-value dependencies first. Forward declarations suffice for pointers
+    // and references. Rebinding a body can repeat its local types.
     UnorderedSet<Type*> emitted;
     UnorderedSet<StringView> repeated;
     auto emit = [&](auto&& self, Type* t) -> void {
@@ -411,8 +403,8 @@ String Compiler::class_test(Type* t) {
     return out + ";}\n";
 }
 
-// Tables of the known classes belong to group zero. Each group that needs
-// a late specialization defines the same inline copy, which the linker joins.
+// Group zero owns the initial vtables. The linker merges duplicate inline
+// vtables for late specializations.
 String Compiler::emit_vtables(usize begin, usize end) {
     String out;
     const bool late = begin != 0;
@@ -499,8 +491,7 @@ String Parser::emit_call(Routine* r, Expr callee, const Vec<String>& args) {
     if (r->constructor && r->owner->object_type && !callee.inherited && self != "(*ps_self)")
         return "ps_object_init(" + self + "," + callee.owner->class_table() + ",&" + r->cpp + list + ")";
     if (r->constructor && meta && !callee.inherited) {
-        // Classes are plain pointers here, so that constructors with similar
-        // parameters share one copy of the helper.
+        // Use plain pointers so constructors with matching signatures share the helper.
         String types;
         for (const Param& p : r->params) {
             bool object = p.type->kind == Kind::Class && p.pass != Pass::Var && p.pass != Pass::Out && p.pass != Pass::ConstRef;

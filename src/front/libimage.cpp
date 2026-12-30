@@ -320,9 +320,8 @@ const Vec<String>& compiler_names() {
                 if (e == String::npos) break;
                 String inc = text.substr(b, e - b);
                 if (inc.starts_with("rt/")) continue;
-                // Pascal source, keywords and generated program text do not
-                // name hooks used internally by the C++ frontend. The normal
-                // lexer sees generated identifiers when compiling the program.
+                // Exclude Pascal keywords and source strings from the C++ hook scan.
+                // The lexer processes generated identifiers during compilation.
                 if (inc.starts_with("pascal/")) continue;
                 if (inc.starts_with("ftlc_plugin")) continue;
                 if (inc == "arch/x64/att_asm.cpp" || inc == "arch/x64/isa.h") continue;

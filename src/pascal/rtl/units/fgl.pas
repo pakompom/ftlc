@@ -1,15 +1,12 @@
 unit FGL;
-{ Generic lists and maps. A list keeps its items in a typed dynamic array, so
-  managed items need no help. Lists that own or count objects only add what
-  happens when an item is taken or dropped. A map is a list of keys next to a
-  list of data. }
+{ Typed dynamic arrays handle managed elements. Maps use parallel key and value lists. }
 {$mode objfpc}{$H+}
 interface
 uses SysUtils, Types;
 const MaxListSize = MaxInt div 4;
 type
   EListError = class(Exception) end;
-  { What a list offers without knowing the type of its items. }
+  { Non-generic list interface. }
   TFPSList = class
   protected
     FCount: Integer;
@@ -61,16 +58,16 @@ type
     procedure SetFirst(const Item: T);
     procedure SetLast(const Item: T);
   protected
-    { Called once for every item that the list starts or stops holding. }
+    { Ownership hooks for insertion and removal. }
     procedure Taken(const Item: T); virtual;
     procedure Dropped(const Item: T); virtual;
     function AddressOf(Index: Integer): Pointer; override;
     function GetCapacity: Integer; override;
     procedure SetCapacity(Value: Integer); override;
     procedure SetCount(Value: Integer); override;
-    { Take the item out without dropping it. }
+    { Remove without calling Dropped. }
     function Release(Index: Integer): T;
-    { Item I becomes the one that was at First+Order[I]. }
+    { Move the original item at First + Order[I] to First + I. }
     procedure Rearrange(First: Integer; const Order: array of Integer);
   public
     function Add(const Item: T): Integer;
@@ -83,9 +80,9 @@ type
     function Extract(const Item: T): T;
     function IndexOf(const Item: T): Integer;
     function Remove(const Item: T): Integer;
-    { Drop the items that are all zero, such as nil. }
+    { Remove zero-filled entries, including nil. }
     procedure Pack;
-    { Stable, so equal items keep their order. }
+    { Stable sort. }
     procedure Sort(Compare: TCompareFunc);
     procedure SortRange(First, Last: Integer; Compare: TCompareFunc);
     function GetEnumerator: TEnumerator;
@@ -96,7 +93,7 @@ type
   end;
   generic TFPGList<T> = class(specialize TFPGCustomList<T>)
   end;
-  { Frees its objects unless FreeObjects is off. }
+  { FreeObjects controls ownership. }
   generic TFPGObjectList<T: TObject> = class(specialize TFPGCustomList<T>)
   private
     FFreeObjects: Boolean;
@@ -106,7 +103,7 @@ type
     constructor Create(AFreeObjects: Boolean = True);
     property FreeObjects: Boolean read FFreeObjects write FFreeObjects;
   end;
-  { Holds a reference to each item, which can also be a class instance. }
+  { Reference-count both interfaces and class instances. }
   generic TFPGInterfacedObjectList<T> = class(specialize TFPGCustomList<T>)
   protected
     procedure Taken(const Item: T); override;
@@ -144,7 +141,7 @@ type
     function GetKeyData(const Key: TKey): TData;
     procedure PutKeyData(const Key: TKey; const Data: TData);
   public
-    { The map owns the list that stores its data. }
+    { The map takes ownership of AValues. }
     constructor Create(AValues: TValues);
     destructor Destroy; override;
     function Add(const Key: TKey; const Data: TData): Integer; overload;
@@ -157,7 +154,7 @@ type
     procedure Exchange(A, B: Integer);
     procedure Move(CurIndex, NewIndex: Integer);
     function Remove(const Key: TKey): Integer;
-    { In a sorted map, the first position whose key is not smaller. }
+    { For sorted maps, Index is the lower bound of Key. }
     function Find(const Key: TKey; out Index: Integer): Boolean;
     function IndexOf(const Key: TKey): Integer;
     function IndexOfData(const Data: TData): Integer;
@@ -187,7 +184,6 @@ type
     constructor Create;
   end;
 
-{ For the generic bodies. }
 type
   TFPGOrder = array of Integer;
   TFPGOrderCompare = function(A, B: Integer): Integer of object;
@@ -195,7 +191,7 @@ function SortedOrder(First, Count: Integer; Compare: TFPGOrderCompare): TFPGOrde
 
 implementation
 
-{ Merge neighbouring runs of 1, 2, 4... positions, swapping two buffers. }
+{ Bottom-up merge sort of item indices. }
 function SortedOrder(First, Count: Integer; Compare: TFPGOrderCompare): TFPGOrder;
 var Source: TFPGOrder; Width, Start, Middle, Stop, I, J, K: Integer;
 begin
@@ -315,7 +311,7 @@ procedure TFPGCustomList.Insert(Index: Integer; const Item: T);
 var I, Room: Integer; Value: T;
 begin
   if (Index < 0) or (Index > FCount) then Error('There is no list item %d',Index);
-  Value := Item; { which can be inside the array that moves }
+  Value := Item; { Item may alias an element invalidated by insertion }
   if FCount = Length(FItems) then begin
     Room := FCount + FCount div 2 + 4;
     if (Room > MaxListSize) and (FCount < MaxListSize) then Room := MaxListSize;
@@ -401,7 +397,7 @@ begin
   for I := Kept to FCount-1 do FItems[I] := Empty;
   FCount := Kept
 end;
-{ Compares the stored bytes, unlike IndexOf. }
+{ Compare raw bytes. IndexOf uses the inequality operator. }
 function TFPGCustomList.Extract(const Item: T): T;
 var I: Integer;
 begin
@@ -437,7 +433,7 @@ procedure TFPGObjectList.Dropped(const Item: T);
 begin if FFreeObjects then Item.Free end;
 procedure TFPGInterfacedObjectList.Taken(const Item: T);
 begin
-  { The list's storage already counts an interface. }
+  { The dynamic array already manages interface references. }
   if not IsManagedType(T) and Assigned(Item) then Item._AddRef
 end;
 procedure TFPGInterfacedObjectList.Dropped(const Item: T);
@@ -539,7 +535,7 @@ begin
 end;
 procedure TFPGCustomMap.PutKeyData(const Key: TKey; const Data: TData);
 begin AddOrSetData(Key,Data) end;
-{ A sorted map can refuse a key that it already has. }
+{ Sorted maps apply the configured duplicate-key policy. }
 function TFPGCustomMap.Add(const Key: TKey; const Data: TData): Integer;
 begin
   Result := Add(Key);

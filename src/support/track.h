@@ -73,9 +73,8 @@ inline String probe_value(const char* path) {
     return "f" + std::to_string(u64(st.st_size));
 }
 
-// Case-insensitive unit lookup observes just the requested spelling in
-// each search directory. A newly created output in that directory must
-// neither invalidate the program nor hide a newly introduced unit.
+// Track case-insensitive matches per unit name so new units invalidate
+// cached lookups while unrelated output files do not.
 using Directories = StringMap<StringMap<String>>;
 inline String folded_name(Directories& dirs, const String& dir, const String& lower) {
     auto [it, fresh] = dirs.try_emplace(dir);

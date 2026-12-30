@@ -3,9 +3,8 @@
 
 namespace Ftl::Pascal {
 
-// Loads the unit behind all operations with a Variant into programs that
-// mention the type. Only this module's own words decide, so that separate
-// builds of its units agree.
+// Use only this module's tokens to detect an implicit Variants dependency
+// so separate builds agree.
 void Compiler::load_variants(Module* m) {
     static constexpr StringView names[] = {"variant", "olevariant", "pvariant", "polevariant", "vvariant"};
     Vec<const Lexeme*> words;
@@ -42,8 +41,8 @@ static bool date(const Type* t) {
     return false;
 }
 
-// The type that a Variant remembers for a number. It keeps small constants
-// in the smallest signed type.
+// Box untyped integer constants in the smallest signed type that fits,
+// falling back to QWord.
 static int integer_type(const Expr& e) {
     const Type* t = e.type;
     if (t->kind == Kind::Enum) return holds::Int64;
@@ -60,7 +59,7 @@ static int integer_type(const Expr& e) {
     }
 }
 
-// The type of a dynamic array's elements inside a Variant, or Empty.
+// Empty marks unsupported array element types.
 static int element_type(const Type* t) {
     switch (t->kind) {
         case Kind::Int: return integer_type(Expr(const_cast<Type*>(t), {}));
@@ -146,7 +145,7 @@ Optional<Expr> to_value(Parser& p, Expr e, Type* t) {
 }
 
 Expr binary(Parser& p, At at, Expr left, Expr right) {
-    // In the order of TSysVarOp and TSysVarRelation.
+    // Keep these indices in sync with TSysVarOp and TSysVarRelation.
     static constexpr StringView operations[] = {"+", "-", "*", "/", "div", "mod", "and", "or", "xor", "shl", "shr", "**"};
     static constexpr StringView relations[] = {"=", "<>", "<", ">", "<=", ">="};
     auto apply = [&](auto& names, StringView routine, StringView type) -> Optional<Expr> {
@@ -182,7 +181,7 @@ Expr element(Parser& p, Expr array, Vec<Expr> indices, At at) {
     Expr value = call(p, at, "sysvarelement", {std::move(array), open});
     if (!p.is(":=")) return value;
     if (!source.writable()) error(*at, "cannot modify an element of a read-only value");
-    // The assignment calls this with its value.
+    // Defer the setter call until the right-hand side is available.
     Expr store = call(p, at, "sysvarsetelement", {std::move(source), Expr(p.b.variant, "ps_value", true), std::move(open)});
     value.write = "PsElementSetter{[&](const PsVariant& ps_value){" + store.code + ";}}";
     value.lvalue = true;

@@ -3,8 +3,6 @@
 
 namespace Ftl::Pascal {
 
-// Routine headers, directives and operators, up to the capture of a body.
-
 namespace decl {
 
 bool routine_keyword(StringView word) {
@@ -29,7 +27,7 @@ static String operator_name(At at) {
     error(*at, "unsupported operator '" + at->spelling() + "'");
 }
 
-// Initialize, Finalize and AddRef change one record, Copy reads another.
+// Copy takes a source and destination. Other lifetime operators take only the target.
 static void check_lifetime(Routine* r) {
     if (!r->owner || r->owner->kind != Kind::Record || r->owner->object_type)
         error(*r->at, "operator '" + r->operation + "' requires a record");
@@ -38,7 +36,7 @@ static void check_lifetime(Routine* r) {
     for (Param& param : r->params) valid &= param.type == r->owner && !param.def;
     if (valid && copy) valid = r->params[0].pass == Pass::ConstRef || r->params[0].pass == Pass::Const;
     if (valid) {
-        // An out parameter would reset the record on the way in.
+        // An out parameter would reset the record before the operator runs.
         Pass& target = r->params.back().pass;
         if (target == Pass::Out) target = Pass::Var;
         valid = target == Pass::Var;
@@ -67,10 +65,10 @@ static void check_operator(Parser& p, Routine* r) {
         if (r->owner) error(*r->at, "operator must have an operand of its record type");
         Type* a = r->params[0].type;
         Type* b = conversion ? r->result : r->params.back().type;
-        // An operator cannot replace a meaning the language already defines.
+        // Reject overloads that would redefine built-in operators.
         auto text = [](Type* t) { return t->text() || (t->array() && t->base->kind == Kind::Char); };
         bool numbers = (a->ordinal() || a->real()) && (b->ordinal() || b->real());
-        bool power = op == "**"; // which has no built-in meaning
+        bool power = op == "**"; // no built-in exponentiation
         if (!power && (numbers || (text(a) && text(b)) || (a->pointer() && (b->pointer() || b->kind == Kind::Int)) || a->kind == Kind::Set || b->kind == Kind::Set))
             error(*r->at, "operator requires a record or fixed array operand");
         if (!power) p.c.scalar_operators.insert(op);
@@ -123,8 +121,7 @@ Range Parser::capture_body() {
             decide(pos);
             continue;
         }
-        // An anonymous routine can declare a record. Its variant part has
-        // no end of its own.
+        // A variant part inside a local record shares the record's end token.
         int nesting = pos->kind == TK::Id && !pos->escaped ? pos->word->nesting : 0;
         if (nesting == Lexeme::record) ++records;
         else if (records) records -= nesting < 0;
@@ -156,8 +153,7 @@ Vec<Param> Parser::parameters(StringView close) {
             if (t->kind == Kind::Record || t->kind == Kind::Array || t->kind == Kind::Open || t == b.untyped)
                 error(*ids.front(), "parameter type does not allow a default value");
             if (is(";") || is(close)) fail("missing default parameter value");
-            // Resolve names in the declaration's lexical scope, including
-            // for a routine that never has an omitted argument at a call.
+            // Bind defaults in declaration scope even if all callers supply the argument.
             auto arg = std::make_unique<DefaultArgument>();
             arg->source = constant_value();
             arg->value = convert(arg->source, t);
@@ -185,7 +181,7 @@ static bool routine_directive(StringView word) {
     return names.contains(word);
 }
 
-// Pass over a generic routine without binding it, up to its last semicolon.
+// Skip the generic routine without binding names.
 bool Parser::skip_routine(bool header) {
     At start = pos;
     ++pos;
@@ -219,8 +215,7 @@ bool Parser::skip_routine(bool header) {
     return false;
 }
 
-// A separate body can leave out the constraints of its declaration, but not
-// change them. Only Delphi permits repeating them.
+// Only Delphi allows repeated constraints, which must match the declaration.
 static void check_repeated(const Vec<Generic::Parameter>& body, const Generic& declared) {
     for (usize i = 0; i < body.size(); ++i) {
         const Range &a = body[i].constraint, &b = declared.parameters[i].constraint;
@@ -231,7 +226,6 @@ static void check_repeated(const Vec<Generic::Parameter>& body, const Generic& d
     }
 }
 
-// Declare a generic routine, or attach the body of an earlier declaration.
 void Parser::generic_routine(At start, At name, Type* owner, bool header, bool class_method) {
     auto parameters = generic_parameters();
     At signature = pos;
@@ -240,7 +234,7 @@ void Parser::generic_routine(At start, At name, Type* owner, bool header, bool c
     pos = start;
     header = skip_routine(header);
     Range tokens{start, pos};
-    // The body repeats its declaration's parameter list, or leaves it out.
+    // The implementation may omit the declared parameter list.
     auto same_signature = [&](const Generic& g) {
         if (g.parameters.size() != parameters.size()) return false;
         if (signature->text() != "(") return true;
@@ -278,7 +272,7 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
     At keyword = next();
     if (!decl::routine_keyword(keyword->text())) error(*keyword, "expected routine declaration");
     bool operation = keyword->text() == "operator";
-    // Resolve each type in front of the method name, e.g. TOuter<T>.TInner.
+    // Resolve the method's qualified owner, e.g. TOuter<T>.TInner.
     while (!owner || !header) {
         if (pos->kind != TK::Id) break;
         At after = pos + 1;
@@ -301,7 +295,7 @@ void Parser::parse_routine(bool header, Type* owner, bool class_method) {
                     error(*names[i].at, "generic method owner parameters differ from declaration");
             if (owner->kind == Kind::Generic) {
                 check_repeated(names, *g);
-                // Each specialization will replay this body with its own types.
+                // Defer binding until specialization.
                 pos = keyword;
                 skip_routine(false);
                 g->definitions.push_back({{keyword, pos}, scope, c.binding_limit(), class_method});
@@ -345,8 +339,8 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     r->constructor = keyword->text() == "constructor";
     r->destructor = keyword->text() == "destructor";
     if (class_method && (r->constructor || r->destructor)) {
-        // Runs once around the lifetime of its unit. It has no instance and
-        // cannot be called, so it never competes with a real constructor.
+        // Class constructors and destructors run at unit startup and shutdown.
+        // Exclude them from instance overload resolution.
         r->name = r->constructor ? "$class_constructor" : "$class_destructor";
         r->class_init = r->is_static = true;
     }
@@ -428,7 +422,7 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     r = c.declare(scope, r, prototype, keyword->text() == "function" && r->result == b.nothing);
     // The first declaration has the default arguments.
     if (prototype || !r->header) r->header = {keyword, pos};
-    // A replayed generic is part of the text around its declaration.
+    // Exclude specialization replays from source ranges used for cache keys.
     bool written = !c.specialization_depth;
     if (prototype) {
         if (written && header && !owner)
@@ -441,8 +435,8 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
         LocalNames names(c, r->cpp + "_");
         body.declarations();
     }
-    // A forward's implementation sees intervening declarations. Each
-    // nested body also sees just the enclosing names available here.
+    // Capture visibility at the definition, including declarations after a forward
+    // but excluding later names in the enclosing scope.
     r->binding_limit = c.binding_limit();
     r->body = body.capture_body();
     pos = body.pos;

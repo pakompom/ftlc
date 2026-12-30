@@ -32,9 +32,8 @@ Optional<X87Bits> real_value(const Expr& e) {
     return x87_from_u64(neg ? 0 - u64(e.value) : u64(e.value), neg);
 }
 
-// A normal Single keeps 24 leading significand bits. Subnormals lose one
-// bit per exponent step below -126. Test the original constant before any
-// rounding to Double so a nearly representable coefficient stays wide.
+// Check binary80 directly to avoid double rounding. Below exponent -126,
+// Single loses one significand bit per exponent step.
 bool exact_single(X87Bits v) {
     if (v.zero()) return true;
     int exponent = (v.se & 0x7fff) - 16383;
@@ -54,8 +53,7 @@ String pc24_tail(At at, X87Bits v, bool comparison) {
     if (!std::isfinite(high)) error(*at, "LEGACYPC24 literal outside the Double exponent range");
     X87Bits low = real_residual(v, high);
     if (low.zero()) return "0.0";
-    // At most one operand is a constant here. Only the sign of its
-    // residual matters when compared with an exactly stored Double.
+    // Comparing a constant with a Double only requires the residual sign.
     if (comparison) return low.se & 0x8000 ? "-1.0" : "1.0";
     if (x87_cmp(low, x87_from_double(x87_to_f64(low))) != 0)
         error(*at, "LEGACYPC24 literal requires a wider exponent range");
@@ -79,17 +77,15 @@ Expr negate_integer(Compiler& c, At at, const Expr& e) {
     return c.integer_literal(at, i64(0 - u64(e.value)));
 }
 
-// Source constants are folded before the runtime register width takes
-// effect. In particular a constant shift uses all 64 bits, even when its
-// result will be stored in an Integer. Runtime shifts still mask the count.
+// Fold constant shifts at 64 bits regardless of destination width.
+// Only integer32 mode masks the constant shift count.
 Expr fold_integer(Compiler& c, At at, Type* t, const Expr& left, const Expr& right) {
     StringView op = at->text();
     u64 a = u64(left.value), b = u64(right.value);
     if (op == "shl" || op == "shr") {
         if (at->mode.integer32) b &= t->bytes * 8 - 1;
         u64 bits = b >= 64 ? 0 : op == "shl" ? a << b : a >> b;
-        // A narrow operand first promotes to a signed or unsigned 32-bit
-        // operand. Otherwise keep the source constant's interpretation.
+        // For subword operands, use the signedness of the 32-bit promotion.
         bool uns = left.type->bytes < 4 ? left.type->uns : left.unsigned_bits;
         return c.integer_literal(at, uns ? __int128(bits) : __int128(i64(bits)), uns);
     }
@@ -99,8 +95,7 @@ Expr fold_integer(Compiler& c, At at, Type* t, const Expr& left, const Expr& rig
         return c.integer_literal(at, uns ? __int128(bits) : __int128(i64(bits)), uns);
     }
     bool divide = op == "div" || op == "mod";
-    // Plain constant division simplifies before promotion. The Delphi
-    // integer mode promotes first, including its identity cases.
+    // Delphi integer mode promotes operands before folding div and mod.
     Type* tx = divide && !at->mode.integer32 ? left.type : t;
     Type* ty = divide && !at->mode.integer32 ? right.type : t;
     if (divide && at->mode.integer32 && t->bytes == 8 &&
@@ -131,7 +126,6 @@ Expr fold_integer(Compiler& c, At at, Type* t, const Expr& left, const Expr& rig
 
 } // namespace
 
-// A real constant is a Single if that represents it exactly.
 Type* Parser::real_constant_type(X87Bits v) {
     return !pos->mode.pc24 && exact_single(v) ? b.single : b.extended;
 }
@@ -185,8 +179,7 @@ Expr Parser::unary(At at, Expr e) {
         return e;
     }
     if (e.constant) return negate_integer(c, at, e);
-    // An unsigned subword variable negates in a Cardinal register. A
-    // full Cardinal instead needs Int64 to represent its negative range.
+    // Negate unsigned subword values as Cardinal. Negating a Cardinal requires Int64.
     Type* dest = b.i64;
     if (at->mode.integer32 && t->bytes <= 4) {
         if (t->uns && t->bytes < 4) dest = b.u32;
@@ -221,7 +214,7 @@ Expr Parser::concatenate(Expr left, Expr right, Type* t) {
     auto append = [&](Expr e) {
         bool effect = e.effect && !e.runtime_call;
         e = convert(std::move(e), t);
-        // Protect the operands evaluated so far from the ones that follow.
+        // Save earlier values before evaluating an operand with side effects.
         if (effect)
             for (auto& part : plan->parts) {
                 if (part.stable) continue;
@@ -235,8 +228,8 @@ Expr Parser::concatenate(Expr left, Expr right, Type* t) {
         } else plan->parts.push_back({e.code, e.literal});
     };
     bool effect = left.effect || right.effect, runtime = (!left.effect || left.runtime_call) && (!right.effect || right.runtime_call);
-    // As the reference compiler does, a sum of only two reads a variable on
-    // the left after evaluating the right. In a longer one it is saved first.
+    // For two operands, the reference compiler reads a simple left variable
+    // after evaluating the right operand. Longer concatenations save it first.
     String late;
     if (left.lvalue && left.type == t && !left.effect && !left.borrow && right.effect && !right.runtime_call && !right.concat)
         late = left.code;
@@ -259,8 +252,7 @@ static bool address_kind(const Type* t) {
     return t->pointer() || t->kind == Kind::Proc || t->kind == Kind::Dynamic || t->kind == Kind::Interface;
 }
 
-// A binary operator with both operands bound. The function for the kinds of
-// its operands checks them and writes the code.
+// Type-check and lower a bound binary expression by operand type.
 struct Operation {
     Parser& p;
     Compiler& c;
@@ -272,7 +264,6 @@ struct Operation {
     Type *&l, *&r;
     String cpp;
     const bool cmp, boolean, lazy;
-    // How the operands were scheduled. The prefix holds a saved one.
     bool first = false, saved = false, borrowed_offset = false, effect = false;
     Demand demand{};
     String prefix;
@@ -295,8 +286,7 @@ struct Operation {
     void check_pointers(bool ordered) const {
         if (raw_pointer(left) || raw_pointer(right) || same_storage(l, r) ||
             object_upcast(l, r) || object_upcast(r, l)) return;
-        // Only Delphi ordering accepts unrelated targets. Equality and
-        // subtraction always require matching targets or a raw address.
+        // Delphi allows ordering unrelated pointers with pointer math enabled.
         if (ordered && mode.delphi && (mode.pointer_math || (l->pointer_math && r->pointer_math))) return;
         error(*at, "incompatible operands for '" + op + "': '" + display_type(l) + "' and '" + display_type(r) + "'");
     }
@@ -337,8 +327,7 @@ Expr Operation::type_test() {
 Expr Operation::membership() {
     if (!l->ordinal() || r->kind != Kind::Set) invalid();
     if (Type* element = right.set_base(b.set); element && !compatible_ordinal(l, element)) invalid();
-    // Membership narrows wide integers to the corresponding signed
-    // or unsigned 32-bit type before checking the set's domain.
+    // Set membership tests narrow wide integers to 32 bits, preserving signedness.
     if (l->kind == Kind::Int && l->bytes > 4) {
         left = convert(std::move(left), c.integer(4, l->uns));
         effect |= mode.range_check;
@@ -350,8 +339,7 @@ Expr Operation::membership() {
     String value = left.code;
     if (l->kind == Kind::Char && l->bytes == 1) value = "(unsigned char)(" + value + ")";
     if (r == b.set && right.text.size() == 32 && !right.effect) {
-        // Recover at most two runs from the constructor's bitmap.
-        // More fragmented sets use the bitmap directly from read-only data.
+        // Use range checks for up to two runs and the constant bitmap otherwise.
         auto member = [&](unsigned i) { return u8(right.text[i / 8]) & (1u << (i % 8)); };
         unsigned lo[2], hi[2], n = 0;
         for (unsigned i = 0; i < 256; ++i) {
@@ -379,8 +367,7 @@ Expr Operation::membership() {
 }
 
 Expr Operation::coordinates() {
-    // Only the built-in coordinate types have these equality overloads.
-    // Compare their declared coordinates, never a record's padding.
+    // Compare the fields of built-in coordinate types to exclude record padding.
     Module* m = l->members->module;
     if (!m || !m->builtin || m->name != "types" ||
         (l->name != "tpoint" && l->name != "trect" && l->name != "tsize")) invalid();
@@ -407,9 +394,8 @@ Expr Operation::sets() {
           op == "<>" || op == "<=" || op == ">=")) invalid();
     Type *a = left.set_base(b.set), *b_elem = right.set_base(b.set);
     if (a == b.untyped || b_elem == b.untyped || (a && b_elem && !compatible_ordinal(a, b_elem))) invalid();
-    // Members beyond the left operand cannot be in a difference, nor any
-    // that one operand lacks in an intersection. Otherwise the result
-    // needs a type with room for both.
+    // Difference fits the left operand type. Intersection fits either type.
+    // Other operations require a common type covering both operands.
     auto holds = [&](Type* t, const Expr& e) {
         i64 first = e.type->first_bit, last = first + 8 * e.type->bytes - 1;
         if (e.type == b.set && e.text.size() == 32) {
@@ -429,8 +415,7 @@ Expr Operation::sets() {
     String y = r == t ? right.code : t->cpp + "(" + right.code + ")";
     auto out = result(cmp ? b.boolean : t, infix(x, y));
     if (!cmp) out.set_element = a ? a : b_elem;
-    // A constructor has a full 256-bit domain. Avoid assuming that a
-    // conversion to a narrower named set preserves every bit.
+    // Fold identical set types only. Narrowing a 256-bit constructor can drop bits.
     if (p.constant_context && l == r && !left.text.empty() && !right.text.empty()) {
         if (cmp && (op == "=" || op == "<>"))
             return ordinal_value(b.boolean, (left.text == right.text) == (op == "="), false);
@@ -447,7 +432,7 @@ Expr Operation::sets() {
 
 Expr Operation::text() {
     if ((!cmp && op != "+") || !l->text() || !r->text()) invalid();
-    // A literal keeps all its characters until it is stored.
+    // Compare ShortString literals at full length before truncation.
     if (cmp)
         for (Expr* e : {&left, &right})
             if (e->literal && e->type->kind == Kind::ShortString) *e = c.text(e->text);
@@ -455,7 +440,7 @@ Expr Operation::text() {
     if (cmp && l->kind == Kind::ShortString && r->kind == Kind::ShortString)
         return result(b.boolean, "((" + left.code + ").compare(" + right.code + ")" + cpp + "0)");
     if (cmp && (op == "=" || op == "<>")) {
-        // Every empty string is a nil handle.
+        // Empty managed strings have a nil data pointer.
         bool empty_left = left.literal && left.text.empty(), empty_right = right.literal && right.text.empty();
         const Expr& other = empty_left ? right : left;
         if (empty_left != empty_right && other.type->kind == Kind::String)
@@ -510,8 +495,7 @@ Expr Operation::offset_pointer() {
     if ((l->kind == Kind::Pointer || l == b.nil) && (r->kind == Kind::Pointer || r == b.nil)) {
         if (op != "-") invalid();
         check_pointers(false);
-        // FPC uses the original right operand's stride, even for
-        // mixed typed and untyped pointers. Nil has byte stride.
+        // FPC divides by the right operand's element size (1 for raw pointers and nil).
         String stride = raw_pointer(right) ? "1" : "(intptr_t)sizeof(" + r->base->cpp + ")";
         Expr diff = result(b.i64, "((intptr_t)((uintptr_t)(" + left.code + ")-(uintptr_t)(" + right.code + "))/" + stride + ")");
         diff.static_value = false; // pointer differences are not Pascal constant expressions
@@ -545,14 +529,12 @@ Expr Operation::offset_pointer() {
 }
 
 Expr Operation::reals() {
-    // Currency stays exact with integers. Any other real operand and
-    // the "/" operator use Double.
+    // Currency and integer operands use fixed-point arithmetic except for "/".
     bool exact = (l->currency || r->currency) && (l->currency || l->kind == Kind::Int) && (r->currency || r->kind == Kind::Int);
     if ((l->kind != Kind::Int && !l->real()) || (r->kind != Kind::Int && !r->real()) ||
         (!cmp && op != "+" && op != "-" && op != "*" && op != "/" && !(exact && (op == "div" || op == "mod")))) invalid();
     auto x = real_value(left), y = real_value(right);
-    // The wider real operand sets the precision, and an integer adapts to
-    // the other one. Currency counts as an integer except with itself.
+    // Only floating-point operands other than Currency determine precision.
     auto wide_real = [](Type* t) { return t->real() && !t->currency && t->bytes == 8; };
     bool single = !mode.pc24 && !mode.excess_precision && !wide_real(l) && !wide_real(r) &&
         ((l->real() && !l->currency) || (r->real() && !r->currency));
@@ -576,13 +558,13 @@ Expr Operation::reals() {
     }
     if (exact && op != "/")
     {
-        // A product needs no scaling of the integer, which can be large.
+        // Avoid overflow from scaling the integer factor by 10000.
         auto scaled = [&](Expr& e) { return op == "*" && !e.type->currency ? "(int64_t)(" + e.code + ")" : convert(e, b.currency).code; };
         String a = scaled(left), d = scaled(right);
         if ((op == "+" || op == "-" || op == "*") && mode.overflow_check) return result(b.currency, "ps_currency_checked<'" + op + "'>(" + a + "," + d + ")");
         return result(cmp ? b.boolean : b.currency, op == "*" && !l->currency ? "(" + d + "*" + a + ")" : infix(a, d));
     }
-    // Equality with a variable real rounds that to a Currency.
+    // For runtime equality tests, round the real operand to Currency.
     if ((op == "=" || op == "<>") && (l->currency || r->currency) && !x && !y)
         return result(b.boolean, infix(convert(left, b.currency).code, convert(right, b.currency).code));
     String xa = left.code, ya = right.code;
@@ -601,8 +583,7 @@ Expr Operation::reals() {
             }
             return result(b.boolean, "(ps_pc_cmp(" + xa + "," + ya + "," + xt + "," + yt + ")" + cpp + "0)");
         }
-        // Only exact constants and small integers can join Single
-        // operands without rounding first. Keep wide loads as Double.
+        // Convert to Single only when exact. Promote larger integers to Double.
         auto promote = [](String& code, Type* t, const Optional<X87Bits>& value) {
             if (value ? exact_single(*value) : t->kind == Kind::Int && t->bytes <= 2)
                 code = "((float)(" + code + "))";
@@ -611,7 +592,7 @@ Expr Operation::reals() {
         promote(xa, l, x);
         promote(ya, r, y);
         if (cmp) return result(b.boolean, infix(xa, ya));
-        // Binary scaling cannot leave a residual near a Single midpoint.
+        // Scaling by a power of two does not affect rounding near a Single midpoint.
         if ((op == "*" && exact_double_scale(x)) ||
             ((op == "*" || op == "/") && exact_double_scale(y)))
             return result(b.extended, "((float)" + infix(xa, ya) + ")");
@@ -620,7 +601,7 @@ Expr Operation::reals() {
         String tails = split ? "," + xt + "," + yt : "";
         return result(b.extended, "ps_pc_" + fn + "(" + xa + "," + ya + tails + ")");
     }
-    // A type such as TDateTime is kept by the first operand of its size.
+    // Preserve the first wide real operand's declared type, e.g. TDateTime.
     Type* named = wide_real(l) ? l : r;
     if (!wide_real(named) || !named->alias_of) named = b.extended;
     return result(cmp ? b.boolean : named, infix("(double)(" + xa + ")", "(double)(" + ya + ")"));
@@ -741,8 +722,7 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     if (op == "**" || overloadable(op, l, r))
         if (auto overloaded = operator_call(at, op, {left, right})) return std::move(*overloaded);
     if (op == "**" && !variant) error(*at, "no matching '**' operator for '" + display_type(l) + "' and '" + display_type(r) + "'");
-    // The elements belong to an array from here on. Saving the operand must
-    // not turn them into a set first.
+    // Convert array constructors early so temporary storage uses the array type.
     if (op == "+" && mode.array_operators) {
         if (left.array_constructor && r->kind == Kind::Dynamic) left = convert(std::move(left), l = r);
         else if (right.array_constructor && l->kind == Kind::Dynamic) right = convert(std::move(right), r = l);
@@ -766,11 +746,9 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     Demand demand = binary_demand(op, a, d, real, wide);
     demand.narrow_result = !real && !cmp && !wide;
 
-    // Snapshot the first operand when the other can observe or mutate it.
-    // Keeping && and || intact is essential for guards around nil values.
+    // Save the first operand across side effects unless evaluation short-circuits.
     String prefix;
-    // The Delphi register-pressure rule applies to numerical arithmetic.
-    // A pointer and its offset instead evaluate in source order.
+    // Pointer offsets use source order even under Delphi register-pressure rules.
     bool offset = (op == "+" || op == "-") &&
         ((l->kind == Kind::Pointer && r->kind == Kind::Int) ||
          (r->kind == Kind::Pointer && l->kind == Kind::Int));
@@ -783,8 +761,7 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         right.borrow.reset();
         left.code = xn;
         right.code = yn;
-        // The plan snapshots value operands. Storage projections retain
-        // references only while reconstructing those snapshots.
+        // Capture operand values even when a projection refers to an lvalue.
         x.lvalue = y.lvalue = false;
         Expr out = binary(at, std::move(left), std::move(right));
         if (first) return project(std::move(out), {std::move(x), std::move(y)}, {xn, yn});

@@ -19,9 +19,9 @@ struct Mode {
     bool type_helpers : 1 = false, implicit_generics : 1 = true;
     bool anonymous : 1 = true, references : 1 = true, nested_procvars : 1 = false, array_operators : 1 = true;
     bool inlining : 1 = true, stack_frames : 1 = false;
-    bool c_operators : 1 = true; // += and the like
+    bool c_operators : 1 = true; // C-style assignment operators (+=, etc.)
     bool excess_precision : 1 = false; // real operations always use Double
-    bool published : 1 = false; // $M+, members of a class start out published
+    bool published : 1 = false; // $M+, default class visibility is published
     bool raw_interfaces : 1 = false; // $INTERFACES CORBA
     u8 alignment = 8, enum_size = 1, pack_set = 1;
 
@@ -40,7 +40,7 @@ struct Mode {
 // including embedded NULs, and never alias a case-insensitive identifier.
 struct Lexeme {
     String text, spelling;
-    u64 hash = 0; // of the spelling, stable between runs
+    u64 hash = 0; // stable hash of the original spelling
     const Lexeme* folded = this; // one entry for all spellings of an identifier
     mutable u32 mentioned = 0; // last query that found it, see Groups::visible
     static constexpr int record = 2;
@@ -50,7 +50,7 @@ struct Lexeme {
 };
 inline const Lexeme end_word{};
 
-// The words of all units. Threads that scan different units share them.
+// Shared lexeme pool for parallel unit scans.
 class Words {
     static constexpr usize size = 1 << 16;
     using Table = std::unique_ptr<std::atomic<const Lexeme*>[]>;
@@ -83,8 +83,8 @@ struct Token {
 struct Error {};
 [[noreturn]] void error(const Token& at, const String& message, const Token* related = nullptr,
                         const String& note = {}, const String& help = {});
-// Suppresses diagnostics in work that is repeated to report them. An error
-// still throws. Discarded work can stop at the first warning too.
+// Suppress diagnostics during speculative work. Errors still throw,
+// and warnings can abort the scan.
 struct Quiet {
     static inline thread_local unsigned depth = 0;
     static inline thread_local bool discard = false;
@@ -95,7 +95,7 @@ struct Quiet {
 };
 void warn_at(Warn kind, const Token& at, const String& message);
 
-// Conditional symbols, and the values of those defined as an integer.
+// Conditional symbols with optional integer values.
 using Defines = StringMap<Optional<int>>;
 
 struct Resource {
@@ -105,38 +105,35 @@ struct Resource {
     String data;
 };
 
-// $IF SizeOf(T) = 8 needs the declaration of T. All branches stay among the
-// tokens, between these, until the parser gets there. What a directive in one
-// of them does waits as well, and so does any later use of a symbol that one
-// of them defines.
+// Keep all branches of declaration-dependent directives such as $IF SizeOf(T) = 8.
+// Defer directive effects and dependent symbol lookups until parsing.
 struct Conditional : Lexeme {
     enum Part : u8 { If, ElseIf, Else, End, Define, Undefine, Resources, Warning, Failure };
     Part part = End;
     Vec<Token> condition; // ends with an End token
-    Optional<int> value; // of the symbol that the spelling names
+    Optional<int> value; // optional integer in $DEFINE
     Vec<Resource> resources;
 };
 struct ConditionOperands {
     virtual bool declared(const String& name) = 0;
     virtual i64 value(Vec<Token> expression) = 0;
 };
-// Empty if the answer depends on declarations and there are no operands.
+// Return nullopt if evaluation needs declarations and operands is null.
 Optional<bool> evaluate(const Token& at, const Vec<Token>& condition, const Defines& symbols, ConditionOperands* operands);
 
-// Everything that the text of one unit defines.
 struct Scanned {
     Vec<Token> tokens;
     Vec<Resource> resources;
     Vec<Unique<Conditional>> conditionals;
-    Defines symbols; // those that a conditional can change, as they were before it
+    Defines symbols; // initial values of symbols modified by deferred directives
     Vec<String> unit_dirs;
 };
 
-// Safe to use from several threads at a time, one for each unit.
+// Each unit can be scanned on a separate thread.
 struct Scanner {
     const Options& options;
     Words words;
-    // The same directories are searched for every import in a unit graph.
+    // Cache directory listings across unit lookups.
     StringMap<StringMap<String>> directories;
     std::mutex directory_lock;
 

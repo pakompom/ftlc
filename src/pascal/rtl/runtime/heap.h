@@ -1,6 +1,5 @@
-// Each partition sees the same runtime functions and can inline calls.
-// Only the owner (PS_IMPORT_RUNTIME=0) defines mutable runtime state.
-// A single translation unit keeps the ordinary inlining policy.
+// All objects can inline runtime functions. Only the runtime owner
+// (PS_IMPORT_RUNTIME=0) defines mutable state.
 #ifdef PS_IMPORT_RUNTIME
 #define PS_RTL inline
 #define PS_LOCAL inline
@@ -77,7 +76,7 @@ template<class T> void ps_dispose(T* p) {
     delete p;
 }
 #else
-// Ordinary Pascal programs pay no cost for the optional heap counters.
+// Compile out counters when heap statistics are unused.
 inline void* ps_malloc(size_t bytes) { return malloc(bytes); }
 inline void* ps_calloc(size_t n, size_t width) { return calloc(n, width); }
 inline void ps_dealloc(void* p) { free(p); }

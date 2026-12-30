@@ -150,7 +150,7 @@ def test_condition_errors(compiler, work):
 
 
 def test_undecided_branches(compiler, work):
-    # Nothing in a branch may take effect before a declaration decides it.
+    # Defer branch effects until the parser resolves the condition.
     source = """program Undecided;
 {$mode objfpc}{$H+}
 {$define OLD}

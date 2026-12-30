@@ -2180,8 +2180,8 @@ class Lowerer {
         }
         store(Types::int_type, exc_flag_addr(), iconst(1, Ty::I32));
     }
-    // Cleanups that run the same steps before the same landing share them.
-    // Each call has its own copy of the expressions, so compare structure.
+    // Merge equivalent cleanup sequences with the same landing pad.
+    // Compare expressions structurally because each call has its own copy.
     struct CleanupStep {
         const Expr* step;
         Block* next;

@@ -3,11 +3,10 @@
 
 namespace Ftl::Pascal::body {
 
-// This pass emits the already-bound statement tree. It never consults a
-// spelling table or advances a Pascal token stream.
+// Lower bound statements without further parsing or name lookup.
 struct Writer {
     String out;
-    const String* file = nullptr; // of the last line marker
+    const String* file = nullptr; // source file of the last line marker
 
     const String& preparation(const Statement& s, usize i = 0) {
         static const String empty;
@@ -43,8 +42,7 @@ struct Writer {
         emit(s.parts[0]);
         out += "}catch(PsException& ps_ex){\n";
         if (cleanup) {
-            // Pin the exception while running the same finally block on
-            // normal completion, nonlocal transfers and exceptional exits.
+            // Retain the exception until the shared finally block completes.
             out += "ps_active=&ps_ex;ps_pending=std::current_exception();\n"
                    "}catch(...){ps_pending=std::current_exception();}\n";
         } else {
@@ -167,8 +165,7 @@ struct Writer {
             for (usize i = 0; i < s.args.size(); ++i) {
                 const auto& arg = s.args[i];
                 out += preparation(s, i);
-                // A record aliases its storage. A class receiver keeps
-                // the pointer it had on entry across later assignments.
+                // Bind record variables by reference and copy class pointers on entry.
                 out += arg.lvalue && arg.type->kind == Kind::Record ? "auto& " : "auto ";
                 out += s.temp + "_" + std::to_string(i) + "=" + arg.code + ";\n";
             }
@@ -176,7 +173,7 @@ struct Writer {
             out += "}\n";
             break;
         case Op::Case:
-            // No switch here. Break must still target the enclosing loop.
+            // A C++ switch would intercept Break intended for the enclosing loop.
             out += "{" + CaseLabels::capture(s.temp, s.args[0]);
             for (auto& arm : s.parts) {
                 if (&arm != &s.parts[0]) out += "else ";

@@ -3,8 +3,6 @@
 
 #include "pascal/model.h"
 
-// Helpers shared by the parsers of declarations, routine headers and type
-// bodies.
 namespace Ftl::Pascal::decl {
 
 // declarations.cpp

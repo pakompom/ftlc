@@ -13,7 +13,6 @@ struct Binder {
         while (!stop()) {
             if (p.take(";")) continue;
             if (p.pos->mode.delphi && (p.is("var") || p.is("const"))) {
-                // The names are visible up to the end of this block.
                 if (p.scope == outer) p.scope = block_scope();
                 declare(s);
             } else s.parts.push_back(one());
@@ -23,7 +22,7 @@ struct Binder {
         return s;
     }
 
-    // Names inside a unit's own code belong to its block, not to the unit.
+    // Inline declarations are block-scoped even in unit initialization code.
     Scope* block_scope() {
         Scope* s = p.c.scope(p.scope);
         s->routine = p.proc;
@@ -46,7 +45,7 @@ struct Binder {
 
     Expr initial_value(Type* type) {
         Expr value = p.expression(0, type);
-        // Without a declared type a routine name stands for its result.
+        // Infer the result type by implicitly calling a bare routine.
         if (!type && value.bare_routine()) value = p.call(std::move(value), {});
         return value;
     }
@@ -135,7 +134,7 @@ struct Binder {
     }
 
     void loop_body(Statement& s, Symbol* counter) {
-        // Var/out calls, intrinsics and assignments all see this restriction.
+        // Enforce read-only access even for intrinsics and var/out arguments.
         struct Guard {
             Symbol* counter;
             ~Guard() { if (counter) counter->readonly = false; }
@@ -156,11 +155,11 @@ struct Binder {
         return prefix;
     }
 
-    // Yields the loop variable. An inline one takes the element's type.
+    // Infer the type of an inline loop variable from the element type.
     using Target = std::function<Expr(Type*)>;
 
     void enumerator(Statement& s, const Target& target, Expr values, At at) {
-        // Bind the implicit calls now so the emitted loop needs no lookup.
+        // Resolve enumerator methods before lowering.
         Parser q(p.c, p.scope, at, at);
         q.binding_limit = p.binding_limit;
         auto member = [&](const Expr& value, const char* name) {
@@ -212,8 +211,8 @@ struct Binder {
             return enumerator(s, target, std::move(values), at);
         Parser q(p.c, p.scope, at, at);
         q.binding_limit = p.binding_limit;
-        // A nonordinal constructor is an array. A fixed array variable
-        // remains borrowed, but a constructor owns its managed elements.
+        // Construct an array for nonordinal elements. The temporary owns its
+        // managed elements, while fixed array variables are borrowed.
         if (t == p.b.set && values.set_element == p.b.untyped && !values.items.empty()) {
             Type* item_type = target(p.c.value_type(values.items[0])).type;
             t = p.c.array(Kind::Array, item_type, 0, i64(values.items.size()) - 1);
@@ -244,7 +243,7 @@ struct Binder {
     void for_loop(Statement& s) {
         At at = p.pos;
         if (at->mode.delphi && p.take("var")) {
-            // The variable belongs to a block around the loop.
+            // Scope the inline variable to the loop.
             Scope* outer = p.scope;
             p.scope = block_scope();
             At name = p.ident();

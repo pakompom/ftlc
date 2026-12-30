@@ -26,8 +26,7 @@ static bool more_declarations(Parser& p) {
     return !p.done() && !section_end(*p.pos);
 }
 
-// Parameters and fields can shadow types of the same name. A type position
-// searches for a type declaration, never an object field or parameter.
+// Ignore shadowing fields and parameters in type positions.
 static Type* visible_type(Scope* scope, At id, u32 limit, usize arguments = 0, bool warn = false) {
     for (Scope* s = scope; s; s = s->parent) {
         Symbol* sym = s->lookup(id->text(), limit);
@@ -78,9 +77,7 @@ Type* lookup_type(Parser& p) {
     error(*id, "unknown type '" + id->spelling() + "'");
 }
 
-// A routine signature references existing types. An open array is the
-// parameter syntax "array of T", distinct from defining a dynamic array.
-// A helper extends a type. It does not describe any storage itself.
+// In a parameter list, array of T declares an open array. Helpers have no storage.
 Type* stored(Type* t, At at) {
     Type* element = t;
     while (element->array()) element = element->base;
@@ -166,8 +163,7 @@ Generic* new_generic(Parser& p, At id, Vec<Generic::Parameter> parameters, bool 
     return g;
 }
 
-// Find the end of a generic's type without binding any of its names. Only
-// structured types contain semicolons, and each of them closes with "end".
+// Skip the generic type without binding names. Ignore internal semicolons.
 static void skip_type(Parser& p) {
     At start = p.pos;
     for (int depth = 0, parens = 0;; ++p.pos) {
@@ -255,15 +251,14 @@ void type_section(Parser& p, bool member) {
             continue;
         }
         p.expect("=");
-        // A definition already hides imported and enclosing aliases of
-        // the same name. Pointer targets can still wait for this section.
+        // Hide imported and enclosing aliases immediately. Resolve forward
+        // pointer targets at the end of the type section.
         Symbol* binding = p.scope->local(id->text());
         if (binding && binding->role == Role::Type) binding = binding->type_variant(false);
         if (!binding || binding->type->kind == Kind::Generic)
             binding = p.c.define(p.scope, id, Role::Type, p.b.pending_type);
         usize known = p.c.types.size();
         Type* t = p.parse_type(id);
-        // Any other type is an alias of one that already has a name.
         for (usize i = known; i < p.c.types.size() && !t->declared; ++i)
             if (p.c.types[i].get() == t) t->declared = id;
         if (binding->at != id)
@@ -274,8 +269,7 @@ void type_section(Parser& p, bool member) {
         end_type(p, binding);
     }
     p.pending_pointers = outer;
-    // An unqualified ^T in this section may refer to a later T even when
-    // an imported type with the same spelling is already visible.
+    // A later local declaration of T takes precedence over an imported T in ^T.
     bool changed = false;
     for (auto& [ptr, scope] : pending) {
         Type* target = visible_type(scope, ptr->at, p.binding_limit);
@@ -300,9 +294,8 @@ void type_section(Parser& p, bool member) {
     }
 }
 
-// Class references have a fixed representation before their members are known.
-// In ObjFPC they can cross const, var and routine declarations, but must complete in
-// their own lexical declaration scope (and before a unit's implementation).
+// ObjFPC allows intervening declaration sections. Complete forward classes
+// in the original scope before leaving the interface section.
 void complete_types(Scope* scope) {
     for (const auto& [name, sym] : scope->names) {
         Type* t = sym->type;
@@ -320,8 +313,7 @@ bool hint(Parser& p) {
     return p.take("platform") || p.take("experimental") || p.take("unimplemented") || p.take("library");
 }
 
-// Class variables and typed constants live once per type, in the storage
-// of the declaring unit.
+// Allocate class variables and typed constants once per type in the declaring unit.
 void static_storage(Parser& p, Symbol* sym) {
     if (p.c.groups) return p.c.late_variables.push_back(sym);
     Scope* unit = sym->scope;
@@ -355,8 +347,8 @@ static Type* enumeration(Parser& p, At id) {
     do {
         At item = p.ident();
         if (p.take("=") || p.take(":=")) value = p.ordinal();
-        // Later entries can refer to earlier ordinals. The storage type
-        // is only known once the whole range has been seen.
+        // Bind ordinals immediately for use by later entries. Select storage
+        // after determining the full range.
         Symbol* sym = p.c.define(p.scope, item, Role::Const, p.b.i64);
         if (p.scope != members) members->names[item->text()] = sym;
         sym->value = std::make_unique<Expr>(ordinal_value(p.b.i64, value, false));
@@ -583,8 +575,8 @@ void variables(Parser& p, bool threadvar, bool member) {
     while (more_members(p, member)) {
         Vec<At> ids = names(p);
         p.expect(":");
-        // Reserve the entire group before binding its type and
-        // array bounds. Its initializer sees the completed type.
+        // Reserve all names before binding the type and array bounds. Bind
+        // the initializer after completing the type.
         usize first = p.scope->vars.size();
         Symbol* sym = nullptr;
         for (At id : ids) {

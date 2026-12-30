@@ -2,8 +2,7 @@
 #include <string>
 #include <vector>
 
-// Fail at every possible call in turn, and print which values are destroyed
-// on the way out. Calls that share the end of a cleanup differ in its start.
+// Throw at each call site to verify destruction order across shared cleanup paths.
 static int calls, limit;
 [[gnu::noinline]] void step() { if (++calls == limit) throw calls; }
 
@@ -15,7 +14,7 @@ struct Value {
     ~Value() { if (id) std::printf("-%d ", id); }
 };
 
-// This destructor runs a handler of its own while an exception is pending.
+// Run a nested handler while unwinding.
 struct Guard {
     int id;
     ~Guard() {

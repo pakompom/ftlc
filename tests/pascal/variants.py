@@ -517,8 +517,7 @@ writeln end.
 
 
 def test_variant_across_units(compiler, work):
-    # Neither the program nor Plain mentions the type, whose operations
-    # still have to be linked in.
+    # Link Variant support even when only Cells references the type.
     files = {
         "Cells.pas": """unit Cells;
 interface

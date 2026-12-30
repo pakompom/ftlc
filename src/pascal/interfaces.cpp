@@ -1,12 +1,8 @@
 // MIT License, see LICENSE
 #include "pascal/declarations.h"
 
-// Interfaces and the classes that implement them.
-//
-// An interface value holds the object behind it. The tables of its class map
-// each interface to the methods that implement it. A class that hands an
-// interface to one of its properties has a function there instead, which
-// supplies the object to use.
+// Interface values store object pointers. Class tables map each interface
+// to method slots or, for delegated interfaces, a property getter.
 namespace Ftl::Pascal {
 
 namespace decl {
@@ -14,8 +10,7 @@ namespace decl {
 String interface_guid(Parser& p, bool raw) {
     At at = p.pos;
     Expr id = p.constant_value();
-    // Any name will do for a CORBA interface. A GUID keeps its spelling,
-    // which GetInterfaceByStr compares.
+    // CORBA identifiers are arbitrary strings. Preserve case for GetInterfaceByStr.
     if (!id.literal || (raw ? id.text.empty() : guid_text(id.text).empty()))
         error(*at, "expected interface GUID of the form '{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}'");
     return id.text;
@@ -33,8 +28,7 @@ static Type* listed_interface(Parser& p, Type* t) {
     return iface;
 }
 
-// "procedure IStream.Read = ReadBlock;" names the method that implements one
-// of an interface, which can have the name of an unrelated method.
+// Explicit method resolution, e.g. procedure IStream.Read = ReadBlock;
 bool method_resolution(Parser& p, Type* t) {
     if (t->kind != Kind::Class || p.pos->kind != TK::Id || (!p.is("procedure") && !p.is("function"))) return false;
     // Only a resolution has a "=" before the parameters or the result type.
@@ -44,7 +38,7 @@ bool method_resolution(Parser& p, Type* t) {
     --n;
     if (n < 3 || p.peek(n - 1) != ".") return false;
     p.next();
-    // The last name belongs to the method, any before it to the interface.
+    // Split the method name from the qualified interface name.
     Parser name(p.c, p.scope, p.pos, p.pos + n - 2);
     name.binding_limit = p.binding_limit;
     Type* iface = listed_interface(name, t);
@@ -92,7 +86,7 @@ String guid_text(StringView text) {
     return guid;
 }
 
-// The bytes of the TGUID, whose first three fields are little endian.
+// TGUID stores the first three fields in little-endian order.
 String guid_bytes(const String& guid) {
     static constexpr int order[16] = {7, 5, 3, 1, 12, 10, 17, 15, 20, 22, 25, 27, 29, 31, 33, 35};
     String out;
@@ -104,13 +98,12 @@ String guid_bytes(const String& guid) {
     return out;
 }
 
-// The name of an interface stands for its GUID, or for its text if it is a
-// CORBA interface.
+// An interface name in an expression denotes a GUID or a CORBA string ID.
 Expr Compiler::interface_value(Type* iface, At at) {
     if (iface->guid.empty()) error(*at, "interface '" + display_type(iface) + "' has no GUID");
     if (!iface->raw_interface) return guid_value(iface->guid);
     Expr name = text(iface->guid);
-    name.typed_text = true; // no TGUID, even if it looks like one
+    name.typed_text = true; // CORBA IDs remain strings even in GUID format
     return name;
 }
 
@@ -120,18 +113,14 @@ Expr Compiler::guid_value(const String& guid) {
     return e;
 }
 
-// An interface that an expression only uses, rather than stores in a variable
-// of the routine, is released when the routine returns. Programs can tell from
-// the order of their destructors. Until then the object also stays alive for
-// uses without a count of their own.
+// Retain temporary interface results until routine exit. Borrowed references
+// depend on this lifetime, and destructors can observe release order.
 Expr Parser::hold(Expr e) {
     if (!e.interface_result) return e;
     e.interface_result = false;
     if (!proc) return e;
-    // As the slot can outlast an object that is freed by hand, it does not
-    // depend on the object's class to release it.
-    // Objects go in the reverse order of the statements that hold them, but
-    // an operand goes after the expression it belongs to.
+    // Release in reverse statement order, with each result released before
+    // its operands.
     auto& held = proc->held;
     auto at = held.end();
     while (at != held.begin() && e.code.find("(" + at[-1] + ",") != String::npos) --at;
@@ -155,7 +144,7 @@ static String slot(Routine* r) {
     return "{(PsCode)" + address + ",-1}";
 }
 
-// Overloads do not hide those of an ancestor. Any other method does.
+// Continue lookup in ancestors only for overloaded methods or absent names.
 static Routine* implementation(Type* t, const String& name, Routine* method) {
     for (Type* level = t; level; level = level->base) {
         auto* first = level->members->local(name);
@@ -171,7 +160,7 @@ static Routine* implementation(Type* t, Type* iface, Routine* method) {
     for (auto& r : t->resolutions)
         if (r.iface == iface && r.method == method->name) {
             if (auto* found = implementation(t, r.target->text(), method)) return found;
-            // The name can also belong to a method the interface inherits.
+            // The resolution may target an inherited method.
             if (method->owner == iface) at = r.target;
         }
     if (at) error(*at, "'" + at->spelling() + "' does not match the interface method", method->at, "method declared here");
@@ -179,8 +168,8 @@ static Routine* implementation(Type* t, Type* iface, Routine* method) {
     error(*t->at, "missing interface method '" + method->at->spelling() + "'", method->at, "method declared here");
 }
 
-// The tables of one class. Interfaces it only inherits through a listed one
-// need methods for calls, but a query does not find them.
+// Inherited interfaces need dispatch tables. Only explicitly listed
+// interfaces participate in queries.
 String interface_tables(Compiler& c, Type* t, const String& linkage) {
     if (t->interfaces.empty()) return {};
     String tables, entries;
@@ -190,8 +179,7 @@ String interface_tables(Compiler& c, Type* t, const String& linkage) {
         tables += linkage + "PsInterfaceSlot " + name + "[] = {";
         for (auto* method : level->methods) {
             Routine* r = implementation(t, iface, method);
-            // A method can be called solely through this table. Its
-            // inline definition must be visible to the metadata owner.
+            // The table may be the only reference to an inline method.
             if (r->slot < 0) c.reference(r);
             tables += slot(r) + ",";
         }
@@ -219,7 +207,7 @@ String interface_tables(Compiler& c, Type* t, const String& linkage) {
         if (std::ranges::contains(t->delegations, iface, &Type::Delegation::iface)) continue;
         for (auto* i = iface->base; i; i = i->base) {
             if (seen.insert(i).second) add(i, methods(iface, i), "nullptr", false);
-            // Handing the ancestor to a property leaves its methods to this one.
+            // Delegating a base interface still requires implementations for derived calls.
             else if (std::ranges::contains(t->delegations, i, &Type::Delegation::iface))
                 for (auto* method : i->methods) implementation(t, iface, method);
         }
@@ -227,11 +215,10 @@ String interface_tables(Compiler& c, Type* t, const String& linkage) {
     return tables + linkage + "PsInterfaceTable " + t->tag + "_interfaces[] = {" + entries + "{nullptr,nullptr,nullptr,false}};\n";
 }
 
-// The methods that count references, unless they are TInterfacedObject's.
+// Omit the table for the default TInterfacedObject implementation.
 String counting_table(Type* t, Type* root) {
     for (Type* owner = t; owner; owner = owner->base) {
-        // A resolution for one interface also applies to counting the others,
-        // since every reference holds the object itself.
+        // All COM interfaces on an object share its reference-counting methods.
         Type* iface = nullptr;
         for (auto* i : owner->interfaces)
             if (!i->raw_interface && (!iface || i == root)) iface = i;

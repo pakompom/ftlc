@@ -102,8 +102,7 @@ def test_record_lifetime(compiler, work):
 
 
 def test_lifetime_order(compiler, work):
-    # A unit's variables live around its initialization and finalization.
-    # Locals end in the order of their declaration.
+    # Unit globals outlive the finalization block. Locals finalize in declaration order.
     (work / "Traced.pas").write_text(TRACE)
     for flags in BOTH:
         check(compiler, work, """
@@ -133,8 +132,8 @@ type T = record N: Integer; class operator %s end;
 
 
 def test_lifetime_rebuild(compiler, work):
-    # Another operator changes every object that holds the record. Its body
-    # belongs to one object.
+    # Changing the lifetime operator invalidates record users. Editing only
+    # its body invalidates the defining object.
     (work / "main.pas").write_text("program Main; {$mode objfpc} uses Store, Other;\n"
                                    "procedure Work; var R: TItem; begin WriteLn(R.N) end;\nbegin Work; Hello end.\n")
     (work / "Other.pas").write_text("unit Other; interface procedure Hello; implementation\n"

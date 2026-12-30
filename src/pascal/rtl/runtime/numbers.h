@@ -84,8 +84,7 @@ inline unsigned ps_bit_scan(std::uint64_t x, bool reverse) {
     return reverse ? std::bit_width(x) - 1 : std::countr_zero(x);
 }
 
-// Currency counts ten-thousandths in 64 bits. Products are exact before they
-// are rounded, half to even as everywhere else.
+// Currency uses a 64-bit integer scaled by 10,000. Round exact products to nearest even.
 struct PsCurrency {
     std::int64_t value;
     PsCurrency() = default;
@@ -115,7 +114,7 @@ struct PsCurrency {
     PsCurrency operator-(PsCurrency x) const { return raw(value - x.value); }
     PsCurrency operator*(std::int64_t n) const { return raw(std::int64_t(std::uint64_t(value) * std::uint64_t(n))); }
     PsCurrency operator*(PsCurrency x) const { return raw(std::int64_t(unscale(__int128(value) * x.value))); }
-    // The quotient is a whole number.
+    // Truncate the quotient before rescaling.
     PsCurrency operator/(PsCurrency x) const {
         if (!x.value) ps_div_zero();
         return raw(value / x.value * 10000);
@@ -126,7 +125,7 @@ struct PsCurrency {
     }
     auto operator<=>(const PsCurrency& x) const = default;
 };
-// The left operand of a product with an integer can be that integer.
+// Either factor can be an unscaled integer.
 template<char Op, class A, class B> PsCurrency ps_currency_checked(A a, B b) {
     __int128 x, y;
     if constexpr (std::is_integral_v<A>) x = a; else x = a.value;
@@ -158,9 +157,8 @@ inline std::int64_t ps_round(double x) {
     return ps_trunc(std::nearbyint(x));
 }
 
-// Binary32 arithmetic on binary64 operands. A binary64 approximation
-// determines the final float except when it lands on a float midpoint.
-// There only the sign of the discarded exact residual matters.
+// For binary32 rounding, the binary64 result suffices except at midpoints.
+// Use the sign of the exact residual to break those ties.
 inline bool ps_pc_midpoint(double x) {
     auto bits = std::bit_cast<std::uint64_t>(x);
     unsigned exponent = (bits >> 52) & 2047;
@@ -279,10 +277,9 @@ inline float ps_pc_sqrt(double a) {
     return ps_pc_adjust(x, std::fma(-x, x, a));
 }
 
-// PC24COMPACT shares the wider rounding operations, including split
-// coefficients, across call sites. In C++ inline permits a shared definition
-// across partitions. noinline keeps the optimizer from cloning it at each use.
-// Exact Single operands retain their ordinary hardware overloads.
+// PC24COMPACT uses inline linkage to share definitions across objects
+// and noinline to keep wide operations out of callers. Single operands
+// still use hardware arithmetic.
 #define PS_PC_SHARED_BINARY(op) \
     template<class F> requires std::is_same_v<F,float> \
     inline float ps_pc_shared_##op(F a, F b) { return ps_pc_##op(a, b); } \

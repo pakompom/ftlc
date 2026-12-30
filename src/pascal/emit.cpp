@@ -14,7 +14,6 @@ String param_type(const Param& p) {
     return cpp;
 }
 
-// The pointer through which a method reaches its object.
 static String self_type(Routine* r) {
     if (r->class_method) return "PsVmt*";
     if (r->owner->kind != Kind::Helper) return r->owner->tag + "*";
@@ -36,9 +35,8 @@ static String parameter_list(Routine* r, bool names) {
     return "(" + args + ")";
 }
 
-// C++ permits unwinding from [[noreturn]], while the Pascal directive
-// forbids an escaping raise. A routine starting with an unconditional
-// raise still satisfies the C++ contract, including across unit boundaries.
+// C++ [[noreturn]] allows exceptions to escape, so it covers routines
+// that unconditionally raise. Pascal noreturn forbids unwinding.
 bool never_returns(const Routine* r) {
     if (r->no_return) return true;
     if (!r->body) return false;
@@ -75,8 +73,7 @@ static String storage(const Symbol* v) {
     return out + v->type->cpp + " " + v->cpp;
 }
 
-// Records with operators such as Initialize begin and end at a defined time.
-// Their storage does nothing on its own.
+// Emit explicit initialization and finalization for records with lifetime operators.
 static bool scheduled(const Symbol* v) {
     return v->type->custom_lifetime && v->role == Role::Var && !v->boxed && !v->threadvar;
 }
@@ -130,11 +127,11 @@ String Compiler::emit_scope(Scope* s, bool global) {
     return out;
 }
 
-// Identifies a unit in every object of the program.
+// Use a stable unit ID across object files.
 String unit_id(const Module* m) { return std::to_string(Words::hash(m->name)) + "ULL"; }
 
-// Class variables, typed constants and class constructors of specializations
-// that only a routine body asked for. The linker joins identical copies.
+// Emit inline definitions so the linker can merge specializations
+// instantiated independently in multiple routine bodies.
 String Compiler::emit_late_storage() {
     String out;
     for (auto* v : late_variables)
@@ -150,7 +147,6 @@ bool owns_storage(const Symbol* v) {
         && (v->role == Role::Var || v->typed_const);
 }
 
-// What a unit does with one of its variables before and after it runs.
 String Compiler::start_variable(const Symbol* v) {
     return scheduled(v) && !v->absolute && v->external_name.empty() ? "::new((void*)&" + v->cpp + ") " + v->type->cpp + "(" + v->init + ");\n" : String();
 }
@@ -160,9 +156,8 @@ String Compiler::finish_variable(const Symbol* v) {
 }
 
 static String local_cleanup(Routine* r) {
-    // Strings alone have no user-visible release hooks. Keep ordinary C++
-    // destructors there. An interface destructor can inspect other locals,
-    // so order all owned parameters and variables in that scope explicitly.
+    // Interface destructors can inspect other locals, so cleanup order matters.
+    // Scopes with only strings can rely on C++ destructors.
     FinalizationOrder order;
     for (auto& p : r->params)
         if (p.pass == Pass::Value) order.add(p.type);
@@ -191,7 +186,7 @@ static String local_cleanup(Routine* r) {
 
 static bool is_self(Symbol* s) { return s->scope->owner && s->name == "self"; }
 
-// Storage shared by a call and the closures it creates.
+// Each invocation shares captured variables with its closures.
 String Compiler::boxes(Routine* r) {
     if (r->boxed.empty()) return {};
     String out = "struct " + r->cpp + "_boxed{int ps_refs=1;\n";
@@ -203,8 +198,8 @@ String Compiler::boxes(Routine* r) {
     return out + "};\nPsBox<" + r->cpp + "_boxed> " + r->cpp + "_box(new " + r->cpp + "_boxed);\n";
 }
 
-// Rebind the names of boxed storage at the start of a closure's body.
-// Other nested routines reach it through the frame of their parent.
+// Closures access captured variables through boxes. Other nested routines
+// use the parent frame.
 static String unbox(Routine* r) {
     String out;
     if (!r->anonymous) return out;
@@ -217,8 +212,7 @@ static String unbox(Routine* r) {
     return out;
 }
 
-// Every closure is a local class holding the boxes of the calls around it.
-// Its definition stays inside the expression that creates it.
+// Generate a local class that retains the enclosing routines' boxes.
 String Compiler::closure(Routine* r, Type* t, bool plain) {
     Vec<Routine*> owners;
     if (plain && !r->outer.empty())
@@ -253,7 +247,7 @@ String Compiler::closure(Routine* r, Type* t, bool plain) {
     }
     String out = "([&]{struct " + name + ":" + base + "{\n" + fields + text;
     if (plain) {
-        // Without any captured state a call only needs an empty closure.
+        // A captureless closure can use a plain function pointer.
         out += "static " + r->result->cpp + " plain(" + (args.empty() ? args : args.substr(1)) + "){" + name +
                " self{};return self." + r->cpp + "(" + names + ");}\n";
         return out + "};return &" + name + "::plain;}())";
@@ -268,8 +262,7 @@ String Compiler::emit_routine(Routine* r) {
         if (r->external || r->abstract || (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface))) return {};
         error(*r->at, "missing body of '" + r->name + "'");
     }
-    // Bind children first to discover their captures, then the statements,
-    // which can still move storage of this frame into its box.
+    // Bind nested routines and the body before allocating captured variables.
     String methods, body;
     for (auto* child : r->children) methods += emit_routine(child);
     {
@@ -303,8 +296,7 @@ String Compiler::emit_routine(Routine* r) {
         if (p.type->kind == Kind::Open && p.pass == Pass::Value) {
             out += "auto " + name + "_copy=ps_copy(" + name + "); " + name + "=" + p.type->cpp + "(" + name + "_copy);\n";
         } else if (p.pass == Pass::Out && p.type->managed && !p.type->custom_lifetime) {
-            // Another argument may have repopulated this slot between
-            // caller-side finalization and entry into the routine.
+            // Another argument may have assigned to the out parameter after cleanup.
             out += name + ".ps_clear();\n";
         }
     }
@@ -313,8 +305,7 @@ String Compiler::emit_routine(Routine* r) {
         if (s->typed_const) out += r->cpp + "_box->" + s->cpp + "_static=&" + s->cpp + ";\n";
     out += local_cleanup(r);
     if (!r->children.empty()) {
-        // One stack frame per invocation shares references across all
-        // sibling methods.
+        // Sibling routines share one frame per invocation.
         out += "struct " + r->cpp + "_frame{\n";
         String init;
         auto field = [&](const String& decl, const String& value) {
@@ -324,8 +315,8 @@ String Compiler::emit_routine(Routine* r) {
         };
         if (r->needs_parent) field(r->parent->cpp + "_frame& ps_parent", "*this");
         for (auto* s : r->captures) {
-            // A record's Pascal Self is (*ps_self); capture the parameter
-            // itself. decltype also preserves const and reference parameters.
+            // Capture the Self pointer for records. Use decltype to preserve
+            // const and reference parameters.
             String name = is_self(s) ? "ps_self" : s->cpp;
             field("decltype(" + name + ")& " + name, name);
         }
@@ -337,13 +328,12 @@ String Compiler::emit_routine(Routine* r) {
     }
     for (const String& slot : r->held) out += "PsHeld " + slot + ";\n";
     out += body;
-    // A reference can come from an inner routine as well as this body.
+    // Check for unused variables after binding all nested routines.
     for (auto* v : r->scope->vars)
         if (v->role == Role::Var && !v->referenced && !v->absolute && v->external_name.empty())
             warn_at(Warn::UnusedVariable, *v->at, "unused variable '" + v->at->spelling() + "'");
     out += "ps_return: ";
-    // Both Exit and falling off the end must avoid returning into a caller
-    // whose continuation may have been eliminated.
+    // Trap on return because the caller may omit code after a noreturn call.
     if (never_returns(r))
         out += "fprintf(stderr,\"noreturn routine %s returned\\n\"," + quoted(r->at->spelling()) + ");exit(255);\n}";
     else out += r->result == b.nothing ? "return;\n}" : "return " + cell + ";\n}";
@@ -353,8 +343,7 @@ String Compiler::emit_routine(Routine* r) {
     return prefix + signature(r) + "{\n" + out + "\n";
 }
 
-// The root object owns all compiled resources, even those declared by
-// units. Keep the payload out of other objects' shared header and cache key.
+// Emit all resources in the root object to avoid invalidating other cache keys.
 String Compiler::emit_resources() {
     auto& entries = resources;
     if (entries.empty() && !units.contains("classes")) return {};

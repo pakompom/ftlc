@@ -34,7 +34,7 @@ end.
 
 
 def test_run(compiler, work):
-    # The run command should see changed Pascal includes, even with --cache.
+    # Changes to Pascal includes must invalidate cached runs.
     (work / "show.lpr").write_text("""
 program Show;
 {$IFDEF FPC_OBJFPC}
@@ -135,8 +135,7 @@ end.
 
 
 def test_incremental_units(compiler, work):
-    # The dependency graph covers the whole program, including searches
-    # that missed a file earlier in the unit or include path.
+    # Track failed lookups earlier in the search path so new files can shadow existing ones.
     (work / "lib").mkdir()
     (work / "inc").mkdir()
     (work / "main.dpr").write_text("""
@@ -193,8 +192,7 @@ end.
 
 
 def test_separate_units(compiler, work):
-    # Each small unit gets its own object. Identify them by which source
-    # changes them, without depending on the order of the unit graph.
+    # Identify each unit's object by editing its source, independent of graph order.
     main = work / "main.pas"
     main.write_text("""
 program Main;
@@ -258,8 +256,8 @@ end.
     main.write_text(main.read_text().replace("Run(7)", "Run(9)"))
     owner = build("29\n31\n", 1)
     assert owner | supplier | consumer == all_objects
-    # User and State originally tie in size. A private helper must neither
-    # change the public declarations nor move User to a different object.
+    # User and State start at equal size. Adding a private helper must preserve
+    # User's public interface and object assignment.
     user.write_text(user.read_text().replace("uses State;", """uses State;
 function Scale(V: Integer): Integer;
 begin Result := V * 3 end;""").replace("I * 2", "Scale(I)"))
@@ -341,15 +339,14 @@ end.
         assert subprocess.check_output([work / "app"], cwd=work, text=True) == output
 
     build(4, "20 3\n")
-    # Adjust is private, but part of Twice's inline body. Other only uses
-    # Offset, so its object and main's object must remain clean.
+    # Twice inlines the private Adjust routine. Other uses only Offset,
+    # so Other and main should reuse their objects.
     unit.write_text(unit.read_text().replace("N + Offset", "N - Offset"))
     build(2, "8 3\n")
     unit.write_text(unit.read_text().replace("Result := 3", "Result := 4"))
     build(1, "6 4\n")
     build(0, "6 4\n")
-    # Imported inline code calls a private, out-of-line function. A caller
-    # needs its declaration but does not depend on its implementation.
+    # Inlining a call to a private out-of-line function adds a dependency on its signature only.
     unit.write_text(unit.read_text().replace("function Adjust", """function Bias: Integer; noinline;
 begin Result := 2 end;
 function Adjust""").replace("N - Offset", "N - Bias"))
@@ -359,8 +356,7 @@ function Adjust""").replace("N - Offset", "N - Bias"))
 
 
 def test_inline_interface_dispatch(compiler, work):
-    # The only native reference to the implementation is its address in
-    # the interface table, which is emitted in the program's object.
+    # Only the interface table in the main object references the method.
     (work / "main.pas").write_text("""
 program Main;
 uses Readers;
@@ -405,8 +401,7 @@ end.
 
 
 def test_c_callback(compiler, work):
-    # A C library calls back into Pascal and writes to a Pascal caller's
-    # record. This exercises native function addresses in both directions.
+    # Test a C callback into Pascal that updates the caller's record.
     (work / "probe.c").write_text("""
 struct Pair { int first, second; };
 typedef int (*Fill)(int, struct Pair *);
@@ -493,8 +488,7 @@ end.
     all_objects = build(3, "17 9\n")
     other.write_text(other.read_text().replace("State.Value := 9", "State.Value := 10"))
     unrelated = build(1, "17 10\n")
-    # A private layout is visible to the storage owner and its own unit,
-    # but must not renumber or expose declarations in the unrelated unit.
+    # Private layout changes affect only the defining unit and the object owning global storage.
     storage.write_text(storage.read_text().replace("TPrivate = record Value", "TPrivate = record Extra, Value"))
     assert build(2, "17 10\n") == all_objects - unrelated
     storage.write_text(storage.read_text().replace("type TPrivate", "type TAdded = record X: Int64 end; TPrivate"))
@@ -503,7 +497,7 @@ end.
     # Only startup needs the new entry point's declaration.
     storage.write_text(storage.read_text().replace("end.", "initialization State.Value := 1; end."))
     assert build(2, "18 10\n") == all_objects - unrelated
-    # Even a public change only reaches units that can see the interface.
+    # Public changes invalidate only units with access to the interface.
     storage.write_text(storage.read_text().replace("TPublic = record Value", "TPublic = record Extra, Value"))
     assert build(2, "18 10\n") == all_objects - unrelated
     storage.write_text(storage.read_text().replace("function ReadValue: Integer;\nimpl",
@@ -527,7 +521,7 @@ function Pick(N: Int64): Integer; begin Result := 1 end;
 function Other: Integer; begin Result := 2 end;
 end.
 """)
-    # Both units see Shared. They mention different routines of it.
+    # The two units import different routines from Shared.
     for name, value in ("First", "pick(5)"), ("Second", "Other"):
         (work / f"{name}.pas").write_text(f"""unit {name};
 interface
@@ -548,7 +542,7 @@ end.
     build(0, "1 2\n")
     add("function Unused: Integer;", "begin Result := 3 end;")
     own = build(1, "1 2\n")
-    # A better overload changes what an unedited caller means.
+    # Adding a better overload changes resolution in existing callers.
     add("function Pick(N: Integer): Integer; overload;", "begin Result := 4 end;")
     caller = build(2, "4 2\n") - own
     add("function other(N: Integer): Integer; overload;", "begin Result := 5 end;")
@@ -588,8 +582,8 @@ end.
 
 
 def test_private_class_hierarchy_dependencies(compiler, work):
-    # The implementations import each other. A private descendant still
-    # changes the interval used by an unrelated unit's public ancestor test.
+    # A private subclass changes the ID range used by an external ancestor
+    # test even with cyclic implementation imports.
     (work / "main.pas").write_text("program Main; uses Reader; begin WriteLn(ReadValue) end.")
     (work / "Reader.pas").write_text("""unit Reader;
 interface
@@ -625,8 +619,7 @@ end.
 
 
 def test_deprecated_type_names(compiler, work):
-    # The warning belongs to the old spelling, even if both names denote
-    # the very same record in an imported unit.
+    # Deprecation applies to the imported alias independently of the underlying record.
     files = {"items.pas": """
 unit Items;
 {$mode objfpc}
@@ -739,10 +732,10 @@ end.
 
     build(4, "5 8 7 8 7 7 9")
     build(0, "5 8 7 8 7 7 9")
-    # Both direct callers import this accessor, but Other stays clean.
+    # Both direct callers import the accessor. Other should reuse its object.
     edit("Result := State end", "Result := State + 1 end")
     build(3, "6 9 7 8 7 7 9")
-    # An automatic import never pulls a private inline call tree along.
+    # Automatic imports exclude transitive private inline calls.
     edit("State + 2", "State + 4")
     build(1, "6 9 9 8 7 7 9")
     edit("State + 3", "State + 6")
@@ -752,12 +745,12 @@ end.
     edit("Result := 7 end", "Result := 10 end")
     build(1, "6 9 9 11 3 10 9")
     build(0, "6 9 9 11 3 10 9")
-    # Debug separate builds keep the ordinary unit-body dependency.
+    # Debug builds disable automatic accessor imports.
     build(4, "6 9 9 11 3 10 9", "-O0")
     edit("State + 1 end", "State + 2 end")
     build(1, "7 10 9 11 3 10 9", "-O0")
     build(3, "7 10 9 11 3 10 9")
-    # Moving in and out of the eligible set must not affect Other.
+    # Changes in accessor eligibility must not invalidate Other.
     edit("State + 2 end", "Hidden end")
     build(3, "9 12 9 11 3 10 9")
     edit("ReadValue: Integer;\nbegin Result := Hidden", "ReadValue: Integer;\nbegin Result := State")
@@ -845,7 +838,7 @@ end.
     build(3, "4 9 4 3")
     unit.write_text(unit.read_text().replace("Data[Index]", "Data[1-Index]"))
     build(2, "9 4 4 3")
-    # A virtual body remains owned by its unit, even for this tiny getter.
+    # Virtual getters are ineligible for automatic import.
     unit.write_text(unit.read_text().replace("Result := Data[0]", "Result := Data[1]"))
     build(1, "9 4 9 3")
     build(0, "9 4 9 3")
@@ -871,7 +864,7 @@ begin WriteLn(Value) end.
     build(2, "11\n")
     main.write_text(main.read_text() + "{comment}\n")
     build(0, "11\n")
-    # Many editors write a new file and rename it.
+    # Simulate an editor's atomic save.
     (work / "next.pas").write_text(main.read_text())
     (work / "next.pas").replace(main)
     build(0, "11\n")
@@ -881,8 +874,8 @@ begin WriteLn(Value) end.
 
 
 def test_specialization_ownership(compiler, work):
-    # A declaration anywhere moves the storage of a specialization from the
-    # objects that use it to the program, and back.
+    # Adding a declaration transfers specialization storage from callers to
+    # the main object. Removing it reverses the transfer.
     (work / "Defs.pas").write_text("""unit Defs;
 {$mode delphi}
 interface
@@ -925,8 +918,7 @@ begin UseBox; WriteLn(Calls) end.
 
 
 def test_copied_body_lookups(compiler, work):
-    # The program contains a copy of Value. It must notice when the same text
-    # comes to mean something else.
+    # Changing ReadData's default argument invalidates the inlined copy of Value.
     (work / "main.pas").write_text("""program Main;
 {$mode delphi}
 uses Calc;
@@ -991,8 +983,7 @@ end.
 
 
 def test_call_contracts(compiler, work):
-    # The body decides whether a call returns, and the implementation's
-    # directives whether the caller needs a copy of the body.
+    # Callers depend on inferred noreturn behavior and implementation-side inline directives.
     (work / "main.pas").write_text("""program Main;
 {$mode delphi}
 uses SysUtils, Actions;
@@ -1054,7 +1045,7 @@ end.
 
 
 def test_moved_header(compiler, work):
-    # The same header takes its default from another constant.
+    # Moving the header changes which Price constant supplies the default argument.
     (work / "main.pas").write_text("program Main; {$mode delphi} uses Calc; begin WriteLn(Value) end.\n")
     (work / "Rates.pas").write_text("unit Rates; interface const Price = 11; implementation end.\n")
     price, value = "const Price = 22;\n", "function Value(X: Integer = Price): Integer;\n"
@@ -1073,7 +1064,7 @@ end.
 
 
 def test_copied_body_helpers(compiler, work):
-    # Nothing in the inline body names the helper that replaces a method.
+    # A helper can change method resolution without appearing by name in the inline body.
     (work / "main.pas").write_text("program Main; {$mode delphi} uses Calc; begin WriteLn(Value) end.\n")
     value = "function Value: Integer;\nvar D: TData;\nbegin Result := D.ReadValue end;\n"
     helper = "type TOverride = record helper for TData\n  function ReadValue: Integer;\nend;\n"
@@ -1127,8 +1118,8 @@ uses Numbers;
 
 
 def test_specialization_dependencies(compiler, work):
-    # Specialized methods depend on the units that declare their arguments,
-    # and not on the private declarations of any other.
+    # Specialized methods depend on type argument declarations. Unrelated
+    # private edits must leave the cached object valid.
     for i in 1, 2:
         (work / f"Box{i}.pas").write_text(f"""unit Box{i};
 {{$mode delphi}}
@@ -1184,7 +1175,7 @@ end.
 
 
 def test_stable_groups(compiler, work):
-    # Another private method does not move its unit or any other.
+    # Adding a private method must preserve group assignments.
     names = [f"U{i}" for i in range(12)]
     for name in names:
         (work / f"{name}.pas").write_text(
@@ -1199,13 +1190,12 @@ def test_stable_groups(compiler, work):
     for count in 1, 2, 3:
         extra = "".join(f"type T{i} = class procedure Act; end;\nprocedure T{i}.Act; begin end;\n" for i in range(count))
         edited.write_text(text.replace("implementation\n", "implementation\n" + extra))
-        # The new class also changes the tables that the program owns.
+        # Adding a class also invalidates the main object's class tables.
         build(2, "12\n")
 
 
 def test_published_property_dependencies(compiler, work):
-    # The program's object has the tables of every class, with the properties
-    # of those that another unit keeps private.
+    # The main object emits property metadata even for private classes in other units.
     def shapes(default):
         (work / "Shapes.pas").write_text(f"""unit Shapes;
 {{$mode objfpc}}
@@ -1257,8 +1247,7 @@ begin P := NewShape; {body} end.
 
 
 def test_late_interface_dispatch(compiler, work):
-    # Only the interface table of a class that a generic body specializes
-    # refers to the inline method, which belongs to another object.
+    # Only the late specialization's interface table references the imported inline method.
     check(compiler, work, "program Main; uses Bases, Lists; begin WriteLn(TMaker<Integer>.Make.Value) end.", "13\n",
           flags=("--separate",), files={"Bases.pas": """
 unit Bases;

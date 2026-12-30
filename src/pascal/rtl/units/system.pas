@@ -1,6 +1,5 @@
 unit System;
-{ Declarations that every program sees in addition to the compiler's own
-  types and intrinsics. A program only pays for the routines it calls. }
+{ Implicit declarations shared by all Pascal programs. }
 interface
 type
   TGUID = packed record
@@ -9,7 +8,7 @@ type
       1: (Data1: LongWord; Data2, Data3: Word; Data4: array[0..7] of Byte);
   end;
   PGUID = ^TGUID;
-  { Names of Double that a Variant and RTTI tell apart. }
+  { Distinct Double aliases for Variant conversion and RTTI. }
   TDateTime = type Double;
   TDate = type TDateTime;
   TTime = type TDateTime;
@@ -20,7 +19,7 @@ type
     Code: CodePointer;
     Data: Pointer
   end;
-  { The runtime calls the first five virtual methods by their position. }
+  { The runtime depends on the first five virtual method slots. }
   TObject = class
   public
     destructor Destroy; virtual; external name 'ps_object_destroy';
@@ -74,7 +73,7 @@ type
   end;
   TInterfacedObject = class(TObject, IInterface)
   protected
-    FRefCount: LongInt; { read by the runtime at this place }
+    FRefCount: LongInt; { fixed offset in the runtime ABI }
     function QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl; external name 'ps_query_interface';
     function _AddRef: LongInt; cdecl; external name 'ps_count_up';
     function _Release: LongInt; cdecl; external name 'ps_count_down';
@@ -84,10 +83,10 @@ type
     property RefCount: LongInt read FRefCount;
   end;
   TInterfacedClass = class of TInterfacedObject;
-  { Shares the reference count of its controller, which owns it. }
+  { Delegate reference counting to the owning controller. }
   TAggregatedObject = class(TObject)
   private
-    FController: Pointer; { not counted, or neither would ever be freed }
+    FController: Pointer; { weak reference to avoid a cycle }
     function GetController: IInterface;
   protected
     function QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl;
@@ -97,7 +96,7 @@ type
     constructor Create(const AController: IInterface);
     property Controller: IInterface read GetController;
   end;
-  { Answers queries itself instead of passing them to the controller. }
+  { Handle QueryInterface locally. }
   TContainedObject = class(TAggregatedObject, IInterface)
   protected
     function QueryInterface(constref IID: TGUID; out Obj): LongInt; virtual; cdecl;
@@ -126,8 +125,8 @@ type
       17: (VQWord: PQWord);
   end;
   PVarRec = ^TVarRec;
-  { What a Variant holds. Values with varArray have elements of that type,
-    and values with varByRef refer to a variable elsewhere. }
+  { The base type identifies the element type for varArray and the
+    referent type for varByRef. }
   TVarType = Word;
   PVarType = ^TVarType;
   TVarArrayBound = packed record
@@ -375,7 +374,7 @@ function WideCharLenToString(S: PWideChar; Count: SizeInt): UnicodeString;
 
 procedure RunError(Code: Word); overload; noreturn;
 procedure RunError; overload; noreturn;
-{ With $I+ the caller checks the result of these after the call. }
+{ With $I+, the caller checks I/O status after each call. }
 procedure Erase(var F: Text); overload; iocheck; external name 'ps_erase';
 procedure Erase(var F: file); overload; iocheck; external name 'ps_erase';
 procedure Rename(var F: Text; const Name: AnsiString); overload; iocheck; external name 'ps_rename';
@@ -424,7 +423,7 @@ procedure Terminate(Code: Word); external name 'ps_run_error'; noreturn;
 const
   HexDigits: array[0..15] of AnsiChar = '0123456789ABCDEF';
 
-{ The low Count digits of a value, each one taking Bits bits. }
+{ Extract the low Count digits in base 2^Bits. }
 function Digits(Value: QWord; Count: Byte; Bits: Integer): ShortString;
 var I: Integer;
 begin
@@ -528,7 +527,7 @@ end;
 function FreeMemory(P: Pointer): PtrUInt;
 begin Result := FreeMem(P) end;
 type
-  { The header in front of the characters of a managed string. }
+  { Managed string header immediately preceding the character data. }
   PStringHeader = ^TStringHeader;
   TStringHeader = record
     CodePage, ElementSize: Word;
@@ -597,7 +596,7 @@ begin
   N := Length(S);
   if Dest = nil then Exit(N + 1);
   if Size = 0 then Exit(0);
-  { Never cut a character in half. }
+  { Truncate at a UTF-8 code point boundary. }
   if N >= Size then begin
     N := Size - 1;
     while (N > 0) and (Ord(S[N + 1]) and $C0 = $80) do Dec(N)

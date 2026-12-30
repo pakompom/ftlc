@@ -4,8 +4,7 @@ from pascal.support import check, reject
 
 
 def test_class_ancestry(compiler, work):
-    # Descendants are interleaved with other classes, and a unit compiled
-    # separately must see the subclasses declared by its caller.
+    # Class ID ranges must include subclasses declared in separately compiled callers.
     code = """
 program Hierarchy;
 uses Tree;
@@ -507,8 +506,7 @@ end.
 
 
 def test_corba_interfaces(compiler, work):
-    # Any class can implement an unmanaged interface, and references to it
-    # neither extend nor end the life of the object.
+    # Unmanaged interface references do not affect object lifetime.
     source = """
 program Corba;
 {$mode objfpc}{$H+}

@@ -1,7 +1,6 @@
 unit TypInfo;
 {$mode objfpc}{$H+}{$modeswitch advancedrecords}
-{ The compiler writes the type information in this layout. The data follows
-  the name of the type, at the next multiple of eight bytes. }
+{ Compiler RTTI layout. Type data starts at the next 8-byte boundary after the name. }
 interface
 uses SysUtils;
 {$MINENUMSIZE 1}{$PACKSET 1}
@@ -20,7 +19,7 @@ type
   TCallConv = (ccReg, ccCdecl, ccPascal, ccStdCall, ccSafeCall);
 const
   tkString = tkSString;
-  { How PropProcs describes each accessor. }
+  { Accessor tags in PropProcs. }
   ptField = 0;
   ptStatic = 1;
   ptVirtual = 2;
@@ -67,7 +66,7 @@ type
     GetProc, SetProc, StoredProc: CodePointer;
     Index, Default: LongInt;
     NameIndex: SmallInt;
-    { Two bits for each of Get, Set and Stored, then whether Index is passed. }
+    { Two bits each for Get, Set and Stored, followed by the Index flag. }
     PropProcs: Byte;
     Name: ShortString;
     function GetPropType: PTypeInfo;
@@ -158,13 +157,13 @@ function FindPropInfo(Instance: TObject; const PropName: string): PPropInfo; ove
 function FindPropInfo(Instance: TObject; const PropName: string; Kinds: TTypeKinds): PPropInfo; overload;
 function FindPropInfo(AClass: TClass; const PropName: string): PPropInfo; overload;
 function FindPropInfo(AClass: TClass; const PropName: string; Kinds: TTypeKinds): PPropInfo; overload;
-{ PropList needs room for the PropCount of the type. }
+{ Caller provides space for PropCount entries. }
 procedure GetPropInfos(Info: PTypeInfo; PropList: PPropList);
-{ These allocate the list, unless there are no properties. }
+{ Allocate PropList only for nonempty results. }
 function GetPropList(Info: PTypeInfo; out PropList: PPropList): SizeInt; overload;
 function GetPropList(AClass: TClass; out PropList: PPropList): SizeInt; overload;
 function GetPropList(Instance: TObject; out PropList: PPropList): SizeInt; overload;
-{ PropList can be nil to count the properties of some kinds. }
+{ Pass nil for PropList to count matching properties. }
 function GetPropList(Info: PTypeInfo; Kinds: TTypeKinds; PropList: PPropList; Sorted: Boolean = True): LongInt; overload;
 
 function PropType(Instance: TObject; const PropName: string): TTypeKind; overload;
@@ -226,7 +225,7 @@ function GetVariantProp(Instance: TObject; PropInfo: PPropInfo): Variant; overlo
 function GetVariantProp(Instance: TObject; const PropName: string): Variant; overload;
 procedure SetVariantProp(Instance: TObject; PropInfo: PPropInfo; const Value: Variant); overload;
 procedure SetVariantProp(Instance: TObject; const PropName: string; const Value: Variant); overload;
-{ Any property as a Variant. Enumerations and sets are text on request. }
+{ Optionally convert enum and set values to text. }
 function GetPropValue(Instance: TObject; PropInfo: PPropInfo; PreferStrings: Boolean): Variant; overload;
 function GetPropValue(Instance: TObject; const PropName: string; PreferStrings: Boolean = True): Variant; overload;
 procedure SetPropValue(Instance: TObject; PropInfo: PPropInfo; const Value: Variant); overload;
@@ -270,7 +269,7 @@ begin Result := PTypeData((PtrUInt(Info) + 3 + Length(Info^.Name) + 7) and not P
 function GetTypeName(Info: PTypeInfo): string;
 begin Result := Info^.Name end;
 
-{ The names of the values follow each other as short strings. }
+{ Consecutive length-prefixed enum names. }
 function FirstName(Info: PTypeInfo; out Low, High: Integer): PShortString;
 var Data: PTypeData;
 begin
@@ -371,8 +370,7 @@ end;
 function StringToSet(PropInfo: PPropInfo; const Value: string): LongInt;
 begin Result := StringToSet(PropInfo^.PropType,Value) end;
 
-{ The table of a class lists the properties it declares or redeclares. The
-  number of a redeclared property stays the same. }
+{ Each class lists only its own declarations. Redeclarations retain the inherited index. }
 function GetPropInfo(Info: PTypeInfo; const PropName: string): PPropInfo;
 var Data: PTypeData; I: Integer;
 begin
@@ -470,9 +468,8 @@ begin Result := GetPropInfo(Instance,PropName) <> nil end;
 function IsPublishedProp(AClass: TClass; const PropName: string): Boolean;
 begin Result := GetPropInfo(AClass,PropName) <> nil end;
 
-{ An accessor is a place in the object or a method. Methods for ordinal
-  types take and return their value in one integer register, whatever its
-  size, so Int64 stands for all of them. }
+{ Accessors use field offsets or methods. All ordinal arguments and
+  results fit in one integer register, so method calls use Int64. }
 type
   TOrdGetter = function: Int64 of object;
   TOrdIndexGetter = function(Index: LongInt): Int64 of object;
@@ -488,7 +485,7 @@ type
     class function Get(Instance: TObject; Info: PPropInfo): T; static;
     class procedure Put(Instance: TObject; Info: PPropInfo; const Value: T); static;
   end;
-  { A real is passed by value, in a register of its own size. }
+  { Match the floating-point register width to the declared type. }
   generic TRealAccess<T> = record
   type
     TSetter = procedure(Value: T) of object;
@@ -499,7 +496,7 @@ type
 
 function Indexed(Info: PPropInfo): Boolean;
 begin Result := Info^.PropProcs and 64 <> 0 end;
-{ Whether an accessor is a method. Otherwise Place is a field, or nil. }
+{ For non-method accessors, Place is a field address or nil. }
 function FindAccessor(Instance: TObject; Kind: Integer; Proc: CodePointer; out Method: TMethod; out Place: Pointer): Boolean;
 begin
   Method.Data := Instance;
@@ -560,7 +557,7 @@ begin
     else Result := otSQWord
   end
 end;
-{ FPC returns a Cardinal like an Integer. }
+{ FPC sign-extends Cardinal through LongInt. }
 function Narrowed(Value: Int64; Kind: TOrdType): Int64;
 begin
   case Kind of
@@ -586,7 +583,6 @@ end;
 function GetOrdProp(Instance: TObject; PropInfo: PPropInfo): Int64;
 var Method: TMethod; Place: Pointer; Kind: TOrdType;
 begin
-  { Other types have no ordinal value. }
   if not (PropInfo^.PropType^.Kind in [tkInteger, tkChar, tkEnumeration, tkBool, tkWChar, tkSet, tkInt64, tkQWord,
                                        tkClass, tkClassRef, tkInterfaceRaw, tkDynArray, tkInterface]) then Exit(0);
   if PropInfo^.PropProcs and 3 = ptConst then Exit(0);
@@ -707,7 +703,7 @@ var Short: ShortString; Method: TMethod; Place: Pointer; Limit: Integer;
 begin
   case PropInfo^.PropType^.Kind of
     tkSString: begin
-      { The field can be shorter than 255 characters. }
+      { Respect the declared ShortString capacity. }
       Limit := GetTypeData(PropInfo^.PropType)^.MaxLength;
       Short := Copy(Value,1,Limit);
       if Setter(Instance,PropInfo,Method,Place) then specialize TAccess<ShortString>.Put(Instance,PropInfo,Short)

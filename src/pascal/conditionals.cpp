@@ -3,9 +3,7 @@
 
 namespace Ftl::Pascal {
 
-// $IF directives that depend on declarations. The scanner keeps every branch.
-// The parser chooses one when it is about to read the conditional, so that the
-// condition sees exactly what the program declared before it.
+// Resolve deferred $IF directives in source order using declarations visible at each directive.
 
 namespace conditionals {
 
@@ -18,7 +16,7 @@ struct Operands : ConditionOperands {
         return false;
     }
     i64 value(Vec<Token> expression) override {
-        // Symbols can refer to these tokens later.
+        // Preserve token addresses for symbols created during evaluation.
         auto& tokens = p.c.condition_operands.emplace_back(std::move(expression));
         Parser parser(p.c, p.scope, tokens.data(), &tokens.back());
         parser.binding_limit = p.binding_limit;
@@ -30,7 +28,7 @@ struct Operands : ConditionOperands {
 
 static const Conditional& get(const Token& t) { return *static_cast<const Conditional*>(t.word); }
 
-// The next part of the conditional that has one at `start`, past nested ones.
+// Skip nested conditionals to find the next branch or end directive.
 static usize next_part(const Vec<Token>& tokens, usize start) {
     int depth = 0;
     for (usize i = start + 1;; ++i) {
@@ -45,13 +43,13 @@ static usize next_part(const Vec<Token>& tokens, usize start) {
 
 } // namespace conditionals
 
-// Moves tokens to where the parser reads them, up to the next conditional
-// that needs its declarations. Only the first can use the operands.
+// Move active tokens until another condition needs parser context.
+// The supplied operands apply only to the current conditional.
 void Parser::advance(ConditionOperands* operands) {
     auto& unit = *c.active_module;
     auto& [rest, next, filled, choosing, symbols] = *unit.undecided;
-    // Tokens that were moved keep their addresses, since declarations refer
-    // to them. The space that the other branches leave ends the unit.
+    // Declarations store token pointers. Fill the preallocated buffer in place
+    // and pad unused slots with end tokens.
     unit.tokens[filled] = unit.tokens.back();
     while (next < rest.size()) {
         Token& t = rest[next];
@@ -82,7 +80,7 @@ void Parser::advance(ConditionOperands* operands) {
         switch (entry.part) {
         case Conditional::If: break;
         case Conditional::ElseIf:
-        case Conditional::Else: // after the branch that was chosen
+        case Conditional::Else: // skip remaining branches
             while (conditionals::get(rest[next]).part != Conditional::End) next = conditionals::next_part(rest, next);
             break;
         case Conditional::End: break;

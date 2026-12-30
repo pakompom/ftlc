@@ -15,8 +15,7 @@ void (**ps_finish)();
 void* ps_exitproc;
 struct PsLateClass* ps_late_class;
 #endif
-// The class constructor or destructor of a specialization that the startup
-// code does not know. It runs together with those of the generic's unit.
+// Register late specializations' class constructors and destructors with the generic's unit.
 struct PsLateClass {
     void (*run)();
     uint64_t unit;
@@ -28,15 +27,14 @@ struct PsLateClass {
         ps_late_class = this;
     }
 };
-// Construct in the order of registration and destroy in the opposite one.
+// Run constructors in registration order and destructors in reverse.
 PS_RTL void ps_run_late_classes(uint64_t unit, bool finish) {
     auto* p = ps_late_class;
     if (!finish) while (p && p->next) p = p->next;
     for (; p; p = finish ? p->next : p->after)
         if (p->unit == unit && p->finish == finish) p->run();
 }
-// Units started so far, in order. Each entry leaves the list before it runs,
-// so Halt inside a finalization section continues with the remaining ones.
+// Pop each finalizer before calling it so a nested Halt resumes with the next unit.
 PS_RTL void ps_shutdown() {
     while (void* p = ps_exitproc) {
         ps_exitproc = nullptr;
@@ -311,7 +309,7 @@ template<class T> intptr_t ps_val_real(const char* s, T& out) {
     out = T(v);
     return 0;
 }
-// A Currency has more digits than a Double, which only serves exponents.
+// Parse Currency directly to preserve precision. Use Double only for exponent notation.
 PS_RTL intptr_t ps_val_real(const char* s, PsCurrency& out) {
     out = {};
     intptr_t i = 0;
@@ -344,8 +342,8 @@ PS_RTL intptr_t ps_val_real(const char* s, PsCurrency& out) {
 template<class T> intptr_t ps_val_real(const PsStr& s, T& out) {
     return ps_val_real(s.data(), out);
 }
-// Round to count digits, half away from zero. The digits belong to a number
-// 0.ddd * 10^exponent and have room for a carry in front of them.
+// Round 0.ddd * 10^exponent to count digits, ties away from zero.
+// Reserve one leading byte for carry.
 PS_RTL char* ps_round_digits(char* digits, int& size, int& exponent, int count) {
     if (count >= size) return digits;
     bool up = count >= 0 && digits[count] >= '5';
@@ -361,10 +359,8 @@ PS_RTL char* ps_round_digits(char* digits, int& size, int& exponent, int count) 
     }
     return digits;
 }
-// The significant digits of |x| = 0.ddd * 10^exponent without trailing
-// zeros. A type stores more digits than it always preserves, 17 rather than
-// 15 for a Double. The extra ones only count for text that shows them, and
-// have already been rounded away in anything shorter.
+// Extract the magnitude as 0.ddd * 10^exponent. Generate 10 digits for
+// Single or 17 for Double before rounding to the requested precision.
 PS_LOCAL int ps_digits(char* digits, double x, bool single, int& exponent) {
     exponent = 0;
     if (!x || !std::isfinite(x)) return 0;

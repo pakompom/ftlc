@@ -191,8 +191,8 @@ end.
 
 
 def test_string_pointer_casts(compiler, work):
-    # A cast between character widths exposes the block as it is. Only a
-    # pointer of the string's own width replaces an empty string's nil.
+    # Cross-width pointer casts expose raw storage. Only same-width casts
+    # replace nil with a pointer to a terminator.
     source = """
 program Casts;
 type

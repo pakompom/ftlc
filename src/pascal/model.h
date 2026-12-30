@@ -15,10 +15,10 @@ struct Compiler;
 struct Groups;
 class Preload;
 
-// Whether generated text contains a name, as a whole word.
+// Match whole identifiers in generated code.
 bool mentions(StringView code, StringView name);
 
-// The unit-level names that occur in generated text.
+// Unit-level identifiers referenced by generated code.
 class Mentions {
     UnorderedSet<StringView> names;
 
@@ -40,8 +40,7 @@ struct Range {
     explicit operator bool() const { return begin != nullptr; }
 };
 
-// Generated names belong to a unit, a routine or a specialization, and are
-// numbered there. The same declaration gets the same name in every object.
+// Number names per unit, routine or specialization for stable linkage across objects.
 struct Names {
     String prefix;
     unsigned symbols = 0, routines = 0;
@@ -81,15 +80,14 @@ struct Expr {
     Type* type = nullptr;
     At origin = nullptr;
     String code;
-    // Unknown forms stay expensive. Binding propagates this estimate only
-    // through scalar loads, casts and ordinary scalar operations.
+    // Only scalar loads, casts and simple scalar operations propagate cost estimates.
     u8 accessor_cost = 255;
     bool accessor_projection = false;
     unsigned scalar_cost() const { return is_constant() ? 0 : accessor_cost; }
     bool lvalue = false;
     bool readonly = false;
-    bool writable_view = false; // Slice can lend elements, not the descriptor itself
-    bool invoked = false; // expression itself is a call, not just one of its operands
+    bool writable_view = false; // Slice elements are writable, the descriptor is read-only
+    bool invoked = false; // top-level call expression
     bool interface_result = false; // a call or cast produced this COM interface
     bool static_value = false; // constant, but not necessarily folded (sets, pointers)
     bool numeric_address = false; // value is a known address, including nil
@@ -99,7 +97,7 @@ struct Expr {
     bool constant = false; // known integer/ordinal
     bool unsigned_bits = false; // signedness of the full constant before narrowing its inferred type
     bool explicit_ordinal = false; // force the full range of the cast type in Delphi integer arithmetic
-    Symbol* generic = nullptr; // routine whose parameters follow from the call's arguments
+    Symbol* generic = nullptr; // generic routine with inferred type arguments
     u32 prepared_call = 0; // 1-based index into the current parser's saved argument plans
     u32 use = 0; // direct storage operand in the current statement, one-based
     bool terminates = false; // a direct call with no normal continuation
@@ -126,7 +124,7 @@ struct Expr {
     Type* set_element = nullptr; // inferred ordinal type, untyped for mixed open-array constructors
     At duplicate_element = nullptr;
     Shared<const PrintFormat> format;
-    Shared<const Concat> concat; // operands of a string sum, before joining them
+    Shared<const Concat> concat; // operands pending concatenation
     bool runtime_call = false; // calls the runtime, which cannot write Pascal variables
     Expr() = default;
     Expr(Type* t, String c, bool lv = false) : type(t), code(std::move(c)), lvalue(lv) {}
@@ -138,9 +136,8 @@ struct Expr {
     Type* set_base(Type* raw_set) const;
 };
 
-// C++ references and pointer-sized values do not extend the lifetime of the
-// managed storage from which they were selected. Retain the operands in the
-// consumer's scope, then reconstruct the selection using their saved names.
+// A reference or pointer doesn't keep managed storage alive. Retain the
+// owners in the consumer's scope and rebuild the projection from their names.
 struct Projection {
     enum class Access : u8 { Data, Raw, Expression };
     struct Offset {
@@ -150,14 +147,12 @@ struct Projection {
     };
     Type* owner = nullptr;
     Access access = Access::Expression;
-    // Root address projections keep typed offsets in source order. Casts
-    // change the next offset's stride without changing this owner.
+    // Apply offsets in source order. Casts change the stride for subsequent offsets.
     String initializer;
     Vec<Offset> offsets;
     Vec<Expr> operands;
     Vec<String> names;
-    // Bodies come from ordinary typed lowering. Names are lexical bindings,
-    // never placeholders to find and replace inside generated C++.
+    // Bind names during lowering to avoid textual substitution in generated C++.
     String code, write;
     Projection() = default;
     Projection(Type* t, Access a, String init) : owner(t), access(a), initializer(std::move(init)) {}
@@ -166,9 +161,8 @@ struct Projection {
     String project(Parser& p, Type* pointer) const;
 };
 
-// A chain of string additions allocates its result once. Operands are
-// evaluated from left to right. Those a later operand could change are
-// copied to named values in the prefix first.
+// Allocate once per concatenation. Preserve left-to-right evaluation by
+// saving operands that later expressions could modify.
 struct Concat {
     struct Part {
         String code;
@@ -179,8 +173,7 @@ struct Concat {
     String list() const;
 };
 
-// Both qualifiers can be calls. Keep their source and effects until the
-// intrinsic schedules the complete argument, including any destination.
+// Width and precision can have side effects. Schedule them with the value and destination.
 struct PrintFormat {
     Expr width, precision;
 };
@@ -218,9 +211,9 @@ struct Symbol {
     Symbol* overload = nullptr;
     Symbol* ancestor = nullptr; // tail of a method group links to the nearest inherited group
     Symbol* composed = nullptr; // nested field through which this member is visible
-    Unique<Expr> value; // of a constant, or how to read untyped storage
+    Unique<Expr> value; // constant value or read expression for untyped storage
     String init;
-    bool boxed = false; // lives in its routine's shared box
+    bool boxed = false; // captured in the routine's shared box
     String box_reference() const;
     bool absolute = false;
     Symbol* absolute_target = nullptr;
@@ -228,18 +221,17 @@ struct Symbol {
     bool threadvar = false, typed_const = false, readonly = false;
     Visibility visibility = Visibility::Public;
     String external_name, library;
-    // A descendant can replace just one of the two accessors. Each path
-    // uses the access rights of the class that bound it.
+    // Track access rights per accessor because subclasses can override either one.
     struct Accessor {
         Type* owner = nullptr;
         Vec<Symbol*> path;
         bool empty() const { return path.empty(); }
     };
     Accessor reader, writer;
-    // What a published property tells the streaming system.
+    // Published property metadata for streaming.
     struct Streaming {
         Accessor stored;
-        bool always = true; // without an accessor
+        bool always = true; // constant stored flag when no accessor is present
         Optional<i32> initial;
     };
     Shared<const Streaming> streaming;
@@ -248,8 +240,7 @@ struct Symbol {
     bool default_property = false, extends_overloads = false;
     int variant = -1; // index into the type's arms, -1 for regular fields
     bool class_member = false; // class property, usable without an instance
-    // The routine whose frame holds this name. Static members of a type
-    // declared inside a routine still have a single global instance.
+    // Static members of local types have global storage, outside the routine's frame.
     Routine* frame() const;
 };
 
@@ -278,14 +269,14 @@ struct Type {
     Generic* generic = nullptr; // declaration, or source of this specialization
     generic::Instance* instance = nullptr;
     At at = nullptr;
-    At declared = nullptr; // the name that its declaration gives it, if any
+    At declared = nullptr; // type name token, if named
     String name, cpp; // folded Pascal name and complete C++ type spelling
     Type* base = nullptr; // pointee, element, ordinal base, parent, or instance type
     Type* index = nullptr; // declared ordinal type of a fixed array's index
     Type* meta = nullptr; // class of this class
     i64 low = 0, high = 0;
     i64 bytes = 0;
-    int first_bit = 0; // the element that a set's storage starts with
+    int first_bit = 0; // lowest ordinal represented in set storage
     bool uns = false, packed = false, wide = false, extended = false;
     bool currency = false; // Float with four fixed decimals, stored as an integer
     bool pointer_math = false; // retained from the ^T declaration, independent of the current switch
@@ -296,15 +287,14 @@ struct Type {
     Type* alias_of = nullptr; // strong alias, "type T"
     bool sealed = false;
     bool raw_interface = false; // declared under $INTERFACES CORBA, without reference counting
-    // An old-style object is a record with inheritance. Its table pointer is
-    // an ordinary field of the first type that needs one.
+    // The first old-style object in a hierarchy that needs a vtable declares its pointer.
     bool object_type = false, has_vmt = false;
     bool defining = false; // members are still being declared
     Vec<Symbol*> fields; // instance fields or enumeration labels in declaration order
     Vec<Routine*> methods, slots;
     bool publishes = false; // $M+, for the class or an ancestor
     Vec<Symbol*> published; // members in declaration order
-    Vec<Type*> interfaces; // listed by a class
+    Vec<Type*> interfaces; // interfaces listed in the class declaration
     struct Resolution { Type* iface; String method; At target; };
     struct Delegation { Type* iface; Symbol* property; };
     Vec<Resolution> resolutions; // procedure IFoo.Method = Target
@@ -314,10 +304,10 @@ struct Type {
     Type* result = nullptr;
     bool of_object = false;
     bool reference = false; // counted closure, "reference to function"
-    bool nested = false; // a routine and the frame around it
+    bool nested = false; // routine with its enclosing frame
     bool late = false; // created while binding a routine body
-    // ByteBool, WordBool and LongBool hold any integer and are true unless it
-    // is zero. Storing a truth value sets every bit.
+    // ByteBool, WordBool and LongBool treat any nonzero value as true.
+    // Converting Boolean True sets all bits.
     bool wide_bool() const { return kind == Kind::Bool && !uns; }
     bool plain_code() const { return !of_object && !nested && !reference; }
     Convention convention = Convention::Default;
@@ -331,7 +321,7 @@ struct Type {
     String tag; // C++ struct tag
     String objc_name;
     String guid;
-    // The text that identifies it. Interfaces with the same GUID share one.
+    // Interfaces with the same GUID share an identifier.
     String interface_id() const {
         if (guid.empty()) return tag + "_id";
         String id = "ps_iid_";
@@ -352,7 +342,7 @@ struct Type {
     bool operator_operand() const { return kind == Kind::Record || kind == Kind::Array; }
     bool record_receiver() const { return kind == Kind::Record || (kind == Kind::Helper && !base->pointer() && base->kind != Kind::Interface); }
     bool handle() const { return kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Interface; }
-    // Next type searched for a member after this one.
+    // Next type in member lookup order.
     Type* ancestor() const {
         if (kind == Kind::Helper) return parent_helper ? parent_helper : base;
         return handle() || object_type ? base : nullptr;
@@ -474,17 +464,17 @@ struct Routine {
     Scope* scope = nullptr;
     Symbol* sym = nullptr;
     Range body;
-    // The declaration alone and with its body. These decide what to rebuild.
+    // Separate cache inputs for the signature and the full definition.
     Range header, source;
     u32 order = UINT32_MAX; // position among the program's routines
-    bool late = false; // only a routine body asked for this specialization
+    bool late = false; // specialized during routine body binding
     u32 binding_limit = UINT32_MAX;
     String external_name, library;
     int slot = -1;
     bool constructor = false, destructor = false, class_method = false, is_static = false;
     bool is_virtual = false, is_override = false, abstract = false, is_overload = false;
     bool external = false, forward = false, varargs = false;
-    bool lifetime = false; // an operator that values of its record call implicitly
+    bool lifetime = false; // implicit record lifetime operator
     Convention convention = Convention::Default;
     bool nested = false, main = false, no_return = false;
     bool inline_hint = false, no_inline = false, initializer_ref = false;
@@ -501,7 +491,7 @@ struct Routine {
     bool anonymous = false;
     Vec<Symbol*> outer; // enclosing storage used by this routine or a child
     Vec<Symbol*> boxed; // own storage that outlives the frame through a closure
-    Vec<String> held; // interfaces that expressions keep until it returns
+    Vec<String> held; // interface temporaries retained until return
     Vec<Routine*> boxes; // enclosing routines whose box is needed here
     Vec<Symbol*> captures; // storage referenced from this frame's methods
     bool needs_parent = false;
@@ -547,33 +537,33 @@ struct Scope {
     [[noreturn]] void unknown(At id, Type* receiver = nullptr, bool qualified = false, u32 limit = UINT32_MAX) const;
 };
 
-// Whether a call has no continuation, by directive or because the body raises first.
+// A noreturn directive or an unconditional initial raise prevents normal return.
 bool never_returns(const Routine* r);
 inline Routine* Symbol::frame() const { return scope && !scope->members() ? scope->routine : nullptr; }
 inline String Symbol::box_reference() const { return "auto& " + cpp + "=" + frame()->cpp + "_box->" + cpp + ";"; }
 
 String display_type(const Type* t);
-String guid_text(StringView text); // in lower case, or empty if it is no GUID
+String guid_text(StringView text); // lowercase GUID, empty on invalid input
 String guid_bytes(const String& guid);
 bool owns_storage(const Symbol* v);
 
-// The tokens of a unit behind the first conditional that the parser still has
-// to decide. They move to the unit's own once it has.
+// Buffer tokens from the first unresolved directive. As the parser selects
+// branches, move active tokens into Module::tokens.
 struct Undecided {
     Vec<Token> rest;
-    usize next = 0; // the first one that has not moved
-    usize filled = 0; // where it goes
-    bool choosing = false; // between the parts of a conditional
-    Defines symbols; // those that a conditional can change
+    usize next = 0; // next unread index in rest
+    usize filled = 0; // next write index in Module::tokens
+    bool choosing = false; // evaluating branch conditions
+    Defines symbols; // current values of conditionally defined symbols
 };
 
 struct Module : Names {
     String path, name;
-    String title = "Program"; // its name as written
+    String title = "Program"; // original spelling
     Vec<Token> tokens;
     Vec<Unique<Conditional>> conditionals;
-    Unique<Undecided> undecided; // while some of these remain
-    Vec<String> unit_dirs; // that its own directives add
+    Unique<Undecided> undecided;
+    Vec<String> unit_dirs; // unit search paths from local directives
     Scope* exports = nullptr;
     Scope* impl = nullptr;
     Vec<Module*> dependencies;
@@ -583,7 +573,7 @@ struct Module : Names {
     Vec<Routine*> class_inits;
     Vec<Range> routines; // each routine implementation in source order
     struct Export { Range range; const Lexeme* name; };
-    Vec<Export> exported; // headers of the interface's own routines
+    Vec<Export> exported; // routine headers declared in the interface section
     At implementation = nullptr;
     bool program = false, builtin = false, loading = false, visited = false;
     usize group = 0;
@@ -594,20 +584,19 @@ struct Builtins {
     Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended, *currency;
     Type *object, *metaclass, *vararg, *set, *text_file, *binary_file, *pending_type;
     Type *variant;
-    Type *guid, *iinterface; // from the source of System
+    Type *guid, *iinterface; // declared in System
 };
 
-// What the compiler works on at the moment. Binding a routine or a
-// specialization can start in the middle of another.
+// Binding state saved across nested routine and specialization requests.
 struct Context {
     Module* active_module = nullptr;
     Names* names = nullptr; // set inside a routine or specialization
-    Vec<Routine*>* inline_uses = nullptr; // where to record the routines that the text refers to
-    u32 current_order = UINT32_MAX; // of the routine
-    unsigned method_depth = 0; // of nested specializations that it belongs to
+    Vec<Routine*>* inline_uses = nullptr; // routine references in the generated code
+    u32 current_order = UINT32_MAX; // routine index in Compiler::functions
+    unsigned method_depth = 0; // specialization nesting depth
     int temporary = 0;
 };
-// Returns to the same work at the end of a block.
+// Restore the enclosing binding context on scope exit.
 struct Scoped : Context {
     Context& c;
     explicit Scoped(Context& context) : Context(context), c(context) {}
@@ -632,8 +621,8 @@ struct Compiler : Context {
     usize prepared_types = 0;
     Vec<Unique<Symbol>> symbols;
     u32 declaration_order = 0;
-    bool generic_routines = false; // skip the extra lookups of programs without any
-    UnorderedSet<String> scalar_operators; // those declared without a record or array operand
+    bool generic_routines = false; // skip generic lookup when false
+    UnorderedSet<String> scalar_operators; // operators declared without record or array operands
     bool frozen_order = false; // replaying a generic at its original position
     bool trial = false; // specializing an unused generic only to check it
     u32 binding_limit() const { return declaration_order; }
@@ -644,12 +633,10 @@ struct Compiler : Context {
     Vec<Module*> order;
     Vec<Routine*> functions;
     bool split_units = false, import_accessors = false;
-    // Classes can appear after the others have been numbered. Tests then
-    // look for the nearest numbered ancestor.
+    // Class tests use the nearest numbered ancestor for late specializations.
     bool dynamic_classes = false;
     Groups* groups = nullptr;
-    // Storage and class constructors of specializations that a routine body
-    // asked for. Several objects can define identical copies.
+    // Multiple objects may emit storage and class constructors for the same late specialization.
     Vec<Symbol*> late_variables;
     Vec<Routine*> late_class_inits;
     Type* use_type(Type* t) {
@@ -676,8 +663,7 @@ struct Compiler : Context {
     Type* pointer(Type* base, bool pointer_math = false);
     Type* meta(Type* base);
     Type* integer(int bytes, bool uns);
-    // Static storage for a counted literal. The name depends on its contents,
-    // so equal literals share one definition and edits do not rename others.
+    // Name literals by content to deduplicate them and keep unrelated names stable.
     StringMap<String> literals;
     String literal(StringView text);
     String literal(const Vec<u16>& units);
@@ -742,8 +728,7 @@ struct FrozenOrder {
     ~FrozenOrder() { c.declaration_order = order, c.frozen_order = frozen; }
 };
 
-// A trial specialization discards its errors, as another argument could avoid
-// them. Within this scope an error does not depend on the arguments.
+// Report argument-independent errors even during trial specialization.
 struct Independent {
     unsigned depth = Quiet::depth;
     explicit Independent(const Compiler& c, bool applies = true) { if (c.trial && applies) Quiet::depth = 0; }
@@ -774,8 +759,7 @@ struct Parser {
         if (!e.use || !uses_in_statement) return;
         auto& use = (*uses_in_statement)[e.use - 1];
         if (mode == Access::Write || mode == Access::Address) {
-            // Forming a destination does not read it. Its new value only
-            // becomes available after binding the RHS or the actuals.
+            // Record the write after reads in the RHS or call arguments.
             use.mode = Access::Unevaluated;
             uses_in_statement->push_back({use.symbol, use.at, mode});
         } else use.mode = mode;
@@ -783,9 +767,8 @@ struct Parser {
     void intrinsic_access(const String& name, const Vec<Expr>& args);
     struct PreparedCall { String prefix, value; Demand demand; };
     Vec<PreparedCall> prepared_calls;
-    // A scalar wrapper around a saved argument still uses its prepared
-    // value. Lower both paths here, before the enclosing expression decides
-    // which path to emit. Only one is evaluated in the resulting program.
+    // Apply the wrapper to both the direct and prepared values. The enclosing
+    // expression emits only one path.
     template<class Lower> Expr prepared_unary(Expr operand, Lower lower) {
         u32 id = operand.prepared_call;
         operand.prepared_call = 0;
@@ -896,23 +879,22 @@ bool renamed(const Type* a, const Type* b);
 bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b);
 bool matching(const Vec<Param>& a, const Vec<Param>& b);
 
-// What the binder needs to know about a built-in routine, which has no formal
-// parameters to tell. The masks have a bit for each argument, and the last
-// one also stands for those after it.
+// Binding rules for built-ins without formal parameters. Bits 0 through 6 map to
+// individual arguments. Bit 7 covers all remaining arguments.
 struct BuiltinFacts {
     bool takes_type = false; // accepts a type in place of a value
     bool type_only = false;  // does not evaluate its argument
-    bool extent = false;     // does not either, if the type has a fixed length
+    bool extent = false;     // skip evaluation for fixed-length types
     bool unary = false;      // applies to a scheduled call's result
-    enum : u8 { Keep, Text, Real } variant = Keep; // how to read one
+    enum : u8 { Keep, Text, Real } variant = Keep; // Variant argument conversion
     u8 writes = 0, updates = 0;
-    u8 addresses = 0; // accessed in a way that can initialize the storage
+    u8 addresses = 0; // address may be used to initialize storage
     static bool has(u8 mask, usize i) { return mask >> min(i, usize{7}) & 1; }
 };
-const BuiltinFacts* builtin_facts(StringView name); // null if there is no such routine
+const BuiltinFacts* builtin_facts(StringView name);
 String param_type(const Param& p);
 String unit_id(const Module* m);
-// The frame through which one routine reaches another nested routine.
+// Static link for a nested call.
 String nested_frame(Routine* caller, Routine* target, At at);
 String quoted(StringView s);
 String wide_literal(const Vec<u16>& units);

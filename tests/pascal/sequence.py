@@ -466,7 +466,7 @@ end.
 
 
 def test_dynamic_array_joins(compiler, work):
-    # The elements of a constructor are read once, before a later operand.
+    # Evaluate constructor elements once before subsequent operands.
     check(compiler, work, """
 program Twice;
 {$mode delphi}
@@ -491,7 +491,7 @@ begin
   A := Concat([Next], Rest, [Next]); Show(A)
 end.
 """, "1: 1 4\n2: 1 20\n3: 10 2 3\n3: 1 20 3\n")
-    # A join with nothing shares the other array, like an assignment.
+    # Concatenating with an empty array shares the nonempty array's buffer.
     check(compiler, work, """
 program Sharing;
 {$mode delphi}

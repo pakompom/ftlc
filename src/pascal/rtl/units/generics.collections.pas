@@ -32,11 +32,11 @@ type
     function ToArray: TArray<T>; virtual;
   end;
 
-  // Shared by the containers that keep their items in one block.
+  // Shared storage for array-backed containers.
   TItems<T> = class(TEnumerable<T>)
   private
     FItems: TArray<T>;
-    FHead, FCount: Integer; // a queue starts at its head and wraps around
+    FHead, FCount: Integer; // circular buffer for queues
     FOnNotify: TCollectionNotifyEvent<T>;
     function GetCapacity: Integer;
     procedure SetCapacity(Value: Integer);
@@ -139,8 +139,8 @@ type
   TDictionaryOwnership = (doOwnsKeys, doOwnsValues);
   TDictionaryOwnerships = set of TDictionaryOwnership;
 
-  // Entries stay in the order they were added until one is removed. The
-  // index holds positions, so a sparse table costs only four bytes a slot.
+  // Preserve insertion order until deletion. Store 32-bit entry indices
+  // to limit the cost of empty hash slots.
   TDictionary<TKey, TValue> = class(TEnumerable<TPair<TKey, TValue>>)
   private type
     TEntry = record
@@ -192,7 +192,7 @@ type
     end;
   private
     FEntries: array of TEntry;
-    FIndex: array of Integer; // entry number + 1, or 0
+    FIndex: array of Integer; // one-based entry index, zero for empty
     FCount: Integer;
     FComparer: IEqualityComparer<TKey>;
     FKeys: TKeyCollection;
@@ -281,7 +281,7 @@ var I, J, Low, High: Integer; Pivot, Item: T;
 begin
   Low := Index;
   High := Index + Count - 1;
-  // Sort the smaller part first, so the depth stays logarithmic.
+  // Recurse on the smaller partition to bound stack depth.
   while High - Low > 12 do begin
     Pivot := Values[Low + (High - Low) div 2];
     I := Low;
@@ -484,7 +484,7 @@ procedure TList<T>.Insert(Index: Integer; const Value: T);
 var Item: T;
 begin
   if (Index < 0) or (Index > FCount) then IndexError;
-  Item := Value; // could be one of the items that move
+  Item := Value; // Value may alias an element moved during insertion
   if FCount = Length(FItems) then Grow(FCount + 1);
   MoveItems(Pointer(FItems), SizeOf(T), FCount, Index, 1);
   FItems[Index] := Item;
@@ -691,7 +691,7 @@ begin
   if Assigned(FComparer) then Result := FComparer.GetHashCode(Key)
   else Result := HashValue<TKey>(Key)
 end;
-// Return the entry with this key, or -1 and the free slot for it.
+// Return the entry index or -1 with the insertion slot.
 function TDictionary<TKey, TValue>.Find(const Key: TKey; Hash: Integer; out Slot: Integer): Integer;
 var Mask: Integer;
 begin
@@ -725,7 +725,7 @@ begin
     FIndex[Slot] := I + 1
   end
 end;
-// The slot is the free one that Find returned.
+// Find has already located the insertion slot.
 procedure TDictionary<TKey, TValue>.Append(const Key: TKey; const Value: TValue; Hash, Slot: Integer);
 begin
   if FCount = Length(FEntries) then begin
@@ -740,7 +740,7 @@ begin
   KeyNotify(Key, cnAdded);
   ValueNotify(Value, cnAdded)
 end;
-// Close the gap in the index, then move the last entry into the free place.
+// Repair the probe chain and fill the gap with the last entry.
 procedure TDictionary<TKey, TValue>.Take(Entry, Slot: Integer; Action: TCollectionNotification);
 var Pair: TPair<TKey, TValue>; Mask, Next, Home, Last: Integer;
 begin
@@ -890,7 +890,7 @@ begin
   end;
   Result := FValues
 end;
-// Each index counts the entries that were already visited.
+// Enumerator indices count visited entries.
 function TDictionary<TKey, TValue>.TPairEnumerator.DoMoveNext: Boolean;
 begin
   Inc(FIndex);

@@ -461,8 +461,8 @@ begin Run; WriteLn end.
 
 
 def test_wide_booleans(compiler, work):
-    # LongBool and its relatives are true for any nonzero value. Storing a
-    # truth value sets every bit, a cast from an integer keeps its bits.
+    # Wide Booleans accept any nonzero value as true. Converting True sets
+    # all bits, while integer casts preserve the bit pattern.
     check(compiler, work, """
 program Flags;
 {$mode delphi}
@@ -484,7 +484,7 @@ end.
 
 
 def test_set_spans(compiler, work):
-    # Operands of different ranges combine over both of them.
+    # Set operations must account for both operand ranges.
     check(compiler, work, """
 program Spans;
 {$mode delphi}
@@ -535,8 +535,7 @@ end.
 
 
 def test_const_text_alias(compiler, work):
-    # A const string keeps its value when a var parameter replaces the
-    # variable it came from, with and without another argument's effects.
+    # A const argument must retain its original value across writes through a var alias.
     check(compiler, work, """
 program Alias;
 {$mode delphi}

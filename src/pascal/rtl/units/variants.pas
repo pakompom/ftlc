@@ -1,6 +1,5 @@
-{ The type Variant. The compiler loads this unit into every program that
-  mentions the type and calls the routines starting with Sys for its
-  operations. Programs call the other ones. }
+{ The compiler implicitly loads Variants for programs using Variant and
+  lowers Variant operations to SysVar routines. }
 unit Variants;
 {$mode objfpc}{$H+}
 interface
@@ -23,8 +22,7 @@ type
   EVariantRangeCheckError = class(EVariantOverflowError);
   EVariantInvalidNullOpError = class(EVariantInvalidOpError);
   TVariantRelationship = (vrEqual, vrLessThan, vrGreaterThan, vrNotEqual);
-  { How a comparison treats Null: as an error, as different from everything,
-    or as a value that comes before the others. }
+  { Null comparison modes raise an error, treat Null as unequal, or sort Null first. }
   TNullCompareRule = (ncrError, ncrStrict, ncrLoose);
 const
   OrdinalVarTypes = [varSmallInt, varInteger, varBoolean, varShortInt, varByte, varWord, varLongWord, varInt64, varQWord];
@@ -32,7 +30,7 @@ const
 var
   NullEqualityRule: TNullCompareRule = ncrLoose;
   NullMagnitudeRule: TNullCompareRule = ncrLoose;
-  { Whether Null cannot become a value of another type. }
+  { Raise a cast error for unsupported conversions from Null. }
   NullStrictConvert: Boolean = True;
   NullAsStringValue: AnsiString = '';
   EmptyParam: OleVariant;
@@ -68,7 +66,7 @@ function VarAsError(AResult: HRESULT): Variant;
 function VarSupports(const V: Variant; const IID: TGUID; out Intf): Boolean; overload;
 function VarSupports(const V: Variant; const IID: TGUID): Boolean; overload;
 
-{ These also turn Null into text. }
+{ String conversions accept Null. }
 function VarToStr(const V: Variant): AnsiString;
 function VarToStrDef(const V: Variant; const ADefault: AnsiString): AnsiString;
 function VarToWideStr(const V: Variant): WideString;
@@ -109,8 +107,7 @@ function SysVarBinary(const A, B: Variant; Op: TSysVarOp): Variant;
 function SysVarNegate(const A: Variant): Variant;
 function SysVarNot(const A: Variant): Variant;
 function SysVarRelates(const A, B: Variant; Relation: TSysVarRelation): Boolean;
-{ Less than zero, zero or more. Unassigned comes before Null, and that before
-  any value. }
+{ Three-way comparison with Unassigned < Null < all other values. }
 function SysVarOrder(const A, B: Variant): Integer;
 
 function SysVarToInteger(const V: Variant): Int64;
@@ -127,11 +124,11 @@ function SysVarFirstWideChar(const V: Variant): WideChar;
 
 function SysVarElement(const A: Variant; const Indices: array of Int64): Variant;
 procedure SysVarSetElement(var A: Variant; const Value: Variant; const Indices: array of Int64);
-{ The place of an element, after checking the indices. }
+{ Bounds-checked element address. }
 function SysVarElementPlace(const A: Variant; const Indices: array of Int64): Pointer;
 function SysVarLoad(Place: Pointer; Kind: TVarType): Variant;
 procedure SysVarStore(Place: Pointer; Kind: TVarType; const Value: Variant);
-{ Zero for a type that an array cannot have. }
+{ Return zero for unsupported element types. }
 function SysVarElementSize(Kind: TVarType): Integer;
 procedure VarCastError(const V: Variant; const Target: string);
 procedure SysVarMismatch;
@@ -143,7 +140,7 @@ function SysVarOfBoolean(Value: Boolean): Variant; external name 'ps_variant_boo
 function SysVarOfText(const Value: AnsiString): Variant; external name 'ps_variant_text';
 function SysVarOfWide(const Value: UnicodeString): Variant; external name 'ps_variant_wide';
 function SysVarOfInterface(const Value: IInterface): Variant; external name 'ps_variant_interface';
-{ Dynamic arrays of the program. A Boolean takes one byte there. }
+{ Pascal dynamic arrays store Boolean elements in one byte. }
 function SysVarOfItems(Items: Pointer; Count: Int64; Kind, Size: Integer): Variant;
 function SysVarItemCount(const V: Variant): Int64;
 procedure SysVarCopyItems(const V: Variant; Items: Pointer; Kind, Size: Integer);
@@ -159,20 +156,19 @@ function RealOf(const V: Variant): Double; external name 'ps_real_of';
 function CurrencyOf(const V: Variant): Currency; external name 'ps_currency_of';
 
 type
-  { Values of the same class combine in the same way. }
+  { Operand categories for operator dispatch. }
   TClassOf = (cEmpty, cNull, cSmall, cLarge, cReal, cCurrency, cDate, cBoolean, cText, cOther);
 
 function KindOf(const V: Variant): TVarType; inline;
 begin Result := TVarData(V).VType end;
 
-{ A variant can refer to a variable elsewhere. Read that instead. }
+{ Dereference a varByRef value. }
 function Direct(const V: Variant): Variant;
 begin
   if KindOf(V) = varVariant or varByRef then Result := PVariant(TVarData(V).VPointer)^
   else Result := SysVarLoad(TVarData(V).VPointer,KindOf(V) and not varByRef)
 end;
 
-{ The value of any ordinal type. }
 function WholeOf(const V: Variant): Int64;
 begin
   case KindOf(V) of
@@ -364,7 +360,7 @@ begin
   if S = '' then Result := #0 else Result := S[1]
 end;
 
-{ A result that fits in 32 bits is an Integer, whatever it was made from. }
+{ Use varInteger for results in the signed 32-bit range. }
 function Fitting(Value: Int64): Variant;
 begin
   if (Value >= Low(LongInt)) and (Value <= High(LongInt)) then Result := SysVarOfInteger(varInteger,Value)
@@ -380,7 +376,7 @@ begin
     [VarTypeAsText(KindOf(A)), Name, VarTypeAsText(KindOf(B))])
 end;
 
-{ Integers that overflow continue as reals. }
+{ Promote to Double on integer overflow. }
 function WholeArithmetic(X, Y: Int64; Op: TSysVarOp; Large: Boolean): Variant;
 var Value: Int64; Overflow: Boolean; Real: Double;
 begin
@@ -441,7 +437,7 @@ begin
     if (X = cCurrency) and (Y <> cDate) and (SysVarToReal(B) <> 0) then Result := MoneyArithmetic(CurrencyOf(A),SysVarToCurrency(B),Op)
     else Result := RealArithmetic(SysVarToReal(A),SysVarToReal(B),Op,varDouble)
   end
-  { A date moves by a number of days. Text is another date. }
+  { Date arithmetic uses day offsets and parses string operands as dates. }
   else if ((X = cDate) or (Y = cDate)) and (Op in [voAdd, voSubtract]) then begin
     if (X = cDate) and (Y = cDate) and (Op = voSubtract) then Result := RealArithmetic(RealOf(A),RealOf(B),Op,varDouble)
     else Result := RealArithmetic(SysVarToDate(A),SysVarToDate(B),Op,varDate)
@@ -455,7 +451,7 @@ begin
   else Result := RealArithmetic(SysVarToReal(A),SysVarToReal(B),Op,varDouble)
 end;
 
-{ FPC rounds everything but a Currency first. }
+{ Convert the exponent and all non-Currency bases to integers. }
 function Power(const A, B: Variant; X, Y: TClassOf): Variant;
 var Base, Count, Value: Int64; Money: Currency;
 begin
@@ -477,12 +473,12 @@ begin
   if (X = cLarge) or (Y = cLarge) then Result := SysVarOfInteger(varInt64,Value) else Result := Fitting(Value)
 end;
 
-{ Operations on whole numbers and bits. Other operands are rounded. }
+{ Integer arithmetic and bitwise operations round non-ordinal operands. }
 function Whole(const A, B: Variant; X, Y: TClassOf; Op: TSysVarOp): Variant;
 var Ordinals, Large, P, Q: Boolean; M, N, Value: Int64;
 begin
   if (Op in [voAnd, voOr, voXor]) and (((Y = cBoolean) and (X in [cSmall, cBoolean, cText])) or ((X = cBoolean) and (Y = cText))) then begin
-    { Both have to be truth values, whatever the first one is. }
+    { Convert both operands even when the first determines the result. }
     P := SysVarToBoolean(A);
     Q := SysVarToBoolean(B);
     case Op of
@@ -503,7 +499,7 @@ begin
     voAnd: Value := M and N;
     voOr: Value := M or N;
     voXor: Value := M xor N;
-    { Two small numbers shift in 32 bits. }
+    { Use 32-bit shifts for pairs of small ordinal operands. }
     voShl:
       if (Ordinals and not Large) or ((X = cBoolean) and (Y = cText)) then Value := LongInt(LongInt(M) shl (N and 31))
       else Value := M shl (N and 63);
@@ -526,15 +522,15 @@ begin
   X := ClassOf(A);
   Y := ClassOf(B);
   if (X = cOther) or (Y = cOther) then InvalidPair(A,B,OperationNames[Op]);
-  { The operators for reals and quotients treat an unassigned value as zero.
-    Any other passes it on, and Null after it. }
+  { Division and modulo treat Unassigned as zero. Other operators
+    propagate Unassigned before checking for Null. }
   if Op in [voDivide, voDiv, voMod] then begin
     if (X = cNull) or (Y = cNull) then Exit(SysVarOfInteger(varNull,0));
   end else begin
     if (X = cEmpty) or (Y = cEmpty) then Exit(SysVarOfInteger(varEmpty,0));
     if (X = cNull) or (Y = cNull) then begin
       if Op in [voAnd, voOr] then begin
-        { These have to be numbers all the same. }
+        { Validate numeric strings even when the other operand is Null. }
         if X = cText then SysVarToInteger(A);
         if Y = cText then SysVarToInteger(B)
       end;
@@ -583,7 +579,7 @@ begin
         else Result := SysVarOfInteger(KindOf(A),not WholeOf(A))
       end;
     cText:
-      { Either a number or the name of a truth value. }
+      { Try bitwise NOT on integer text before parsing a Boolean. }
       if TryStrToInt64(ValueText(A),Number) then Result := Fitting(not Number)
       else try
         Result := SysVarOfBoolean(not SysVarToBoolean(A))
@@ -615,7 +611,7 @@ begin
       Exit(Sign(PtrUInt(TVarData(A).VPointer) < PtrUInt(TVarData(B).VPointer),TVarData(A).VPointer = TVarData(B).VPointer));
     InvalidPair(A,B,'=')
   end;
-  { Text compares with text, and also with a Boolean. }
+  { Compare strings lexically, converting a Boolean operand to text. }
   if ((X = cText) and (Y in [cText, cBoolean])) or ((Y = cText) and (X = cBoolean)) then begin
     if (KindOf(A) in [varOleStr]) or (KindOf(B) in [varOleStr]) or (KindOf(A) = varUString) or (KindOf(B) = varUString) then begin
       S := SysVarToWideText(A);
@@ -626,7 +622,7 @@ begin
     V := SysVarToText(B);
     Exit(Sign(U < V,U = V))
   end;
-  { On the right a Boolean compares by its truth, on the left as -1. }
+  { Small integer vs Boolean uses Boolean comparison. In reverse order, True is -1. }
   if (Y = cBoolean) and (X in [cSmall, cBoolean]) then
     Exit(Ord(SysVarToBoolean(A))-Ord(SysVarToBoolean(B)));
   if (X = cDate) or (Y = cDate) then begin
@@ -965,7 +961,7 @@ begin
   Result := VarArrayCreate([0, High(Values)],varVariant);
   for I := 0 to High(Values) do PVariant(TVarData(Result).VArray^.Data)[I] := Values[I]
 end;
-{ The last dimension is the one that changes. }
+{ Resize only the last dimension. }
 procedure VarArrayRedim(var A: Variant; HighBound: SizeInt);
 var Shape: TVarArray; Data: PVarArray; I: Integer;
 begin

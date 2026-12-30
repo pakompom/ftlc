@@ -5,9 +5,7 @@
 
 namespace Ftl::Pascal::calls {
 
-// Bound to the actual operands of one call after overload resolution. The
-// operands live in the parser's argument vector until this plan is lowered.
-// In particular a view and the value owning its storage are distinct.
+// Actual borrows its operand from the parser's argument vector until lowering.
 struct Actual {
     enum Form : u8 {
         Value, Variable, Reinterpret, Address, Temporary, TextData,
@@ -33,13 +31,11 @@ struct Actual {
     Demand bound_demand() const;
     String bound_value() const;
 
-    // When storage is supplied, bind this argument now and retain its
-    // dependencies until the call. Otherwise emit a single full expression.
+    // Supply storage to retain temporaries until the call.
     String lower(Parser& p, String* storage = nullptr, const String& length = {}) const;
 };
 
-// Whether a variable parameter of the same call can replace the text of a
-// const one, which then needs a reference of its own.
+// Retain a const string or dynamic array if a var argument may alias it.
 bool overwritten(const Vec<Actual>& args, usize index);
 
 struct Step {

@@ -20,7 +20,7 @@ bool overwritten(const Vec<Actual>& args, usize index) {
     const Actual& text = args[index];
     if (text.pass != Pass::Const || text.form != Actual::Value || !text.operand.lvalue ||
         (text.formal->kind != Kind::String && text.formal->kind != Kind::Dynamic)) return false;
-    // A plain variable, as opposed to a reference to an unknown one.
+    // Unknown reference targets may alias any compatible variable.
     auto variable = [](const Expr& e) -> const Symbol* {
         const Symbol* s = e.sym;
         if (!s || s->role != Role::Var || s->absolute) return nullptr;
@@ -50,9 +50,8 @@ Vec<Step> schedule(const Vec<Actual>& args, const Vec<Argument>& demands, const 
     for (usize i = 0; i < args.size(); ++i) {
         add({Step::Operand, i}, demands[i]);
         if (!delphi || !args[i].open()) continue;
-        // Even a constant high bound occupies an argument slot. A dynamic
-        // variable's bound and data address can be read on opposite sides
-        // of a resize. A computed array has only one producer.
+        // Even constant bounds take an argument slot. A resize can occur
+        // between reads of a dynamic array's address and bound.
         add({Step::Bound, i}, {args[i].bound_demand()});
     }
     if (!delphi) return steps;
@@ -84,7 +83,6 @@ String Actual::lower(Parser& p, String* storage, const String& length) const {
             (formal->kind == Kind::Record || formal->kind == Kind::Array || formal->kind == Kind::ShortString ||
              formal->kind == Kind::Variant));
         String value = save(e, formal, e.code, ref);
-        // The callee takes over a value that was only saved for this call.
         return storage && pass == Pass::Value && formal->managed ? "std::move(" + value + ")" : value;
     }
     case Variable: return target();
@@ -95,9 +93,7 @@ String Actual::lower(Parser& p, String* storage, const String& length) const {
     case Element: return formal->cpp + "((" + formal->base->cpp + "*)&(" + target() + "),1)";
     case Elements: {
         if (e.items.empty()) return formal->cpp + "{}";
-        // Keep the entire backing array, including managed elements, in
-        // the enclosing call scope. Storing just a PsOpen here would leave
-        // a dangling descriptor after the initializer's full expression.
+        // PsOpen borrows the backing array, so keep it alive through the call.
         String list;
         bool capture_list = false;
         if (storage) for (auto& item : e.items) capture_list |= bool(item.borrow);
@@ -124,7 +120,7 @@ String Actual::lower(Parser& p, String* storage, const String& length) const {
         String data = save(array, array.type, array.code, array.lvalue && array.type->kind == Kind::Array);
         String view = "ps_slice(" + formal->cpp + "(" + data + ")," +
             (length.empty() ? bound_value() : length) + "," + (e.origin->mode.range_check ? "true" : "false") + ")";
-        // The size might be produced later than the address.
+        // A separately scheduled length may be evaluated after the address.
         return length.empty() ? hold(std::move(view)) : view;
     }
     }

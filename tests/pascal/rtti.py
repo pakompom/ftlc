@@ -160,7 +160,7 @@ type
     X: Integer;
     Label_: record Text: string end;
   end;
-  { Without $M+ a published section is enough. }
+  { An explicit published section enables property RTTI without $M+. }
   TPlain = class
     Number: Integer;
   published
@@ -181,7 +181,7 @@ type
     procedure Run;
   end;
   {$M-}
-  { Inherits $M+, and changes two of the properties. }
+  { Inherit $M+ from TBase and republish two properties. }
   TChild = class(TBase)
     More: TStringList;
     procedure Walk;

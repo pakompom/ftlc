@@ -1,9 +1,8 @@
-// Included only in programs that use the type Variant. This file stores,
-// copies and releases one. What operations do with it is in the Variants unit.
+// Variant storage and lifetime management. The Variants unit implements operators.
 struct PsVariant {
     uint16_t type, reserved[3];
     union { int64_t integer; double real; float single; void* pointer; };
-    void* extra; // the size of a TVarData
+    void* extra; // pad to sizeof(TVarData)
     PsVariant() : type(0), reserved{}, integer(0), extra(nullptr) {}
     PsVariant(uint16_t t, int64_t v) : type(t), reserved{}, integer(v), extra(nullptr) {}
     PsVariant(const PsVariant& other) : PsVariant() { copy(other); }
@@ -23,7 +22,7 @@ struct PsVariant {
         return *this;
     }
     void ps_clear() { release(); type = 0; }
-    // Olestr, Unknown and the types from varString on refer to memory.
+    // varOleStr, varDispatch, varUnknown and extended types require special handling.
     bool owns() const { return type >= 256 || type == 8 || type == 9 || type == 13; }
     void release() noexcept { if (owns()) free_contents(); }
     void take(PsVariant& other) noexcept {
@@ -38,8 +37,7 @@ struct PsVariant {
     void copy_contents(const PsVariant& other);
 };
 
-// The layout of TVarArray. The elements follow each other with the first
-// index changing fastest.
+// TVarArray layout, with the first index varying fastest.
 struct PsVarArray {
     uint16_t dimensions, flags;
     int32_t size, locks;
@@ -65,7 +63,7 @@ PS_RTL void ps_free_variant_array(uint16_t type, PsVarArray* a) {
     ::free(a->data);
     ::free(a);
 }
-// Copies the first elements. The bounds can have another last dimension.
+// Preserve the common prefix when resizing the last dimension.
 PS_RTL PsVarArray* ps_new_variant_array(uint16_t type, const PsVarArray* shape, const PsVarArray* from) {
     size_t head = offsetof(PsVarArray, bounds) + shape->dimensions * sizeof(PsVarArray::Bound);
     auto* a = (PsVarArray*)::calloc(1, head);
@@ -121,20 +119,19 @@ template<class T> PsVariant ps_variant_owner(int type, T value) {
 inline PsVariant ps_variant_text(PsStr v) { return ps_variant_owner(256, (PsStr&&)v); }
 inline PsVariant ps_variant_wide(PsWide v) { return ps_variant_owner(8, (PsWide&&)v); }
 inline PsVariant ps_variant_interface(PsInterface v) { return ps_variant_owner(13, (PsInterface&&)v); }
-// These read the contents of the matching type.
+// Callers must check the type tag before accessing the payload.
 inline const PsStr& ps_text_of(const PsVariant& v) { return *(const PsStr*)&v.pointer; }
 inline const PsWide& ps_wide_of(const PsVariant& v) { return *(const PsWide*)&v.pointer; }
 inline PsInterface ps_interface_of(const PsVariant& v) { return *(const PsInterface*)&v.pointer; }
 inline double ps_real_of(const PsVariant& v) { return v.type == 4 ? v.single : v.real; }
 inline PsCurrency ps_currency_of(const PsVariant& v) { return __builtin_bit_cast(PsCurrency, v.integer); }
-// Hands over a new array of this shape.
 inline PsVariant ps_variant_array(int type, const void* shape, const void* from) {
     PsVariant v;
     v.pointer = ps_new_variant_array((uint16_t)type, (const PsVarArray*)shape, (const PsVarArray*)from);
     v.type = (uint16_t)(type | ps_var_array);
     return v;
 }
-// An element that the program assigns to. The setter converts the value.
+// Assignment proxy for element conversion.
 template<class Set> struct PsElementSetter {
     Set set;
     void operator=(const PsVariant& value) { set(value); }

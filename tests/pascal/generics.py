@@ -116,8 +116,7 @@ end.
 
 
 def test_late_generic_class_numbering(compiler, work):
-    # The descendant first appears after both tests have been bound. It
-    # changes the size of one interval and the starting ID of the other.
+    # A late subclass extends one class ID range and shifts the next after both tests bind.
     source = """
 program Late;
 {$mode delphi}
@@ -405,8 +404,7 @@ begin end.
 
 
 def test_dependent_members_and_routines(compiler, work):
-    # Nested types, constants, class variables and layouts depend on the
-    # arguments. Methods can have parameters of their own.
+    # Specialize nested declarations and layouts, including methods with their own type parameters.
     source = """
 program Collections;
 {$mode delphi}
@@ -508,9 +506,9 @@ end.
 
 
 def test_specializations_requested_by_bodies(compiler, work):
-    # Several objects ask for the same types without a common declaration.
-    # They must share class variables, class constructors and identity. The
-    # class that the program declares starts first and ends last.
+    # Independent specializations must share type identity, class storage
+    # and initialization. The explicitly declared class initializes first
+    # and finalizes last.
     boxes = """
 unit boxes;
 {$mode delphi}
@@ -585,7 +583,7 @@ closed 102log
 """
     for flags in ((), ("--separate",)):
         check(compiler, work, source, expected, files={"boxes.pas": boxes, "left.pas": left, "right.pas": right}, flags=flags)
-    # An edited generic body reaches every object holding a copy.
+    # Rebuild every object containing the edited generic body.
     boxes = boxes.replace("'#' + Result", "'@' + Result")
     check(compiler, work, source, expected.replace("#", "@"),
           files={"boxes.pas": boxes, "left.pas": left, "right.pas": right}, flags=("--separate",))
@@ -616,7 +614,7 @@ end.
 
 
 def test_array_type_identity(compiler, work):
-    # Two array types with the same layout are still two types.
+    # Identical array layouts can have distinct type identities.
     files = {"Defs.pas": """
 unit Defs;
 {$mode delphi}
@@ -681,7 +679,7 @@ class destructor TCache<T>.Done;
 begin WriteLn(Seed) end;
 begin WriteLn(TCache<Integer>.N) end.
 """
-    # Only the program's body, or also a declaration, asks for the class.
+    # Compare body-only specialization with an explicit declaration.
     alias = source.replace("begin WriteLn(TC", "type TIntCache = TCache<Integer>;\nbegin WriteLn(TC")
     assert alias != source
     for text in (source, alias):
@@ -690,7 +688,7 @@ begin WriteLn(TCache<Integer>.N) end.
 
 
 def test_unused_generics(compiler, work):
-    # A generic that nothing specializes still has to use names that exist.
+    # Check nondependent names in unused generics.
     header = """
 program Unused;
 {$mode delphi}
@@ -719,7 +717,7 @@ procedure TBase.Greet; begin end;
     swap = "function Swap<T>(A: T): T; begin %s end;\n"
     good = [box % "Value := X", pair % "Item.Greet; Key.Free", line % "Integer", swap % "Result := A"]
     for flags in ((), ("--separate",)):
-        # Only the argument can tell what these mean, or that they are wrong.
+        # Defer argument-dependent checks until specialization.
         dependent = [box % "Value.Missing(X); with X do Anything; Value := X + 1",
                      pair % "WriteLn(Key.Size); Item.Greet", line % "Integer", swap % "Result := A.Next^[0]"]
         for bodies in (good, dependent):
@@ -733,8 +731,7 @@ procedure TBase.Greet; begin end;
 
 
 def test_late_constructor_order(compiler, work):
-    # Specializations used only by a body start in the order of their use,
-    # like declared ones, and finish in the opposite one.
+    # Late specializations initialize in first-use order and finalize in reverse.
     source = """
 program Order;
 {$mode delphi}

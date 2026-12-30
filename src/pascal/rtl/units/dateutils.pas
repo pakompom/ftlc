@@ -489,15 +489,15 @@ begin Result := (DayOfTheYear(Value)-1)*SecsPerDay+SecondOfTheDay(Value) end;
 function MilliSecondOfTheYear(const Value: TDateTime): Int64;
 begin Result := Int64(DayOfTheYear(Value)-1)*MSecsPerDay+MilliSecondOfTheDay(Value) end;
 
-// The fractional part of a negative TDateTime runs backwards. Convert to
-// continuous days before adding or subtracting across midnight.
+// Negative TDateTime values encode time as an absolute fraction.
+// Convert to continuous days for arithmetic across midnight.
 function LinearDate(Value: TDateTime): Double;
 begin Result := Trunc(Value)+Abs(Frac(Value)) end;
 function CivilDate(Days: Double): TDateTime;
 var Midnight: Int64;
 begin
   if Days>=0 then Exit(Days);
-  // A tiny rounding error at midnight would otherwise cost an entire day.
+  // Avoid a one-day error from rounding at midnight.
   Midnight := Round(Days);
   if Abs(Days-Midnight)<DateTimeEpsilon then Exit(Midnight);
   Midnight := Trunc(Days);

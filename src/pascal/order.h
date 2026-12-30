@@ -5,9 +5,8 @@
 
 namespace Ftl::Pascal {
 
-// Delphi's expression order reflects the pressure on its source machine's
-// registers. These scores describe source expressions, before any runtime
-// helpers or conversions are inserted. They never affect the target ABI.
+// Model Delphi evaluation order using register pressure before lowering
+// conversions and runtime calls. These scores don't affect the target ABI.
 struct Demand {
     u16 score = 0;
     bool extended = false;
@@ -37,8 +36,8 @@ inline Vec<usize> argument_order(const Vec<Argument>& args, unsigned reserved = 
             registers.push_back(i);
         else order.push_back(i);
     }
-    // Stack arguments keep their source order. More demanding register
-    // arguments come first. The last register argument wins a tie.
+    // Evaluate stack arguments in source order and register arguments by
+    // decreasing demand. Break ties in reverse argument order.
     std::sort(registers.begin(), registers.end(), [&](usize i, usize j) {
         auto a = args[i].demand.score, b = args[j].demand.score;
         return a == b ? i > j : a > b;
@@ -124,8 +123,8 @@ inline IntType integer_result(StringView op, IntType a, IntType b, bool integer3
         return {u8(max<int>(a.bytes, 4)), a.uns};
     if (a.bytes == 8 || b.bytes == 8) {
         bool signed64 = (a.bytes == 8 && !a.uns) || (b.bytes == 8 && !b.uns);
-        // Dividing takes any signed operand to Int64, but for a literal that
-        // a QWord can hold.
+        // For div and mod, signed operands narrower than Int64 also force
+        // signed arithmetic unless they're nonnegative constants.
         auto negative = [](IntType x) { return !x.uns && !(x.constant && x.value >= 0); };
         if (op == "div" || op == "mod") signed64 |= negative(a) || negative(b);
         return {8, !signed64};
@@ -138,8 +137,8 @@ inline IntType integer_result(StringView op, IntType a, IntType b, bool integer3
         return {8, a.uns && b.uns && op != "-"};
     }
 
-    // A Byte sum still selects the Integer overload, but scaling that
-    // nonnegative sum can require a full unsigned 32-bit result.
+    // A Byte sum selects the Integer overload even when scaling the sum
+    // requires an unsigned 32-bit result.
     auto high = [](IntType x) -> i64 {
         if (x.exact_range()) return x.value;
         return (i64{1} << (x.bytes * 8 - !x.uns)) - 1;

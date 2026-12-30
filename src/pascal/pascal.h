@@ -18,10 +18,9 @@ String fold(StringView s);
 struct Compiler;
 struct Groups;
 
-// A bound Pascal program. Constructing one scans every unit and binds all
-// declarations. Routine bodies wait until their group is translated, so a
-// separate build only binds the bodies of the objects it has to rebuild.
-// Groups are independent. A forked worker can translate one by itself.
+// Scan units and bind declarations up front. Bind routine bodies during
+// translation so separate builds can skip cached objects and compile
+// groups in independent workers.
 class Program {
 public:
     Program(const String& path, const Options& options, bool separate);
@@ -34,14 +33,12 @@ public:
 
     struct Group {
         String source;
-        // What the group took from the bodies of other groups. Only known
-        // once it has been translated. Pass it to key() in a later build.
+        // Body dependencies discovered during translation. Pass to key() on the next build.
         String imports;
     };
     Group translate(usize group);
 
-    // Identifies everything a translation reads. Empty if an import from an
-    // earlier translation has changed since.
+    // Return the group's cache key, or an empty string if a previous import changed.
     String key(usize group, const String& imports);
 
 private:

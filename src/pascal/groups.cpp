@@ -4,10 +4,8 @@
 
 namespace Ftl::Pascal {
 
-// Group small units so the cost of parsing the shared declarations stays
-// bounded on large projects. Any unit that changes places rebuilds two
-// groups, and one move causes others. Rounded sizes keep nearly every edit
-// from moving any, and all small units count the same.
+// Group units to amortize the cost of parsing shared declarations. Round
+// unit sizes so small edits rarely change group assignments.
 static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& functions) {
     UnorderedMap<Module*, usize> sizes;
     for (auto* r : functions) {
@@ -79,14 +77,13 @@ Groups::Groups(Compiler& compiler, bool separate) : c(compiler), whole(!separate
     c.groups = this;
     c.dynamic_classes = separate && !c.generics.empty();
     c.import_accessors = count() > 1 && c.options.import_accessors;
-    // Other groups compile class tests against these numbers. Only a whole
-    // program can wait for the classes that its bodies specialize.
+    // Separate objects must agree on class IDs before binding routine bodies.
     if (!separate) return;
     c.number_classes();
-    hash_units(); // here once, rather than in each worker process
+    hash_units(); // share the hashes across workers
 }
 
-// Counting costs every allocation, so only do it for programs that look.
+// Enable per-allocation counters only if the program queries heap usage.
 bool Groups::reads_heap_status() const { return c.scanner.words.has_identifier("getfpcheapstatus"); }
 
 usize Groups::weight(usize group) const {
@@ -97,8 +94,7 @@ usize Groups::weight(usize group) const {
 }
 
 bool Groups::local_prototype(const Routine* r) const {
-    // Whether the definition is inline can change on a body-only edit.
-    // Keep the prototype of a candidate with its callers in either case.
+    // Keep the prototype local to callers even if a body edit prevents inlining.
     return r->local_prototype() || (c.import_accessors && r->accessor_candidate());
 }
 
@@ -114,7 +110,7 @@ void Groups::bind(Routine* r, Body& out) {
     c.method_depth = r->specialization_depth;
     c.current_order = r->order;
     LocalNames names(c, r->cpp + "_b");
-    // Whether a routine is cheap enough to import is only known afterwards.
+    // Buffer the body until we know its cost.
     Body body;
     c.inline_uses = &body.calls;
     body.text = c.emit_routine(r);
@@ -127,9 +123,8 @@ void Groups::bind(Routine* r, Body& out) {
     out.calls.insert(out.calls.end(), body.calls.begin(), body.calls.end());
 }
 
-// Bind a body that belongs to another group to see if it can be copied.
-// That group reports its diagnostics, and binds it again to do so if this
-// process goes on to translate it.
+// Check for inlining without diagnostics. The owning group rebinds the
+// routine with diagnostics enabled.
 void Groups::examine(Routine* r) {
     if (!bound.contains(r)) quiet.insert(r);
     Quiet no_diagnostics;
@@ -138,8 +133,7 @@ void Groups::examine(Routine* r) {
     catch (const Error&) {}
 }
 
-// This binds more types and routines, so it comes after everything else that
-// a group does.
+// Run last so trial specializations don't affect code generation.
 void Groups::check_unused_generics(usize group) {
     for (usize i = 0; i < known_generics; ++i) {
         Generic* g = c.generics[i].get();
@@ -188,7 +182,6 @@ struct Types {
     }
 };
 
-// Copy the definitions of the literals that a group's text refers to.
 static String literals(const StringMap<String>& known, InitList<StringView> texts) {
     constexpr usize length = 4 + 24; // see literal_name
     OrderedMap<StringView, const String*> used;
@@ -221,8 +214,7 @@ static String unit_block(Compiler& compiler, Module* m, Range range, const Strin
 
 } // namespace groups
 
-// Translate the initialization and finalization blocks of this group's
-// units. Group zero also gets the code that runs all of them in order.
+// Group zero also emits the calls that initialize and finalize all units in order.
 String Groups::startup(usize group, Body& out) {
     String run;
     Scoped restore(c);
@@ -245,9 +237,7 @@ String Groups::startup(usize group, Body& out) {
             finish = m->prefix + "_fini";
             block(m->finalization, finish);
         }
-        // Finalize a unit's owned globals immediately after its explicit
-        // finalization, before shutting down dependencies. The program's
-        // globals are already live when its main block starts.
+        // Finalize globals after the unit's finalization block and before its dependencies.
         if (!group)
             for (Scope* scope : {m->exports, m->impl})
                 for (auto* v : scope->vars) run += c.start_variable(v);
@@ -290,8 +280,7 @@ UnorderedSet<Module*> Groups::sources(usize group, const Vec<Routine*>& uses) co
     return from;
 }
 
-// Types and prototypes. Exported ones are the same in every group. Private
-// ones only accompany the units whose code this group contains.
+// Include private declarations for local units and imported bodies.
 String Groups::declarations(usize group, const Vec<Routine*>& uses, const UnorderedSet<Module*>& from, Mentions& used) {
     String out = "\n#line 1 \"<Pascal declarations>\"\n";
     groups::Types selected;
@@ -315,8 +304,7 @@ String Groups::declarations(usize group, const Vec<Routine*>& uses, const Unorde
             continue;
         }
         if (local_prototype(r) || !used.contains(r->cpp)) continue;
-        // External declarations have no body scope, so ownership always
-        // comes from the declaring symbol.
+        // Use the declaring symbol because external routines have no body scope.
         auto* m = r->sym ? r->sym->scope->module : nullptr;
         bool visible = !m || from.contains(m) || (r->owner ? selected.seen.contains(r->owner) : r->sym->scope == m->exports);
         if (visible) out += c.prototype(r);
@@ -332,9 +320,8 @@ String Groups::declarations(usize group, const Vec<Routine*>& uses, const Unorde
     return out;
 }
 
-// Most programs use a small part of each library unit. A whole program binds
-// the rest of a unit's plain routines and methods only when something refers
-// to them. Virtual methods belong to their class table.
+// Bind library routines on demand in whole-program builds. Virtual methods
+// are always needed for the class table.
 bool Groups::on_demand(Routine* r) const {
     auto* m = module_of(r);
     return whole && m && m->builtin && !r->nested && !r->is_virtual && !r->class_init && !r->initializer_ref && !bound.contains(r);
@@ -356,8 +343,7 @@ Program::Group Groups::translate(usize group) {
     Body body;
     current = group;
     output = &body;
-    // Each body has an independent scope and a known end. Resume there
-    // after a diagnostic instead of guessing how to resynchronize tokens.
+    // After a binding error, resume at the next routine boundary.
     for (auto* r : members[group]) {
         if (on_demand(r)) continue;
         if (quiet.erase(r)) {
@@ -373,8 +359,7 @@ Program::Group Groups::translate(usize group) {
         usize next = 0;
         do {
             if (!whole) break;
-            // Binding appends the methods of each new specialization, and
-            // the library routines that a body calls.
+            // Binding can add specialized methods and calls to library routines.
             while (known_functions < c.functions.size() || next < body.calls.size()) {
                 bool added = known_functions < c.functions.size();
                 auto* r = added ? c.functions[known_functions++] : body.calls[next++];
@@ -384,19 +369,19 @@ Program::Group Groups::translate(usize group) {
             }
             known_types = c.types.size();
             c.number_classes();
-            // Interface tables can name more of them.
+            // Interface tables can reference additional library routines.
             root_.reset();
             body.calls.insert(body.calls.end(), root().calls.begin(), root().calls.end());
         } while (std::any_of(body.calls.begin() + next, body.calls.end(), [&](Routine* r) { return on_demand(r); }));
         if (!whole) body.calls.insert(body.calls.end(), root().calls.begin(), root().calls.end());
         metadata = root().metadata;
     }
-    // Copy inline bodies and late specializations until nothing new turns
-    // up. A private out-of-line callee contributes its prototype alone.
+    // Follow transitive calls from inline bodies and late specializations.
+    // Private out-of-line calls need only a prototype.
     UnorderedSet<Routine*> seen;
     Vec<Routine*> uses, foreign;
     usize late = known_functions, tables = known_types;
-    String late_tables; // of the late classes, which can be all that uses a method
+    String late_tables; // a vtable may be the only reference to a method
     for (usize k = 0;;) {
         if (late == c.functions.size() && k == body.calls.size()) {
             if (whole || tables == c.types.size()) break;
