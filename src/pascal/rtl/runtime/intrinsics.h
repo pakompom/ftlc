@@ -61,18 +61,6 @@ PS_RTL PsStr ps_param(int i) { return i >= 0 && i < ps_argc ? PsStr(ps_argv[i]) 
 // The common TTypeInfo header. The template argument is an identity in
 // the Pascal type table, so distinct types sharing a C++ type stay distinct.
 struct PsEnumName { int64_t value; const char* name; };
-struct PsTypeInfo {
-    uint8_t kind;
-    PsShort<255> name;
-    const PsEnumName* entries;
-    intptr_t count;
-};
-template<uint64_t Id> void* ps_typeinfo(uint8_t kind, const char* name,
-                                   const PsEnumName* entries = nullptr, intptr_t count = 0) {
-    static PsTypeInfo info{kind, PsShort<255>(name), entries, count};
-    return &info;
-}
-
 template<class T> PsOpen<T> ps_slice(PsOpen<T> a, intptr_t count, bool check) {
     if (check && (count < 0 || count > a.size())) ps_range_error();
     return PsOpen<T>(a.data(), count);
@@ -251,23 +239,6 @@ PS_RTL void ps_write(PsFile& file, const PsStr& text, int width, bool check) {
 PS_RTL PsStr ps_pad(const PsStr& s, int width) {
     if (s.size() >= width) return s;
     return ps_repeat(' ', width - s.size()) + s;
-}
-PS_RTL PsStr ps_enum_name(const void* type, int value) {
-    auto info = (const PsTypeInfo*)type;
-    if (info->kind == 1) return ps_int_to_str(value);
-    for (intptr_t i = 0; i < info->count; ++i)
-        if (info->entries[i].value == value) return PsStr(info->entries[i].name);
-    return {};
-}
-PS_RTL int ps_enum_value(const void* type, const PsStr& name) {
-    auto info = (const PsTypeInfo*)type;
-    for (intptr_t i = 0; i < info->count; ++i) {
-        const char* key = info->entries[i].name;
-        intptr_t j = 0;
-        while (key[j] && j < name.size() && ps_upcase(key[j]) == ps_upcase(name[j])) ++j;
-        if (!key[j] && j == name.size()) return info->entries[i].value;
-    }
-    return -1;
 }
 PS_RTL PsStr ps_fmt_enum(int64_t value, int width, std::initializer_list<PsEnumName> names) {
     for (auto item : names) if (item.value == value) {

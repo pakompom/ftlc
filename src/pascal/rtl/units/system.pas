@@ -37,14 +37,19 @@ type
     function GetInterface(const IID: TGUID; out Obj): Boolean; overload; external name 'ps_get_interface';
     function GetInterface(const IID: ShortString; out Obj): Boolean; overload; external name 'ps_get_interface_by_text';
     function GetInterfaceWeak(const IID: TGUID; out Obj): Boolean; external name 'ps_get_interface_weak';
+    class function ClassInfo: Pointer; external name 'ps_class_info';
+    class function UnitName: AnsiString; external name 'ps_unit_name';
+    class function MethodAddress(const Name: ShortString): CodePointer; external name 'ps_method_address';
+    class function MethodName(Address: CodePointer): ShortString; external name 'ps_method_name';
+    function FieldAddress(const Name: ShortString): Pointer; external name 'ps_field_address';
     function GetInterfaceByStr(const IID: ShortString; out Obj): Boolean; external name 'ps_get_interface_by_text';
   end;
-  IInterface = interface ['{00000000-0000-0000-C000-000000000046}']
+  IUnknown = interface ['{00000000-0000-0000-C000-000000000046}']
     function QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl;
     function _AddRef: LongInt; cdecl;
     function _Release: LongInt; cdecl;
   end;
-  IUnknown = IInterface;
+  IInterface = IUnknown;
   {$M+}
   IInvokable = interface(IInterface)
   end;
@@ -123,6 +128,8 @@ type
   PText = ^Text;
   PPPointer = ^PPointer;
   PCodePointer = ^CodePointer;
+  CodePtrInt = PtrInt;
+  CodePtrUInt = PtrUInt;
   PPAnsiChar = ^PAnsiChar;
   PPWideChar = ^PWideChar;
   PPByte = ^PByte;

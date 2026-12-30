@@ -156,7 +156,7 @@ Symbol* Scope::qualified(const String& name, u32 limit) const {
 
 bool Scope::accessible(Symbol* sym, Type* receiver, Type* accessor) const {
     Visibility v = sym->visibility;
-    if (v == Visibility::Public) return true;
+    if (v == Visibility::Public || v == Visibility::Published) return true;
     Type* declaring = sym->scope->owner;
     if (!declaring) return true;
     Module* here = accessor ? accessor->members->module : module;

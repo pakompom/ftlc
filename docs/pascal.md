@@ -73,6 +73,16 @@ into a counted cell shared by all closures of that call. A variable declared
 inside a loop is also one cell, as in Delphi. The receiver of a method
 converted to a function reference is evaluated once, at the conversion.
 
+Type information is a variable per type, named after the type, that every
+object using it can define. The tables of classes describe published
+properties only if the program uses the `TypInfo` unit.
+
+An interface value holds the object behind it, not a pointer into it as in
+Free Pascal. The table of the class maps each interface to its methods, or
+to a property that supplies another object. An interface that an expression
+only uses is released when its routine returns, as in Free Pascal, so
+destructors run in the same order.
+
 The library units are ordinary Pascal in `src/pascal/rtl/units`, including
 `FGL` and `Generics.Collections`. They cover commonly used declarations, not
 the complete Free Pascal or Delphi interfaces.

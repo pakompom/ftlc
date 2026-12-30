@@ -101,6 +101,7 @@ type
     function MoveNext: Boolean;
     function Current: Pointer;
   end;
+  {$push}{$M+}
   TPersistent = class(TObject)
   private
     procedure AssignError(Source: TPersistent);
@@ -111,6 +112,7 @@ type
     procedure Assign(Source: TPersistent); virtual;
     function GetNamePath: string; virtual;
   end;
+  {$pop}
   TPersistentClass = class of TPersistent;
   TRecall = class(TObject)
   private

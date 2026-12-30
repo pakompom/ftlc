@@ -439,12 +439,13 @@ Program::Group Groups::translate(usize group) {
         c.emit_startup(body.text, run);
         metadata += c.emit_resources();
     }
+    String infos = c.emit_type_infos({late_tables, metadata, storage, body.text});
     Mentions used;
     if (!whole)
-        for (StringView text : {StringView(late_tables), StringView(metadata), StringView(storage), StringView(body.text)})
+        for (StringView text : {StringView(infos), StringView(late_tables), StringView(metadata), StringView(storage), StringView(body.text)})
             used.scan(text);
     String specialized = whole ? String() : instances(used);
-    String types = declarations(group, uses, from, used) + late_tables;
+    String types = declarations(group, uses, from, used) + infos + late_tables;
     String& out = result.source;
     StringView prelude = runtime();
     out.reserve(prelude.size() + types.size() + metadata.size() + storage.size() + body.text.size() + 65536);
@@ -779,7 +780,8 @@ String Groups::key(usize group, const String& imports) {
     Hasher h;
     auto add = [&](Hash128 x) { h.add_u64(x.lo).add_u64(x.hi); };
     h.field("ftlpas group 1").add_u64(count()).add_u64(group).add_u64(c.import_accessors);
-    h.add_u64(c.dynamic_classes).add_u64(reads_heap_status()).add_u64(c.units.contains("cwstring"));
+    h.add_u64(c.dynamic_classes).add_u64(reads_heap_status()).add_u64(c.units.contains("cwstring"))
+     .add_u64(c.describes_classes());
     for (auto* m : c.order) {
         const auto& unit = hashes(m);
         if (m->group == group) {

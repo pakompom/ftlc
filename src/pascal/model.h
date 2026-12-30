@@ -51,7 +51,7 @@ enum class Kind : u8 {
     Generic
 };
 enum class Role : u8 { Type, Var, Const, Routine, Field, Property, Result, Unit, Intrinsic, Label };
-enum class Visibility : u8 { Public, Private, Protected, StrictPrivate, StrictProtected };
+enum class Visibility : u8 { Public, Published, Private, Protected, StrictPrivate, StrictProtected };
 enum class Convention : u8 { Default, Register, Stdcall, Pascal, Cdecl, Cppdecl, Safecall, Syscall };
 
 // Several source conventions share the native calling convention on 64-bit
@@ -233,6 +233,13 @@ struct Symbol {
         bool empty() const { return path.empty(); }
     };
     Accessor reader, writer;
+    // What a published property tells the streaming system.
+    struct Streaming {
+        Accessor stored;
+        bool always = true; // without an accessor
+        Optional<i32> initial;
+    };
+    Shared<const Streaming> streaming;
     Vec<Param> indices;
     Unique<Expr> fixed_index; // index directive, independent of explicit [] parameters
     bool default_property = false, extends_overloads = false;
@@ -268,6 +275,7 @@ struct Type {
     Generic* generic = nullptr; // declaration, or source of this specialization
     generic::Instance* instance = nullptr;
     At at = nullptr;
+    At declared = nullptr; // the name that its declaration gives it, if any
     String name, cpp; // folded Pascal name and complete C++ type spelling
     Type* base = nullptr; // pointee, element, ordinal base, parent, or instance type
     Type* index = nullptr; // declared ordinal type of a fixed array's index
@@ -291,6 +299,8 @@ struct Type {
     bool defining = false; // members are still being declared
     Vec<Symbol*> fields; // instance fields or enumeration labels in declaration order
     Vec<Routine*> methods, slots;
+    bool publishes = false; // $M+, for the class or an ancestor
+    Vec<Symbol*> published; // members in declaration order
     Vec<Type*> interfaces; // listed by a class
     struct Resolution { Type* iface; String method; At target; };
     struct Delegation { Type* iface; Symbol* property; };
@@ -541,6 +551,7 @@ bool owns_storage(const Symbol* v);
 
 struct Module : Names {
     String path, name;
+    String title = "Program"; // its name as written
     Vec<Token> tokens;
     Vec<Unique<LayoutAssertion>> assertions;
     Vec<String> unit_dirs; // that its own directives add
@@ -656,6 +667,13 @@ struct Compiler {
     Expr interface_value(Type* iface, At at);
     String read_property(Type* owner, const String& self, Symbol* prop, Type* as);
     void setup_platform();
+    struct TypeInfo { String declaration, definition; };
+    StringMap<TypeInfo> type_infos;
+    Optional<Expr> type_info(Type* t);
+    String type_cell(Type* t);
+    String emit_type_infos(InitList<StringView> texts) const;
+    bool describes_classes() const;
+    String class_info(Type* t, const String& linkage);
     void prepare_types();
     void define_specialization(Parser& p);
     void complete_forward(Generic* declaration);

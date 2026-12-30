@@ -185,6 +185,9 @@ static void property(Parser& p, Type* t, bool class_member) {
     }
     Symbol* prop = p.c.define(t->members, id, Role::Property, type);
     prop->class_member = class_member;
+    // Delphi mode leaves out an enumeration without type information.
+    if (prop->visibility == Visibility::Published && t->kind == Kind::Class && !class_member &&
+        !(id->mode.delphi && type->kind == Kind::Enum && !rtti::publishable(type))) t->published.push_back(prop);
     prop->indices = std::move(indices);
     prop->fixed_index = std::move(fixed);
     if (inherited) {
@@ -194,18 +197,23 @@ static void property(Parser& p, Type* t, bool class_member) {
     if (p.take("read")) prop->reader = {t, property_path(p, t, prop, false)};
     if (p.take("write")) prop->writer = {t, property_path(p, t, prop, true)};
     if (prop->reader.empty() && prop->writer.empty()) p.fail("expected property accessor");
-    // These are streaming metadata, not instance initializers. Keep checking
-    // their types even though property RTTI/streaming is not implemented.
+    // These are streaming metadata, not instance initializers.
     if (class_member && (p.is("stored") || p.is("default") || p.is("nodefault")) )
         p.fail("a class property has no streaming metadata");
+    auto streaming = std::make_shared<Symbol::Streaming>();
+    if (inherited && inherited->streaming) *streaming = *inherited->streaming;
     if (p.take("stored")) {
         At at = p.pos;
+        streaming->stored = {};
+        streaming->always = !p.is("false");
         if (!p.take("true") && !p.take("false")) {
+            streaming->stored.owner = t;
             Type* receiver = t;
             do {
                 At name = p.ident();
                 Symbol* sym = p.scope->visible_member(receiver, name->text());
                 if (!sym) p.scope->unknown(name, receiver);
+                streaming->stored.path.push_back(sym);
                 Type* result = sym->routine ? sym->routine->result : sym->type;
                 if (!p.is(".") && result->kind != Kind::Bool) error(*at, "stored requires a Boolean member");
                 receiver = result;
@@ -219,8 +227,14 @@ static void property(Parser& p, Type* t, bool class_member) {
         Expr value = p.constant_value(type);
         if (value.constant && (value.value < INT32_MIN || value.value > i64(UINT32_MAX)))
             error(*at, "property default must fit in 32 bits");
-        p.convert(std::move(value), type);
-    } else p.take("nodefault");
+        value = p.convert(std::move(value), type);
+        u32 bits = 0;
+        for (usize i = 0; type->kind == Kind::Set && i < 4 && i < value.text.size(); ++i) bits |= u32(u8(value.text[i])) << (8 * i);
+        streaming->initial = type->kind == Kind::Set ? i32(bits) : i32(value.value);
+    } else if (p.take("nodefault")) streaming->initial.reset();
+    prop->streaming = std::move(streaming);
+    if (p.scope->visibility == Visibility::Published && !class_member && (!prop->indices.empty() || (!rtti::publishable(type) && !(id->mode.delphi && type->kind == Kind::Enum))))
+        error(*id, "a property of type '" + display_type(type) + "' cannot be published");
     if (t->kind == Kind::Class && !class_member && p.take("implements")) implements(p, t, prop);
     p.expect(";");
     if (p.take("default")) {
@@ -353,7 +367,27 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
     }
     Scope* enclosing = p.scope;
     p.scope = type->members;
-    while (!p.take("end")) {
+    if (k == Kind::Class) {
+        type->publishes = keyword->mode.published || (type->base && type->base->publishes);
+        if (type->publishes) p.scope->visibility = Visibility::Published;
+    }
+    usize known_fields = type->fields.size(), known_methods = type->methods.size();
+    auto publish = [&] {
+        for (; known_fields < type->fields.size(); ++known_fields) {
+            Symbol* field = type->fields[known_fields];
+            if (field->visibility != Visibility::Published) continue;
+            Type* t = field->type;
+            if (t->kind != Kind::Class && t->kind != Kind::Interface)
+                error(*field->at, "a field of type '" + display_type(t) + "' cannot be published, only an object or interface can");
+            if (!field->at->mode.delphi && t->kind == Kind::Class && t->members && !t->defining && !t->publishes)
+                error(*field->at, "the class of a published field must be compiled with {$M+}");
+            type->published.push_back(field);
+        }
+        for (; known_methods < type->methods.size(); ++known_methods)
+            if (Symbol* method = type->methods[known_methods]->sym; method->visibility == Visibility::Published)
+                type->published.push_back(method);
+    };
+    while (publish(), !p.take("end")) {
         if (assertion(p) || p.take(";") || method_resolution(p, type)) continue;
         bool strict = (p.peek(1) == "private" || p.peek(1) == "protected") && p.take("strict");
         if (k == Kind::Interface && !p.is("property") && !p.is("procedure") && !p.is("function"))
@@ -361,7 +395,10 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         if (visibility(p)) {
             if (p.is("private")) p.scope->visibility = strict ? Visibility::StrictPrivate : Visibility::Private;
             else if (p.is("protected")) p.scope->visibility = strict ? Visibility::StrictProtected : Visibility::Protected;
-            else p.scope->visibility = Visibility::Public;
+            else if (p.is("published") && k == Kind::Class) {
+                p.scope->visibility = Visibility::Published;
+                type->publishes = true;
+            } else p.scope->visibility = Visibility::Public;
             ++p.pos;
             continue;
         }

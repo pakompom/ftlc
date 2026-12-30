@@ -320,7 +320,7 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
         if (t->kind == Kind::Interface && interfaces.insert(t->interface_id()).second)
             out += "inline const PsInterfaceId " + t->interface_id() + "[1] = {{{" + guid_bytes(t->raw_interface ? String() : t->guid) + "}," +
                    quoted(t->guid.empty() ? t->tag : t->guid) + "}};\n";
-        if ((t->kind == Kind::Class || t->has_vmt) && i < known) out += "extern " + objects::class_table(t) + ";\n";
+        if (t->kind == Kind::Class || t->has_vmt) out += (i < known ? "extern " : "extern inline ") + objects::class_table(t) + ";\n";
         if (!t->objc_name.empty()) objc = true;
     }
     if (objc) out += "extern \"C\" void* objc_getClass(const char*);\n"
@@ -373,13 +373,16 @@ String Compiler::emit_vtables(usize begin, usize end) {
         out += objects::interface_tables(*this, t, linkage);
         String counting = objects::counting_table(t, b.iinterface);
         if (!counting.empty()) out += linkage + ("PsInterfaceSlot " + tag) + "_counting[] = {" + counting + "};\n";
+        String info = class_info(t, linkage);
+        out += info;
         out += linkage;
         out += objects::class_table(t) + " = {{";
         out += t->base && (t->base->has_vmt || !t->object_type) ? t->base->class_table() + "," : "nullptr,";
         // The owner of an old-style object manages its storage.
-        out += quoted(t->at->spelling()) + ",sizeof(" + tag + ")," +
+        out += quoted(t->at->spelling()) + "\"\\0\"" + quoted(rtti::unit_title(t)) + ",sizeof(" + tag + ")," +
                (t->object_type ? "nullptr,nullptr" : "ps_initialize<" + tag + ">,ps_finalize<" + tag + ">")
             + "," + (t->interfaces.empty() ? "nullptr" : tag + "_interfaces") + "," + (counting.empty() ? "nullptr" : tag + "_counting")
+            + "," + (info.empty() ? String("nullptr") : "&" + tag + "_info.info")
             + "," + (late ? "PS_UNNUMBERED" : std::to_string(t->class_id)) + "," + std::to_string(t->class_count) + "},{";
         for (Routine* method : t->slots)
             out += method->abstract ? "(PsCode)&ps_abstract_error," : "(PsCode)&" + method->cpp + ",";

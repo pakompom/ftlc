@@ -37,6 +37,16 @@ void implements(Parser& p, Type* t, Symbol* prop);
 
 } // namespace Ftl::Pascal::decl
 
+namespace Ftl::Pascal::rtti {
+
+int kind(const Type* t);
+bool file_type(const Type* t);
+bool publishable(const Type* t);
+bool contiguous(const Type* enumeration);
+String unit_title(const Type* t);
+
+} // namespace Ftl::Pascal::rtti
+
 namespace Ftl::Pascal::objects {
 
 bool same_signature(Routine* r, Routine* parent);
