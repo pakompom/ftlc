@@ -180,7 +180,8 @@ Module* Compiler::load(const String& path, const String& builtin) {
     if (!preload || !preload->take(path, text))
         text = m->builtin ? scanner.scan_text(path, builtin, "delphi") : scanner.scan(path);
     m->tokens = std::move(text.tokens);
-    m->assertions = std::move(text.assertions);
+    m->conditionals = std::move(text.conditionals);
+    m->undecided = m->conditionals.size();
     m->unit_dirs = std::move(text.unit_dirs);
     for (auto& r : text.resources) resources.push_back(std::move(r));
     bool root = m->builtin && path == "<system>";
@@ -233,6 +234,10 @@ void Compiler::implementation(Module* m) {
             At start = p.pos;
             int depth = 0;
             while (!p.done()) {
+                if (p.pos->kind == TK::Directive) {
+                    p.decide(p.pos);
+                    continue;
+                }
                 if (!depth && (p.is("end") || p.is("finalization"))) break;
                 if (p.is("begin") || p.is("case") || p.is("try")) ++depth;
                 if (p.is("end")) --depth;
@@ -282,17 +287,6 @@ static void bind_program(Compiler& c, const String& path) {
     c.preload.reset();
     phases.next("declarations");
     c.prepare_types();
-    for (auto& [s, token, limit, condition] : c.assertions) {
-        c.active_module = s->module;
-        // Keep token addresses valid as long as any symbols originating
-        // here, even after the assertion has been checked.
-        condition = static_cast<const LayoutAssertion*>(token.word)->condition;
-        Parser parser(c, s, condition.data(), &condition.back());
-        parser.binding_limit = limit;
-        Expr value = parser.expression();
-        if (!parser.done() || !value.constant) error(token, "expected a constant layout assertion");
-        if (value.value) error(token, token.spelling());
-    }
     c.active_module = nullptr;
     phases.next("layouts");
 }

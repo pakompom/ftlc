@@ -150,3 +150,26 @@ class operator TItem.{name}(var R: TItem); begin R.N := {value} end;
 end.
 """)
         build(count, f"{value}\nhello\n")
+
+
+def test_variant_after_section(compiler, work):
+    # A variant part can follow a var section, after methods.
+    check(compiler, work, """
+program Tagged;
+{$mode objfpc}{$modeswitch advancedrecords}
+type
+  TTagged = record
+    function Odd: Boolean;
+    const Mask = 1;
+    var
+    case UInt32 of
+      0: (Bits: PtrUInt);
+      1: (Data: Pointer);
+  end;
+function TTagged.Odd: Boolean; begin Result := Bits and Mask <> 0 end;
+var T: TTagged;
+begin
+  T.Data := Pointer(5);
+  WriteLn(T.Odd, T.Bits, ' ', BitSizeOf(T), ' ', BitSizeOf(Word))
+end.
+""", "TRUE5 64 16\n")

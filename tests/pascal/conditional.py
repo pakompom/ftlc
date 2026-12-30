@@ -74,7 +74,7 @@ def test_conditional_diagnostics(compiler, work):
         ("FPC_RELEASE in [2,2]", "duplicate set element"),
         ("FPC_FULLVERSION div 0 = 0", "division by zero"),
         ("FPC_VERSION mod 0 = 0", "division by zero"),
-        ("FPC_MAJOR = 3", "unsupported $IF condition"),
+        ("FPC_MAJOR = 3", "unknown identifier 'FPC_MAJOR'"),
         ("FPC_PATCH = 1", "has no numeric value"),
     ]:
         reject(compiler, work, f"""program Invalid;
@@ -82,5 +82,68 @@ def test_conditional_diagnostics(compiler, work):
 {{$if {expr}}}{{$endif}}
 begin end.
 """, message)
-    reject(compiler, work, "program Invalid;\n(*$if\n  FPC_VERSION > Wrong*)\nbegin end.",
-           "main.pas:3:17: error: unsupported $IF condition")
+    reject(compiler, work, "program Invalid;\n(*$if\n  FPC_VERSION > Wrong*){$endif}\nbegin end.",
+           "main.pas:3:17: error: unknown identifier 'Wrong'")
+
+
+def test_declared_conditions(compiler, work):
+    (work / "Sizes.pas").write_text("""unit Sizes;
+{$mode objfpc}
+interface
+type TReal = Double; TSmall = record A, B: Word end;
+const Limit = 5;
+{$if sizeof(TReal) = 8}{$define wide}
+function Zero(X: TReal): Boolean; {$if sizeof(TReal) = sizeof(Double)}{$ifdef fpc}inline;{$endif}{$endif}
+{$else}
+this is not Pascal
+{$endif}
+implementation
+function Zero(X: TReal): Boolean;
+begin
+  {$if sizeof(TSmall) = 4} Result := X = 0
+  {$else} Result := {$if Limit > 5} True {$else} False {$endif} {$endif}
+end;
+{$if declared(Zero) and not declared(Nothing)}
+procedure Hidden; begin end;
+{$endif}
+end.
+""")
+    source = """program Conditions;
+{$mode objfpc}{$modeswitch advancedrecords}
+uses Sizes;
+type
+  TItem = record
+    X: Byte;
+    {$if Limit in [4, 5]} Y: TReal; {$elseif Limit = 6} Z: Byte; {$else} W: Byte; {$endif}
+    procedure Show{$if High(Byte) > 200}(N: Integer; {$if declared(TItem)}S: Integer{$else}T: Integer{$endif}){$endif};
+  end;
+  TColor = (Red, {$if sizeof(TReal) > 4} Green, {$endif} Blue);
+const
+  Names: array[0..{$if Limit = 5}1{$else}2{$endif}] of string = ('a', {$if Limit = 5}'b'{$else}'c', 'd'{$endif});
+{$if declared(Missing) and (Missing > 3)} broken {$elseif sizeof(TColor) = 4} {$define enumerated} {$endif}
+{$if sizeof(TItem) <> 16} {$fatal unexpected layout} {$endif}
+procedure TItem.Show(N: Integer; {$if declared(TItem)}S{$else}T{$endif}: Integer); begin WriteLn(N, S) end;
+procedure Local;
+type T = array[1..3] of Byte;
+const {$if sizeof(T) = 3} V = 'three'; {$else} V = 'other'; {$endif}
+begin WriteLn(V) end;
+var R: TItem;
+begin
+  R.Y := 2; R.Show(1, 2); Local;
+  WriteLn(Ord(Blue), Names[1], Zero(0), {$ifdef enumerated}'!'{$else}'?'{$endif});
+  {$if declared(R)} WriteLn('declared') {$endif}
+end.
+"""
+    for flags in ([], ["--separate"]):
+        check(compiler, work, source, "12\nthree\n2bTRUE!\ndeclared\n", flags=flags)
+
+
+def test_condition_errors(compiler, work):
+    source = "program Wrong;\ntype T = record A, B: Integer end;\nconst Two = 2;\n%s\nbegin end.\n"
+    for text, message in [("{$if sizeof(T) <> 4}{$fatal bad size}{$endif}", "bad size"),
+                          ("{$if sizeof(T) = 8}{$message error bad message}{$endif}", "bad message"),
+                          ("{$if Unknown > 4}{$endif}", "unknown identifier 'Unknown'"),
+                          ("{$if Two}{$endif}", "expected Boolean result"),
+                          ("{$if sizeof(T) = 8}", "unterminated conditional")]:
+        reject(compiler, work, source % text, message)
+    check(compiler, work, source % "{$if sizeof(T) <> 8}{$fatal bad size}{$else}var X: T;{$endif}", "")

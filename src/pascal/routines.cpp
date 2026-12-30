@@ -121,6 +121,10 @@ Range Parser::capture_body() {
     int depth = 1, records = 0;
     while (depth) {
         if (done()) error(*start, "unterminated begin block");
+        if (pos->kind == TK::Directive) {
+            decide(pos);
+            continue;
+        }
         // An anonymous routine can declare a record. Its variant part has
         // no end of its own.
         int nesting = pos->kind == TK::Id && !pos->escaped ? pos->word->nesting : 0;
@@ -136,6 +140,7 @@ Vec<Param> Parser::parameters(StringView close) {
     Vec<Param> result;
     if (take(close)) return result;
     do {
+        settle();
         Pass pass = Pass::Value;
         if (take("const")) pass = Pass::Const;
         else if (take("constref")) pass = Pass::ConstRef;
@@ -369,6 +374,7 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     expect(";");
     At inline_at = nullptr, varargs_at = nullptr, abstract_at = nullptr;
     for (;;) {
+        settle();
         if (take("virtual") || take("dynamic")) r->is_virtual = true;
         else if (take("override")) r->is_override = r->is_virtual = true;
         else if (is("abstract")) { abstract_at = next(); r->abstract = true; }

@@ -67,7 +67,7 @@ public:
     bool has_identifier(StringView name) const;
 };
 
-enum class TK : u8 { End, Id, Integer, Real, Text, Symbol, Assert };
+enum class TK : u8 { End, Id, Integer, Real, Text, Symbol, Directive };
 struct Token {
     const Lexeme* word = &end_word;
     const String* file = nullptr;
@@ -95,9 +95,19 @@ struct Quiet {
 };
 void warn_at(Warn kind, const Token& at, const String& message);
 
-struct LayoutAssertion : Lexeme {
-    Vec<Token> condition;
+// $IF SizeOf(T) = 8 needs the declaration of T. All branches stay among the
+// tokens, between these, until the parser gets there. A message such as
+// $FATAL in one of them also waits.
+struct Conditional : Lexeme {
+    enum Part : u8 { If, ElseIf, Else, End, Message };
+    Part part = End;
+    Vec<Token> condition; // ends with an End token
 };
+struct ConditionOperands {
+    virtual bool declared(const String& name) = 0;
+    virtual i64 value(Vec<Token> expression) = 0;
+};
+bool evaluate(const Token& at, const Vec<Token>& condition, ConditionOperands& operands);
 struct Resource {
     Token at;
     String type, name;
@@ -109,7 +119,7 @@ struct Resource {
 struct Scanned {
     Vec<Token> tokens;
     Vec<Resource> resources;
-    Vec<Unique<LayoutAssertion>> assertions;
+    Vec<Unique<Conditional>> conditionals;
     Vec<String> unit_dirs;
 };
 

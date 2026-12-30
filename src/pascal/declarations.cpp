@@ -21,14 +21,8 @@ Vec<At> names(Parser& p) {
     return result;
 }
 
-bool assertion(Parser& p) {
-    if (p.done() || p.pos->kind != TK::Assert) return false;
-    p.c.assertions.push_back({p.scope, *p.next(), p.c.binding_limit(), {}});
-    return true;
-}
-
 static bool more_declarations(Parser& p) {
-    while (assertion(p)) {}
+    p.settle();
     return !p.done() && !section_end(*p.pos);
 }
 
@@ -641,7 +635,8 @@ void variables(Parser& p, bool threadvar, bool member) {
 
 void Parser::declarations(bool interface_only) {
     while (!done()) {
-        if (decl::assertion(*this) || take(";")) continue;
+        settle();
+        if (done() || take(";")) continue;
         if (take("type")) {
             decl::type_section(*this);
         } else if (take("const") || take("resourcestring")) {

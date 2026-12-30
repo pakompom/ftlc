@@ -555,7 +555,8 @@ struct Module : Names {
     String path, name;
     String title = "Program"; // its name as written
     Vec<Token> tokens;
-    Vec<Unique<LayoutAssertion>> assertions;
+    Vec<Unique<Conditional>> conditionals;
+    usize undecided = 0; // of these that are still among the tokens
     Vec<String> unit_dirs; // that its own directives add
     Scope* exports = nullptr;
     Scope* impl = nullptr;
@@ -630,13 +631,7 @@ struct Compiler {
         if (inline_uses) inline_uses->push_back(r);
         else r->initializer_ref = true;
     }
-    struct Assertion {
-        Scope* scope;
-        Token token;
-        u32 binding_limit;
-        Vec<Token> condition;
-    };
-    Vec<Assertion> assertions;
+    Vec<Vec<Token>> condition_operands;
     int serial = 0, temporary = 0;
     explicit Compiler(const Options& o);
     ~Compiler();
@@ -775,6 +770,9 @@ struct Parser {
     At expect(StringView x) { if (!is(x)) fail("expected '" + String(x) + "'"); return pos++; }
     At ident() { if (done() || pos->kind != TK::Id) fail("expected identifier"); return pos++; }
     [[noreturn]] void fail(const String& message) const { error(*pos, message); }
+    // Decide the conditionals in the next declaration or list item.
+    void settle();
+    void decide(At directive);
     String fresh(StringView prefix = "p") { return String(prefix) + std::to_string(++c.temporary); }
     void uses();
     Scope* unit_qualifier(At first);

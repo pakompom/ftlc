@@ -414,7 +414,7 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
         // Type inquiries and disabled assertions bind and typecheck the
         // argument, but do not evaluate even its innermost calls or reads.
         auto* uses = p.uses_in_statement;
-        bool type_query = intrinsic && (sym->name == "sizeof" || sym->name == "typeinfo" || sym->name == "low");
+        bool type_query = intrinsic && (sym->name == "sizeof" || sym->name == "bitsizeof" || sym->name == "typeinfo" || sym->name == "low");
         bool bound = intrinsic && (sym->name == "high" || sym->name == "length");
         if (type_query || (intrinsic && sym->name == "assert" && !p.pos->mode.assertions)) p.uses_in_statement = nullptr;
         usize before = uses ? uses->size() : 0;

@@ -88,7 +88,7 @@ static void variant_fields(Parser& p, Type* t, int arm, StringView terminator) {
         p.expect("(");
         int inner = int(t->arms.size());
         t->arms.push_back(arm);
-        while (!p.take(")")) {
+        while (p.settle(), !p.take(")")) {
             if (p.take(";")) continue;
             if (p.take("case")) variant_fields(p, t, inner, ")");
             else field_group(p, t, inner, ")");
@@ -387,8 +387,8 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             if (Symbol* method = type->methods[known_methods]->sym; method->visibility == Visibility::Published)
                 type->published.push_back(method);
     };
-    while (publish(), !p.take("end")) {
-        if (assertion(p) || p.take(";") || method_resolution(p, type)) continue;
+    while (publish(), p.settle(), !p.take("end")) {
+        if (p.take(";") || method_resolution(p, type)) continue;
         bool strict = (p.peek(1) == "private" || p.peek(1) == "protected") && p.take("strict");
         if (k == Kind::Interface && !p.is("property") && !p.is("procedure") && !p.is("function"))
             p.fail("an interface only has methods and properties");
@@ -426,7 +426,7 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         } else if (class_member) p.fail("expected class member");
         else if (k == Kind::Helper) p.fail("a helper cannot add fields");
         else {
-            p.take("var");
+            if (p.take("var") && p.is("case")) continue;
             field_group(p, type, -1, "end");
         }
     }

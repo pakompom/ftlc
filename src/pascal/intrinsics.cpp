@@ -282,7 +282,7 @@ struct Builtin {
     }
 
     Expr io(), halt(), end_of(), heap_status(), random(), str(), val(), assign(), close(), open();
-    Expr position(), seek(), transfer(), assertion(), assigned(), size_of(), type_info();
+    Expr position(), seek(), transfer(), assertion(), assigned(), size_of(), bit_size_of(), type_info();
     Expr default_value(), bounds(), slice(), bit_scan(), arithmetic_shift(), step_variable(), odd();
     Expr upcase(), ordinal(), byte_order(), magnitude(), nearest(), real_function();
     Expr pointer_storage(), lifetime(), allocate(), free_memory(), reallocate(), move(), fill_or_index();
@@ -407,6 +407,12 @@ Expr Builtin::size_of() {
     if (bytes > 0 || t->kind == Kind::Record || t->kind == Kind::Array)
         return ordinal_value(b.i64, bytes, false);
     return Expr(b.i64, "((intptr_t)sizeof(" + t->cpp + "))");
+}
+
+Expr Builtin::bit_size_of() {
+    Expr bytes = size_of();
+    if (bytes.constant) return ordinal_value(b.i64, bytes.value * 8, false);
+    return Expr(b.i64, "(" + bytes.code + "*8)");
 }
 
 Expr Builtin::type_info() {
@@ -938,6 +944,7 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"assert", {1, 2, PS_CALL(assertion)}},
         {"assigned", {1, 1, PS_CALL(assigned)}},
         {"sizeof", {1, 1, PS_CALL(size_of)}},
+        {"bitsizeof", {1, 1, PS_CALL(bit_size_of)}},
         {"typeinfo", {1, 1, PS_CALL(type_info)}},
         {"default", {1, 1, PS_CALL(default_value)}},
         {"length", {1, 1, PS_CALL(bounds)}},
@@ -1057,7 +1064,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     Builtin call(*this, name, args, at ? at : pos);
     // Type inquiries are special forms. In a value position a type's C++
     // spelling must never be treated as an expression by a runtime helper.
-    bool inquiry = name == "sizeof" || name == "typeinfo" || name == "ismanagedtype" || name == "gettypekind" ||
+    bool inquiry = name == "sizeof" || name == "bitsizeof" || name == "typeinfo" || name == "ismanagedtype" || name == "gettypekind" ||
                    name == "default" || name == "low" || name == "high" || name == "length" || name == "new";
     if (!inquiry) for (usize i = 0; i < args.size(); ++i) {
         if (args[i].is_type && args[i].type->kind != Kind::Class)

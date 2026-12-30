@@ -143,6 +143,7 @@
 #include "pascal/convert.cpp"
 #include "pascal/arguments.cpp"
 #include "pascal/calls.cpp"
+#include "pascal/conditionals.cpp"
 #include "pascal/expressions.cpp"
 #include "pascal/bind.cpp"
 #include "pascal/generics.cpp"

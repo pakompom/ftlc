@@ -187,3 +187,17 @@ end.
     cpp = subprocess.check_output([compiler, "--emit-cpp", "main.pas"], cwd=work, text=True)
     # Six operands are joined at once, without intermediate strings.
     assert re.search(r"ps_concat<char>\(\{+(\w+)(,\1){5},?\}+\)", cpp), re.findall("ps_concat[^;]*", cpp)[-4:]
+
+
+def test_character_tables(compiler, work):
+    # Joined text fills the elements of a character array constant.
+    check(compiler, work, """
+program Tables;
+const
+  Table: array[0..1, 1..6] of AnsiChar = ('ab'#0'c'+'de', 'x'+
+    'y'#13);
+  Letter: array[1..2] of AnsiChar = 'q';
+begin
+  WriteLn(Ord(Table[0,3]), Table[0,6], Table[1,2], Ord(Table[1,3]), Ord(Table[1,6]), Letter[1], Ord(Letter[2]))
+end.
+""", "0ey130q0\n")

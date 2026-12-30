@@ -696,18 +696,19 @@ Expr Parser::initialize(Type* t) {
         }
         return Expr(t, init + "return " + tmp + ";}())");
     }
-    if (t->kind == Kind::Array && t->base->kind == Kind::Char && pos->kind == TK::Text) {
-        auto text = next();
-        Vec<u16> units;
-        if (t->base->wide) units = utf16_literal(text->text());
-        else for (u8 c : text->text()) units.push_back(c);
-        if (i64(units.size()) > t->high - t->low + 1) error(*text, "string initializer too long");
-        String list;
-        for (u16 x : units) list += "(" + t->base->cpp + ")" + std::to_string(x) + ",";
-        return Expr(t, t->cpp + "{{" + list + "}}");
-    }
     At at = pos;
     Expr value = constant_value(t);
+    // The program can change this array, so its characters become elements.
+    if (character_array(t) && (value.literal || value.constant) && (value.type->str() || value.type->kind == Kind::Char)) {
+        Vec<u16> units;
+        if (value.constant) units.push_back(u16(value.value));
+        else if (t->base->wide) units = utf16_literal(value.text);
+        else for (u8 c : value.text) units.push_back(c);
+        if (i64(units.size()) > t->high - t->low + 1) error(*at, "string initializer too long");
+        String list;
+        for (u16 x : units) list += std::to_string(t->base->wide ? int(x) : int(char(x))) + ",";
+        return Expr(t, t->cpp + "{{" + list + "}}");
+    }
     // Only a declaration can spell out a GUID as text.
     if (t == b.guid && value.literal && !value.typed_text && value.type->str()) {
         String guid = guid_text(value.text);
