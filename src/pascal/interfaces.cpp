@@ -48,6 +48,8 @@ bool method_resolution(Parser& p, Type* t) {
     Parser name(p.c, p.scope, p.pos, p.pos + n - 2);
     name.binding_limit = p.binding_limit;
     Type* iface = listed_interface(name, t);
+    for (auto& d : t->delegations)
+        if (d.iface == iface) error(*p.pos, "a property already implements this interface", d.property->at, "property declared here");
     p.pos = name.end;
     p.expect(".");
     At method = p.ident();
@@ -71,6 +73,8 @@ void implements(Parser& p, Type* t, Symbol* prop) {
             error(*at, "type '" + display_type(prop->type) + "' does not implement '" + display_type(iface) + "'");
         for (auto& d : t->delegations)
             if (d.iface == iface) error(*at, "another property implements this interface", d.property->at, "property declared here");
+        for (auto& r : t->resolutions)
+            if (r.iface == iface) error(*at, "a method resolution already implements this interface", r.target, "resolved here");
         t->delegations.push_back({iface, prop});
     } while (p.take(","));
 }
@@ -102,8 +106,12 @@ String guid_bytes(const String& guid) {
 
 // The name of an interface stands for its GUID, or for its text if it is a
 // CORBA interface.
-Expr Compiler::interface_value(Type* iface) {
-    return iface->raw_interface ? text(iface->guid) : guid_value(iface->guid);
+Expr Compiler::interface_value(Type* iface, At at) {
+    if (iface->guid.empty()) error(*at, "interface '" + display_type(iface) + "' has no GUID");
+    if (!iface->raw_interface) return guid_value(iface->guid);
+    Expr name = text(iface->guid);
+    name.typed_text = true; // no TGUID, even if it looks like one
+    return name;
 }
 
 Expr Compiler::guid_value(const String& guid) {
@@ -147,11 +155,14 @@ static String slot(Routine* r) {
     return "{(PsCode)" + address + ",-1}";
 }
 
-// An interface can use methods that a descendant's overloads hide.
+// Overloads do not hide those of an ancestor. Any other method does.
 static Routine* implementation(Type* t, const String& name, Routine* method) {
-    for (; t; t = t->base)
-        for (auto* s = t->members->local(name); s; s = s->overload)
-            if (s->routine && same_signature(method, s->routine)) return s->routine;
+    for (Type* level = t; level; level = level->base) {
+        auto* first = level->members->local(name);
+        for (auto* s = first; s; s = s->overload)
+            if (s->routine && same_signature(method, s->routine) && t->members->accessible(s, t)) return s->routine;
+        if (first && !(first->routine && first->routine->is_overload)) break;
+    }
     return nullptr;
 }
 
@@ -206,8 +217,12 @@ String interface_tables(Compiler& c, Type* t, const String& linkage) {
     }
     for (auto* iface : t->interfaces) {
         if (std::ranges::contains(t->delegations, iface, &Type::Delegation::iface)) continue;
-        for (auto* i = iface->base; i; i = i->base)
+        for (auto* i = iface->base; i; i = i->base) {
             if (seen.insert(i).second) add(i, methods(iface, i), "nullptr", false);
+            // Handing the ancestor to a property leaves its methods to this one.
+            else if (std::ranges::contains(t->delegations, i, &Type::Delegation::iface))
+                for (auto* method : i->methods) implementation(t, iface, method);
+        }
     }
     return tables + linkage + "PsInterfaceTable " + t->tag + "_interfaces[] = {" + entries + "{nullptr,nullptr,nullptr,false}};\n";
 }
@@ -215,12 +230,16 @@ String interface_tables(Compiler& c, Type* t, const String& linkage) {
 // The methods that count references, unless they are TInterfacedObject's.
 String counting_table(Type* t, Type* root) {
     for (Type* owner = t; owner; owner = owner->base) {
-        if (owner->interfaces.empty()) continue;
+        // A resolution for one interface also applies to counting the others,
+        // since every reference holds the object itself.
+        Type* iface = nullptr;
+        for (auto* i : owner->interfaces)
+            if (!i->raw_interface && (!iface || i == root)) iface = i;
+        if (!iface) continue;
         String code;
         bool standard = true;
         for (auto* method : root->methods) {
-            Routine* r = implementation(owner, method->name, method);
-            if (!r) return {}; // implements only CORBA interfaces
+            Routine* r = implementation(owner, iface, method);
             standard &= r->external;
             code += slot(r) + ",";
         }

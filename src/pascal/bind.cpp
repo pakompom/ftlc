@@ -669,7 +669,7 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
                     error(*r->at, "duplicate routine '" + r->name + "'", x->at, "previous declaration");
                 }
         if (old && old->routine && r->at->mode.delphi &&
-            (!old->routine->is_overload || !r->is_overload))
+            (r->owner ? !old->routine->is_overload && !r->is_override : !old->routine->is_overload || !r->is_overload))
             error(*r->at, "all declarations of '" + r->name + "' must specify overload",
                   old->at, "previous declaration");
         r->sym = define(dest, r->at, Role::Routine, r->result, r->name);

@@ -312,11 +312,15 @@ begin Put(0,Item) end;
 procedure TFPGCustomList.SetLast(const Item: T);
 begin Put(FCount-1,Item) end;
 procedure TFPGCustomList.Insert(Index: Integer; const Item: T);
-var I: Integer; Value: T;
+var I, Room: Integer; Value: T;
 begin
   if (Index < 0) or (Index > FCount) then Error('There is no list item %d',Index);
   Value := Item; { which can be inside the array that moves }
-  if FCount = Length(FItems) then SetCapacity(FCount + FCount div 2 + 4);
+  if FCount = Length(FItems) then begin
+    Room := FCount + FCount div 2 + 4;
+    if (Room > MaxListSize) and (FCount < MaxListSize) then Room := MaxListSize;
+    SetCapacity(Room)
+  end;
   for I := FCount downto Index+1 do FItems[I] := FItems[I-1];
   FItems[Index] := Value;
   Inc(FCount);

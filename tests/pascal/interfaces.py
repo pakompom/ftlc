@@ -479,7 +479,9 @@ type
   end;
 procedure TTwo.One; begin end;
 procedure TTwo.Two; begin end;
-var T: TTwo; One: IOne; Two: ITwo;
+{$interfaces corba}
+type IText = interface ['{0B0A3A38-7A52-4B0F-9C57-3E8C1D1B7A01}'] end;
+var T: TTwo; One: IOne; Two: ITwo; ID: TGUID;
 begin T := TTwo.Create; Two := T; One := Two; { here } end.
 """
     check(compiler, work, source)
@@ -488,7 +490,10 @@ begin T := TTwo.Create; Two := T; One := Two; { here } end.
             ("One := IOne(T);", "expected 'IOne' but got 'TTwo'"),
             ("Two := One;", "expected 'ITwo' but got 'IOne'"),
             ("Two := One as ITwo;", "interface 'ITwo' has no GUID"),
-            ("WriteLn(T is ITwo);", "interface 'ITwo' has no GUID")):
+            ("WriteLn(T is ITwo);", "interface 'ITwo' has no GUID"),
+            ("ID := ITwo;", "interface 'ITwo' has no GUID"),
+            ("ID := IText;", "expected 'TGUID' but got"),
+            ("ID := '{0B0A3A38-7A52-4B0F-9C57-3E8C1D1B7A01}';", "expected 'TGUID' but got")):
         reject(compiler, work, source.replace("{ here }", statement), message)
     for member, message in (
             ("property P: TInner read Inner implements ITwo;", "does not implement 'ITwo'"),
@@ -497,6 +502,9 @@ begin T := TTwo.Create; Two := T; One := Two; { here } end.
             ("procedure ITwo.Three = Two;", "unknown method 'Three' of interface 'ITwo'"),
             ("function ITwo.Two = Count; function Count: Integer;", "'Count' does not match the interface method")):
         reject(compiler, work, source.replace("procedure Two;\n  end;\nprocedure", "procedure Two; " + member + "\n  end;\nprocedure"), message)
+    member = "property P: ITwo read Other implements ITwo; procedure ITwo.Two = One;"
+    reject(compiler, work, source.replace("procedure Two;\n  end;\nprocedure", "procedure Two; " + member + "\n  end;\nprocedure"),
+           "a property already implements this interface")
     for body in ("private procedure P;", "constructor Create;", "Field: Integer;"):
         reject(compiler, work, "{$mode objfpc} type I = interface " + body + " end; begin end.",
                "an interface only has methods and properties")

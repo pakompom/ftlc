@@ -264,7 +264,7 @@ var a: array[0..4] of double=(1.5,2.5,-3,8,0.25); f: array[0..2] of single=(1.1,
 begin
   writeln(comparevalue(1,2),comparevalue(int64(3),2),comparevalue(1.0,1.0000001),comparevalue(1.0,1.2,0.5),' ',sign(-3),sign(2.5),sign(0));
   e:=1; for i:=1 to 18 do begin e:=e/10; write(samevalue(1.0,1.0+e),samevalue(1000.0,1000.0+e*1000),iszero(e),samevalue(double(0),e),' '); sg:=e; write(samevalue(single(1.0),single(1.0)+sg),iszero(sg),samevalue(single(0),sg),samevalue(single(1000),single(1000)+sg*1000)) end; writeln;
-  writeln(simpleroundto(2.345):0:6,' ',simpleroundto(-2.345,-1):0:6,' ',simpleroundto(1234.5,2):0:3,' ',roundto(2.345,-2):0:6,' ',roundto(1250,2):0:3);
+  writeln(simpleroundto(2.345):0:6,' ',simpleroundto(-2.345,-1):0:6,' ',simpleroundto(1234.5,2):0:3,' ',roundto(single(2.345),-2):0:6,' ',roundto(1250,2):0:3);
   writeln(fmod(7.5,2):0:4,' ',fmod(-7.5,2):0:4); divmod(17,5,q,r); writeln(q,' ',r); divmod(-17,5,q,r); writeln(q,' ',r); divmod(100000,7,w1,w2); writeln(w1,' ',w2);
   writeln(sum(a):0:5,' ',mean(a):0:5,' ',stddev(a):0:8,' ',popnstddev(a):0:8,' ',variance(a):0:8,' ',popnvariance(a):0:8,' ',totalvariance(a):0:8,' ',norm(a):0:8,' ',sumofsquares(a):0:8,' ',minvalue(a):0:2,maxvalue(a):0:2,' ',minvalue(b),maxvalue(b),minintvalue(b),maxintvalue(b),' ',sumint(b),' ',mean(b):0:4);
   meanandstddev(a,m,s); writeln(m:0:6,' ',s:0:6); sumsandsquares(a,m,s); writeln(m:0:6,' ',s:0:6); writeln(sum(f):0:6,' ',mean(f):0:6,' ',maxvalue(f):0:4);
@@ -275,7 +275,7 @@ begin
 end.
 """, """-11-10 -110
 FALSEFALSEFALSEFALSE FALSEFALSEFALSEFALSEFALSEFALSEFALSEFALSE FALSEFALSEFALSEFALSEFALSEFALSEFALSEFALSE FALSEFALSEFALSEFALSEFALSEFALSEFALSEFALSE FALSETRUETRUETRUEFALSEFALSEFALSEFALSE TRUETRUETRUETRUEFALSEFALSEFALSEFALSE TRUETRUETRUETRUEFALSEFALSEFALSEFALSE TRUETRUETRUETRUEFALSEFALSEFALSEFALSE TRUETRUETRUETRUEFALSEFALSEFALSEFALSE TRUETRUETRUETRUEFALSEFALSEFALSEFALSE TRUETRUETRUETRUEFALSEFALSEFALSEFALSE TRUETRUETRUETRUEFALSETRUEFALSEFALSE TRUETRUETRUETRUETRUETRUETRUETRUE TRUETRUETRUETRUETRUETRUETRUETRUE TRUETRUETRUETRUETRUETRUETRUETRUE TRUETRUETRUETRUETRUETRUETRUETRUE TRUETRUETRUETRUETRUETRUETRUETRUE TRUETRUETRUETRUETRUETRUETRUETRUE TRUETRUETRUETRUE
-2.350000 -2.300000 1200.000 2.340000 1200.000
+2.350000 -2.300000 1200.000 2.350000 1200.000
 1.5000 -1.5000
 3 2
 -3 -2

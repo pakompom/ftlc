@@ -304,9 +304,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return proc;
     }
     if (t == b.vararg && from != t) return variant_argument(std::move(e));
-    if (t == b.guid && !cast && e.literal && from->str())
-        if (String guid = guid_text(e.text); !guid.empty()) return c.guid_value(guid);
-    if (e.is_type && from->kind == Kind::Interface && !cast && t != from) return convert(c.interface_value(from), t);
+    if (e.is_type && from->kind == Kind::Interface && !cast && t != from)
+        return convert(c.interface_value(from, e.origin ? e.origin : pos), t);
     if (e.is_type) {
         if (from->kind == Kind::Class && (t->kind == Kind::ClassRef || t == b.ptr)) {
             if (!cast && t != b.ptr && !inherits(from, t->base, binding_limit)) invalid();
@@ -648,7 +647,7 @@ Expr Parser::constant_value(Type* expected) {
     constant_context = true;
     Expr value = expression(0, expected);
     constant_context = false;
-    if (value.is_type && value.type->kind == Kind::Interface) value = c.interface_value(value.type);
+    if (value.is_type && value.type->kind == Kind::Interface) value = c.interface_value(value.type, at);
     // A typed declaration can store an address fixed by the linker. An
     // untyped constant must be usable as a compile-time value at every use.
     Symbol* s = value.storage;
@@ -704,7 +703,15 @@ Expr Parser::initialize(Type* t) {
         for (u16 x : units) list += "(" + t->base->cpp + ")" + std::to_string(x) + ",";
         return Expr(t, t->cpp + "{{" + list + "}}");
     }
-    return convert(constant_value(t), t);
+    At at = pos;
+    Expr value = constant_value(t);
+    // Only a declaration can spell out a GUID as text.
+    if (t == b.guid && value.literal && !value.typed_text && value.type->str()) {
+        String guid = guid_text(value.text);
+        if (guid.empty()) error(*at, "expected a GUID of the form '{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}'");
+        return c.guid_value(guid);
+    }
+    return convert(std::move(value), t);
 }
 
 } // namespace Ftl::Pascal

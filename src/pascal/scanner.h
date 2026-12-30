@@ -18,10 +18,11 @@ struct Mode {
     bool statement_expressions : 1 = true, type_inquiry : 1 = false, record_composition : 1 = false;
     bool type_helpers : 1 = false, implicit_generics : 1 = true;
     bool anonymous : 1 = true, references : 1 = true, nested_procvars : 1 = false, array_operators : 1 = true;
-    bool inlining : 1 = true, stack_frames : 1 = false, raw_interfaces : 1 = false;
+    bool inlining : 1 = true, stack_frames : 1 = false;
     bool c_operators : 1 = true; // += and the like
     bool excess_precision : 1 = false; // real operations always use Double
     bool published : 1 = false; // $M+, members of a class start out published
+    bool raw_interfaces : 1 = false; // $INTERFACES CORBA
     u8 alignment = 8, enum_size = 1, pack_set = 1;
 
     u64 key() const {

@@ -1,6 +1,8 @@
 unit Math;
 interface
+uses SysUtils;
 type
+  EInvalidArgument = class(EMathError) end;
   TFPUException = (exInvalidOp, exDenormalized, exZeroDivide, exOverflow,
                    exUnderflow, exPrecision);
   TFPUExceptionMask = set of TFPUException;
@@ -296,29 +298,36 @@ begin
   else if A > B then Result := GreaterThanValue
   else Result := LessThanValue
 end;
+// Without an explicit tolerance, values agree to about four digits as Single
+// and twelve as Double. Below one the tolerance no longer shrinks with them.
+const SingleTolerance = 1E-4; DoubleTolerance = 1E-12;
+function DefaultTolerance(A,B,Relative: Double): Double;
+var Smaller: Double;
+begin
+  Smaller := Min(Abs(A),Abs(B));
+  if Smaller > 1 then Result := Smaller*Relative else Result := Relative
+end;
 function SameValue(A,B: Single): Boolean;
-begin Result := SameValue(A,B,0.0) end;
+begin Result := SameValue(A,B,DefaultTolerance(A,B,SingleTolerance)) end;
 function SameValue(A,B,Epsilon: Single): Boolean;
 begin
-  if Epsilon = 0 then Epsilon := Max(Min(Abs(A),Abs(B))*1E-4,1E-4);
-  if A > B then Result := A - B <= Epsilon else Result := B - A <= Epsilon
+  if Epsilon = 0 then Epsilon := DefaultTolerance(A,B,SingleTolerance);
+  Result := (A = B) or (Abs(A - B) <= Epsilon) // equal infinities have no difference
 end;
 function IsZero(A: Single; Epsilon: Single): Boolean;
 begin
-  if Epsilon = 0 then Epsilon := 1E-4;
-  Result := Abs(A) <= Epsilon
+  if Epsilon = 0 then Result := Abs(A) <= SingleTolerance else Result := Abs(A) <= Epsilon
 end;
 function SameValue(A,B: Double): Boolean;
-begin Result := SameValue(A,B,0.0) end;
+begin Result := SameValue(A,B,DefaultTolerance(A,B,DoubleTolerance)) end;
 function SameValue(A,B,Epsilon: Double): Boolean;
 begin
-  if Epsilon = 0 then Epsilon := Max(Min(Abs(A),Abs(B))*1E-12,1E-12);
-  if A > B then Result := A - B <= Epsilon else Result := B - A <= Epsilon
+  if Epsilon = 0 then Epsilon := DefaultTolerance(A,B,DoubleTolerance);
+  Result := (A = B) or (Abs(A - B) <= Epsilon) // equal infinities have no difference
 end;
 function IsZero(A: Double; Epsilon: Double): Boolean;
 begin
-  if Epsilon = 0 then Epsilon := 1E-12;
-  Result := Abs(A) <= Epsilon
+  if Epsilon = 0 then Result := Abs(A) <= DoubleTolerance else Result := Abs(A) <= Epsilon
 end;
 function Sign(X: Integer): TValueSign;
 begin Result := Ord(X > 0) - Ord(X < 0) end;
@@ -327,10 +336,12 @@ begin Result := Ord(X > 0) - Ord(X < 0) end;
 function Sign(X: Single): TValueSign;
 begin Result := Ord(X > 0) - Ord(X < 0) end;
 function SimpleRoundTo(X: Single; Digits: Integer): Single;
-var Scale: Single;
+// Halves move away from zero.
+var Units: Single;
 begin
-  Scale := IntPower(10,-Digits);
-  if X < 0 then Result := Int(X*Scale - 0.5)/Scale else Result := Int(X*Scale + 0.5)/Scale
+  Units := IntPower(10,-Digits);
+  Result := Int(Abs(X)*Units + 0.5)/Units;
+  if X < 0 then Result := -Result
 end;
 function FMod(A,B: Single): Single;
 begin Result := A - B*Int(A/B) end;
@@ -345,10 +356,12 @@ end;
 function Ldexp(X: Single; Exponent: Integer): Single;
 begin Result := X*IntPower(2,Exponent) end;
 function SimpleRoundTo(X: Double; Digits: Integer): Double;
-var Scale: Double;
+// Halves move away from zero.
+var Units: Double;
 begin
-  Scale := IntPower(10,-Digits);
-  if X < 0 then Result := Int(X*Scale - 0.5)/Scale else Result := Int(X*Scale + 0.5)/Scale
+  Units := IntPower(10,-Digits);
+  Result := Int(Abs(X)*Units + 0.5)/Units;
+  if X < 0 then Result := -Result
 end;
 function FMod(A,B: Double): Double;
 begin Result := A - B*Int(A/B) end;
@@ -371,9 +384,17 @@ begin Quotient := Dividend div Divisor; Remainder := Dividend mod Divisor end;
 procedure DivMod(Dividend,Divisor: Cardinal; out Quotient,Remainder: Cardinal);
 begin Quotient := Dividend div Divisor; Remainder := Dividend mod Divisor end;
 function RandomRange(From,Limit: Integer): Integer;
-begin Result := Random(Abs(From-Limit)) + Min(From,Limit) end;
+// Includes the lower of the two bounds and excludes the other.
+begin
+  if From > Limit then Result := Limit + Random(From - Limit)
+  else Result := From + Random(Limit - From)
+end;
 function RandomRange(From,Limit: Int64): Int64;
-begin Result := Random(Abs(From-Limit)) + Min(From,Limit) end;
+// Includes the lower of the two bounds and excludes the other.
+begin
+  if From > Limit then Result := Limit + Random(From - Limit)
+  else Result := From + Random(Limit - From)
+end;
 function RandomFrom(const Data: array of Integer): Integer;
 begin Result := Data[Random(Length(Data))] end;
 function RandomFrom(const Data: array of Int64): Int64;
@@ -412,8 +433,9 @@ function GradToCycle(V: Double): Double;
 begin Result := V*(1/400) end;
 function DegNormalize(V: Double): Double;
 begin
-  Result := V - Trunc(V/360)*360;
-  if Result < 0 then Result := Result + 360
+  Result := V;
+  if (V < 0) or (V >= 360) then Result := V - 360*Int(V/360);
+  if Result < 0 then Result := 360 + Result
 end;
 function EnsureRange(V,A,B: QWord): QWord;
 begin Result := Min(Max(V,A),B) end;
@@ -544,16 +566,20 @@ end;
 function Mean(const Data: array of Integer): Double;
 begin if Length(Data) = 0 then Result := 0 else Result := SumInt(Data)/Length(Data) end;
 function RoundTo(X: Double; Digits: Integer): Double;
-var Step: Double;
+// Halves go to the even multiple, as with Round. A decimal fraction has no
+// exact factor, but its reciprocal does.
+var Units: Double;
 begin
-  Step := IntPower(10,Digits);
-  Result := Round(X/Step)*Step
+  Units := IntPower(10,Abs(Digits));
+  if Digits < 0 then Result := Round(X*Units)/Units else Result := Round(X/Units)*Units
 end;
 function RoundTo(X: Single; Digits: Integer): Single;
-var Step: Single;
+// The nearest multiple of a power of ten. Each step has Single precision, so
+// a half that Single cannot represent can go either way.
+var Multiple: Single;
 begin
-  Step := IntPower(10,Digits);
-  Result := Round(X/Step)*Step
+  Multiple := IntPower(10,Digits);
+  Result := Multiple*Round(X/Multiple)
 end;
 function RadToCycle(V: Single): Single;
 begin Result := V*(1/(2*Pi)) end;
@@ -569,24 +595,25 @@ function GradToCycle(V: Single): Single;
 begin Result := V*(1/400) end;
 function DegNormalize(V: Single): Single;
 begin
-  Result := V - Trunc(V/360)*360;
-  if Result < 0 then Result := Result + 360
+  Result := V;
+  if (V < 0) or (V >= 360) then Result := V - 360*Int(V/360);
+  if Result < 0 then Result := 360 + Result
 end;
 operator ** (Base,Exponent: Double) Power: Double;
 begin Power := Math.Power(Base,Exponent) end;
 operator ** (Base,Exponent: Int64) Power: Int64;
+// The integer part of the power, so a reciprocal other than that of 1 is 0.
+var Bit: Integer;
 begin
   if Exponent < 0 then begin
-    if Base = 0 then RunError(200);
-    if Base = 1 then Exit(1);
-    if Base = -1 then if Odd(Exponent) then Exit(-1) else Exit(1);
-    Exit(0)
+    if Base < 1 then raise EInvalidArgument.Create('A negative exponent needs a positive base');
+    Exit(Ord(Base = 1))
   end;
   Power := 1;
-  while Exponent > 0 do begin
-    if Odd(Exponent) then Power := Power*Base;
-    Exponent := Exponent shr 1;
-    if Exponent > 0 then Base := Base*Base
+  if Exponent = 0 then Exit;
+  for Bit := BsrQWord(QWord(Exponent)) downto 0 do begin
+    Power := Power*Power;
+    if (Exponent shr Bit) and 1 <> 0 then Power := Power*Base
   end
 end;
 end.

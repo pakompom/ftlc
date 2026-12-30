@@ -673,3 +673,32 @@ end.
 0 -1 9223372036854775807 1 9223372036854775807
 9223372036854775807 1 TRUE 18446744073709551615 18446744073709551613
 """)
+
+
+def test_rounding_and_tolerance(compiler, work):
+    check(compiler, work, """
+program Tolerance;
+{$mode objfpc}
+uses SysUtils, Math;
+var X: Double; I, Outside: Integer; Zero: Int64;
+begin
+  X := 1.235; Write(RoundTo(X, -2):0:4, ' ', RoundTo(1234567, 3):0:0, ' ', RoundTo(-125, 1):0:0, ' ');
+  WriteLn(SimpleRoundTo(2.345):0:3, ' ', SimpleRoundTo(-0.125, -2):0:3, ' ', SimpleRoundTo(1234.5, 2):0:1);
+  WriteLn(DegNormalize(-200.25):0:2, ' ', DegNormalize(801):0:2, ' ', DegNormalize(360):0:2, ' ', DegNormalize(12):0:2);
+  X := 1000;
+  WriteLn(SameValue(X, X + 9E-10), ' ', SameValue(X, X + 2E-9), ' ', SameValue(X - X, 9E-13), ' ', SameValue(X - X, 2E-12), ' ',
+          SameValue(Single(1), Single(1.00009)), ' ', SameValue(1, 1.5, 0.5), ' ', SameValue(Infinity, Infinity), ' ',
+          IsZero(1E-13), ' ', IsZero(1E-11), ' ', IsZero(0.1, 0.1));
+  WriteLn(3**4, ' ', (-2)**5, ' ', 2**(-1), ' ', 1**(-9), ' ', 7**0, ' ', 0**0, ' ', 3**39);
+  Zero := 0;
+  try WriteLn(Zero**(-1)) except on EInvalidArgument do WriteLn('invalid') end;
+  for I := 1 to 1000 do if not (RandomRange(6, 3) in [3..5]) or not (RandomRange(3, 6) in [3..5]) then Inc(Outside);
+  WriteLn(Outside, ' ', RandomRange(4, 4))
+end.
+""", """1.2400 1235000 -120 2.350 -0.130 1200.0
+159.75 81.00 0.00 12.00
+TRUE FALSE TRUE FALSE TRUE TRUE TRUE TRUE FALSE TRUE
+81 -32 0 1 1 1 4052555153018976267
+invalid
+0 4
+""")

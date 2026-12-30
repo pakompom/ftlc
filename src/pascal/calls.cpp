@@ -99,11 +99,15 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
     }
     if (a->ordinal() && t->ordinal()) return compatible_ordinal(a, t) ? Convert1 : Invalid;
     if (a->real() && t->real()) {
-        // Currency is a scaled integer, so it ranks like one.
-        if (a->currency || t->currency) return t->bytes < a->bytes ? Convert3 : Convert2;
+        // A Currency argument prefers Double, which keeps more of its digits.
+        // Any other real type is nearer to a real than to a Currency.
+        if (a->currency || t->currency) return a->currency && t->bytes == 4 ? Convert3 : Convert2;
         rank.precision += t->bytes < a->bytes ? 16 : 1;
         return Equivalent;
     }
+    // Every integer but a large QWord has an exact counterpart in Currency's
+    // Int64, so it goes before the real types, which can round.
+    if (a->kind == Kind::Int && t->currency) return a->uns && a->bytes == 8 ? Convert3 : Convert1;
     if (a->kind == Kind::Int && t->real()) return t->bytes == 4 ? Convert3 : Convert4;
     if (arg.type == c.b.nil && (t->kind == Kind::Proc || t->kind == Kind::Interface ||
                                 t->kind == Kind::Dynamic || t->pointer())) return Convert1;
@@ -142,7 +146,6 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
     if (t->kind == Kind::Char && arg.literal && a->str() && utf16_literal(arg.text).size() == 1) return Convert1;
     if (t->kind == Kind::Interface && a->kind == Kind::Interface && inherits(a, t, p.binding_limit)) return Convert1;
     if (t->kind == Kind::Interface && a->kind == Kind::Class && implements(a, t, p.binding_limit)) return Convert2;
-    if (t == c.b.guid && arg.literal && a->str()) return guid_text(arg.text).empty() ? Invalid : Convert1;
     return Invalid;
 }
 
@@ -504,7 +507,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         return value;
     }
     for (Expr& arg : args)
-        if (arg.is_type && arg.type->kind == Kind::Interface) arg = c.interface_value(arg.type);
+        if (arg.is_type && arg.type->kind == Kind::Interface) arg = c.interface_value(arg.type, arg.origin ? arg.origin : call_at);
     Routine* r = nullptr;
     if (s && s->role == Role::Routine) {
         r = calls::resolve(*this, callee, args, call_at);

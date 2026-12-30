@@ -649,7 +649,7 @@ struct Compiler {
     void setup();
     void setup_objects();
     Expr guid_value(const String& guid);
-    Expr interface_value(Type* iface);
+    Expr interface_value(Type* iface, At at);
     String read_property(Type* owner, const String& self, Symbol* prop, Type* as);
     void setup_platform();
     void prepare_types();
