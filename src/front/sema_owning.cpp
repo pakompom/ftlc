@@ -115,9 +115,13 @@ static constexpr const char* owning_nullary[] = {
     "size", "empty", "capacity", "data", "front", "back", "clear", "pop_back"};
 
 Type* Parser::owning_member_host(Type* base, u32 name) {
+    // A deferred element can leave the entire member host uninstantiated.
+    // class_member_named only loads individual members of an existing class.
     Type* host = owning_host(base);
+    complete_lazy(host);
     if (host && class_member_named(host, name)) return host;
     host = owning_common_host(base);
+    complete_lazy(host);
     return host && class_member_named(host, name) ? host : nullptr;
 }
 
