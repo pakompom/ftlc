@@ -74,7 +74,8 @@ static void check_constraint(Compiler& c, Instance& instance, usize i, At at) {
             if (base->kind != Kind::Class && base->kind != Kind::Interface) error(*name, "a type constraint must be a class or interface");
             // A forward declaration only guarantees its root.
             bool root = !t->members && t->kind == base->kind && !base->base;
-            if (!root && !inherits(t, base)) fail("a descendant of '" + display_type(base) + "'");
+            bool lists = t->kind == Kind::Class && base->kind == Kind::Interface ? implements(t, base) : inherits(t, base);
+            if (!root && !lists) fail("a descendant of '" + display_type(base) + "'");
         }
     } while (p.take(","));
     if (!p.done()) p.fail("unexpected text in generic constraint");

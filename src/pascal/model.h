@@ -87,6 +87,7 @@ struct Expr {
     bool readonly = false;
     bool writable_view = false; // Slice can lend elements, not the descriptor itself
     bool invoked = false; // expression itself is a call, not just one of its operands
+    bool interface_result = false; // a call or cast produced this COM interface
     bool static_value = false; // constant, but not necessarily folded (sets, pointers)
     bool numeric_address = false; // value is a known address, including nil
     Routine* closure = nullptr; // anonymous routine, not yet converted to a callable value
@@ -290,7 +291,11 @@ struct Type {
     bool defining = false; // members are still being declared
     Vec<Symbol*> fields; // instance fields or enumeration labels in declaration order
     Vec<Routine*> methods, slots;
-    Vec<Type*> interfaces;
+    Vec<Type*> interfaces; // listed by a class
+    struct Resolution { Type* iface; String method; At target; };
+    struct Delegation { Type* iface; Symbol* property; };
+    Vec<Resolution> resolutions; // procedure IFoo.Method = Target
+    Vec<Delegation> delegations; // property ... implements IFoo
     Symbol* default_prop = nullptr;
     Vec<Param> params; // procvars
     Type* result = nullptr;
@@ -415,6 +420,7 @@ inline bool compatible_ordinal(Type* a, Type* b) {
 // cannot establish type identity (e.g. Single, Integer and Cardinal).
 bool same_storage(Type* a, Type* b);
 bool inherits(Type* source, Type* target, u32 limit = UINT32_MAX);
+bool implements(Type* t, Type* iface, u32 limit = UINT32_MAX);
 bool character_array(const Type* t);
 // Old-style objects convert to an ancestor by value, reference and pointer.
 inline bool object_upcast(Type* source, Type* target) {
@@ -477,6 +483,7 @@ struct Routine {
     bool anonymous = false;
     Vec<Symbol*> outer; // enclosing storage used by this routine or a child
     Vec<Symbol*> boxed; // own storage that outlives the frame through a closure
+    Vec<String> held; // interfaces that expressions keep until it returns
     Vec<Routine*> boxes; // enclosing routines whose box is needed here
     Vec<Symbol*> captures; // storage referenced from this frame's methods
     bool needs_parent = false;
@@ -528,6 +535,8 @@ inline Routine* Symbol::frame() const { return scope && !scope->members() ? scop
 inline String Symbol::box_reference() const { return "auto& " + cpp + "=" + frame()->cpp + "_box->" + cpp + ";"; }
 
 String display_type(const Type* t);
+String guid_text(StringView text); // in lower case, or empty if it is no GUID
+String guid_bytes(const String& guid);
 bool owns_storage(const Symbol* v);
 
 struct Module : Names {
@@ -554,6 +563,7 @@ struct Builtins {
     Type *nothing, *untyped, *nil, *boolean, *ch, *wch, *str, *wide, *ptr, *pchar, *pwide;
     Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended, *currency;
     Type *object, *metaclass, *vararg, *set, *text_file, *binary_file, *pending_type;
+    Type *guid, *iinterface; // from the source of System
 };
 
 struct Compiler {
@@ -642,6 +652,9 @@ struct Compiler {
     Routine* declare(Scope* s, Routine* r, bool header, bool omitted_result = false);
     void setup();
     void setup_objects();
+    Expr guid_value(const String& guid);
+    Expr interface_value(Type* iface, At at);
+    String read_property(Type* owner, const String& self, Symbol* prop, Type* as);
     void setup_platform();
     void prepare_types();
     void define_specialization(Parser& p);
@@ -788,6 +801,7 @@ struct Parser {
     Expr initialize(Type* t);
     Expr constant_value(Type* expected = nullptr);
     Assignment assignment(Expr dest, Expr value);
+    Expr hold(Expr e);
     String statement_list();
     String routine_body();
     String emit_call(Routine* r, Expr callee, const Vec<String>& args);

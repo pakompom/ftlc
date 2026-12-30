@@ -170,8 +170,8 @@ struct Binder {
         s.op = Op::Enumerator;
         s.temp = p.fresh("ps_seq");
         Expr init = member(Expr(values.type, s.temp, true), "getenumerator");
-        if (!init.type || (init.type->kind != Kind::Class && init.type->kind != Kind::Record))
-            error(*at, "GetEnumerator must return an object or record");
+        if (!init.type || (init.type->kind != Kind::Class && init.type->kind != Kind::Record && init.type->kind != Kind::Interface))
+            error(*at, "GetEnumerator must return an object, record or interface");
         Expr cursor(init.type, s.temp + "_iter", true);
         Expr advance = member(cursor, "movenext");
         if (!advance.type || advance.type->kind != Kind::Bool) error(*at, "MoveNext must return Boolean");
@@ -207,7 +207,7 @@ struct Binder {
             Expr last = p.intrinsic("high", {values});
             return counted(s, target(t), std::move(first), std::move(last), at, at);
         }
-        if (t->kind == Kind::Class || t->kind == Kind::Record)
+        if (t->kind == Kind::Class || t->kind == Kind::Record || t->kind == Kind::Interface)
             return enumerator(s, target, std::move(values), at);
         Parser q(p.c, p.scope, at, at);
         q.binding_limit = p.binding_limit;
@@ -513,7 +513,7 @@ String Parser::routine_body() {
     auto root = body::Binder{*this}.list(begin);
     expect("end");
     body::analyze(root, proc);
-    if (c.import_accessors && proc && c.inline_uses && c.inline_uses->empty())
+    if (c.import_accessors && proc && proc->held.empty() && c.inline_uses && c.inline_uses->empty())
         proc->accessor_body = body::accessor(root, proc);
     return body::lower(root);
 }

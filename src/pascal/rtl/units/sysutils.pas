@@ -514,11 +514,27 @@ function DateTimeToFileDate(Value: TDateTime): Int64;
 procedure DateTimeToSystemTime(Value: TDateTime; out T: TSystemTime);
 function SystemTimeToDateTime(const T: TSystemTime): TDateTime;
 procedure GetLocalTime(out T: TSystemTime);
+function Supports(const Instance: IInterface; const IID: TGUID; out Intf): Boolean; overload;
+function Supports(const Instance: TObject; const IID: TGUID; out Intf): Boolean; overload;
+function Supports(const Instance: IInterface; const IID: TGUID): Boolean; overload;
+function Supports(const Instance: TObject; const IID: TGUID): Boolean; overload;
+function Supports(const Instance: TObject; const IID: ShortString; out Intf): Boolean; overload;
+function Supports(const Instance: TObject; const IID: ShortString): Boolean; overload;
+function Supports(const AClass: TClass; const IID: TGUID): Boolean; overload;
+function Supports(const AClass: TClass; const IID: ShortString): Boolean; overload;
+function CreateGUID(out Id: TGUID): Integer;
+function IsEqualGUID(const A,B: TGUID): Boolean;
+function GUIDToString(const Id: TGUID): string;
+function TryStringToGUID(const S: string; out Id: TGUID): Boolean;
+function StringToGUID(const S: string): TGUID;
 implementation
 uses NumberText, Strings;
 function TryFloat(const S: string; out Value: Double; Sep: Char): Boolean; external name 'ps_try_float';
 function LocalTimestamp(Seconds: Int64; UTC: Boolean): TDateTime; external name 'ps_unix_to_date';
 function UnixTimestamp(Value: TDateTime; UTC: Boolean): Int64; external name 'ps_date_to_unix';
+function HasGUID(AClass: TClass; const IID: TGUID): Boolean; external name 'ps_class_has_guid';
+function HasNamed(AClass: TClass; const IID: ShortString): Boolean; external name 'ps_class_has_name';
+function RandomByte: Byte; external name 'ps_random_byte';
 function OpenSearch(const Pattern: string; Attr: Integer): Pointer; external name 'ps_find_open';
 function NextSearch(Handle: Pointer; out Name: string; out Attr: Integer;
                     out Size,Modified: Int64): Integer; external name 'ps_find_next';
@@ -1924,6 +1940,69 @@ begin
 end;
 procedure GetLocalTime(out T: TSystemTime);
 begin DateTimeToSystemTime(Now,T) end;
+function Supports(const Instance: IInterface; const IID: TGUID; out Intf): Boolean;
+begin Result := (Instance <> nil) and (Instance.QueryInterface(IID,Intf) = S_OK) end;
+function Supports(const Instance: TObject; const IID: TGUID; out Intf): Boolean;
+var Itself: IInterface;
+begin
+  { An object that lists IInterface can have its own way to answer. }
+  if Instance = nil then Exit(False);
+  if Instance.GetInterface(IInterface,Itself) then Result := Itself.QueryInterface(IID,Intf) = S_OK
+  else Result := Instance.GetInterface(IID,Intf)
+end;
+function Supports(const Instance: IInterface; const IID: TGUID): Boolean;
+var Found: IInterface;
+begin Result := Supports(Instance,IID,Found) end;
+function Supports(const Instance: TObject; const IID: TGUID): Boolean;
+var Found: IInterface;
+begin Result := Supports(Instance,IID,Found) end;
+function Supports(const Instance: TObject; const IID: ShortString; out Intf): Boolean;
+begin Result := (Instance <> nil) and Instance.GetInterface(IID,Intf) end;
+function Supports(const Instance: TObject; const IID: ShortString): Boolean;
+begin Result := (Instance <> nil) and HasNamed(Instance.ClassType,IID) end;
+function Supports(const AClass: TClass; const IID: TGUID): Boolean;
+begin Result := HasGUID(AClass,IID) end;
+function Supports(const AClass: TClass; const IID: ShortString): Boolean;
+begin Result := HasNamed(AClass,IID) end;
+function CreateGUID(out Id: TGUID): Integer;
+var I: Integer; Bytes: array[0..15] of Byte absolute Id;
+begin
+  for I := 0 to 15 do Bytes[I] := RandomByte;
+  { Version 4 of the RFC 4122 variant: random. }
+  Id.D3 := Id.D3 and $0FFF or $4000;
+  Id.D4[0] := Id.D4[0] and $3F or $80;
+  Result := 0
+end;
+function IsEqualGUID(const A,B: TGUID): Boolean;
+begin Result := CompareMem(@A,@B,SizeOf(TGUID)) end;
+function GUIDToString(const Id: TGUID): string;
+var I: Integer;
+begin
+  Result := '{' + IntToHex(Id.D1,8) + '-' + IntToHex(Id.D2,4) + '-' + IntToHex(Id.D3,4) + '-';
+  for I := 0 to 7 do begin
+    if I = 2 then Result := Result + '-';
+    Result := Result + IntToHex(Id.D4[I],2)
+  end;
+  Result := Result + '}'
+end;
+function TryStringToGUID(const S: string; out Id: TGUID): Boolean;
+
+  function Field(At,Count: Integer): Cardinal;
+  begin if not TryStrToUInt('$' + Copy(S,At,Count),Result) then TryStringToGUID := False end;
+
+var I: Integer;
+begin
+  Id := Default(TGUID);
+  Result := (Length(S) = 38) and (S[1] = '{') and (S[38] = '}');
+  for I := 10 to 25 do if I mod 5 = 0 then Result := Result and (S[I] = '-');
+  if not Result then Exit;
+  Id.D1 := Field(2,8);
+  Id.D2 := Field(11,4);
+  Id.D3 := Field(16,4);
+  for I := 0 to 7 do Id.D4[I] := Field(21+2*I+Ord(I > 1),2)
+end;
+function StringToGUID(const S: string): TGUID;
+begin if not TryStringToGUID(S,Result) then raise EConvertError.CreateFmt('"%s" is not a valid GUID value',[S]) end;
 function SysBackTraceStr(Address: Pointer): ShortString;
 begin Result := '$'+IntToHex(PtrUInt(Address),2*SizeOf(Pointer)) end;
 initialization

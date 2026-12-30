@@ -183,10 +183,7 @@ static Fit fit_reference(Parser& p, const Expr& arg, Type* a, Type* t) {
         return {};
     }
     if (t->kind == Kind::Interface) {
-        if (a->kind != Kind::Class || !inherits(a, t, p.binding_limit)) return {};
-        for (Type* owner = a; owner; owner = owner->base)
-            if (contains(owner->interfaces, t)) return Conversion{Approximate};
-        return Conversion{Foreign};
+        return a->kind == Kind::Class && implements(a, t, p.binding_limit) ? Fit(Conversion{Approximate}) : Fit();
     }
     bool meta = a->kind == Kind::ClassRef;
     if (meta || a->kind == Kind::Class) {
@@ -505,7 +502,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
               "' but got '" + display_type(e.type) + "'", param->at, "parameter declared here");
     }
     u32 plan = e.prepared_call;
-    e = p.convert(std::move(e), t);
+    e = p.convert(p.hold(std::move(e)), t);
     e.prepared_call = plan;
     return {e, t, pass, Actual::Value};
 }
@@ -694,6 +691,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         value.terminates = s->name == "halt";
         return value;
     }
+    for (Expr& arg : args)
+        if (arg.is_type && arg.type->kind == Kind::Interface) arg = c.interface_value(arg.type, arg.origin ? arg.origin : call_at);
     Routine* r = nullptr;
     if (s && s->role == Role::Routine) {
         r = calls::resolve(*this, callee, args, call_at);
@@ -938,6 +937,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     e.terminates = r && r->no_return;
     e.effect = true;
     e.invoked = true;
+    e.interface_result = ret->kind == Kind::Interface && !ret->raw_interface;
     e.runtime_call = r && r->external && !effects && unit && unit->builtin && r->cpp.starts_with("ps_") &&
         std::ranges::none_of(params, [](const Param& p) {
             return p.pass == Pass::Var || p.pass == Pass::Out || p.type->kind == Kind::Pointer || p.type->kind == Kind::Proc;

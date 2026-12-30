@@ -3,9 +3,19 @@
 struct PsObject;
 using PsCode = void(*)();
 struct PsInterfaceSlot { PsCode direct; int slot; };
+// TGUID. An interface without one is only the same as itself, and a CORBA
+// interface goes by its text.
+struct PsGuid { unsigned char bytes[16]; };
+struct PsInterfaceId {
+    PsGuid guid;
+    const char* text;
+};
 struct PsInterfaceTable {
-    const char* id;
+    const PsInterfaceId* id;
     const PsInterfaceSlot* methods;
+    // Stores the interface that a property supplies instead of methods.
+    void (*supply)(PsObject*, void*);
+    bool listed; // or just an ancestor of a listed one
 };
 struct PsVmt {
     PsVmt* parent;
@@ -14,6 +24,8 @@ struct PsVmt {
     PsObject* (*initialize)(PsVmt*);
     void (*finalize)(PsObject*);
     const PsInterfaceTable* interfaces;
+    // The class's own QueryInterface, _AddRef and _Release.
+    const PsInterfaceSlot* counting;
     unsigned id, count;
     // Pointers to the virtual methods follow the header.
     PsCode* slots() { return (PsCode*)(this + 1); }
@@ -119,27 +131,29 @@ template<class T> PsVmt* ps_table(T* p) { return p->vmt; }
 inline PsVmt* ps_table(PsVmt* c) { return c; }
 inline PsCode ps_method(PsObject* p, int slot) { return ps_method(p->vmt, slot); }
 
+inline PsCode ps_slot_code(PsObject* obj, const PsInterfaceSlot& entry) {
+    return entry.slot >= 0 ? ps_method(obj, entry.slot) : entry.direct;
+}
+
 // The managed interface value has a single owning object pointer. Each
 // implementing class supplies the bindings for its declared interfaces.
 // This is a private Pascal ABI, not a native COM pointer.
-struct PsInterfacedObject : PsObject {
-    int32_t ps_refs;
-    int32_t ps_pad;
-};
+// TInterfacedObject declares the count as its first field.
+struct PsCounted : PsObject { int32_t refs; };
 inline PsObject* ps_iface_new(PsVmt* c) {
-    auto* obj = (PsInterfacedObject*)ps_new_instance(c);
+    auto* obj = (PsCounted*)ps_new_instance(c);
     // A temporary interface made in the constructor must not destroy Self.
-    obj->ps_refs = 1;
+    obj->refs = 1;
     return obj;
 }
 inline void ps_iface_after(PsObject* obj) {
-    __atomic_sub_fetch(&((PsInterfacedObject*)obj)->ps_refs, 1, __ATOMIC_ACQ_REL);
+    __atomic_sub_fetch(&((PsCounted*)obj)->refs, 1, __ATOMIC_ACQ_REL);
 }
-inline int ps_add_ref(PsObject* obj) {
-    return __atomic_add_fetch(&((PsInterfacedObject*)obj)->ps_refs, 1, __ATOMIC_RELAXED);
+inline int ps_count_up(PsObject* obj) {
+    return __atomic_add_fetch(&((PsCounted*)obj)->refs, 1, __ATOMIC_RELAXED);
 }
-inline int ps_release(PsObject* obj) {
-    auto* refs = &((PsInterfacedObject*)obj)->ps_refs;
+inline int ps_count_down(PsObject* obj) {
+    auto* refs = &((PsCounted*)obj)->refs;
     int n = __atomic_sub_fetch(refs, 1, __ATOMIC_ACQ_REL);
     if (n == 0) {
         *refs = -1;
@@ -147,11 +161,23 @@ inline int ps_release(PsObject* obj) {
     }
     return n;
 }
+__attribute__((noinline)) inline int ps_count_custom(PsObject* obj, const PsInterfaceSlot& entry) {
+    return ((int (*)(PsObject*))ps_slot_code(obj, entry))(obj);
+}
+inline int ps_add_ref(PsObject* obj) {
+    auto* own = obj->vmt->counting;
+    return __builtin_expect(own != nullptr, 0) ? ps_count_custom(obj, own[1]) : ps_count_up(obj);
+}
+inline int ps_release(PsObject* obj) {
+    auto* own = obj->vmt->counting;
+    return __builtin_expect(own != nullptr, 0) ? ps_count_custom(obj, own[2]) : ps_count_down(obj);
+}
 struct PsInterface {
     PsObject* object;
     PsInterface(decltype(nullptr) = nullptr) : object(nullptr) {}
     explicit PsInterface(PsObject* obj) : object(obj) { if (object) ps_add_ref(object); }
     PsInterface(const PsInterface& other) : PsInterface(other.object) {}
+    PsInterface(PsInterface&& other) : object(other.object) { other.object = nullptr; }
     void ps_clear() {
         PsObject* old = object;
         object = nullptr;
@@ -165,9 +191,40 @@ struct PsInterface {
         if (old) ps_release(old);
         return *this;
     }
+    PsInterface& operator=(PsInterface&& other) {
+        PsObject* old = object;
+        object = other.object;
+        other.object = nullptr;
+        if (old) ps_release(old);
+        return *this;
+    }
     operator PsObject*() const { return object; }
     explicit operator uintptr_t() const { return (uintptr_t)object; }
 };
+// Keeps the result of an expression until the routine returns. An object that
+// does not count references can be freed by hand before that, so remember how
+// to release it.
+struct PsHeld {
+    PsInterface value;
+    int (*release)(PsObject*) = nullptr;
+    void clear() {
+        PsObject* old = value.object;
+        value.object = nullptr;
+        if (!old) return;
+        if (__builtin_expect(release != nullptr, 0)) release(old);
+        else ps_count_down(old);
+    }
+    ~PsHeld() { clear(); }
+};
+inline const PsInterface& ps_hold(PsHeld& slot, PsInterface&& next) {
+    PsObject* obj = next.object;
+    next.object = nullptr;
+    slot.clear();
+    slot.value.object = obj;
+    auto* own = obj ? obj->vmt->counting : nullptr;
+    slot.release = __builtin_expect(own != nullptr, 0) ? (int (*)(PsObject*))ps_slot_code(obj, own[2]) : nullptr;
+    return slot.value;
+}
 // A CORBA interface is a plain reference to the object behind it.
 struct PsRawInterface {
     PsObject* object;
@@ -176,42 +233,108 @@ struct PsRawInterface {
     operator PsObject*() const { return object; }
     explicit operator uintptr_t() const { return (uintptr_t)object; }
 };
+inline bool ps_same_guid(const void* a, const void* b) { return memcmp(a, b, sizeof(PsGuid)) == 0; }
+inline bool ps_no_guid(const PsGuid& id) {
+    static constexpr PsGuid none{};
+    return ps_same_guid(&id, &none);
+}
 // Interfaces are equal if they have the same GUID. Nearly always both sides
-// come from one declaration though, and share the address of its text.
-__attribute__((noinline)) inline const PsInterfaceTable* ps_find_guid(PsVmt* v, const char* id) {
-    for (; v; v = v->parent)
+// come from one declaration though, and share its address.
+__attribute__((noinline)) inline const PsInterfaceTable* ps_find_equal(PsVmt* v, const PsInterfaceId* id) {
+    for (bool raw = ps_no_guid(id->guid); v; v = v->parent)
         if (auto* i = v->interfaces)
             for (; i->id; ++i)
-                if (strcmp(i->id, id) == 0) return i;
+                if (raw ? strcmp(i->id->text, id->text) == 0 : ps_same_guid(&i->id->guid, &id->guid)) return i;
     return nullptr;
 }
-inline const PsInterfaceTable* ps_find_interface(PsObject* obj, const char* id) {
+inline const PsInterfaceTable* ps_find_interface(PsObject* obj, const PsInterfaceId* id) {
     if (!obj) return nullptr;
     for (auto* v = obj->vmt; v; v = v->parent)
         if (auto* i = v->interfaces)
             for (; i->id; ++i)
                 if (i->id == id) return i;
-    return ps_find_guid(obj->vmt, id);
+    return ps_find_equal(obj->vmt, id);
 }
-inline bool ps_supports(PsObject* obj, const char* id) {
-    return ps_find_interface(obj, id) != nullptr;
+inline bool ps_supports(PsObject* obj, const PsInterfaceId* id) {
+    auto* table = ps_find_interface(obj, id);
+    return table && table->listed;
 }
-template<class I = PsInterface> I ps_interface(PsObject* obj, const char* id) {
-    if (obj && !ps_supports(obj, id)) ps_invalid_cast();
-    return I(obj);
-}
-inline int ps_query(PsObject* obj, const char* id, void* dest) {
-    bool ok = ps_supports(obj, id);
-    *(PsInterface*)dest = PsInterface(ok ? obj : nullptr);
-    return ok ? 0 : (int)0x80004002u;
-}
-template<class F, class... A>
-decltype(auto) ps_interface_call(PsObject* obj, const char* id, int slot, A&&... args) {
+template<class I> I ps_interface(PsObject* obj, const PsInterfaceId* id) {
+    if (!obj) return {};
     auto* table = ps_find_interface(obj, id);
     if (!table) ps_invalid_cast();
-    auto& entry = table->methods[slot];
-    F fn = (F)(entry.slot >= 0 ? ps_method(obj, entry.slot) : entry.direct);
-    return fn(obj, (A&&)args...);
+    if (!table->supply) return I(obj);
+    I out;
+    table->supply(obj, &out);
+    return out;
+}
+template<class Test> const PsInterfaceTable* ps_find_listed(PsVmt* v, Test test) {
+    for (; v; v = v->parent)
+        if (auto* i = v->interfaces)
+            for (; i->id; ++i)
+                if (i->listed && test(*i->id)) return i;
+    return nullptr;
+}
+template<class G> const PsInterfaceTable* ps_find_guid(PsVmt* v, const G& id) {
+    static_assert(sizeof(G) == sizeof(PsGuid));
+    if (ps_no_guid((const PsGuid&)id)) return nullptr;
+    return ps_find_listed(v, [&](const PsInterfaceId& i) { return ps_same_guid(&i.guid, &id); });
+}
+template<class S> const PsInterfaceTable* ps_find_named(PsVmt* v, const S& text) {
+    PsStr name(text);
+    return ps_find_listed(v, [&](const PsInterfaceId& i) { return name == PsStr(i.text); });
+}
+template<class G> bool ps_class_has_guid(PsVmt* v, const G& id) { return ps_find_guid(v, id) != nullptr; }
+template<class S> bool ps_class_has_name(PsVmt* v, const S& text) { return ps_find_named(v, text) != nullptr; }
+template<class G> int ps_query_interface(PsObject* obj, const G& id, void* dest) {
+    auto* i = ps_find_guid(obj->vmt, id);
+    *(PsInterface*)dest = i ? ps_interface<PsInterface>(obj, i->id) : PsInterface();
+    return i ? 0 : (int)0x80004002u;
+}
+template<class G> bool ps_get_interface(PsObject* obj, const G& id, void* dest) {
+    return ps_query_interface(obj, id, dest) == 0;
+}
+// Leaves the reference uncounted.
+template<class G> bool ps_get_interface_weak(PsObject* obj, const G& id, void* dest) {
+    auto* i = ps_find_guid(obj->vmt, id);
+    *(PsRawInterface*)dest = i ? PsRawInterface(ps_interface<PsInterface>(obj, i->id).object) : PsRawInterface();
+    return i != nullptr;
+}
+template<class S> bool ps_get_interface_by_text(PsObject* obj, const S& text, void* dest) {
+    auto* i = ps_find_named(obj->vmt, text);
+    if (i && !ps_no_guid(i->id->guid)) *(PsInterface*)dest = ps_interface<PsInterface>(obj, i->id);
+    else *(PsRawInterface*)dest = i ? ps_interface<PsRawInterface>(obj, i->id) : PsRawInterface();
+    return i != nullptr;
+}
+// "as" and casts from another interface ask the object, which can have a
+// QueryInterface of its own.
+template<class I> I ps_other_interface(PsObject* obj, const PsInterfaceId* id) {
+    if (!obj) return {};
+    if constexpr (std::is_same_v<I, PsInterface>)
+        if (auto* own = obj->vmt->counting) {
+            I out;
+            auto query = (int (*)(PsObject*, const PsGuid&, void*))ps_slot_code(obj, own[0]);
+            if (query(obj, id->guid, &out) < 0) ps_invalid_cast();
+            return out;
+        }
+    if (!ps_supports(obj, id)) ps_invalid_cast();
+    return ps_interface<I>(obj, id);
+}
+// A class that lists IInterface has its own way to answer for its objects too.
+template<class I> I ps_class_interface(PsObject* obj, const PsInterfaceId* id) {
+    static constexpr PsInterfaceId base{{{0,0,0,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46}},nullptr};
+    if (obj && obj->vmt->counting && ps_supports(obj, &base)) return ps_other_interface<I>(obj, id);
+    if (obj && !ps_supports(obj, id)) ps_invalid_cast();
+    return ps_interface<I>(obj, id);
+}
+inline PsCode ps_interface_code(PsObject* obj, const PsInterfaceId* id, int slot) {
+    auto* table = ps_find_interface(obj, id);
+    if (!table) ps_invalid_cast();
+    return ps_slot_code(obj, table->methods[slot]);
+}
+template<class F, class... A>
+decltype(auto) ps_interface_call(PsObject* obj, const PsInterfaceId* id, int slot, A&&... args) {
+    return ((F)ps_interface_code(obj, id, slot))(obj, (A&&)args...);
 }
 
 // A destructor that raises replaces the exception that stopped the

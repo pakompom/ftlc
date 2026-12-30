@@ -29,6 +29,7 @@ PS_RTL int64_t ps_floor64(double v) { return ps_trunc(std::floor(v)); }
 PS_RTL int64_t ps_ceil64(double v) { return ps_trunc(std::ceil(v)); }
 PS_RTL int32_t ps_floor(double v) { return int32_t(ps_floor64(v)); }
 PS_RTL int32_t ps_ceil(double v) { return int32_t(ps_ceil64(v)); }
+inline uint8_t ps_random_byte() { return uint8_t(arc4random()); }
 PS_RTL bool ps_isnan(double v) { return std::isnan(v); }
 PS_RTL bool ps_isinfinite(double v) { return std::isinf(v); }
 PS_RTL double ps_hypot(double x, double y) { return std::hypot(x,y); }

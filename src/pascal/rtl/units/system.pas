@@ -9,6 +9,84 @@ type
       1: (Data1: LongWord; Data2, Data3: Word; Data4: array[0..7] of Byte);
   end;
   PGUID = ^TGUID;
+  TMethod = record
+    Code: CodePointer;
+    Data: Pointer
+  end;
+  { The runtime calls the first five virtual methods by their position. }
+  TObject = class
+  public
+    destructor Destroy; virtual; external name 'ps_object_destroy';
+    class function NewInstance: TObject; virtual; external name 'ps_new_instance';
+    procedure FreeInstance; virtual; external name 'ps_free_instance';
+    procedure AfterConstruction; virtual; external name 'ps_after_construction';
+    procedure BeforeDestruction; virtual; external name 'ps_before_destruction';
+    procedure DefaultHandler(var Message); virtual;
+    procedure DefaultHandlerStr(var Message); virtual;
+    function Equals(Obj: TObject): Boolean; virtual;
+    function GetHashCode: PtrInt; virtual;
+    function ToString: AnsiString; virtual;
+    constructor Create; external name 'ps_object_create';
+    procedure Free; external name 'ps_free';
+    class function ClassName: AnsiString; external name 'ps_class_name';
+    class function ClassNameIs(const Name: AnsiString): Boolean;
+    class function ClassType: TClass; external name 'ps_class_type';
+    class function ClassParent: TClass; external name 'ps_class_parent';
+    class function InstanceSize: Int64; external name 'ps_instance_size';
+    class function InheritsFrom(AClass: TClass): Boolean; external name 'ps_inherits';
+    function GetInterface(const IID: TGUID; out Obj): Boolean; overload; external name 'ps_get_interface';
+    function GetInterface(const IID: ShortString; out Obj): Boolean; overload; external name 'ps_get_interface_by_text';
+    function GetInterfaceWeak(const IID: TGUID; out Obj): Boolean; external name 'ps_get_interface_weak';
+    function GetInterfaceByStr(const IID: ShortString; out Obj): Boolean; external name 'ps_get_interface_by_text';
+  end;
+  IInterface = interface ['{00000000-0000-0000-C000-000000000046}']
+    function QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl;
+    function _AddRef: LongInt; cdecl;
+    function _Release: LongInt; cdecl;
+  end;
+  IUnknown = IInterface;
+  {$M+}
+  IInvokable = interface(IInterface)
+  end;
+  {$M-}
+  IDispatch = interface(IUnknown) ['{00020400-0000-0000-C000-000000000046}']
+    function GetTypeInfoCount(out Count: LongInt): HRESULT; stdcall;
+    function GetTypeInfo(Index, LocaleID: LongInt; out TypeInfo): HRESULT; stdcall;
+    function GetIDsOfNames(const IID: TGUID; Names: Pointer; NameCount, LocaleID: LongInt;
+                           DispIDs: Pointer): HRESULT; stdcall;
+    function Invoke(DispID: LongInt; const IID: TGUID; LocaleID: LongInt; Flags: Word; var Params;
+                    VarResult, ExcepInfo, ArgErr: Pointer): HRESULT; stdcall;
+  end;
+  TInterfacedObject = class(TObject, IInterface)
+  protected
+    FRefCount: LongInt; { read by the runtime at this place }
+    function QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl; external name 'ps_query_interface';
+    function _AddRef: LongInt; cdecl; external name 'ps_count_up';
+    function _Release: LongInt; cdecl; external name 'ps_count_down';
+  public
+    class function NewInstance: TObject; override; external name 'ps_iface_new';
+    procedure AfterConstruction; override; external name 'ps_iface_after';
+    property RefCount: LongInt read FRefCount;
+  end;
+  TInterfacedClass = class of TInterfacedObject;
+  { Shares the reference count of its controller, which owns it. }
+  TAggregatedObject = class(TObject)
+  private
+    FController: Pointer; { not counted, or neither would ever be freed }
+    function GetController: IInterface;
+  protected
+    function QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl;
+    function _AddRef: LongInt; cdecl;
+    function _Release: LongInt; cdecl;
+  public
+    constructor Create(const AController: IInterface);
+    property Controller: IInterface read GetController;
+  end;
+  { Answers queries itself instead of passing them to the controller. }
+  TContainedObject = class(TAggregatedObject, IInterface)
+  protected
+    function QueryInterface(constref IID: TGUID; out Obj): LongInt; virtual; cdecl;
+  end;
   TArray<T> = array of T;
   TVarRec = record
     case VType: SizeInt of
@@ -218,6 +296,33 @@ procedure SetTextBuf(var F: Text; var Buffer); overload;
 procedure SetTextBuf(var F: Text; var Buffer; Size: SizeInt); overload;
 
 implementation
+procedure TObject.DefaultHandler(var Message);
+begin end;
+procedure TObject.DefaultHandlerStr(var Message);
+begin end;
+function TObject.Equals(Obj: TObject): Boolean;
+begin Result := Obj = Self end;
+function TObject.GetHashCode: PtrInt;
+begin Result := PtrInt(Pointer(Self)) end;
+function TObject.ToString: AnsiString;
+begin Result := ClassName end;
+class function TObject.ClassNameIs(const Name: AnsiString): Boolean;
+begin Result := UpCase(ClassName) = UpCase(Name) end;
+constructor TAggregatedObject.Create(const AController: IInterface);
+begin
+  inherited Create;
+  FController := Pointer(AController)
+end;
+function TAggregatedObject.GetController: IInterface;
+begin Result := IInterface(FController) end;
+function TAggregatedObject.QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl;
+begin Result := IInterface(FController).QueryInterface(IID,Obj) end;
+function TAggregatedObject._AddRef: LongInt; cdecl;
+begin Result := IInterface(FController)._AddRef end;
+function TAggregatedObject._Release: LongInt; cdecl;
+begin Result := IInterface(FController)._Release end;
+function TContainedObject.QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl;
+begin if GetInterface(IID,Obj) then Result := S_OK else Result := E_NOINTERFACE end;
 
 function CurrentDir: AnsiString; external name 'ps_current_dir';
 procedure Terminate(Code: Word); external name 'ps_run_error'; noreturn;

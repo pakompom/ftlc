@@ -220,7 +220,9 @@ static String unit_block(Compiler& compiler, Module* m, Range range, const Strin
     LocalNames names(compiler, name + "_");
     String body = p.statement_list();
     if (!p.done()) p.fail("unexpected input in unit or program body");
-    return "void " + name + "(){\n" + compiler.boxes(&main) + "{\n" + body + "}\nps_return:return;\n}\n";
+    String held;
+    for (const String& slot : main.held) held += "PsHeld " + slot + ";\n";
+    return "void " + name + "(){\n" + compiler.boxes(&main) + held + "{\n" + body + "}\nps_return:return;\n}\n";
 }
 
 } // namespace groups

@@ -30,4 +30,17 @@ void external(Parser& p, At id, String& name, String& library);
 bool visibility(Parser& p);
 Type* aggregate(Parser& p, At named, Kind k, bool packed);
 
+// interfaces.cpp
+String interface_guid(Parser& p, bool raw);
+bool method_resolution(Parser& p, Type* t);
+void implements(Parser& p, Type* t, Symbol* prop);
+
 } // namespace Ftl::Pascal::decl
+
+namespace Ftl::Pascal::objects {
+
+bool same_signature(Routine* r, Routine* parent);
+String interface_tables(Compiler& c, Type* t, const String& linkage);
+String counting_table(Type* t, Type* root);
+
+} // namespace Ftl::Pascal::objects
