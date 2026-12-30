@@ -168,6 +168,14 @@ struct PsInterface {
     operator PsObject*() const { return object; }
     explicit operator uintptr_t() const { return (uintptr_t)object; }
 };
+// A CORBA interface is a plain reference to the object behind it.
+struct PsRawInterface {
+    PsObject* object;
+    PsRawInterface(decltype(nullptr) = nullptr) : object(nullptr) {}
+    explicit PsRawInterface(PsObject* obj) : object(obj) {}
+    operator PsObject*() const { return object; }
+    explicit operator uintptr_t() const { return (uintptr_t)object; }
+};
 // Interfaces are equal if they have the same GUID. Nearly always both sides
 // come from one declaration though, and share the address of its text.
 __attribute__((noinline)) inline const PsInterfaceTable* ps_find_guid(PsVmt* v, const char* id) {
@@ -188,9 +196,9 @@ inline const PsInterfaceTable* ps_find_interface(PsObject* obj, const char* id) 
 inline bool ps_supports(PsObject* obj, const char* id) {
     return ps_find_interface(obj, id) != nullptr;
 }
-inline PsInterface ps_interface(PsObject* obj, const char* id) {
+template<class I = PsInterface> I ps_interface(PsObject* obj, const char* id) {
     if (obj && !ps_supports(obj, id)) ps_invalid_cast();
-    return PsInterface(obj);
+    return I(obj);
 }
 inline int ps_query(PsObject* obj, const char* id, void* dest) {
     bool ok = ps_supports(obj, id);

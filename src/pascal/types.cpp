@@ -241,7 +241,8 @@ static String interface_tables(Compiler& c, Type* t, const String& linkage) {
     bool counted = false;
     for (Type* parent = t; parent; parent = parent->base)
         if (parent->tag == "PsInterfacedObject") counted = true;
-    if (!counted) error(*t->at, "managed interfaces require a TInterfacedObject ancestor");
+    if (!counted && std::ranges::any_of(t->interfaces, [](Type* i) { return !i->raw_interface; }))
+        error(*t->at, "managed interfaces require a TInterfacedObject ancestor");
     for (auto* iface : t->interfaces) {
         for (auto* i = iface; i && seen.insert(i).second; i = i->base) {
             if (i->kind != Kind::Interface) error(*t->at, "expected an interface");
@@ -365,7 +366,7 @@ void Compiler::prepare_types() {
             for (auto* m : t->methods) m->slot = slot++;
         }
         if (t->kind == Kind::Record || t->kind == Kind::Array || t->kind == Kind::Proc) t->bytes = type_bytes(t);
-        t->releases_interfaces = t->kind == Kind::Interface;
+        t->releases_interfaces = t->kind == Kind::Interface && !t->raw_interface;
         t->managed = t->releases_interfaces || t->reference || t->kind == Kind::String || t->kind == Kind::Dynamic;
     }
     // Inline fields and array elements propagate lifetime requirements,
