@@ -555,3 +555,26 @@ begin
   SetLength(D, 4); E := D; Grow(D, D); Grow(E, D)
 end.
 """, "xxx new 0\nxxx new 0\nxxx new 1\nxxx\nxxx new 2\n4 0\n4 0\n")
+
+
+def test_wide_boolean_uses(compiler, work):
+    check(compiler, work, """program WideBooleans;
+{$mode objfpc}{$H+}
+var
+  Names: array[Boolean] of string = ('no','yes');
+  W: WordBool; B: ByteBool; C: Char; I: Integer;
+procedure Show(const List: array of const);
+begin WriteLn(List[0].VType,' ',List[0].VBoolean,' ',List[1].VBoolean) end;
+begin
+  W := True;
+  WriteLn(Names[W],Names[not W]);
+  Boolean(C) := 1 = 1; Boolean(B) := Boolean(C);
+  WriteLn(Ord(C),' ',B);
+  Show([W,B]);
+  I := 5; W := I > 9; WriteLn(Names[W])
+end.
+""", """yesno
+1 TRUE
+1 TRUE TRUE
+no
+""")

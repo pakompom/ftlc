@@ -339,3 +339,27 @@ var a,b: r;
 begin a.x:=3; b.x:=4; writeln((a**2).x,' ',a><b,' ',4 in b); end.
 """, """302 TRUE TRUE
 """)
+
+
+def test_currency_division(compiler, work):
+    check(compiler, work, """program CurrencyDivision;
+{$mode objfpc}{$H+}{$Q+}
+uses SysUtils;
+var A,B: Currency; I: Integer; D: Double;
+begin
+  A := 17.75; B := 2.5; I := 3;
+  WriteLn(A div B:0:4,' ',A mod B:0:4,' ',-A div B:0:4,' ',-A mod B:0:4,' ',A div I:0:4,' ',A mod I:0:4,' ',I div B:0:4);
+  WriteLn((A mod B)+1:0:4,' ',I*A:0:4,' ',A*I:0:4);
+  D := 17.750001; WriteLn(A = D,A <> D,A < 18);
+  B := 922337203685477.5807;
+  try A := B+1; WriteLn(A:0:4) except on E: EIntOverflow do WriteLn(E.ClassName) end;
+  try A := B*2; WriteLn(A:0:4) except on E: EIntOverflow do WriteLn(E.ClassName) end;
+  WriteLn(IsManagedType(string),IsManagedType(Integer),IsManagedType(TFormatSettings),' ',GetTypeKind(Currency) = tkFloat)
+end.
+""", """7.0000 0.2500 -7.0000 -0.2500 5.0000 2.7500 1.0000
+1.2500 53.2500 53.2500
+TRUEFALSETRUE
+EIntOverflow
+EIntOverflow
+TRUEFALSETRUE TRUE
+""")

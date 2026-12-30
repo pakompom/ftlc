@@ -33,6 +33,13 @@ type
       17: (VQWord: PQWord);
   end;
   PVarRec = ^TVarRec;
+  {$push}{$packenum 1}
+  TTypeKind = (tkUnknown, tkInteger, tkChar, tkEnumeration, tkFloat,
+    tkSet, tkMethod, tkSString, tkLString, tkAString, tkWString, tkVariant,
+    tkArray, tkRecord, tkInterface, tkClass, tkObject, tkWChar, tkBool,
+    tkInt64, tkQWord, tkDynArray, tkInterfaceRaw, tkProcVar, tkUString,
+    tkUChar, tkHelper, tkFile, tkClassRef, tkPointer);
+  {$pop}
   THandle = Integer;
   TProcedure = procedure;
   PText = ^Text;

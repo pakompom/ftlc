@@ -9,6 +9,9 @@ const
   soFromBeginning = 0;
   soFromCurrent = 1;
   soFromEnd = 2;
+  dupIgnore = Types.dupIgnore;
+  dupAccept = Types.dupAccept;
+  dupError = Types.dupError;
 type
   TPoint = Types.TPoint;
   TRect = Types.TRect;
@@ -28,7 +31,7 @@ type
   THelpContext = -2147483647..2147483647;
   THelpType = (htKeyword,htContext);
   TShortCut = 0..65535;
-  TDuplicates = (dupIgnore,dupAccept,dupError);
+  TDuplicates = Types.TDuplicates;
   TOperation = (opInsert, opRemove);
   TComponentState = set of (csLoading, csReading, csWriting, csDestroying,
     csDesigning, csAncestor, csUpdating, csFixups, csFreeNotification, csInline, csDesignInstance);
@@ -47,7 +50,7 @@ type
   EParserError = class(Exception) end;
   TNotifyEvent = procedure(Sender: TObject) of object;
   TThreadMethod = procedure of object;
-  EListError = class(Exception) end;
+  EListError = SysUtils.EListError;
   TPointerList = array[0..268435454] of Pointer;
   PPointerList = ^TPointerList;
   TListEnumerator = class;

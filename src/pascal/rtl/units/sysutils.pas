@@ -23,7 +23,14 @@ type
   EPathNotFoundException = class(Exception) end;
   EObjectDisposed = class(Exception) end;
   EOperationCancelled = class(Exception) end;
+  EListError = class(Exception) end;
   EInvalidContainer = class(Exception) end;
+  ECFError = class(Exception) end;
+  ENoDynLibsSupport = class(Exception) end;
+  EProgrammerNotFound = class(Exception) end;
+  EMonitor = class(Exception) end;
+  ENoMonitorSupportException = class(Exception) end;
+  EMonitorLockException = class(EMonitor) end;
   EInvalidInsert = class(Exception) end;
   ENoThreadSupport = class(Exception) end;
   ENoWideStringSupport = class(Exception) end;
@@ -52,7 +59,7 @@ type
   EHeapMemoryError = class(Exception) end;
   EOutOfMemory = class(EHeapMemoryError) end;
   EInvalidPointer = class(EHeapMemoryError) end;
-  ESafecallException = class(EExternal) end;
+  ESafecallException = class(Exception) end;
   EInOutError = class(Exception)
     ErrorCode: Integer;
   end;

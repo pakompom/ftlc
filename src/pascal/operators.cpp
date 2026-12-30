@@ -594,8 +594,11 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         return out;
     }
     if (real) {
+        // Currency stays exact with integers. Any other real operand and
+        // the "/" operator use Double.
+        bool exact = (l->currency || r->currency) && (l->currency || l->kind == Kind::Int) && (r->currency || r->kind == Kind::Int);
         if ((l->kind != Kind::Int && !l->real()) || (r->kind != Kind::Int && !r->real()) ||
-            (!cmp && op != "+" && op != "-" && op != "*" && op != "/")) invalid();
+            (!cmp && op != "+" && op != "-" && op != "*" && op != "/" && !(exact && (op == "div" || op == "mod")))) invalid();
         auto x = real_value(left), y = real_value(right);
         // The wider real operand sets the precision, and an integer adapts to
         // the other one. Currency counts as an integer except with itself.
@@ -620,14 +623,12 @@ Expr Parser::binary(At at, Expr left, Expr right) {
             out.demand = {0, true, true};
             return out;
         }
-        // Currency stays exact with integers. Any other real operand and
-        // every division use Double.
-        if ((l->currency || r->currency) && op != "/" && (l->currency || l->kind == Kind::Int) && (r->currency || r->kind == Kind::Int))
+        if (exact && op != "/")
         {
             // A product needs no scaling of the integer, which can be large.
             auto scaled = [&](Expr& e) { return op == "*" && !e.type->currency ? "(int64_t)(" + e.code + ")" : convert(e, b.currency).code; };
             String a = scaled(left), d = scaled(right);
-            if (!cmp && mode.overflow_check) return result(b.currency, "ps_currency_checked<'" + op + "'>(" + a + "," + d + ")");
+            if ((op == "+" || op == "-" || op == "*") && mode.overflow_check) return result(b.currency, "ps_currency_checked<'" + op + "'>(" + a + "," + d + ")");
             return result(cmp ? b.boolean : b.currency, op == "*" && !l->currency ? "(" + d + "*" + a + ")" : infix(a, d));
         }
         // Equality with a variable real rounds that to a Currency.

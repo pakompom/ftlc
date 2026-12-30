@@ -482,9 +482,18 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return r;
     }
     if (from->kind == Kind::Bool && t->kind == Kind::Bool) {
-        if (e.constant) return ordinal_value(t, !e.value ? 0 : t->wide_bool() ? -1 : 1, false);
+        if (e.constant) {
+            if (!cast && pos->mode.range_check && !t->wide_bool() && (e.value ? t->high < 1 : t->low > 0))
+                fail("constant outside range of '" + t->name + "'");
+            return ordinal_value(t, !e.value ? 0 : t->wide_bool() ? -1 : 1, false);
+        }
         String value = "(bool)(" + e.code + ")";
-        return result(t->wide_bool() ? "((" + t->cpp + ")-(int)" + value + ")" : "(" + value + ")");
+        Expr r = result(t->wide_bool() ? "((" + t->cpp + ")-(int)" + value + ")" : "(" + value + ")");
+        if (cast && e.lvalue && t->bytes == from->bytes) {
+            r.lvalue = true;
+            r.write = "(*(" + t->cpp + "*)&(" + e.target() + "))";
+        }
+        return r;
     }
     if (t->ordinal() && e.constant) {
         if (!cast && pos->mode.range_check) {
@@ -561,7 +570,7 @@ Expr Parser::variant_argument(Expr e) {
         if (!address) as = b.i32;
         break;
     case Kind::Enum: kind = vtInteger; break;
-    case Kind::Bool: kind = vtBoolean; break;
+    case Kind::Bool: kind = vtBoolean, as = b.boolean; break;
     case Kind::Char: kind = t->wide ? vtWideChar : vtChar; break;
     case Kind::Float:
         kind = t->currency ? vtCurrency : vtExtended;

@@ -868,10 +868,13 @@ static bool control_character(const Input& input, const Vec<Token>& before) {
     const String& s = last.text();
     if (last.kind != TK::Symbol || s == ")" || s == "]" || s == "^" || s == "." || s == "@" || s == ":") return false;
     if (s != "=") return true;
-    // "X = ^M" depends on the kind of the declaration.
+    // "X = ^M" depends on the kind of the declaration. Parameters have a
+    // "const" of their own.
+    int depth = 0;
     for (usize i = before.size(); i--;) {
         const String& word = before[i].text();
-        if (before[i].kind != TK::Id) continue;
+        if (before[i].kind == TK::Symbol) depth += word == ")" ? 1 : word == "(" ? -1 : 0;
+        if (before[i].kind != TK::Id || depth > 0) continue;
         if (word == "type") return false;
         if (word == "const" || word == "begin") return true;
     }
