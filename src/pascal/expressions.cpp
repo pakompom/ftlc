@@ -108,6 +108,7 @@ static int precedence(At at) {
     if (op == "+" || op == "-" || op == "or" || op == "xor" || op == "><") return 2;
     if (op == "*" || op == "/" || op == "div" || op == "mod" || op == "and" ||
         op == "shl" || op == "shr" || op == "as") return 3;
+    if (op == "**") return 4;
     return -1;
 }
 
@@ -839,7 +840,7 @@ Expr Parser::primary(Type* expected) {
         ++pos;
         auto v = real_literal(at->text());
         if (v.top_exponent()) error(*at, "real literal out of range");
-        Expr e(b.extended, real_code(v));
+        Expr e(real_constant_type(v), real_code(v));
         e.real = v;
         e.literal = true;
         e.demand = {0, true, true};

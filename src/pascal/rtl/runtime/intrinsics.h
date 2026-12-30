@@ -1,3 +1,4 @@
+#include <charconv>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -139,14 +140,6 @@ template<class C> intptr_t ps_strlen(const C* p) {
     intptr_t n = 0;
     if (p) while (p[n]) ++n;
     return n;
-}
-template<class C> int ps_strcomp(const C* a, const C* b, bool normalize) {
-    const C empty = 0;
-    if (!a) a = &empty;
-    if (!b) b = &empty;
-    while (*a && *a == *b) { ++a; ++b; }
-    int d = sizeof(C) == 1 ? int(uint8_t(*a)) - int(uint8_t(*b)) : int(*a) - int(*b);
-    return normalize ? (d > 0) - (d < 0) : d;
 }
 template<class C> PsText<C> ps_repeat(C ch, intptr_t n) {
     PsText<C> s;
@@ -304,7 +297,7 @@ template<class T> intptr_t ps_val_integer(const char* s, T& out) {
     while (s[i] == ' ' || s[i] == '\t') ++i;
     bool neg = s[i] == '-';
     if (neg || s[i] == '+') ++i;
-    if (neg && !std::numeric_limits<T>::is_signed) return i + 1;
+    if (neg && !std::numeric_limits<T>::is_signed) return i;
     int radix = 10;
     if (s[i] == '$') { radix = 16; ++i; }
     else if (s[i] == '&') { radix = 8; ++i; }
@@ -327,7 +320,7 @@ template<class T> intptr_t ps_val_integer(const PsStr& s, T& out) {
     return ps_val_integer(s.data(), out);
 }
 template<class T> intptr_t ps_val_real(const char* s, T& out) {
-    out = 0;
+    out = T(0);
     intptr_t i = 0;
     while (s[i] == ' ' || s[i] == '\t') ++i;
     if (s[i] == '-' || s[i] == '+') ++i;
@@ -344,13 +337,102 @@ template<class T> intptr_t ps_val_real(const char* s, T& out) {
     out = T(v);
     return 0;
 }
+// A Currency has more digits than a Double, which only serves exponents.
+PS_RTL intptr_t ps_val_real(const char* s, PsCurrency& out) {
+    out = {};
+    intptr_t i = 0;
+    while (s[i] == ' ' || s[i] == '\t') ++i;
+    bool neg = s[i] == '-';
+    if (neg || s[i] == '+') ++i;
+    unsigned __int128 value = 0;
+    int digits = 0, decimals = -1;
+    for (; (s[i] >= '0' && s[i] <= '9') || (s[i] == '.' && decimals < 0); ++i) {
+        if (s[i] == '.') { decimals = 0; continue; }
+        ++digits;
+        if (decimals < 0 || decimals < 4) value = value * 10 + (s[i] - '0');
+        else if (decimals == 4) value += s[i] >= '5';
+        if (decimals >= 0) ++decimals;
+        if (value >> 96) return i + 1;
+    }
+    if (digits && ps_upcase(s[i]) == 'E') {
+        double real;
+        if (intptr_t code = ps_val_real(s, real)) return code;
+        if (!(std::fabs(real) < 922337203685477.5)) return i + 1;
+        out = PsCurrency(real);
+        return 0;
+    }
+    if (s[i] || !digits) return i + 1;
+    for (int n = decimals < 0 ? 0 : decimals; n < 4; ++n) value *= 10;
+    if (value > uint64_t(INT64_MAX) + neg) return i + 1;
+    out.value = int64_t(neg ? 0 - uint64_t(value) : uint64_t(value));
+    return 0;
+}
 template<class T> intptr_t ps_val_real(const PsStr& s, T& out) {
     return ps_val_real(s.data(), out);
 }
+// Round to count digits, half away from zero. The digits belong to a number
+// 0.ddd * 10^exponent and have room for a carry in front of them.
+PS_RTL char* ps_round_digits(char* digits, int& size, int& exponent, int count) {
+    if (count >= size) return digits;
+    bool up = count >= 0 && digits[count] >= '5';
+    size = count < 0 ? 0 : count;
+    for (char* p = digits + size - 1; up; --p) {
+        if (p < digits) {
+            *--digits = '1';
+            ++size, ++exponent;
+            break;
+        }
+        up = *p == '9';
+        *p = up ? '0' : *p + 1;
+    }
+    return digits;
+}
+// The significant digits of |x| = 0.ddd * 10^exponent without trailing
+// zeros. A type stores more digits than it always preserves, 17 rather than
+// 15 for a Double. The extra ones only count for text that shows them, and
+// have already been rounded away in anything shorter.
+PS_LOCAL int ps_digits(char* digits, double x, bool single, int& exponent) {
+    exponent = 0;
+    if (!x || !std::isfinite(x)) return 0;
+    char* end = std::to_chars(digits, digits + 32, std::fabs(x), std::chars_format::scientific, single ? 9 : 16).ptr;
+    *end = 0;
+    char* mark = strchr(digits, 'e');
+    exponent = atoi(mark + 1) + 1;
+    int size = int(mark - digits) - 1;
+    memmove(digits + 1, digits + 2, size - 1);
+    return size;
+}
+PS_RTL PsStr ps_float_digits(double x, bool single, bool full, int32_t& exponent) {
+    char buf[40];
+    int size = ps_digits(buf + 1, x, single, exponent);
+    char* digits = full ? buf + 1 : ps_round_digits(buf + 1, size, exponent, single ? 8 : 15);
+    while (size && digits[size - 1] == '0') --size;
+    return PsStr(digits, size);
+}
+PS_RTL PsStr ps_fixed(double v, bool single, int precision) {
+    if (!std::isfinite(v)) return PsStr(v != v ? "Nan" : v < 0 ? "-Inf" : "+Inf");
+    if (precision > 255) precision = 255;
+    int whole, always = single ? 8 : 15;
+    char buf[640];
+    char* digits = buf + 2;
+    int size = ps_digits(digits, v, single, whole);
+    if (whole + precision < always - 1) digits = ps_round_digits(digits, size, whole, always);
+    digits = ps_round_digits(digits, size, whole, whole + precision);
+    char out[640];
+    int n = 0;
+    if (v < 0) out[n++] = '-';
+    if (whole <= 0) out[n++] = '0';
+    for (int i = whole < 0 ? whole : 0; i < whole + precision; ++i) {
+        if (i == whole) out[n++] = '.';
+        out[n++] = i >= 0 && i < size ? digits[i] : '0';
+    }
+    return PsStr(out, n);
+}
 PS_RTL PsStr ps_fmt_real(double v, bool single, int width, int precision) {
     char buf[600];
-    if (precision >= 0) {
-        snprintf(buf, sizeof buf, "%.*f", precision > 255 ? 255 : precision, v);
+    if (precision >= 0) return ps_fixed(v, single, precision);
+    if (!std::isfinite(v)) {
+        snprintf(buf, sizeof buf, "%*s", width >= 0 ? width : single ? 16 : 24, ps_fixed(v, single, 0).data());
         return PsStr(buf);
     }
     // Scientific notation always reserves a sign, and pads the exponent
@@ -366,6 +448,34 @@ PS_RTL PsStr ps_fmt_real(double v, bool single, int width, int precision) {
             e[2] = '0';
         }
     }
+    return PsStr(buf);
+}
+PS_RTL PsStr ps_fmt_real(PsCurrency c, bool, int width, int precision) {
+    char buf[600];
+    unsigned long long n = c.value < 0 ? 0 - (unsigned long long)c.value : c.value;
+    if (precision >= 0) {
+        int drop = precision < 4 ? 4 - precision : 0;
+        unsigned long long unit = 1;
+        while (drop--) unit *= 10;
+        n = (n / unit + (n % unit * 2 >= unit && unit > 1)) * unit;
+        int size = snprintf(buf, sizeof buf, "%s%llu", c.value < 0 ? "-" : "", n / 10000);
+        if (precision) snprintf(buf + size, sizeof buf - size, ".%04llu%0*d", n % 10000, precision > 4 ? precision - 4 : 0, 0);
+        return PsStr(buf, size + (precision ? precision + 1 : 0));
+    }
+    int digits = width > 0 ? width - 7 : 18;
+    if (digits < 1) digits = 1;
+    char text[24];
+    int size = snprintf(text, sizeof text, "%llu", n), exponent = n ? size - 5 : 0;
+    if (size > digits + 1) {
+        unsigned long long unit = 1;
+        for (int i = digits + 1; i < size; ++i) unit *= 10;
+        int rounded = snprintf(text, sizeof text, "%llu", n / unit + (n % unit * 2 >= unit));
+        exponent += rounded - digits - 1;
+        size = digits + 1;
+    }
+    PsStr mantissa = PsStr(text + 1, size - 1) + ps_repeat('0', digits - size + 1);
+    snprintf(buf, sizeof buf, "%c%c.%sE%c%02d", c.value < 0 ? '-' : ' ', *text, mantissa.data(),
+             exponent < 0 ? '-' : '+', std::abs(exponent));
     return PsStr(buf);
 }
 PS_RTL bool ps_eof(PsFile& file, bool eol, bool check, bool seek = false) {

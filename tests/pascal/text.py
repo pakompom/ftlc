@@ -58,7 +58,7 @@ end.
 program Invalid;
 var Buf: array[1..3] of Char;
 begin WriteLn(System.StrPas(Buf)) end.
-""", "StrPas expects a PAnsiChar")
+""", "expected 'pchar' but got")
 
 
 def test_file_uri(compiler, work):

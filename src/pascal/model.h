@@ -274,6 +274,7 @@ struct Type {
     i64 low = 0, high = 0;
     i64 bytes = 0;
     bool uns = false, packed = false, wide = false, extended = false;
+    bool currency = false; // Float with four fixed decimals, stored as an integer
     bool pointer_math = false; // retained from the ^T declaration, independent of the current switch
     int alignment = 8;
     Scope* members = nullptr;
@@ -538,7 +539,7 @@ struct Module : Names {
 
 struct Builtins {
     Type *nothing, *untyped, *nil, *boolean, *ch, *wch, *str, *wide, *ptr, *pchar, *pwide;
-    Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended;
+    Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended, *currency;
     Type *object, *metaclass, *vararg, *set, *text_file, *binary_file, *pending_type;
 };
 
@@ -732,6 +733,7 @@ struct Parser {
     Expr overload_set(Vec<Symbol*> found, At at);
     unsigned generic_depth = 0;
     bool pending_angle = false;
+    Type* real_constant_type(X87Bits v);
     bool overloadable(const Type* a, const Type* b) const {
         return c.scalar_operators || a->operator_operand() || b->operator_operand();
     }
@@ -759,6 +761,7 @@ struct Parser {
     Expr concatenate(Expr left, Expr right, Type* t);
     Expr intrinsic(const String& name, Vec<Expr> args, At at = nullptr);
     Expr convert(Expr e, Type* t, bool cast = false);
+    Expr variant_argument(Expr e);
     Expr initialize(Type* t);
     Expr constant_value(Type* expected = nullptr);
     Assignment assignment(Expr dest, Expr value);

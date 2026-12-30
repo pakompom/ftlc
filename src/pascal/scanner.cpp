@@ -367,6 +367,7 @@ static Optional<bool> switch_flag(Mode& m, StringView key, const Token* at = nul
     OPTION(key == "coperators", c_operators)
     OPTION(key == "m" || key == "typeinfo", published)
     OPTION(key == "inline", inlining)
+    OPTION(key == "excessprecision", excess_precision)
     OPTION(key == "legacypc24", pc24)
     OPTION(key == "pc24compact", compact)
     OPTION(key == "delphiorder", delphi_order)
@@ -603,7 +604,7 @@ struct Input {
                 take();
             } else {
                 if ((next == '=' && StringView(":+-*/<>").find(c) != StringView::npos)
-                    || (c == '<' && next == '>') || (c == '>' && next == '<') || (c == '.' && next == '.'))
+                    || (c == '<' && next == '>') || (c == '>' && next == '<') || (c == '.' && next == '.') || (c == '*' && next == '*'))
                     take();
                 else if (StringView("+-*/=<>;:.(),[]@^").find(c) == StringView::npos)
                     error(tok, "unexpected character '" + String(1, c) + "'");
@@ -926,6 +927,17 @@ struct State {
     State(Scanner& s, const Token& at, StringView initial_mode) : scanner(s), unit(*at.file) {
         for (auto* name : {"fpc", "ftlpas", "endian_little", "fpc_little_endian", "conditionalexpressions"})
             defines.try_emplace(name);
+        // What the library and the language can do, for portable sources.
+        for (auto* name : {"console", "cpuint64", "fpc_has_type_single", "fpc_has_type_double", "fpc_has_cextended",
+                           "fpc_currency_is_int64", "fpc_comp_is_int64", "fpc_has_unicodestring", "fpc_has_cpstring",
+                           "fpc_widestring_equal_unicodestring", "fpc_has_ansichar_char", "fpc_has_constref",
+                           "fpc_has_operator_enumerator", "fpc_has_feature_support", "fpc_has_internal_abs_long",
+                           "fpc_has_internal_abs_int64", "fpc_has_internal_bsf", "fpc_has_internal_bsr",
+                           "fpc_has_internal_rox", "fpc_has_internal_sar", "fpc_has_membar", "fpc_has_resstrinits",
+                           "fpc_has_winlikeresources", "fpc_dynarraycopy_fixed", "fpc_variantcopy_fixed",
+                           "fpc_setbase_used", "fpc_rtti_packset1", "str_concat_procs"})
+            defines.try_emplace(name);
+        if (!target_is_x64) defines.try_emplace("fpc_requires_proper_alignment");
         defines["fpc_version"] = fpc_version;
         defines["fpc_release"] = fpc_release;
         defines["fpc_patch"] = fpc_patch;
@@ -938,7 +950,7 @@ struct State {
         defines.try_emplace(os());
         defines.try_emplace("cpu" + cpu());
         defines.try_emplace(arch_info.ptr_size == 8 ? "cpu64" : "cpu32");
-        if (target_is_x64) defines.try_emplace("cpuamd64");
+        defines.try_emplace(target_is_x64 ? "cpuamd64" : "cpuarm64");
         if (target_os_macos || target_os_linux) defines.try_emplace("unix");
         if (target_os_macos) defines.try_emplace("macosx");
         if (target_os_windows) {
@@ -1037,7 +1049,7 @@ struct State {
     static bool ignored(StringView cmd) {
         static const UnorderedSet<StringView> names = {
             "codepage", "apptype", "imagebase", "asmmode", "setpeflags", "setpeosversion",
-            "setpeuserversion", "setpesubsysversion", "optimization", "excessprecision", "linkframework", "linklib",
+            "setpeuserversion", "setpesubsysversion", "optimization", "linkframework", "linklib",
             "warn", "warnings", "notes", "hints", "note", "hint", "o", "d", "debuginfo", "l", "localsymbols", "y",
             "referenceinfo", "definitioninfo", "region", "endregion", "description", "copyright", "version",
             "screenname", "appid", "appname", "threadname", "smartlink", "s", "stackchecking", "v", "varstringchecks",

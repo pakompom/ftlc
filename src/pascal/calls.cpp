@@ -36,10 +36,6 @@ struct Rank {
 
 static Type* argument_type(Compiler& c, const Expr& e) {
     if (e.is_type && e.type->kind == Kind::Class) return c.meta(e.type);
-    if (e.literal && e.real) {
-        double d = x87_to_f64(*e.real);
-        return (double)(float)d == d ? c.b.single : c.b.dbl;
-    }
     if (e.untyped_address || e.type == c.b.nil) return c.b.ptr;
     return e.type;
 }
@@ -90,7 +86,8 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
         if (same_storage(a, t->base)) return Convert1;
         return Invalid;
     }
-    if (same_storage(a, t)) return Equivalent;
+    // Extended is another name for Double.
+    if (same_storage(a, t)) return a->real() && t->real() ? Exact : Equivalent;
     if (object_upcast(a, t)) return Convert1;
     if (ref) return Invalid;
     if (a->kind == Kind::Int && t->kind == Kind::Int) {
@@ -102,6 +99,8 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
     }
     if (a->ordinal() && t->ordinal()) return compatible_ordinal(a, t) ? Convert1 : Invalid;
     if (a->real() && t->real()) {
+        // Currency is a scaled integer, so it ranks like one.
+        if (a->currency || t->currency) return t->bytes < a->bytes ? Convert3 : Convert2;
         rank.precision += t->bytes < a->bytes ? 16 : 1;
         return Equivalent;
     }

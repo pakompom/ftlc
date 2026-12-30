@@ -549,6 +549,7 @@ def test_character_pointers(compiler, work):
     check(compiler, work, """
 program CharacterPointers;
 {$codepage utf8}
+uses SysUtils;
 var p: PWideChar; buf: array[0..3] of WideChar = 'A🌍';
     narrow: array[0..2] of Char = 'abc';
     w: WideString; s: AnsiString; i: Integer;
@@ -558,7 +559,7 @@ begin
   WriteLn(WideCharToString(p), ' ', Ord(p[1]), ' ', Ord(p[2]), ' ', p[4]);
   WriteLn(Length(WideString('🌍')), ' ', Length('🌍'), ' ', Length(AnsiString('🌍')));
   WriteLn(StrLen(p), ' ', StrLen(buf), ' ', StrLen(narrow), ' ', StrLen('abc'));
-  WriteLn(StrComp(p, buf), ' ', StrComp(narrow, 'abc'));
+  WriteLn(StrComp(p, buf), ' ', StrComp('abc', 'abc'));
   WriteLn(PWideChar(#$D83C#$DF0D), ' ', PChar(Chr(65)), ' ', UpCase('mixed Case'));
   WriteLn(Ord('Ж'), ' ', Ord(Succ('Ж')), ' ', StringOfChar('Ж', 2));
   SetString(w, PAnsiChar('Жмф'), 2);

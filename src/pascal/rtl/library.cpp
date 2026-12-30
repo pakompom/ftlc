@@ -52,6 +52,9 @@ constexpr char generics_defaults[] = {
 constexpr char math[] = {
 #embed "units/math.pas"
 };
+constexpr char numbertext[] = {
+#embed "units/numbertext.pas"
+};
 constexpr char strings[] = {
 #embed "units/strings.pas"
 };
@@ -118,7 +121,7 @@ struct Unit { StringView name, text; };
 constexpr Unit units[] = {
     UNIT(basemath), UNIT(baseunix), UNIT(bufstream), UNIT(classes), UNIT(ctypes), UNIT(custapp),
     UNIT(dateutils), UNIT(dynlibs), UNIT(eventlog), UNIT(fgl), UNIT(fpimage), UNIT(fpwritejpeg),
-    UNIT(math), UNIT(strings), UNIT(strutils), UNIT(syncobjs), UNIT(sysctl), UNIT(system), UNIT(sysutils),
+    UNIT(math), UNIT(numbertext), UNIT(strings), UNIT(strutils), UNIT(syncobjs), UNIT(sysctl), UNIT(system), UNIT(sysutils),
     UNIT(types), UNIT(typinfo), UNIT(unix), UNIT(unixtype), UNIT(uriparser), UNIT(vorbis),
     {"generics.collections", {generics_collections, sizeof generics_collections}},
     {"generics.defaults", {generics_defaults, sizeof generics_defaults}},

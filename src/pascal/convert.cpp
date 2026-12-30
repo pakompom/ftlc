@@ -113,6 +113,18 @@ String wide_literal(const Vec<u16>& units) {
 
 namespace convert_impl {
 
+// The value of a literal in units of 1/10000. The product is exact, and a
+// decimal tie rounds up although its binary form can be just below it.
+static i64 currency_literal(X87Bits v) {
+    int down = 16383 + 63 - (v.se & 0x7FFF);
+    if (down <= 0) return INT64_MAX;
+    if (down > 100) return 0;
+    unsigned __int128 half = (unsigned __int128)1 << (down - 1), error = down > 30 ? 5000 : 0;
+    unsigned __int128 n = ((unsigned __int128)v.m * 10000 + half + error) >> down;
+    i64 units = n > u64(INT64_MAX) ? INT64_MAX : i64(n);
+    return v.se & 0x8000 ? -units : units;
+}
+
 // A legacy constant enters Single storage directly from binary80. Going
 // through Double first can turn a point on either side of a midpoint into
 // a tie. Use the same nearest-even packer as real literals, including when
@@ -231,7 +243,9 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         error(*(e.origin ? e.origin : pos), "incompatible types, expected '" + display_type(t) +
               "' but got '" + display_type(from) + "'");
     };
-    if (!cast && !e.is_type && from->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped)
+    // A list of arbitrary values takes a routine variable as a pointer.
+    bool listed = t == b.vararg && !e.bare_routine() && !pos->mode.delphi;
+    if (!cast && !e.is_type && !listed && from->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped)
         return convert(call(std::move(e), {}), t);
     if (e.closure && t->kind == Kind::Proc) {
         if (!matching(t->params, from->params) || !same_storage(t->result, from->result) ||
@@ -277,6 +291,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         proc.storage = r->sym;
         return proc;
     }
+    if (t == b.vararg && from != t) return variant_argument(std::move(e));
     if (e.is_type) {
         if (from->kind == Kind::Interface && t == b.pchar)
             return result("((char*)" + from->interface_id() + ")");
@@ -326,7 +341,6 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         r.borrow = e.borrow;
         return r;
     }
-    if (t == b.vararg) return result("PsVarArg(" + e.code + ")");
     if (t->kind == Kind::Interface) {
         if (from == b.nil) return result("PsInterface{}");
         if (from->kind != Kind::Class && from->kind != Kind::Interface) invalid();
@@ -421,6 +435,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     }
     if (!cast && t->ordinal() && from->ordinal() && !compatible_ordinal(t, from)) invalid();
     if (t->real() && from->ordinal() && from->kind != Kind::Int) invalid();
+    if (cast && t->kind == Kind::Int && from->currency) return result("((" + t->cpp + ")(" + e.code + "))");
     if (t->ordinal() && from->real()) {
         // Delphi's same-size real-to-integer hard cast exposes the bits.
         // Numeric conversion requires Trunc or Round.
@@ -445,6 +460,17 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         else {
             bool neg = !from->uns && e.value < 0;
             v = x87_from_u64(neg ? u64(0) - u64(e.value) : u64(e.value), neg);
+        }
+        if (t->currency) {
+            double scaled = x87_to_f64(v) * 10000;
+            i64 n = e.constant || (e.literal && e.real) ? convert_impl::currency_literal(v)
+                  : scaled >= 0x1p63 ? INT64_MAX : scaled < -0x1p63 ? INT64_MIN : i64(std::nearbyint(scaled));
+            Expr r = result("PsCurrency::raw(" + (n == INT64_MIN ? String("INT64_MIN") : std::to_string(n) + "LL") + ")");
+            X87Bits exact;
+            x87_fold('/', x87_from_u64(n < 0 ? 0 - u64(n) : u64(n), n < 0), x87_from_u64(10000, false), &exact);
+            r.real = exact;
+            r.demand.constant = true;
+            return r;
         }
         if (t->bytes == 4) {
             bool legacy = (e.origin ? e.origin : pos)->mode.pc24;
@@ -511,6 +537,72 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     }
     invalid();
     return {};
+}
+
+// One element of an "array of const". Numbers of more than 32 bits and text
+// are passed by address, so the element refers to the converted operand.
+Expr Parser::variant_argument(Expr e) {
+    enum { vtInteger, vtBoolean, vtChar, vtExtended, vtString, vtPointer, vtPChar, vtObject, vtClass, vtWideChar, vtPWideChar, vtAnsiString,
+           vtCurrency, vtVariant, vtInterface, vtWideString, vtInt64, vtQWord, vtUnicodeString };
+    Type* t = e.type;
+    if (e.is_type && t->kind == Kind::Class) e = convert(std::move(e), c.meta(t)), t = e.type;
+    int kind = -1;
+    bool address = false;
+    Type* as = t;
+    switch (t->kind) {
+    case Kind::Int:
+        kind = t->bytes < 8 ? vtInteger : t->uns ? vtQWord : vtInt64;
+        address = t->bytes == 8;
+        if (!address) as = b.i32;
+        break;
+    case Kind::Enum: kind = vtInteger; break;
+    case Kind::Bool: kind = vtBoolean; break;
+    case Kind::Char: kind = t->wide ? vtWideChar : vtChar; break;
+    case Kind::Float:
+        kind = t->currency ? vtCurrency : vtExtended;
+        address = true;
+        if (!t->currency) as = b.extended;
+        break;
+    case Kind::String: kind = t->wide ? vtUnicodeString : vtAnsiString; break;
+    case Kind::ShortString:
+        kind = vtString;
+        address = true;
+        as = c.system.local("shortstring")->type;
+        break;
+    case Kind::Array:
+        if (character_array(t)) kind = t->base->wide ? vtPWideChar : vtPChar, as = t->base->wide ? b.pwide : b.pchar;
+        break;
+    case Kind::Pointer:
+        kind = t->base->kind == Kind::Char ? t->base->wide ? vtPWideChar : vtPChar : vtPointer;
+        break;
+    case Kind::Nil: kind = vtPointer, as = b.ptr; break;
+    case Kind::Proc: if (!t->of_object && !t->reference) kind = vtPointer, as = b.ptr; break;
+    case Kind::Class: kind = vtObject; break;
+    case Kind::ClassRef: kind = vtClass; break;
+    case Kind::Interface: kind = vtInterface; break;
+    default: break;
+    }
+    if (kind < 0) error(*(e.origin ? e.origin : pos), "cannot pass '" + display_type(t) + "' in an array of const");
+    // A Cardinal above the range of an Integer keeps its bits.
+    bool checked = e.constant && !pos->mode.delphi;
+    if (as != t) e = convert(std::move(e), as, t->kind == Kind::Proc || (t->kind == Kind::Int && !checked));
+    auto item = [&](const String& value) {
+        return String(address ? "ps_vararg_at<" : "ps_vararg<") + b.vararg->cpp + ">(" + std::to_string(kind) + "," + value + ")";
+    };
+    // An argument that has to be evaluated ahead of the call keeps its
+    // operand in a variable of its own.
+    auto plan = std::make_shared<Projection>();
+    String name = fresh("item");
+    plan->operands = {e};
+    plan->operands[0].lvalue = false;
+    plan->names = {name};
+    plan->code = item(name);
+    Expr r(b.vararg, item(e.code));
+    r.effect = e.effect;
+    r.demand = e.demand;
+    if (!e.is_constant()) r.borrow = std::move(plan);
+    r.static_value = e.is_constant();
+    return r;
 }
 
 Expr Parser::constant_value(Type* expected) {

@@ -20,6 +20,7 @@ struct Mode {
     bool anonymous : 1 = true, references : 1 = true, nested_procvars : 1 = false, array_operators : 1 = true;
     bool inlining : 1 = true, stack_frames : 1 = false;
     bool c_operators : 1 = true; // += and the like
+    bool excess_precision : 1 = false; // real operations always use Double
     bool published : 1 = false; // $M+, members of a class start out published
     u8 alignment = 8, enum_size = 1, pack_set = 1;
 
@@ -29,7 +30,7 @@ struct Mode {
                        auto_deref, long_strings, typed_address, delphi, writable_const, io_check, extended_syntax,
                        assertions, scoped_enums, statement_expressions, type_inquiry, record_composition, type_helpers,
                        implicit_generics, anonymous, references, nested_procvars, array_operators,
-                       inlining, stack_frames, published, c_operators}) bits = bits * 2 + b;
+                       inlining, stack_frames, published, c_operators, excess_precision}) bits = bits * 2 + b;
         return ((bits << 16) + (alignment << 8) + (enum_size << 4) + pack_set) * 0x9e3779b97f4a7c15;
     }
 };

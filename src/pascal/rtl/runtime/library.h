@@ -49,10 +49,6 @@ PS_RTL double ps_log2(double x) { return std::log2(x); }
 PS_RTL double ps_log10(double x) { return std::log10(x); }
 PS_RTL double ps_log1p(double x) { return std::log1p(x); }
 PS_RTL double ps_expm1(double x) { return std::expm1(x); }
-PS_RTL double ps_round_to(double v,int digits) {
-    double factor=std::pow(10.0,-digits);
-    return std::nearbyint(v*factor)/factor;
-}
 template<class T> void ps_sincos(double v, T& s, T& c) { s=std::sin(v); c=std::cos(v); }
 
 // Darwin's system fenv.h exposes the trap bits through fenv_t instead
@@ -141,24 +137,10 @@ PS_RTL void ps_sleep(uint32_t ms) {
 }
 
 PS_RTL PsStr ps_int_to_hex(int64_t n, int digits) {
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%0*llX", ps_ensure_range(digits,1,16), (unsigned long long)n);
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%0*llX", ps_ensure_range(digits,1,255), (unsigned long long)n);
     return PsStr(buf);
 }
-PS_RTL PsStr ps_format_float(double x,int style,int precision,int digits,char separator) {
-    char buf[384];
-    precision=ps_ensure_range(precision,1,17);
-    digits=ps_ensure_range(digits,0,18);
-    if (style==0) snprintf(buf,sizeof(buf),"%.*G",precision,x);
-    else if (style==1) snprintf(buf,sizeof(buf),"%.*E",precision-1,x);
-    else snprintf(buf,sizeof(buf),"%.*f",digits,x);
-    if (separator!='.') {
-        char* p=strchr(buf,'.');
-        if (p) *p=separator;
-    }
-    return PsStr(buf);
-}
-
 PS_LOCAL bool ps_space(char c) { return (unsigned char)c <= 32; }
 PS_LOCAL char ps_upper(char c) { return c >= 'a' && c <= 'z' ? c-32 : c; }
 PS_RTL PsStr ps_trim_range(const PsStr& s, bool left, bool right) {
@@ -282,101 +264,14 @@ PS_RTL bool ps_try_float(PsStr s, double& out,char separator='.') {
     return true;
 }
 
-// Hold managed arguments until formatting is finished, even when a call
-// constructs an open array from a mix of temporary strings and scalars.
-struct PsVarArg {
-    enum Kind { Integral, Real, Text, Pointer } kind=Integral;
-    uint64_t number=0;
-    double real=0;
-    PsStr str;
-    PsVarArg() = default;
-    template<class T> requires (std::is_integral_v<T> || std::is_enum_v<T>)
-    PsVarArg(T n) : number(uint64_t(n)) {}
-    PsVarArg(double x) : kind(Real), real(x) {}
-    PsVarArg(const PsStr& s) : kind(Text), str(s) {}
-    PsVarArg(const PsWide& s) : kind(Text), str(s) {}
-    PsVarArg(char c) : kind(Text), str(c) {}
-    PsVarArg(char16_t c) : kind(Text), str(PsWide(c)) {}
-    PsVarArg(const char* s) : kind(Text), str(s) {}
-    PsVarArg(const char16_t* s) : kind(Text), str(PsWide(s)) {}
-    PsVarArg(const void* p) : kind(Pointer), number(uintptr_t(p)) {}
-    PsVarArg(decltype(nullptr)) : kind(Pointer) {}
-};
-
-// Format accepts %[index:][-][width][.precision]type, with '*' for a
-// width or precision taken from the argument list. Never pass user text
-// as a printf pattern.
-PS_RTL bool ps_try_format(const PsStr& fmt, const PsOpen<PsVarArg>& args, PsStr& result) {
-    intptr_t n=fmt.size(), next=0, i=0;
-    PsStr out;
-    auto read_number = [&]() {
-        int v=0;
-        while (fmt[i]>='0' && fmt[i]<='9') {
-            if (v>100000) return -1;
-            v=v*10+fmt[i++]-'0';
-        }
-        return v;
-    };
-    auto field = [&]() {
-        if (fmt[i]!='*') return read_number();
-        ++i;
-        if (next>=args.size() || args[next].kind!=PsVarArg::Integral) return -1;
-        uint64_t v=args[next++].number;
-        return v>1000000 ? -1 : int(v);
-    };
-    while (i<n) {
-        intptr_t start=i;
-        while (i<n && fmt[i]!='%') ++i;
-        if (i>start) out=out+PsStr(fmt.data()+start,i-start);
-        if (i==n) break;
-        ++i;
-        if (fmt[i]=='%') { ++i; out=out+PsStr('%'); continue; }
-        start=i;
-        int index=read_number();
-        if (index<0) return false;
-        if (fmt[i]==':') { ++i; next=index; }
-        else i=start;
-        bool left=fmt[i]=='-';
-        if (left) ++i;
-        int width=field(), prec=-1;
-        if (width<0) return false;
-        if (fmt[i]=='.') { ++i; prec=field(); if (prec<0) return false; }
-        if (i>=n || next>=args.size()) return false;
-        char spec=ps_upper(fmt[i++]);
-        const PsVarArg& a=args[next++];
-        PsStr part;
-        if (spec=='S') {
-            if (a.kind!=PsVarArg::Text) return false;
-            part=prec<0 ? a.str : ps_copy(a.str,1,prec);
-        } else {
-            char buf[512];
-            int size=0;
-            if (spec=='D' || spec=='U' || spec=='X' || spec=='P') {
-                if (a.kind!=PsVarArg::Integral && a.kind!=PsVarArg::Pointer) return false;
-                if (spec=='P') prec=2*sizeof(void*);
-                if (spec=='D') size=snprintf(buf,sizeof(buf),"%.*lld",prec,(long long)a.number);
-                else size=snprintf(buf,sizeof(buf),spec=='U' ? "%.*llu" : "%.*llX",prec,(unsigned long long)a.number);
-            } else {
-                if (a.kind!=PsVarArg::Real) return false;
-                if (spec=='F') size=snprintf(buf,sizeof(buf),"%.*f",prec<0 ? 2 : prec,a.real);
-                else if (spec=='E') size=snprintf(buf,sizeof(buf),"%.*E",prec<0 ? 14 : prec,a.real);
-                else if (spec=='G') size=snprintf(buf,sizeof(buf),"%.*G",prec<0 ? 15 : prec,a.real);
-                else return false;
-            }
-            if (size<0 || size>=int(sizeof(buf))) return false;
-            part=PsStr(buf,size);
-        }
-        if (part.size()<width) {
-            PsStr pad;
-            pad.resize(width-part.size());
-            memset(pad.data(),' ',pad.size());
-            part=left ? part+pad : pad+part;
-        }
-        out=out+part;
-    }
-    result=out;
-    return true;
+// An element of "array of const": the type tag, then a value or an address.
+template<class R, class T> R ps_vararg(intptr_t kind, const T& value) {
+    static_assert(sizeof(R) == 16);
+    struct { intptr_t kind; void* data; } item{kind, nullptr};
+    memcpy(&item.data, &value, sizeof(T));
+    return std::bit_cast<R>(item);
 }
+template<class R, class T> R ps_vararg_at(intptr_t kind, const T& value) { return ps_vararg<R>(kind, &value); }
 
 // SysUtils operates on file descriptors. A THandleStream borrows the
 // descriptor whereas a TFileStream owns it.
@@ -672,47 +567,6 @@ PS_RTL int ps_day_of_week(double value) {
     gmtime_r(&seconds,&t);
     return t.tm_wday+1;
 }
-PS_RTL PsStr ps_date_format(const PsStr& format,double value) {
-    int64_t ms=ps_epoch_ms(value);
-    time_t seconds=ps_whole_seconds(ms);
-    struct tm t{};
-    gmtime_r(&seconds,&t);
-    PsStr s;
-    bool after_hour=false;
-    for (intptr_t i=0; i<format.size();) {
-        char key=ps_upper(format[i]);
-        intptr_t start=i++;
-        if (key=='\'' || key=='"') {
-            while (i<format.size() && format[i]!=key) ++i;
-            s=s+PsStr(format.data()+start+1,i-start-1);
-            if (i<format.size()) ++i;
-            continue;
-        }
-        while (i<format.size() && ps_upper(format[i])==key) ++i;
-        int n=int(i-start);
-        if (key=='M' && after_hour) key='N';
-        char buf[96];
-        if ((key=='D' || key=='M') && n>=3) {
-            const char* spec=key=='D' ? (n==3 ? "%a" : "%A") : (n==3 ? "%b" : "%B");
-            strftime(buf,sizeof(buf),spec,&t);
-        } else {
-            int v=0, digits=n>=2 ? 2 : 1;
-            if (key=='Y') { v=t.tm_year+1900; if (n<=2) v%=100; digits=n<=2 ? 2 : 4; }
-            else if (key=='M') v=t.tm_mon+1;
-            else if (key=='D') v=t.tm_mday;
-            else if (key=='H') v=t.tm_hour;
-            else if (key=='N') v=t.tm_min;
-            else if (key=='S') v=t.tm_sec;
-            else if (key=='Z') { v=int(ms-seconds*1000); digits=n>=3 ? 3 : 1; }
-            else { s=s+PsStr(format.data()+start,n); continue; }
-            snprintf(buf,sizeof(buf),"%0*d",digits,v);
-        }
-        after_hour=key=='H';
-        s=s+PsStr(buf);
-    }
-    return s;
-}
-
 struct PsThread {
     pthread_t id{};
     PsMethod<void(*)(void*)> run;

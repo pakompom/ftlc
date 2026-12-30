@@ -775,7 +775,6 @@ void Compiler::setup() {
     b.ptr = pointer(b.untyped, true);
     b.pchar = pointer(b.ch, true);
     b.pwide = pointer(b.wch, true);
-    b.vararg = scalar(Kind::Opaque, "PsVarArg", 32);
     b.set = set_type(b.u8, 0, 255, synthetic("set"));
     auto bind = [&](Type* t, InitList<const char*> aliases) {
         for (auto* name : aliases) {
@@ -800,6 +799,11 @@ void Compiler::setup() {
     bind(b.single, {"single"});
     bind(b.dbl, {"double","real","valreal","tdatetime","tdate","ttime"});
     bind(b.extended, {"extended","cextended"});
+    b.currency = scalar(Kind::Float, "PsCurrency", 8);
+    b.currency->currency = true;
+    bind(b.currency, {"currency"});
+    // Comp is only a floating point type on x87.
+    bind(scalar(Kind::Int, "int64_t", 8), {"comp"});
     bind(b.str, {"string","ansistring","utf8string","rawbytestring"});
     bind(b.wide, {"widestring","unicodestring"});
     auto* shortstr = scalar(Kind::ShortString, "PsShort<255>", 256);
@@ -809,7 +813,6 @@ void Compiler::setup() {
     bind(b.ptr, {"pointer","codepointer"});
     bind(b.pchar, {"pchar","pansichar","putf8char","makeintresource"});
     bind(b.pwide, {"pwidechar","punicodechar"});
-    bind(b.vararg, {"tvarrec"});
     bind(scalar(Kind::Opaque,"PsCritical",8), {"trtlcriticalsection"});
     b.text_file = scalar(Kind::Opaque,"PsFile",24);
     b.binary_file = scalar(Kind::Opaque,"PsBinaryFile",16);
@@ -821,7 +824,7 @@ void Compiler::setup() {
     for (auto* name : {"byte","shortint","smallint","word","longint","cardinal","integer","longword","dword",
                        "int64","qword","single","double","extended","boolean","longbool","pointer","string",
                        "ansistring","widestring","unicodestring","shortstring","ptrint","ptruint","sizeint","sizeuint",
-                       "int8","int16","int32","uint8","uint16","uint32","uint64","trtlcriticalsection"})
+                       "int8","int16","int32","uint8","uint16","uint32","uint64","trtlcriticalsection","currency","comp","wordbool","bytebool"})
         bind(pointer(system.local(name)->type, true), {("p" + String(name)).c_str()});
     auto var = [&](const char* name, Type* t, const char* cpp) {
         auto* sym = define(&system, nullptr, Role::Var, t, name);
@@ -896,6 +899,7 @@ void Compiler::setup() {
     system.vars.clear();
     // The rest is ordinary Pascal, declared in the same scope.
     load("<system>", String(library_unit("system")));
+    b.vararg = system.local("tvarrec")->type;
 }
 
 } // namespace Ftl::Pascal

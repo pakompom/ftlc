@@ -10,6 +10,29 @@ type
   end;
   PGUID = ^TGUID;
   TArray<T> = array of T;
+  TVarRec = record
+    case VType: SizeInt of
+      0: (VInteger: LongInt);
+      1: (VBoolean: Boolean);
+      2: (VChar: AnsiChar);
+      9: (VWideChar: WideChar);
+      3: (VExtended: PExtended);
+      4: (VString: PShortString);
+      5: (VPointer: Pointer);
+      6: (VPChar: PAnsiChar);
+      7: (VObject: TObject);
+      8: (VClass: TClass);
+      10: (VPWideChar: PWideChar);
+      11: (VAnsiString: Pointer);
+      12: (VCurrency: PCurrency);
+      13: (VVariant: Pointer);
+      14: (VInterface: Pointer);
+      15: (VWideString: Pointer);
+      16: (VInt64: PInt64);
+      18: (VUnicodeString: Pointer);
+      17: (VQWord: PQWord);
+  end;
+  PVarRec = ^TVarRec;
   THandle = Integer;
   TProcedure = procedure;
   PText = ^Text;
@@ -34,6 +57,25 @@ const
   CtrlZMarksEOF: Boolean = False;
   MaxPathLen = 1024;
   UnusedHandle = -1;
+  vtInteger = 0;
+  vtBoolean = 1;
+  vtChar = 2;
+  vtExtended = 3;
+  vtString = 4;
+  vtPointer = 5;
+  vtPChar = 6;
+  vtObject = 7;
+  vtClass = 8;
+  vtWideChar = 9;
+  vtPWideChar = 10;
+  vtAnsiString = 11;
+  vtCurrency = 12;
+  vtVariant = 13;
+  vtInterface = 14;
+  vtWideString = 15;
+  vtInt64 = 16;
+  vtQWord = 17;
+  vtUnicodeString = 18;
   CP_ACP = 0;
   CP_OEMCP = 1;
   CP_UTF16 = 1200;
@@ -62,6 +104,7 @@ function HexStr(Value: Int64; Count: Byte): ShortString; overload;
 function HexStr(Value: Pointer): ShortString; overload;
 function OctStr(Value: Int64; Count: Byte): ShortString;
 function BinStr(Value: Int64; Count: Byte): ShortString;
+function StrPas(P: PAnsiChar): ShortString;
 function Space(Count: Byte): ShortString;
 
 function Hi(B: Byte): Byte; overload; inline;
@@ -193,6 +236,14 @@ function OctStr(Value: Int64; Count: Byte): ShortString;
 begin Result := Digits(QWord(Value), Count, 3) end;
 function BinStr(Value: Int64; Count: Byte): ShortString;
 begin Result := Digits(QWord(Value), Count, 1) end;
+function StrPas(P: PAnsiChar): ShortString;
+var Count: SizeInt;
+begin
+  Count := 0;
+  if P <> nil then while (Count < 255) and (P[Count] <> #0) do Inc(Count);
+  SetLength(Result,Count);
+  if Count > 0 then Move(P^,Result[1],Count)
+end;
 function Space(Count: Byte): ShortString;
 begin
   SetLength(Result, Count);
