@@ -124,3 +124,29 @@ begin
   WriteLn(Length(String(A)), ' ', Length(String(C)))
 end.
 """, "FALSE TRUE FALSE TRUE\n3 1\n")
+
+
+def test_text_to_character_array(compiler, work):
+    check(compiler, work, """program Characters;
+{$mode objfpc}{$H+}
+type TName = array[0..5] of Char; TWideName = array[1..4] of WideChar;
+var a: TName; w: TWideName; s: string; r: record Name: TName end;
+procedure Show(const n: TName);
+begin Writeln(n, ' ', Ord(n[5])) end;
+begin
+  FillChar(a, SizeOf(a), 'x');
+  a := 'abc';
+  Writeln(a, ' ', Ord(a[3]), Ord(a[5]));
+  s := 'hello world';
+  a := s;
+  Writeln(a);
+  a := 'q';
+  Writeln(a, Ord(a[1]));
+  r.Name := 'zz';
+  Writeln(r.Name);
+  w := 'wide';
+  Writeln(w[4], Ord(w[1]));
+  Show('literal')
+end.
+""", "abc 00\nhello \nq0\nzz\ne119\nlitera 97\n")
+    reject(compiler, work, "program Bad; var a: array[0..3] of Char; begin a := 65 end.", "incompatible types")

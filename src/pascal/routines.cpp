@@ -13,7 +13,7 @@ bool routine_keyword(StringView word) {
 
 static String operator_name(At at) {
     StringView name = at->text();
-    for (auto op : {"+", "-", "*", "/", "=", "<>", "<", "<=", ">", ">=", "div", "mod", "and", "or", "xor", "not", "shl", "shr", "in", "><", ":="})
+    for (auto op : {"+", "-", "*", "/", "=", "<>", "<", "<=", ">", ">=", "div", "mod", "and", "or", "xor", "not", "shl", "shr", ":=", "**", "><", "in"})
         if (name == op) return op;
     static const Pair<StringView, StringView> names[] = {
         {"add", "+"}, {"subtract", "-"}, {"multiply", "*"}, {"divide", "/"},
@@ -52,9 +52,10 @@ static void check_operator(Parser& p, Routine* r) {
             return t->str() || t->kind == Kind::Char || ((t->array() || t->kind == Kind::Pointer) && t->base->kind == Kind::Char);
         };
         bool numbers = (a->ordinal() || a->real()) && (b->ordinal() || b->real());
-        if (numbers || (text(a) && text(b)) || (a->pointer() && (b->pointer() || b->kind == Kind::Int)) || a->kind == Kind::Set || b->kind == Kind::Set)
+        bool power = op == "**"; // which has no built-in meaning
+        if (!power && (numbers || (text(a) && text(b)) || (a->pointer() && (b->pointer() || b->kind == Kind::Int)) || a->kind == Kind::Set || b->kind == Kind::Set))
             error(*r->at, "operator requires a record or fixed array operand");
-        p.c.scalar_operators = true;
+        if (!power) p.c.scalar_operators = true;
     }
     if ((op == "=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=") && r->result->kind != Kind::Bool)
         error(*r->at, "comparison operator must return Boolean");
@@ -360,6 +361,7 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
         } else if (is("inline")) { inline_at = next(); r->inline_hint = inline_at->mode.inlining; }
         else if (take("noinline")) r->no_inline = true;
         else if (take("noreturn")) r->no_return = true;
+        else if (c.active_module && c.active_module->builtin && take("iocheck")) r->io_check = true;
         else if (is("varargs")) { varargs_at = next(); r->varargs = true; }
         else if (take("external")) {
             if (r->nested) error(*r->at, "a nested routine cannot be external");

@@ -561,6 +561,13 @@ template<class T, intptr_t N> struct PsArray {
     const T& operator[](intptr_t i) const { return elements[i]; }
 };
 
+template<class A, class C> A ps_char_array(const PsText<C>& s) {
+    A result{};
+    intptr_t n = s.size() < result.size() ? s.size() : result.size();
+    if (n > 0) memcpy(result.elements, s.data(), n * sizeof(C));
+    return result;
+}
+
 // Clear observable elements before delete runs the fixed array's reverse
 // C++ destruction order. The ordinary dispose path still accounts for it.
 template<class T, intptr_t N> void ps_dispose_ordered(PsArray<T,N>* p) {

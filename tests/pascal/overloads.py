@@ -190,3 +190,28 @@ begin
   Real([1]); Real([1.5])
 end.
 """, "variadic\nvariadic\ndynamic\nopen\nvariadic\ninteger\nreal\n")
+
+
+def test_currency_ranking(compiler, work):
+    # Integers prefer Currency to the real types, other reals do not.
+    kinds = ("Currency", "Single", "Double", "Int64", "Integer", "QWord")
+    expected = {
+        ("Currency", "Single"): ("Currency", "Single", "Single", "Currency", "Currency", None),
+        ("Currency", "Double"): ("Currency", "Double", "Double", "Currency", "Currency", "Currency"),
+        ("Currency", "Int64"): ("Currency", "Currency", "Currency", "Int64", "Int64", None),
+        ("Currency", "QWord"): ("Currency", "Currency", "Currency", "Currency", "Currency", "QWord"),
+        ("Single", "Double"): ("Double", "Single", "Double", "Single", "Single", "Single"),
+        ("Double", "Int64"): ("Double", "Double", "Double", "Int64", "Int64", "Int64"),
+    }
+    declarations, calls, output = [], [], ""
+    for (a, b), results in expected.items():
+        for t in (a, b):
+            declarations.append(f"procedure {a}Or{b}(X: {t}); overload; begin Write('{t} ') end;")
+        for kind, result in zip(kinds, results):
+            if result:
+                calls.append(f"{a}Or{b}(V{kind});")
+                output += result + " "
+    header = "program Ranks;\n{$mode objfpc}\nvar " + "".join(f"V{t}: {t} = 1; " for t in kinds) + "\n"
+    header += "\n".join(declarations) + "\n"
+    check(compiler, work, header + "begin " + "\n".join(calls) + " end.\n", output)
+    reject(compiler, work, header + "begin CurrencyOrSingle(VQWord) end.\n", "ambiguous call")

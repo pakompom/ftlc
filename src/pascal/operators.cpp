@@ -138,6 +138,11 @@ bool wide_text(const Type* t) {
 
 } // namespace
 
+// A real constant is a Single if that represents it exactly.
+Type* Parser::real_constant_type(X87Bits v) {
+    return !pos->mode.pc24 && exact_single(v) ? b.single : b.extended;
+}
+
 Expr Parser::unary(At at, Expr e) {
     Type* t = e.type;
     if (e.prepared_call) return prepared_unary(std::move(e), [&](Expr v) { return unary(at, std::move(v)); });
@@ -266,8 +271,9 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     String cpp = operator_text(op);
     Type *l = left.type, *r = right.type;
     if (!l || !r) error(*at, "missing operand for '" + op + "'");
-    if (overloadable(l, r))
+    if (op == "**" || overloadable(l, r))
         if (auto overloaded = operator_call(at, op, {left, right})) return std::move(*overloaded);
+    if (op == "**") error(*at, "no matching '**' operator for '" + display_type(l) + "' and '" + display_type(r) + "'");
     // The elements belong to an array from here on. Saving the operand must
     // not turn them into a set first.
     if (op == "+" && mode.array_operators) {
@@ -591,19 +597,46 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         if ((l->kind != Kind::Int && !l->real()) || (r->kind != Kind::Int && !r->real()) ||
             (!cmp && op != "+" && op != "-" && op != "*" && op != "/")) invalid();
         auto x = real_value(left), y = real_value(right);
+        // The wider real operand sets the precision, and an integer adapts to
+        // the other one. Currency counts as an integer except with itself.
+        auto wide_real = [](Type* t) { return t->real() && !t->currency && t->bytes == 8; };
+        bool single = !mode.pc24 && !mode.excess_precision && !wide_real(l) && !wide_real(r) &&
+            ((l->real() && !l->currency) || (r->real() && !r->currency));
         if (x && y) {
             if (cmp) {
                 int sign = x87_cmp(*x, *y);
                 return ordinal_value(b.boolean, constant_compare(op, sign == 0, sign == 2, sign == 1));
             }
             X87Bits folded;
-            if (!x87_fold(op[0], *x, *y, &folded)) error(*at, "invalid constant real operation");
-            Expr out(b.extended, real_code(folded));
+            if (mode.pc24) {
+                if (!x87_fold(op[0], *x, *y, &folded)) error(*at, "invalid constant real operation");
+            } else {
+                double a = x87_to_f64(*x), d = x87_to_f64(*y);
+                double value = op == "+" ? a + d : op == "-" ? a - d : op == "*" ? a * d : a / d;
+                folded = x87_from_double(single ? double(float(value)) : value);
+            }
+            Expr out(single ? b.single : b.extended, real_code(folded));
             out.real = folded;
             out.demand = {0, true, true};
             return out;
         }
+        // Currency stays exact with integers. Any other real operand and
+        // every division use Double.
+        if ((l->currency || r->currency) && op != "/" && (l->currency || l->kind == Kind::Int) && (r->currency || r->kind == Kind::Int))
+        {
+            // A product needs no scaling of the integer, which can be large.
+            auto scaled = [&](Expr& e) { return op == "*" && !e.type->currency ? "(int64_t)(" + e.code + ")" : convert(e, b.currency).code; };
+            String a = scaled(left), d = scaled(right);
+            if (!cmp && mode.overflow_check) return result(b.currency, "ps_currency_checked<'" + op + "'>(" + a + "," + d + ")");
+            return result(cmp ? b.boolean : b.currency, op == "*" && !l->currency ? "(" + d + "*" + a + ")" : infix(a, d));
+        }
+        // Equality with a variable real rounds that to a Currency.
+        if ((op == "=" || op == "<>") && (l->currency || r->currency) && !x && !y)
+            return result(b.boolean, infix(convert(left, b.currency).code, convert(right, b.currency).code));
         String xa = left.code, ya = right.code;
+        if (single) return result(cmp ? b.boolean : b.single, "((float)" + infix("(float)(" + xa + ")", "(float)(" + ya + ")") + ")");
+        if (l->currency) xa = "(double)(" + xa + ")";
+        if (r->currency) ya = "(double)(" + ya + ")";
         if (mode.pc24) {
             String xt = x ? pc24_tail(left.origin ? left.origin : at, *x, cmp) : "0.0";
             String yt = y ? pc24_tail(right.origin ? right.origin : at, *y, cmp) : "0.0";

@@ -275,6 +275,7 @@ struct Type {
     i64 bytes = 0;
     int first_bit = 0; // the element that a set's storage starts with
     bool uns = false, packed = false, wide = false, extended = false;
+    bool currency = false; // Float with four fixed decimals, stored as an integer
     bool pointer_math = false; // retained from the ^T declaration, independent of the current switch
     int alignment = 8;
     Scope* members = nullptr;
@@ -414,6 +415,7 @@ inline bool compatible_ordinal(Type* a, Type* b) {
 // cannot establish type identity (e.g. Single, Integer and Cardinal).
 bool same_storage(Type* a, Type* b);
 bool inherits(Type* source, Type* target, u32 limit = UINT32_MAX);
+bool character_array(const Type* t);
 // Old-style objects convert to an ancestor by value, reference and pointer.
 inline bool object_upcast(Type* source, Type* target) {
     if (source->kind == Kind::Pointer && target->kind == Kind::Pointer) source = source->base, target = target->base;
@@ -462,6 +464,7 @@ struct Routine {
     bool accessor_body = false;
     bool saved_selector = false;
     generic::Instance* instance = nullptr; // specialized routine, named by its own scope
+    bool io_check = false; // a library routine that can set IOResult
     bool class_init = false; // class constructor or destructor, run by its unit
     unsigned specialization_depth = 0;
     unsigned locals = 0;
@@ -545,7 +548,7 @@ struct Module : Names {
 
 struct Builtins {
     Type *nothing, *untyped, *nil, *boolean, *ch, *wch, *str, *wide, *ptr, *pchar, *pwide;
-    Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended;
+    Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended, *currency;
     Type *object, *metaclass, *vararg, *set, *text_file, *binary_file, *pending_type;
 };
 
@@ -556,7 +559,6 @@ struct Compiler {
     Vec<Resource> resources;
     Builtins b{};
     Scope system;
-    Scanned system_text;
     Vec<Unique<Token>> synthetics;
     Vec<Unique<DefaultArgument>> default_values;
     Vec<Unique<Vec<Symbol*>>> overload_sets;
@@ -750,6 +752,7 @@ struct Parser {
     Expr overload_set(Vec<Symbol*> found, At at);
     unsigned generic_depth = 0;
     bool pending_angle = false;
+    Type* real_constant_type(X87Bits v);
     bool overloadable(const Type* a, const Type* b) const {
         return c.scalar_operators || a->operator_operand() || b->operator_operand();
     }
@@ -777,6 +780,7 @@ struct Parser {
     Expr concatenate(Expr left, Expr right, Type* t);
     Expr intrinsic(const String& name, Vec<Expr> args, At at = nullptr);
     Expr convert(Expr e, Type* t, bool cast = false);
+    Expr variant_argument(Expr e);
     Expr initialize(Type* t);
     Expr constant_value(Type* expected = nullptr);
     Assignment assignment(Expr dest, Expr value);

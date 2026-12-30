@@ -1,5 +1,6 @@
 #include <bit>
 #include <cmath>
+#include <compare>
 #include <cstdint>
 #include <ctime>
 #include <limits>
@@ -82,6 +83,60 @@ inline unsigned ps_bit_scan(std::uint64_t x, bool reverse) {
     if (!x) return 255;
     return reverse ? std::bit_width(x) - 1 : std::countr_zero(x);
 }
+
+// Currency counts ten-thousandths in 64 bits. Products are exact before they
+// are rounded, half to even as everywhere else.
+struct PsCurrency {
+    std::int64_t value;
+    PsCurrency() = default;
+    static constexpr PsCurrency raw(std::int64_t n) { PsCurrency c{}; c.value = n; return c; }
+    template<class T> requires std::is_arithmetic_v<T> explicit PsCurrency(T x) {
+        if constexpr (std::is_integral_v<T>) value = std::int64_t(std::uint64_t(x) * 10000);
+        else value = scale(x);
+    }
+    static std::int64_t scale(double x) {
+        x = std::nearbyint(x * 10000);
+        return x >= 0x1p63 ? INT64_MAX : x < -0x1p63 ? INT64_MIN : std::int64_t(x);
+    }
+    template<class T> requires std::is_arithmetic_v<T> explicit operator T() const {
+        if constexpr (std::is_integral_v<T>) return T(value / 10000);
+        else return T(double(value) / 10000);
+    }
+    static std::int64_t round(__int128 n) {
+        __int128 whole = n / 10000;
+        int rest = int(n % 10000);
+        if (rest < 0) rest = -rest;
+        if (rest > 5000 || (rest == 5000 && (whole & 1))) whole += n < 0 ? -1 : 1;
+        return std::int64_t(whole);
+    }
+    PsCurrency operator-() const { return raw(-value); }
+    PsCurrency operator+(PsCurrency x) const { return raw(value + x.value); }
+    PsCurrency operator-(PsCurrency x) const { return raw(value - x.value); }
+    PsCurrency operator*(std::int64_t n) const { return raw(std::int64_t(std::uint64_t(value) * std::uint64_t(n))); }
+    PsCurrency operator*(PsCurrency x) const { return raw(round(__int128(value) * x.value)); }
+    auto operator<=>(const PsCurrency& x) const = default;
+};
+// The left operand of a product with an integer can be that integer.
+template<char Op, class A, class B> PsCurrency ps_currency_checked(A a, B b) {
+    __int128 x, y;
+    if constexpr (std::is_integral_v<A>) x = a; else x = a.value;
+    if constexpr (std::is_integral_v<B>) y = b; else y = b.value;
+    __int128 n = Op == '+' ? x + y : Op == '-' ? x - y : x * y;
+    if (Op == '*' && std::is_same_v<A, B>) {
+        if (n / 10000 != std::int64_t(n / 10000)) ps_int_overflow();
+        n = PsCurrency::round(n);
+    }
+    if (n != std::int64_t(n)) ps_int_overflow();
+    return PsCurrency::raw(std::int64_t(n));
+}
+inline PsCurrency ps_abs(PsCurrency x) { return x.value < 0 ? -x : x; }
+inline PsCurrency ps_sqr(PsCurrency x) { return x * x; }
+inline PsCurrency ps_int(PsCurrency x) { return PsCurrency::raw(x.value / 10000 * 10000); }
+inline PsCurrency ps_frac(PsCurrency x) { return PsCurrency::raw(x.value % 10000); }
+inline std::int64_t ps_trunc(PsCurrency x) { return x.value / 10000; }
+inline std::int64_t ps_round(PsCurrency x) { return PsCurrency::round(x.value); }
+
+template<class T> inline T ps_popcount(T x) { return T(__builtin_popcountll(x)); }
 
 template<class T> inline T ps_sqr(T a) { return a * a; }
 inline double ps_frac(double x) { return x - std::trunc(x); }

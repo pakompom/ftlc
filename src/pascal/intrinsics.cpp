@@ -17,11 +17,11 @@ bool is_intrinsic(StringView name) {
         "getmem", "allocmem", "freemem", "reallocmem", "move", "new", "dispose",
         "fillchar", "fillbyte", "fillword", "filldword", "fillqword",
         "indexchar", "indexbyte", "indexword", "indexdword", "indexqword",
-        "comparemem", "comparechar", "comparebyte", "compareword", "comparedword",
+        "comparechar", "comparebyte", "compareword", "comparedword",
         "initcriticalsection", "donecriticalsection", "entercriticalsection", "leavecriticalsection",
         "tryentercriticalsection", "interlockedincrement", "interlockeddecrement", "interlockedcompareexchange",
         "length", "setlength", "copy", "delete", "insert", "pos", "setstring", "uniquestring", "concat",
-        "include", "exclude", "stringofchar", "upcase", "strlen", "strpas", "strcomp", "ansistrcomp",
+        "include", "exclude", "stringofchar", "upcase", "strlen",
         "utf8encode", "utf8decode", "widechartostring", "ntole", "leton", "getfpcheapstatus",
         "getcurrentthreadid", "getprocessid", "hinstance", "setcodepage", "stringcodepage", "setmultibyteconversioncodepage"
     };
@@ -61,14 +61,16 @@ static X87Bits constant_sqrt(X87Bits v) {
     return {root, u16(16383 + (exponent >> 1))};
 }
 
-static Optional<Expr> fold_real(Builtins& b, const String& name, X87Bits v) {
+// Constants fold in Double. LEGACYPC24 code computed them on the x87.
+static Optional<Expr> fold_real(Builtins& b, const String& name, X87Bits v, bool x87) {
+    if (!x87) v = x87_from_double(x87_to_f64(v));
     if (name == "abs") {
         v.se &= 0x7fff;
         return real_constant(b.extended, v);
     }
     if (name == "sqr") {
-        X87Bits squared;
-        if (x87_fold('*', v, v, &squared)) return real_constant(b.extended, squared);
+        X87Bits squared = x87_from_double(x87_to_f64(v) * x87_to_f64(v));
+        if (!x87 || x87_fold('*', v, v, &squared)) return real_constant(b.extended, squared);
         return {};
     }
     bool integer = name == "round" || name == "trunc";
@@ -147,7 +149,7 @@ static String type_name(Type* t) {
     if (t->name == "string") return "AnsiString";
     for (auto name : {"ShortInt","Byte","SmallInt","Word","Int64","QWord","Boolean","ByteBool","WordBool",
                       "LongBool","Char","WideChar","Single","Double","WideString","ShortString","Pointer",
-                      "PChar","PWideChar","TVarRec","TRTLCriticalSection","Text"})
+                      "PChar","PWideChar","TRTLCriticalSection","Text","Currency","Comp"})
         if (fold(name) == t->name) return name;
     return t->name;
 }
@@ -645,7 +647,8 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     };
     if (name == "abs" || name == "sqr") {
         numeric();
-        if (a.real) if (auto folded = intr::fold_real(b, name, *a.real)) return *folded;
+        if (a.real) if (auto folded = intr::fold_real(b, name, *a.real, pc)) return *folded;
+        if (t->currency) return pure(t, "ps_" + name + "(" + x + ")", 1);
         Type* r = t->ordinal() && t->bytes < 4 ? b.i32 : t == b.u32 && !pos->mode.integer32 ? b.i64 : t;
         if (a.constant) {
             u64 v = u64(a.value);
@@ -660,7 +663,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     }
     if (name == "round" || name == "trunc") {
         numeric();
-        if (a.real) if (auto folded = intr::fold_real(b, name, *a.real)) return *folded;
+        if (a.real) if (auto folded = intr::fold_real(b, name, *a.real, pc)) return *folded;
         if (t->kind == Kind::Int) return convert(a, b.i64); // exact, unlike a Double
         return pure(b.i64, "ps_" + name + "(" + x + ")", 0x1c03);
     }
@@ -675,7 +678,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         if (input) {
             if (pc && name == "sqrt" && !input->top_exponent() && (input->zero() || !(input->se & 0x8000)))
                 return intr::real_constant(b.extended, intr::constant_sqrt(*input));
-            if (auto folded = intr::fold_real(b, name, *input)) return *folded;
+            if (auto folded = intr::fold_real(b, name, *input, pc)) return *folded;
             if (constant_context && name != "int" && name != "frac") {
                 double v = x87_to_f64(*input);
                 double value = name == "sin" ? std::sin(v) : name == "cos" ? std::cos(v) :
@@ -684,6 +687,7 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
                 return intr::real_constant(b.extended, x87_from_double(value));
             }
         }
+        if (t->currency && (name == "int" || name == "frac")) return pure(t, "ps_" + name + "(" + x + ")", 1);
         String fn;
         if (pc && name == "sqrt")
             return pure(b.extended, (mode.compact ? "ps_pc_shared_sqrt((" : "ps_pc_sqrt((") + x + "))", 1);
@@ -701,6 +705,8 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         String tail;
         if (pc && name == "exp" && a.real)
             tail = "," + real_code(real_residual(*a.real, x87_to_f64(*a.real)));
+        // The square root of a Single is one too.
+        if (!pc && name == "sqrt" && t->real() && t->bytes == 4 && !a.real) return pure(b.single, "std::sqrt(" + x + ")", 1);
         return pure(b.extended, fn + "((double)(" + x + ")" + tail + ")", 1);
     }
     if (name == "new" || name == "dispose") {
@@ -760,10 +766,6 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         if (!fill) return pure(b.i64, "ps_index<" + item->cpp + ">(" + address(a) + params);
         String fn = item == b.u8 ? "ps_fill" : "ps_fill_words<" + item->cpp + ">";
         return action(fn + "(&(" + var(0) + ")" + params);
-    }
-    if (name == "comparemem") {
-        exact(3);
-        return pure(b.boolean, "ps_equal(" + as(0, b.ptr) + "," + as(1, b.ptr) + "," + integer(2) + ")");
     }
     if (name.starts_with("compare")) {
         exact(3);
@@ -912,38 +914,16 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         return pure(ch->wide ? b.wide : b.str, "ps_repeat((" + ch->cpp + ")(" + as(0, ch)
             + ")," + integer(1) + ")");
     }
-    if (name == "strpas") {
+    if (name == "strlen" || name == "widechartostring") {
         exact(1);
-        // System and Strings return at most 255 bytes. SysUtils supplies
-        // separate overloads returning managed narrow and wide strings.
-        Type* out = c.system.local("shortstring")->type;
-        if (t->kind == Kind::Array) {
-            if (t->base != b.ch || t->low != 0) error(site(0), "StrPas expects a PAnsiChar");
-            return convert(a, out);
-        }
-        return pure(out, out->cpp + "(" + as(0, b.pchar) + ")");
-    }
-    if (name == "strlen" || name == "strcomp" || name == "ansistrcomp" || name == "widechartostring") {
-        bool compare = name.ends_with("strcomp");
-        exact(compare ? 2 : 1);
-        bool wide = name == "widechartostring";
-        for (const auto& arg : args) {
-            Type* ty = arg.type;
-            wide |= ty->wide || ((ty->kind == Kind::Pointer || ty->kind == Kind::Array)
-                && ty->base && ty->base->kind == Kind::Char && ty->base->wide);
-        }
-        auto chars = [&](usize i) {
-            // A full fixed array or ShortString need not be NUL terminated.
-            Type* ty = args[i].type;
-            if (ty->kind == Kind::Array || ty->kind == Kind::ShortString ||
-                (ty->kind == Kind::Pointer && ty->base->kind == Kind::Char && ty->base->wide != wide))
-                return "(" + as(i, wide ? b.wide : b.str) + ").data()";
-            return as(i, wide ? b.pwide : b.pchar);
-        };
-        if (compare)
-            return pure(b.i32, "ps_strcomp(" + chars(0) + "," + chars(1) + "," + flag(name == "ansistrcomp") + ")");
-        if (name == "strlen") return pure(b.i64, "ps_strlen(" + chars(0) + ")");
-        return pure(b.str, "PsStr(PsWide(" + chars(0) + "))");
+        bool wide = name == "widechartostring" || t->wide ||
+            ((t->kind == Kind::Pointer || t->kind == Kind::Array) && t->base && t->base->kind == Kind::Char && t->base->wide);
+        // A full fixed array or ShortString need not be NUL terminated.
+        String chars = t->kind == Kind::Array || t->kind == Kind::ShortString ||
+                (t->kind == Kind::Pointer && t->base->kind == Kind::Char && t->base->wide != wide)
+            ? "(" + as(0, wide ? b.wide : b.str) + ").data()" : as(0, wide ? b.pwide : b.pchar);
+        if (name == "strlen") return pure(b.i64, "ps_strlen(" + chars + ")");
+        return pure(b.str, "PsStr(PsWide(" + chars + "))");
     }
     if (name == "utf8encode" || name == "utf8decode") {
         exact(1);

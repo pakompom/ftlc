@@ -36,10 +36,6 @@ struct Rank {
 
 static Type* argument_type(Compiler& c, const Expr& e) {
     if (e.is_type && e.type->kind == Kind::Class) return c.meta(e.type);
-    if (e.literal && e.real) {
-        double d = x87_to_f64(*e.real);
-        return (double)(float)d == d ? c.b.single : c.b.dbl;
-    }
     if (e.untyped_address || e.type == c.b.nil) return c.b.ptr;
     return e.type;
 }
@@ -90,7 +86,8 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
         if (same_storage(a, t->base)) return Convert1;
         return Invalid;
     }
-    if (same_storage(a, t)) return Equivalent;
+    // Extended is another name for Double.
+    if (same_storage(a, t)) return a->real() && t->real() ? Exact : Equivalent;
     if (object_upcast(a, t)) return Convert1;
     if (ref) return Invalid;
     if (a->kind == Kind::Int && t->kind == Kind::Int) {
@@ -102,9 +99,15 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
     }
     if (a->ordinal() && t->ordinal()) return compatible_ordinal(a, t) ? Convert1 : Invalid;
     if (a->real() && t->real()) {
+        // A Currency argument prefers Double, which keeps more of its digits.
+        // Any other real type is nearer to a real than to a Currency.
+        if (a->currency || t->currency) return a->currency && t->bytes == 4 ? Convert3 : Convert2;
         rank.precision += t->bytes < a->bytes ? 16 : 1;
         return Equivalent;
     }
+    // Every integer but a large QWord has an exact counterpart in Currency's
+    // Int64, so it goes before the real types, which can round.
+    if (a->kind == Kind::Int && t->currency) return a->uns && a->bytes == 8 ? Convert3 : Convert1;
     if (a->kind == Kind::Int && t->real()) return t->bytes == 4 ? Convert3 : Convert4;
     if (arg.type == c.b.nil && (t->kind == Kind::Proc || t->kind == Kind::Interface ||
                                 t->kind == Kind::Dynamic || t->pointer())) return Convert1;
@@ -125,6 +128,8 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
         if ((a->kind == Kind::Pointer || a->kind == Kind::Array) && a->base->kind == Kind::Char)
             return t->wide == a->base->wide ? Convert1 : Convert3;
     }
+    if (character_array(t) && a->str()) return Convert1;
+    if (character_array(t) && a->kind == Kind::Char && arg.constant) return Convert2;
     if (t->kind == Kind::Pointer && t->base->kind == Kind::Char) {
         if (a->kind == Kind::Char && arg.constant) return t->base->wide ? Convert2 : Convert1;
         if (a->str() && arg.literal) return t->base->wide == a->wide ? Convert2 : Convert3;
@@ -716,6 +721,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         }
         code += ")";
     }
+    if (r && r->io_check && call_at->mode.io_check) code = "(" + code + ",ps_io_check())";
     prefix += finalize;
     u32 plan = 0;
     if (delphi && selector) {

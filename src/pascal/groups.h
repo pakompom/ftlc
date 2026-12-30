@@ -69,6 +69,7 @@ private:
 
     bool local_prototype(const Routine* r) const;
     bool importable(const Routine* r) const;
+    bool on_demand(Routine* r) const;
     void bind(Routine* r, Body& out);
     void examine(Routine* r);
     void check_unused_generics(usize group);

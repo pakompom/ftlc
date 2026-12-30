@@ -421,6 +421,7 @@ struct Binder {
             return;
         }
         if (p.is("+=") || p.is("-=") || p.is("*=") || p.is("/=")) {
+            if (!p.pos->mode.c_operators) p.fail("'" + p.pos->text() + "' requires {$COPERATORS ON}");
             if (!lhs.writable()) error(*start, "expected writable target for compound assignment");
             s.op = Op::Update;
             Token op = *p.next();
