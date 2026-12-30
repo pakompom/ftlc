@@ -221,6 +221,7 @@ static void property(Parser& p, Type* t, bool class_member) {
             error(*at, "property default must fit in 32 bits");
         p.convert(std::move(value), type);
     } else p.take("nodefault");
+    if (t->kind == Kind::Class && !class_member && p.take("implements")) implements(p, t, prop);
     p.expect(";");
     if (p.take("default")) {
         if (prop->indices.empty()) error(*id, "default property must be indexed");
@@ -232,19 +233,6 @@ static void property(Parser& p, Type* t, bool class_member) {
         prop->default_property = true;
         t->default_prop = prop;
     }
-}
-
-static String interface_guid(At id, bool raw) {
-    if (raw && id->kind == TK::Text && !id->text().empty()) return id->text(); // any name will do
-    String guid = fold(id->text());
-    bool valid = id->kind == TK::Text && guid.size() == 38 && guid.front() == '{' && guid.back() == '}';
-    for (usize i = 1; valid && i < 37; ++i) {
-        char c = guid[i];
-        if (i == 9 || i == 14 || i == 19 || i == 24) valid = c == '-';
-        else valid = ('0' <= c && c <= '9') || ('a' <= c && c <= 'f');
-    }
-    if (!valid) error(*id, "expected interface GUID of the form '{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}'");
-    return guid;
 }
 
 bool visibility(Parser& p) {
@@ -314,12 +302,12 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         type->base->has_helpers = true;
         p.scope->helpers.push_back({type, p.c.binding_limit()});
     }
-    if (k == Kind::Class) type->base = p.b.object;
+    if (k == Kind::Class && type != p.b.object) type->base = p.b.object;
     if (k == Kind::Interface && keyword->mode.raw_interfaces) {
         type->raw_interface = true;
         type->cpp = "PsRawInterface";
     } else if (k == Kind::Interface) {
-        if (auto* root = p.c.system.local("iinterface")) type->base = root->type;
+        type->base = p.b.iinterface; // nullptr for that one itself
     }
     if (keyword->text() == "objcclass") {
         p.expect("external");
@@ -349,23 +337,27 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
                 if (t == type) error(*id, "circular inheritance");
             if (k == Kind::Class && parent->kind == Kind::Interface) type->interfaces.push_back(parent);
             else type->base = parent;
-            if (k == Kind::Interface && type->raw_interface != parent->raw_interface)
-                error(*id, "an interface and its ancestor must both be COM or both CORBA");
+            if (k == Kind::Interface) {
+                type->raw_interface = parent->raw_interface;
+                type->cpp = parent->cpp;
+            }
             while (p.take(",")) type->interfaces.push_back(ancestor());
             p.expect(")");
             // "class(TBase);" defines a fieldless subclass. "class;" is a forward declaration.
             if (p.is(";")) return type;
         }
         if (k == Kind::Interface && p.take("[")) {
-            type->guid = interface_guid(p.next(), type->raw_interface);
+            type->guid = interface_guid(p, type->raw_interface);
             p.expect("]");
         }
     }
     Scope* enclosing = p.scope;
     p.scope = type->members;
     while (!p.take("end")) {
-        if (assertion(p) || p.take(";")) continue;
+        if (assertion(p) || p.take(";") || method_resolution(p, type)) continue;
         bool strict = (p.peek(1) == "private" || p.peek(1) == "protected") && p.take("strict");
+        if (k == Kind::Interface && !p.is("property") && !p.is("procedure") && !p.is("function"))
+            p.fail("an interface only has methods and properties");
         if (visibility(p)) {
             if (p.is("private")) p.scope->visibility = strict ? Visibility::StrictPrivate : Visibility::Private;
             else if (p.is("protected")) p.scope->visibility = strict ? Visibility::StrictProtected : Visibility::Protected;

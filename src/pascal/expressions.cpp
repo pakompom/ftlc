@@ -170,6 +170,7 @@ static Expr symbol(Parser& p, Symbol* s, At at) {
 
 static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nullptr) {
     p.scope->require_access(sym, at, accessor, base.type);
+    base = p.hold(std::move(base));
     if (sym->composed) {
         // Composition exposes members with the visibility of "contains".
         // Its backing field can independently be strict private.
@@ -1060,6 +1061,16 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
     }
 }
 
+String Compiler::read_property(Type* owner, const String& self, Symbol* prop, Type* as) {
+    Parser p(*this, owner->members, prop->at, prop->at + 1);
+    Expr e(prop->type, {});
+    e.sym = prop;
+    e.owner = owner;
+    e.receiver = self;
+    e.origin = prop->at;
+    return p.convert(expr::property(p, std::move(e), prop->reader, false), as).code;
+}
+
 Expr Parser::expression(int min_precedence, Type* expected, Designator context) {
     At start = pos;
     Expr e = primary(expected);
@@ -1083,6 +1094,17 @@ Expr Parser::expression(int min_precedence, Type* expected, Designator context) 
     return e;
 }
 
+// Whether a call can produce its interface directly in this variable: one of
+// the routine that the call itself does not use.
+static bool receives(const Expr& dest, const Expr& value) {
+    Symbol* s = dest.sym;
+    Routine* r = s && dest.code == s->cpp ? s->frame() : nullptr;
+    if (!r || value.code.find(s->cpp) != String::npos) return false;
+    for (const Param& p : r->params)
+        if (p.name == s->name) return p.pass == Pass::Value;
+    return true;
+}
+
 Assignment Parser::assignment(Expr dest, Expr value) {
     At target = dest.origin ? dest.origin : pos;
     if (dest.readonly) error(*target, "cannot modify a read-only value");
@@ -1102,6 +1124,7 @@ Assignment Parser::assignment(Expr dest, Expr value) {
         warn_at(Warn::SelfAssign, *target, "'" + dest.sym->at->spelling() + "' is assigned to itself");
     access(dest, Access::Write);
     Expr rhs = convert(std::move(value), dest.type);
+    if (rhs.interface_result && !receives(dest, rhs)) rhs = hold(std::move(rhs));
     if (rhs.concat && !dest.effect && rhs.concat->parts[0].code == dest.code && dest.write.empty() && !dest.borrow) {
         // Appending can reuse the destination's own block.
         String append = "ps_assign_concat<" + String(dest.type->wide ? "char16_t" : "char") + ">(" + dest.code + "," + rhs.concat->list() + ")";

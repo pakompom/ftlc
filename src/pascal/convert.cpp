@@ -90,6 +90,13 @@ bool inherits(Type* source, Type* target, u32 limit) {
     return false;
 }
 
+// Whether the class or an ancestor lists exactly this interface.
+bool implements(Type* t, Type* iface, u32 limit) {
+    for (; t && t->completed_at <= limit; t = t->base)
+        if (std::ranges::contains(t->interfaces, iface)) return true;
+    return false;
+}
+
 // Native string literals have static storage. In particular a PWideChar
 // assigned a literal must outlive the expression that initialized it.
 String wide_literal(const Vec<u16>& units) {
@@ -175,10 +182,14 @@ static String method_value(Routine* r, const Expr& e, Type* t) {
     else if (!r->class_method && r->owner->record_receiver() && self != "ps_self") self = "ps_record_self(" + self + ")";
     String fn = "(PsCode)&" + r->cpp;
     if (r->slot >= 0 && !e.inherited) {
-        String get = "ps_method(" + self + "," + std::to_string(r->slot) + ")";
-        if (e.effect) return "([&](){auto ps_obj=(" + self + ");return " + t->cpp +
-            "(ps_method(ps_obj," + std::to_string(r->slot) + "),ps_obj);}())";
-        fn = get;
+        bool iface = r->owner->kind == Kind::Interface;
+        auto get = [&](const String& obj) {
+            return iface ? "ps_interface_code(" + obj + "," + r->owner->interface_id() + "," + std::to_string(r->slot) + ")"
+                         : "ps_method(" + obj + "," + std::to_string(r->slot) + ")";
+        };
+        if (iface) self = "((PsObject*)(" + self + "))";
+        if (e.effect) return "([&](){auto ps_obj=(" + self + ");return " + t->cpp + "(" + get("ps_obj") + ",ps_obj);}())";
+        fn = get(self);
     }
     return t->cpp + "(" + fn + "," + self + ")";
 }
@@ -217,6 +228,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         if (!e.write.empty()) e.write = name;
         return project(convert(std::move(e), t, cast), {std::move(source)}, {name});
     }
+    if (t != from) e = hold(std::move(e));
     auto result = [&](String code) {
         Expr r(t, std::move(code));
         r.effect = e.effect;
@@ -292,9 +304,10 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return proc;
     }
     if (t == b.vararg && from != t) return variant_argument(std::move(e));
+    if (t == b.guid && !cast && e.literal && from->str())
+        if (String guid = guid_text(e.text); !guid.empty()) return c.guid_value(guid);
+    if (e.is_type && from->kind == Kind::Interface && !cast && t != from) return convert(c.interface_value(from), t);
     if (e.is_type) {
-        if (from->kind == Kind::Interface && t == b.pchar)
-            return result("((char*)" + from->interface_id() + ")");
         if (from->kind == Kind::Class && (t->kind == Kind::ClassRef || t == b.ptr)) {
             if (!cast && t != b.ptr && !inherits(from, t->base, binding_limit)) invalid();
             return result(from->class_table());
@@ -343,9 +356,20 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     }
     if (t->kind == Kind::Interface) {
         if (from == b.nil) return result(t->cpp + "{}");
+        if (cast && from->kind == Kind::Pointer) return result(t->cpp + "((PsObject*)(" + e.code + "))");
         if (from->kind != Kind::Class && from->kind != Kind::Interface) invalid();
-        if (!cast && !inherits(from, t, binding_limit)) invalid();
-        return result("ps_interface<" + t->cpp + ">((PsObject*)(" + e.code + ")," + t->interface_id() + ")");
+        if (from->kind == Kind::Class ? !implements(from, t, binding_limit) : !cast && !inherits(from, t, binding_limit)) invalid();
+        // An interface already holds an object that has its ancestors.
+        if (from->kind == Kind::Interface && inherits(from, t)) return result(t->cpp + "((PsObject*)(" + e.code + "))");
+        Expr r = result((from->kind == Kind::Interface ? "ps_other_interface<" : "ps_interface<") + t->cpp + ">((PsObject*)(" + e.code + ")," + t->interface_id() + ")");
+        r.interface_result = cast && !t->raw_interface;
+        return r;
+    }
+    if (cast && from->kind == Kind::Interface && (t->kind == Kind::Pointer || (t->kind == Kind::Int && t->bytes == 8))) {
+        // The object it holds is all there is to an interface.
+        Expr r = result((e.lvalue ? "(*(" + t->cpp + "*)&(" : "((" + t->cpp + ")(PsObject*)(") + e.code + "))");
+        r.lvalue = e.lvalue;
+        return r;
     }
     if (from == b.nil) {
         if (t->kind == Kind::Dynamic || (t->kind == Kind::Proc && !t->plain_code())) return result(t->cpp + "{}");
@@ -624,6 +648,7 @@ Expr Parser::constant_value(Type* expected) {
     constant_context = true;
     Expr value = expression(0, expected);
     constant_context = false;
+    if (value.is_type && value.type->kind == Kind::Interface) value = c.interface_value(value.type);
     // A typed declaration can store an address fixed by the linker. An
     // untyped constant must be usable as a compile-time value at every use.
     Symbol* s = value.storage;

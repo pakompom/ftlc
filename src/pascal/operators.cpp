@@ -269,6 +269,8 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     if (right.bare_routine() || (mode.delphi && right.type && right.type->kind == Kind::Proc && !right.is_type))
         right = call(std::move(right), {});
     String cpp = operator_text(op);
+    left = hold(std::move(left));
+    right = hold(std::move(right));
     Type *l = left.type, *r = right.type;
     if (!l || !r) error(*at, "missing operand for '" + op + "'");
     if (op == "**" || overloadable(l, r))
@@ -356,11 +358,14 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         if (left.is_type) invalid();
         if (l->kind != Kind::Class && l->kind != Kind::Nil && l->kind != Kind::Interface) invalid();
         if (r->kind == Kind::Interface && right.is_type) {
+            if (r->guid.empty()) error(*at, "interface '" + display_type(r) + "' has no GUID to ask for");
             String iid = r->interface_id();
             String args = "((PsObject*)(" + left.code + ")," + iid + ")";
             if (op == "is") return result(b.boolean, "ps_supports" + args);
             effect = true;
-            return result(r, "ps_interface" + args);
+            Expr out = result(r, (l->kind == Kind::Interface ? "ps_other_interface<" : "ps_class_interface<") + r->cpp + ">" + args);
+            out.interface_result = !r->raw_interface;
+            return hold(std::move(out));
         }
         Type* target = r->kind == Kind::ClassRef ? r->base : r;
         if (!target || target->kind != Kind::Class || (!right.is_type && r->kind != Kind::ClassRef)) invalid();

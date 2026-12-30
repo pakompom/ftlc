@@ -3,85 +3,16 @@
 
 namespace Ftl::Pascal {
 
+// Library types refer to these before System declares their members.
 void Compiler::setup_objects() {
     Type* obj = b.object = type(Kind::Class, synthetic("TObject"));
     obj->name = "tobject";
     obj->tag = "PsObject";
     obj->cpp = "PsObject*";
-    obj->members = scope(&system);
-    obj->members->owner = obj;
     obj->bytes = 8;
     b.metaclass = meta(obj);
     define(&system, obj->at, Role::Type, obj);
     define(&system, synthetic("TClass"), Role::Type, b.metaclass);
-    Type* method = type(Kind::Record, synthetic("TMethod"));
-    method->members = scope(&system);
-    method->members->owner = method;
-    for (auto name : {"Code", "Data"})
-        method->fields.push_back(define(method->members, synthetic(name), Role::Field, b.ptr));
-    define(&system, method->at, Role::Type, method);
-
-    Type* owner = obj;
-    auto add = [&](String name, String cpp, Type* result, bool is_class, bool virt, Type* arg = nullptr) {
-        auto* r = routine(synthetic(name));
-        r->name = fold(name);
-        r->owner = owner;
-        r->result = result;
-        r->class_method = is_class;
-        r->is_virtual = virt;
-        r->constructor = name == "Create";
-        r->destructor = name == "Destroy";
-        r->external = true;
-        r->external_name = cpp;
-        if (arg) r->params.push_back({synthetic("AClass"), "aclass", arg});
-        r->cpp = cpp;
-        r = declare(owner->members, r, true);
-        r->cpp = cpp;
-        return r;
-    };
-    // The runtime invokes these five virtual slots around construction and destruction.
-    add("Destroy", "ps_object_destroy", b.nothing, false, true);
-    add("NewInstance", "ps_new_instance", obj, true, true);
-    add("FreeInstance", "ps_free_instance", b.nothing, false, true);
-    add("AfterConstruction", "ps_after_construction", b.nothing, false, true);
-    add("BeforeDestruction", "ps_before_destruction", b.nothing, false, true);
-    add("Create", "ps_object_create", b.nothing, false, false);
-    add("Free", "ps_free", b.nothing, false, false);
-    add("ClassName", "ps_class_name", b.str, true, false);
-    add("ClassType", "ps_class_type", b.metaclass, true, false);
-    add("ClassParent", "ps_class_parent", b.metaclass, true, false);
-    add("InstanceSize", "ps_instance_size", b.i64, true, false);
-    add("InheritsFrom", "ps_inherits", b.boolean, true, false, b.metaclass);
-
-    Type* iface = type(Kind::Interface, synthetic("IInterface"));
-    iface->guid = "{00000000-0000-0000-c000-000000000046}";
-    iface->members = scope(&system);
-    iface->members->owner = iface;
-    define(&system, iface->at, Role::Type, iface);
-    define(&system, synthetic("IUnknown"), Role::Type, iface);
-
-    Type* impl = type(Kind::Class, synthetic("TInterfacedObject"));
-    impl->tag = "PsInterfacedObject";
-    impl->cpp = "PsInterfacedObject*";
-    impl->base = obj;
-    impl->members = scope(&system);
-    impl->members->owner = impl;
-    impl->interfaces.push_back(iface);
-    define(&system, impl->at, Role::Type, impl);
-    define(&system, synthetic("TInterfacedClass"), Role::Type, meta(impl));
-    auto* refs = define(impl->members, synthetic("FRefCount"), Role::Field, b.i32);
-    refs->cpp = "ps_refs";
-    impl->fields.push_back(refs);
-    define(impl->members, synthetic("RefCount"), Role::Property, b.i32)->reader = {impl, {refs}};
-    for (auto* t : {iface, impl}) {
-        owner = t;
-        auto* query = add("QueryInterface", "ps_query", b.i32, false, false);
-        query->params = {{synthetic("IID"), "iid", b.pchar}, {synthetic("Obj"), "obj", b.untyped, Pass::Out}};
-        add("_AddRef", "ps_add_ref", b.i32, false, false);
-        add("_Release", "ps_release", b.i32, false, false);
-    }
-    add("NewInstance", "ps_iface_new", obj, true, true)->is_override = true;
-    add("AfterConstruction", "ps_iface_after", b.nothing, false, true)->is_override = true;
 }
 
 void Compiler::setup_platform() {
@@ -196,8 +127,8 @@ static Layout layout(Type* t, int depth, bool delphi) {
     }
 }
 
-static bool overrides(Routine* r, Routine* parent) {
-    return r->name == parent->name && r->class_method == parent->class_method &&
+bool same_signature(Routine* r, Routine* parent) {
+    return r->class_method == parent->class_method &&
            r->constructor == parent->constructor && r->destructor == parent->destructor &&
            same_storage(r->result, parent->result) && matching(r->params, parent->params);
 }
@@ -215,7 +146,7 @@ static void prepare_class(Type* t) {
         if (method->is_override || t->object_type) {
             for (auto i = t->slots.size(); i;) {
                 Routine* parent = t->slots[--i];
-                if (!overrides(method, parent) || !t->members->accessible(parent->sym, t)) continue;
+                if (method->name != parent->name || !same_signature(method, parent) || !t->members->accessible(parent->sym, t)) continue;
                 if (method->convention == Convention::Default && method->sym->at->mode.delphi)
                     method->convention = parent->convention;
                 if (procedure_abi(method->convention) != procedure_abi(parent->convention))
@@ -232,44 +163,6 @@ static void prepare_class(Type* t) {
     }
 }
 
-
-static String interface_tables(Compiler& c, Type* t, const String& linkage) {
-    if (t->interfaces.empty()) return {};
-    String tables;
-    String entries;
-    UnorderedSet<Type*> seen;
-    bool counted = false;
-    for (Type* parent = t; parent; parent = parent->base)
-        if (parent->tag == "PsInterfacedObject") counted = true;
-    if (!counted && std::ranges::any_of(t->interfaces, [](Type* i) { return !i->raw_interface; }))
-        error(*t->at, "managed interfaces require a TInterfacedObject ancestor");
-    for (auto* iface : t->interfaces) {
-        for (auto* i = iface; i && seen.insert(i).second; i = i->base) {
-            if (i->kind != Kind::Interface) error(*t->at, "expected an interface");
-            String table = t->tag + "_as_" + i->tag;
-            tables += linkage + "PsInterfaceSlot " + table + "[] = {";
-            for (auto* method : i->methods) {
-                Routine* impl = nullptr;
-                for (auto* s = t->member(method->name); s; s = s->overload) {
-                    if (s->routine && overrides(method, s->routine)) {
-                        impl = s->routine;
-                        break;
-                    }
-                }
-                if (!impl) error(*t->at, "missing interface method '" + method->name + "'");
-                // A method can be called solely through this table. Its
-                // inline definition must be visible to the metadata owner.
-                if (impl->slot < 0) c.reference(impl);
-                String direct = impl->slot >= 0 ? "nullptr" : "(PsCode)&" + impl->cpp;
-                tables += "{" + direct + "," + std::to_string(impl->slot) + "},";
-            }
-            if (i->methods.empty()) tables += "{nullptr,-1}";
-            tables += "};\n";
-            entries += "{" + i->interface_id() + "," + table + "},";
-        }
-    }
-    return tables + linkage + "PsInterfaceTable " + t->tag + "_interfaces[] = {" + entries + "{nullptr,nullptr}};\n";
-}
 
 static String proc_alias(Type* t) {
     bool bound = t->of_object || t->nested;
@@ -425,7 +318,8 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
         if (selected && !selected->contains(t)) continue;
         if (t->kind == Kind::Record || t->kind == Kind::Class) out += "struct " + t->tag + ";\n";
         if (t->kind == Kind::Interface && interfaces.insert(t->interface_id()).second)
-            out += "inline const char " + t->interface_id() + "[] = " + quoted(t->guid.empty() ? t->tag : t->guid) + ";\n";
+            out += "inline const PsInterfaceId " + t->interface_id() + "[1] = {{{" + guid_bytes(t->raw_interface ? String() : t->guid) + "}," +
+                   quoted(t->guid.empty() ? t->tag : t->guid) + "}};\n";
         if ((t->kind == Kind::Class || t->has_vmt) && i < known) out += "extern " + objects::class_table(t) + ";\n";
         if (!t->objc_name.empty()) objc = true;
     }
@@ -438,7 +332,7 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known) {
     UnorderedSet<Type*> emitted;
     UnorderedSet<StringView> repeated;
     auto emit = [&](auto&& self, Type* t) -> void {
-        if (!t || !emitted.insert(t).second || (t->late && !repeated.insert(t->tag).second) || t == b.object || t->tag == "PsInterfacedObject") return;
+        if (!t || !emitted.insert(t).second || (t->late && !repeated.insert(t->tag).second) || t == b.object) return;
         if (t->kind == Kind::Proc) {
             if (t->result->kind == Kind::Proc) self(self, t->result);
             for (auto& p : t->params) if (p.type->kind == Kind::Proc) self(self, p.type);
@@ -477,13 +371,15 @@ String Compiler::emit_vtables(usize begin, usize end) {
         if (t->kind != Kind::Class && !t->has_vmt) continue;
         String tag = t->tag;
         out += objects::interface_tables(*this, t, linkage);
+        String counting = objects::counting_table(t, b.iinterface);
+        if (!counting.empty()) out += linkage + ("PsInterfaceSlot " + tag) + "_counting[] = {" + counting + "};\n";
         out += linkage;
         out += objects::class_table(t) + " = {{";
         out += t->base && (t->base->has_vmt || !t->object_type) ? t->base->class_table() + "," : "nullptr,";
         // The owner of an old-style object manages its storage.
         out += quoted(t->at->spelling()) + ",sizeof(" + tag + ")," +
                (t->object_type ? "nullptr,nullptr" : "ps_initialize<" + tag + ">,ps_finalize<" + tag + ">")
-            + "," + (t->interfaces.empty() ? "nullptr" : tag + "_interfaces")
+            + "," + (t->interfaces.empty() ? "nullptr" : tag + "_interfaces") + "," + (counting.empty() ? "nullptr" : tag + "_counting")
             + "," + (late ? "PS_UNNUMBERED" : std::to_string(t->class_id)) + "," + std::to_string(t->class_count) + "},{";
         for (Routine* method : t->slots)
             out += method->abstract ? "(PsCode)&ps_abstract_error," : "(PsCode)&" + method->cpp + ",";

@@ -309,6 +309,7 @@ String Compiler::emit_routine(Routine* r) {
         for (auto* owner : boxes) field("PsBox<" + owner->cpp + "_boxed>& " + owner->cpp + "_box", owner->cpp + "_box");
         out += methods + "} " + r->cpp + "_env{" + init + "};\n";
     }
+    for (const String& slot : r->held) out += "PsHeld " + slot + ";\n";
     out += body;
     // A reference can come from an inner routine as well as this body.
     for (auto* v : r->scope->vars)

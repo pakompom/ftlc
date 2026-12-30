@@ -432,9 +432,12 @@ begin FFreeObjects := AFreeObjects end;
 procedure TFPGObjectList.Dropped(const Item: T);
 begin if FFreeObjects then Item.Free end;
 procedure TFPGInterfacedObjectList.Taken(const Item: T);
-begin if Assigned(Item) then Item._AddRef end;
+begin
+  { The list's storage already counts an interface. }
+  if not IsManagedType(T) and Assigned(Item) then Item._AddRef
+end;
 procedure TFPGInterfacedObjectList.Dropped(const Item: T);
-begin if Assigned(Item) then Item._Release end;
+begin if not IsManagedType(T) and Assigned(Item) then Item._Release end;
 
 constructor TFPGCustomMap.Create(AValues: TValues);
 begin

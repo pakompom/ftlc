@@ -140,7 +140,7 @@ static int type_kind(Type* t) {
         case Kind::String: return t->wide ? 24 : 9;
         case Kind::Array: return 12;
         case Kind::Record: return 13;
-        case Kind::Interface: return 14;
+        case Kind::Interface: return t->raw_interface ? 22 : 14;
         case Kind::Class: return 15;
         case Kind::Bool: return 18;
         case Kind::Dynamic: return 21;

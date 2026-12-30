@@ -132,6 +132,7 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
     }
     if (t->kind == Kind::Pointer && a->kind == Kind::Array && a->low == 0 && same_storage(a->base, t->base))
         return Convert1;
+    if (a->kind == Kind::Class && t == c.b.ptr) return Convert3; // after an interface
     if (a->pointer() && t->pointer()) return a == c.b.ptr || t == c.b.ptr ? Convert1 : Invalid;
     if (a->kind == Kind::Set && t->kind == Kind::Set) {
         Type* element = a == c.b.set ? arg.set_element : a->base;
@@ -139,7 +140,9 @@ static Match cost(Parser& p, const Expr& arg, Type* t, bool ref, Rank& rank) {
     }
     if (a == c.b.ptr && t->kind == Kind::Proc && t->plain_code()) return Convert1;
     if (t->kind == Kind::Char && arg.literal && a->str() && utf16_literal(arg.text).size() == 1) return Convert1;
-    if (t->kind == Kind::Interface && (a->kind == Kind::Class || a->kind == Kind::Interface) && inherits(a, t, p.binding_limit)) return Convert1;
+    if (t->kind == Kind::Interface && a->kind == Kind::Interface && inherits(a, t, p.binding_limit)) return Convert1;
+    if (t->kind == Kind::Interface && a->kind == Kind::Class && implements(a, t, p.binding_limit)) return Convert2;
+    if (t == c.b.guid && arg.literal && a->str()) return guid_text(arg.text).empty() ? Invalid : Convert1;
     return Invalid;
 }
 
@@ -311,7 +314,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
               "' but got '" + display_type(e.type) + "'", param->at, "parameter declared here");
     }
     u32 plan = e.prepared_call;
-    e = p.convert(std::move(e), t);
+    e = p.convert(p.hold(std::move(e)), t);
     e.prepared_call = plan;
     return {e, t, pass, Actual::Value};
 }
@@ -500,6 +503,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         value.terminates = s->name == "halt";
         return value;
     }
+    for (Expr& arg : args)
+        if (arg.is_type && arg.type->kind == Kind::Interface) arg = c.interface_value(arg.type);
     Routine* r = nullptr;
     if (s && s->role == Role::Routine) {
         r = calls::resolve(*this, callee, args, call_at);
@@ -744,6 +749,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     e.terminates = r && r->no_return;
     e.effect = true;
     e.invoked = true;
+    e.interface_result = ret->kind == Kind::Interface && !ret->raw_interface;
     e.runtime_call = r && r->external && !effects && unit && unit->builtin && r->cpp.starts_with("ps_") &&
         std::ranges::none_of(params, [](const Param& p) {
             return p.pass == Pass::Var || p.pass == Pass::Out || p.type->kind == Kind::Pointer || p.type->kind == Kind::Proc;

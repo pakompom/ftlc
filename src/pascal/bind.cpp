@@ -668,7 +668,7 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
                               x->at, "previous declaration with the same parameter types");
                     error(*r->at, "duplicate routine '" + r->name + "'", x->at, "previous declaration");
                 }
-        if (old && old->routine && !r->owner && r->at->mode.delphi &&
+        if (old && old->routine && r->at->mode.delphi &&
             (!old->routine->is_overload || !r->is_overload))
             error(*r->at, "all declarations of '" + r->name + "' must specify overload",
                   old->at, "previous declaration");
@@ -901,6 +901,8 @@ void Compiler::setup() {
     // The rest is ordinary Pascal, declared in the same scope.
     load("<system>", String(library_unit("system")));
     b.vararg = system.local("tvarrec")->type;
+    b.guid = system.local("tguid")->type;
+    b.iinterface = system.local("iinterface")->type;
 }
 
 } // namespace Ftl::Pascal
