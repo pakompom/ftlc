@@ -169,7 +169,7 @@ static String unit_prefix(const Module& m) {
 Module* Compiler::load(const String& path, const String& builtin) {
     if (options.verbose) std::fprintf(stderr, "Compiling %s\n", path.c_str());
     Module* m = new Module;
-    Module* previous_module = active_module;
+    Scoped restore(*this);
     active_module = m;
     modules.emplace_back(m);
     m->builtin = !builtin.empty();
@@ -217,12 +217,11 @@ Module* Compiler::load(const String& path, const String& builtin) {
         m->loading = false;
     }
     m->implementation = p.pos;
-    active_module = previous_module;
     return m;
 }
 
 void Compiler::implementation(Module* m) {
-    Module* previous_module = active_module;
+    Scoped restore(*this);
     active_module = m;
     Parser p(*this, m->impl, m->implementation, &m->tokens.back());
     p.uses();
@@ -252,7 +251,6 @@ void Compiler::implementation(Module* m) {
     } else p.fail("expected 'begin' for program body");
     p.expect(".");
     if (!p.done()) p.fail("unexpected input after end of program or unit");
-    active_module = previous_module;
 }
 
 void Compiler::visit(Module* m) {

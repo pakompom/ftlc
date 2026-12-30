@@ -894,16 +894,7 @@ Expr Parser::anonymous(At keyword) {
     {
         // Its names belong to this point of the enclosing body, before any
         // global that is declared later.
-        struct Order {
-            Compiler& c;
-            u32 order;
-            bool frozen;
-            ~Order() { c.declaration_order = order; c.frozen_order = frozen; }
-        } restore{c, c.declaration_order, c.frozen_order};
-        if (binding_limit != UINT32_MAX) {
-            c.declaration_order = binding_limit;
-            c.frozen_order = true;
-        }
+        FrozenOrder order(c, binding_limit);
         c.open_routine(scope, r);
         Parser body(c, r->scope, pos, end);
         body.binding_limit = binding_limit;

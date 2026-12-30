@@ -581,7 +581,25 @@ struct Builtins {
     Type *guid, *iinterface; // from the source of System
 };
 
-struct Compiler {
+// What the compiler works on at the moment. Binding a routine or a
+// specialization can start in the middle of another.
+struct Context {
+    Module* active_module = nullptr;
+    Names* names = nullptr; // set inside a routine or specialization
+    Vec<Routine*>* inline_uses = nullptr; // where to record the routines that the text refers to
+    u32 current_order = UINT32_MAX; // of the routine
+    unsigned method_depth = 0; // of nested specializations that it belongs to
+    int temporary = 0;
+};
+// Returns to the same work at the end of a block.
+struct Scoped : Context {
+    Context& c;
+    explicit Scoped(Context& context) : Context(context), c(context) {}
+    ~Scoped() { c = *this; }
+    Scoped(const Scoped&) = delete;
+};
+
+struct Compiler : Context {
     const Options& options;
     Scanner scanner;
     Unique<Preload> preload;
@@ -595,7 +613,6 @@ struct Compiler {
     Vec<Unique<Generic>> generics;
     Vec<generic::Instance*> pending_generics;
     unsigned specialization_depth = 0;
-    unsigned method_depth = 0;
     usize prepared_types = 0;
     Vec<Unique<Symbol>> symbols;
     u32 declaration_order = 0;
@@ -615,25 +632,21 @@ struct Compiler {
     // look for the nearest numbered ancestor.
     bool dynamic_classes = false;
     Groups* groups = nullptr;
-    u32 current_order = UINT32_MAX;
-    Names* names = nullptr; // set inside a routine or specialization
     // Storage and class constructors of specializations that a routine body
     // asked for. Several objects can define identical copies.
     Vec<Symbol*> late_variables;
     Vec<Routine*> late_class_inits;
-    Module* active_module = nullptr;
     Type* use_type(Type* t) {
         if (active_module) active_module->type_uses.push_back(t);
         return t;
     }
-    Vec<Routine*>* inline_uses = nullptr;
     void reference(Routine* r) {
         if (!r) return;
         if (inline_uses) inline_uses->push_back(r);
         else r->initializer_ref = true;
     }
     Vec<Vec<Token>> condition_operands;
-    int serial = 0, temporary = 0;
+    int serial = 0;
     explicit Compiler(const Options& o);
     ~Compiler();
     String fresh(StringView prefix = "p") { return String(prefix) + std::to_string(++serial); }
@@ -698,6 +711,19 @@ struct Compiler {
     bool uses_variants() const;
     void implementation(Module* m);
     void visit(Module* m);
+};
+
+// Declares names at an earlier position of the binding order.
+struct FrozenOrder {
+    Compiler& c;
+    u32 order = c.declaration_order;
+    bool frozen = c.frozen_order;
+    FrozenOrder(Compiler& compiler, u32 limit) : c(compiler) {
+        if (limit == UINT32_MAX) return;
+        c.declaration_order = limit;
+        c.frozen_order = true;
+    }
+    ~FrozenOrder() { c.declaration_order = order, c.frozen_order = frozen; }
 };
 
 // A trial specialization discards its errors, as another argument could avoid

@@ -10,29 +10,17 @@ namespace Ftl::Pascal {
 // outside that scope still resolve as of the original declaration.
 namespace generic {
 
-// Restores the binding order and unit around a replayed declaration. All of
-// its names share the generic's own position in that order.
-struct Replay {
+// All names of a replayed declaration share the generic's own position in
+// the binding order.
+struct Replay : Scoped {
     Compiler& c;
-    u32 order;
-    bool frozen;
-    Module* module;
-    Names* names;
-    Replay(Compiler& compiler, Module* m, u32 limit, Instance* instance)
-        : c(compiler), order(c.declaration_order), frozen(c.frozen_order), module(c.active_module), names(c.names) {
-        c.declaration_order = limit;
-        c.frozen_order = true;
+    FrozenOrder order;
+    Replay(Compiler& compiler, Module* m, u32 limit, Instance* instance) : Scoped(compiler), c(compiler), order(c, limit) {
         c.names = &instance->names;
         c.active_module = m;
         ++c.specialization_depth;
     }
-    ~Replay() {
-        c.declaration_order = order;
-        c.frozen_order = frozen;
-        c.active_module = module;
-        c.names = names;
-        --c.specialization_depth;
-    }
+    ~Replay() { --c.specialization_depth; }
 };
 
 static bool same_argument(const Argument& a, const Argument& b) {
@@ -236,7 +224,7 @@ void Compiler::prepare_generics() {
             p.parse_routine(false, nullptr, definition.class_method);
         }
         if (instance->self) {
-            Module* user = active_module;
+            Scoped restore(*this);
             active_module = instance->declaration->module;
             use_type(instance->self->type);
             active_module = user;

@@ -100,21 +100,7 @@ bool Groups::importable(const Routine* r) const {
 
 void Groups::bind(Routine* r, Body& out) {
     if (!bound.insert(r).second) return;
-    struct Restore {
-        Compiler& c;
-        Module* module = c.active_module;
-        Vec<Routine*>* uses = c.inline_uses;
-        int temporary = c.temporary;
-        unsigned depth = c.method_depth;
-        u32 order = c.current_order;
-        ~Restore() {
-            c.active_module = module;
-            c.inline_uses = uses;
-            c.temporary = temporary;
-            c.method_depth = depth;
-            c.current_order = order;
-        }
-    } restore{c};
+    Scoped restore(c);
     c.temporary = 0;
     c.active_module = module_of(r);
     c.method_depth = r->specialization_depth;
@@ -231,16 +217,18 @@ static String unit_block(Compiler& compiler, Module* m, Range range, const Strin
 // units. Group zero also gets the code that runs all of them in order.
 String Groups::startup(usize group, Body& out) {
     String run;
+    Scoped restore(c);
+    c.inline_uses = &out.calls;
     for (auto* m : c.order) {
         auto block = [&](Range range, const String& name) {
             if (m->group != group) {
                 if (!group) out.text += "void " + name + "();\n";
                 return;
             }
+            Scoped restore(c);
             c.active_module = m;
             c.temporary = 0;
             c.current_order = UINT32_MAX;
-            c.inline_uses = &out.calls;
             try { out.text += groups::unit_block(c, m, range, name); }
             catch (const Error&) {}
         };
@@ -281,8 +269,6 @@ String Groups::startup(usize group, Body& out) {
         }
         if (!m->program) run += finish;
     }
-    c.active_module = nullptr;
-    c.inline_uses = nullptr;
     return run;
 }
 
@@ -350,10 +336,11 @@ bool Groups::on_demand(Routine* r) const {
 const Groups::Root& Groups::root() {
     if (root_) return *root_;
     root_.emplace();
-    auto* uses = c.inline_uses;
-    c.inline_uses = &root_->calls;
-    root_->metadata = c.emit_vtables(0, known_types);
-    c.inline_uses = uses;
+    {
+        Scoped restore(c);
+        c.inline_uses = &root_->calls;
+        root_->metadata = c.emit_vtables(0, known_types);
+    }
     for (auto* m : c.order) root_->storage += c.emit_scope(m->exports, true) + c.emit_scope(m->impl, true);
     return *root_;
 }
