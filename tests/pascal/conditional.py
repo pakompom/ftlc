@@ -147,3 +147,42 @@ def test_condition_errors(compiler, work):
                           ("{$if sizeof(T) = 8}", "unterminated conditional")]:
         reject(compiler, work, source % text, message)
     check(compiler, work, source % "{$if sizeof(T) <> 8}{$fatal bad size}{$else}var X: T;{$endif}", "")
+
+
+def test_undecided_branches(compiler, work):
+    # Nothing in a branch may take effect before a declaration decides it.
+    source = """program Undecided;
+{$mode objfpc}{$H+}
+{$define OLD}
+type T = Byte; R = record A, B: Integer end;
+{$if SizeOf(T) = 2}
+  {$H-} {$define LEAK} {$undef OLD} {$warning not shown} {$R missing.res} {$I missing.inc}
+  {$if declared(R)}{$fatal nested}{$endif}
+{$elseif SizeOf(R) = 8}
+  {$define PICKED} {$push}{$H-}{$pop}
+{$else}
+  {$H-} {$define OTHER}
+{$endif}
+{$ifdef LEAK} broken {$endif}
+{$ifndef PICKED} broken {$else} {$undef PICKED} {$define AGAIN} {$endif}
+{$if defined(PICKED) or not defined(OLD)} broken {$endif}
+{$if defined(AGAIN) and (SizeOf(R) = 8)} const Answer = 1; {$else} const Answer = 2; {$endif}
+{$if defined(OTHER) and (High(Byte) > 2)} broken {$endif}
+{$if defined(NOWHERE) and (High(Byte) > 2)} broken {$endif}
+var S: string;
+begin
+  WriteLn(SizeOf(S), Answer {$ifdef AGAIN}, 'again'{$endif} {$ifdef LEAK}, 'leak'{$endif});
+end.
+"""
+    for flags in (["-Werror"], ["-Werror", "--separate"]):
+        check(compiler, work, source, "81again\n", flags=flags)
+
+
+def test_undecided_switches(compiler, work):
+    source = "program Switches;\ntype T = record A, B: Integer end;\n{$if sizeof(T) = 8}%s{$endif}\nbegin end.\n"
+    for text, message in [("{$H-}", "switch cannot stay changed"), ("{$push}", "switch cannot stay changed"),
+                          ("{$mode delphi}", "mode cannot depend on declarations"),
+                          ("{$I missing.inc}", "cannot read include"),
+                          ("{$macro on}{$define X := 1}", "macro cannot depend on declarations")]:
+        reject(compiler, work, source % text, message)
+        check(compiler, work, source.replace("= 8", "= 4") % text, "")

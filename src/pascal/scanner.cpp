@@ -384,6 +384,7 @@ struct Lexical {
     bool trim_auto = false; // strip continuation lines to the opening quote's column
     u16 trim = 0; // leading blanks to drop from each continuation line
     StringView newline = "\n"; // written for each line end, empty to keep the source's
+    bool operator==(const Lexical&) const = default;
 };
 
 struct Input {
@@ -617,7 +618,6 @@ struct Input {
 // The preprocessor compatibility level follows the supported FPC dialect.
 // It is independent of the compiler used to build FTLPas.
 static constexpr int fpc_version = 3, fpc_release = 3, fpc_patch = 1;
-using Defines = StringMap<Optional<int>>;
 
 // Use the normal lexer and source locations. Fold the preprocessor-only
 // operands as we read them, so a condition that waits for declarations sees
@@ -628,9 +628,12 @@ struct Condition {
     Input input;
     Vec<Token> tokens;
     Token current;
-    bool decimal = false, needs_types = false;
-    ConditionOperands* operands = nullptr; // for the second reading, of the tokens of the first
+    bool decimal = false;
+    bool undecided = false; // needs declarations, or a symbol that depends on them
+    const UnorderedSet<String>* unsettled = nullptr; // such symbols
+    // For the second reading, of the tokens of the first.
     const Vec<Token>* saved = nullptr;
+    ConditionOperands* operands = nullptr;
     usize next = 0;
 
     struct Value {
@@ -697,9 +700,11 @@ struct Condition {
             name == "extended" || name == "cextended") return 8;
         if (name == "pointer" || name == "nativeint" || name == "nativeuint" || name == "ptrint" ||
             name == "ptruint" || name == "sizeint" || name == "sizeuint") return arch_info.ptr_size;
-        needs_types = true;
+        undecided = true;
         return 0;
     }
+
+    bool waits(const String& name) const { return unsettled && unsettled->contains(name); }
 
     Value primary(unsigned depth, bool live) {
         if (depth > 128) error(current, "conditional expression too deep");
@@ -722,8 +727,13 @@ struct Condition {
         if (accept("defined")) {
             usize start = tokens.size() - 1;
             expect("(");
-            bool defined = defines.contains(identifier());
+            const String& name = identifier();
+            bool defined = defines.contains(name);
             expect(")");
+            if (waits(name)) {
+                undecided |= live;
+                return 0;
+            }
             tokens.resize(start + 1);
             tokens.back().word = input.words.identifier(defined ? "true" : "false");
             return defined;
@@ -733,17 +743,17 @@ struct Condition {
             const auto& name = identifier();
             expect(")");
             if (operands) return live && operands->declared(name);
-            needs_types |= live;
+            undecided |= live;
             return 0;
         }
-        if (!operands && accept("sizeof")) {
+        if (!saved && accept("sizeof")) {
             expect("(");
             const auto& name = identifier();
             if (current.text() == ")" && current.kind == TK::Symbol) {
                 advance();
                 return live ? size_of(name) : 0;
             }
-            needs_types |= live;
+            undecided |= live;
             while (current.kind != TK::End && current.text() != ")") advance();
             expect(")");
             return 0;
@@ -774,23 +784,21 @@ struct Condition {
                     depth += (current.text() == "(") - (current.text() == ")");
                     advance();
                 }
-                needs_types |= live && !operands;
+                undecided |= live && !operands;
                 if (!operands || !live) return 0;
                 Vec<Token> expression(tokens.begin() + start, tokens.end());
                 expression.push_back(current);
                 expression.back().kind = TK::End;
                 return operands->value(std::move(expression));
             };
-            if (operands) return operand();
-            auto it = defines.find(name);
+            auto it = waits(name) ? defines.end() : defines.find(name);
             if (it != defines.end() && it->second) {
                 int value = *it->second;
                 tokens.back().word = input.words.literal(std::to_string(value));
                 tokens.back().kind = TK::Integer;
                 return value;
             }
-            if (!live) return 0;
-            if (it != defines.end())
+            if (live && it != defines.end())
                 error(first, "conditional symbol '" + first.spelling() + "' has no numeric value, use Defined");
             return operand();
         }
@@ -859,7 +867,7 @@ struct Condition {
             do {
                 Token start = current;
                 Value item = primary(depth + 1, live);
-                if (!live || needs_types) continue;
+                if (!live || undecided) continue;
                 if (item.real) error(start, "expected integer set element in $IF");
                 if (!members.insert(i64(item.n)).second) error(start, "duplicate set element in $IF");
                 found |= item.n == value.n;
@@ -880,10 +888,10 @@ struct Condition {
             }
             // In a directive, 0 and 1 are Booleans too. A skipped operand
             // still has to parse, but it need not name an available symbol.
-            bool skip = !live || needs_types || (left.boolean() &&
+            bool skip = !live || undecided || (left.boolean() &&
                 ((op.text() == "or" && left.n) || (op.text() == "and" && !left.n)));
             Value right = expression(depth, !skip, precedence(op) + 1);
-            if (!skip && !needs_types) left = binary(op, left, right);
+            if (!skip && !undecided) left = binary(op, left, right);
         }
         return left;
     }
@@ -892,7 +900,7 @@ struct Condition {
         read();
         auto value = expression(0, true);
         if (current.kind != TK::End) error(current, "unexpected text in $IF: " + current.text());
-        if (!needs_types && !value.boolean()) error(at, "expected Boolean result in $IF");
+        if (!undecided && !value.boolean()) error(at, "expected Boolean result in $IF");
         tokens.push_back(current);
         return value.n != 0;
     }
@@ -925,7 +933,11 @@ struct Branch {
     Token at;
     bool parent, taken, saw_else = false;
     bool expression = false; // opened by $IF
-    bool deferred = false; // until the types in its condition are known
+    bool deferred = false; // until the declarations in its condition are known
+    // The switches in front of a deferred conditional.
+    Mode mode = {};
+    Lexical lexical = {};
+    usize saved = 0;
 };
 
 // A state is shared by textual includes but never by separate units.
@@ -935,6 +947,7 @@ struct State {
     Scanned result;
     Vec<Token>& tokens = result.tokens;
     Defines defines;
+    UnorderedSet<String> unsettled; // symbols that deferred conditionals can change
     Mode mode;
     Lexical lexical;
     // {$define name := text}. Expanded where the name occurs.
@@ -1005,12 +1018,15 @@ struct State {
     }
 
     // A condition that needs declarations sets `deferred`, and is saved.
-    bool test(const Token& at, StringView cmd, StringView source, Branch& branch, Vec<Token>* saved = nullptr) {
+    bool test(const Token& at, StringView cmd, StringView source, Branch& branch, Vec<Token>* tokens = nullptr) {
         String arg = fold(source);
         if (arg.empty()) error(at, "expected conditional expression");
+        String symbol;
         if (cmd == "ifdef" || cmd == "ifndef") {
             check_symbol(at, arg);
-            return defines.contains(arg) == (cmd == "ifdef");
+            if (!unsettled.contains(arg)) return defines.contains(arg) == (cmd == "ifdef");
+            symbol = (cmd == "ifdef" ? "defined(" : "not defined(") + arg + ")";
+            source = symbol;
         }
         if (cmd == "ifopt") {
             if (arg.size() == 2) {
@@ -1020,27 +1036,66 @@ struct State {
             error(at, "unsupported $IFOPT switch '" + arg + "'");
         }
         Condition condition{at, defines, {scanner.words, at.file, source, 0, at.line, at.column}};
+        condition.unsettled = &unsettled;
         bool result = condition.evaluate();
-        branch.deferred |= condition.needs_types;
-        if (saved) *saved = std::move(condition.tokens);
+        if (condition.undecided && !branch.deferred) {
+            branch.deferred = true;
+            branch.mode = mode;
+            branch.lexical = lexical;
+            branch.saved = saved.size();
+        }
+        if (tokens) *tokens = std::move(condition.tokens);
         return result;
     }
 
-    void mark(Token at, Conditional::Part part, Vec<Token> condition = {}, StringView message = {}) {
+    bool waiting() const { return std::ranges::any_of(branches, &Branch::deferred); }
+
+    Conditional& mark(Token at, Conditional::Part part, Vec<Token> condition = {}, StringView text = {}) {
         auto entry = std::make_unique<Conditional>();
         entry->part = part;
         entry->condition = std::move(condition);
-        entry->spelling = String(message);
+        entry->spelling = String(text);
         entry->hash = Words::hash(entry->spelling) + part;
         at.kind = TK::Directive;
         at.word = entry.get();
-        result.conditionals.push_back(std::move(entry));
         tokens.push_back(std::move(at));
+        return *result.conditionals.emplace_back(std::move(entry));
     }
-    // A message in a branch that has not been chosen yet waits as well.
+    // Messages in a branch that has not been chosen yet wait for that.
     void fail(const Token& at, StringView message) {
-        if (!std::ranges::any_of(branches, &Branch::deferred)) error(at, String(message));
-        mark(at, Conditional::Message, {}, message);
+        if (!waiting()) error(at, String(message));
+        mark(at, Conditional::Failure, {}, message);
+    }
+    void warn(const Token& at, StringView message) {
+        if (waiting()) mark(at, Conditional::Warning, {}, message);
+        else warn_at(Warn::Cpp, at, String(message));
+    }
+
+    void define(const Token& at, const String& name, bool defined, Optional<int> value = {}, Optional<StringView> macro = {}) {
+        check_symbol(at, name);
+        if (waiting() || unsettled.contains(name)) {
+            // The names in the text that follows are read before the choice.
+            if (lexical.macros && (macro || macros.contains(name)))
+                fail(at, "a macro cannot depend on declarations");
+            if (auto it = defines.find(name); unsettled.insert(name).second && it != defines.end()) result.symbols.insert(*it);
+            mark(at, defined ? Conditional::Define : Conditional::Undefine, {}, name).value = value;
+            return;
+        }
+        if (defined) defines[name] = value;
+        else defines.erase(name);
+        if (macro) macros[name] = String(*macro);
+        else macros.erase(name);
+    }
+
+    // The tokens after a conditional carry the switches from before it, which
+    // is wrong if the branch that is chosen leaves others behind.
+    void leave(const Token& at, const Branch& b) {
+        if (!b.deferred) return;
+        if (mode.key() == b.mode.key() && lexical == b.lexical && saved.size() == b.saved) return;
+        fail(at, "a compiler switch cannot stay changed after a conditional that depends on declarations");
+        mode = b.mode;
+        lexical = b.lexical;
+        saved.resize(b.saved);
     }
 
     String include_path(const Token& at, const String& name) {
@@ -1065,8 +1120,8 @@ struct State {
         if (path.empty() && wildcard) return;
         String body;
         auto* bytes = path.empty() ? nullptr : source_file(path, body);
-        if (!bytes) error(at, "cannot read resource '" + name + "'");
-        read_resources(result.resources, at, path, *bytes);
+        if (!bytes) return fail(at, "cannot read resource '" + name + "'");
+        read_resources(waiting() ? mark(at, Conditional::Resources).resources : result.resources, at, path, *bytes);
     }
 
     void include(Token at, const String& name, unsigned depth) {
@@ -1087,7 +1142,7 @@ struct State {
         String path = include_path(at, name);
         String body;
         auto* bytes = path.empty() ? nullptr : source_file(path, body);
-        if (!bytes) error(at, "cannot read include '" + name + "'");
+        if (!bytes) return fail(at, "cannot read include '" + name + "'");
         file(path, *bytes, depth + 1);
     }
 
@@ -1188,7 +1243,7 @@ struct State {
         StringView text = trim(value.substr(n));
         if (text.size() > 1 && text.front() == '\'' && text.back() == '\'') text = text.substr(1, text.size() - 2);
         if (level == "error" || level == "fatal") return fail(at, text);
-        if (level == "warn" || level == "warning") warn_at(Warn::Cpp, at, String(text));
+        if (level == "warn" || level == "warning") warn(at, text);
         else if (!level.empty() && level != "hint" && level != "note" && level != "info")
             error(at, "unknown message level '" + level + "'");
     }
@@ -1236,6 +1291,7 @@ struct State {
             auto& b = branches.back();
             if (b.saw_else) error(at, "unexpected $" + cmd + " after $ELSE");
             b.saw_else = cmd == "else";
+            leave(at, b);
             bool waiting = b.deferred;
             if (!b.parent || (b.taken && !waiting)) {
                 active = false;
@@ -1250,6 +1306,7 @@ struct State {
             b.taken |= active;
         } else if (cmd == "endif" || cmd == "ifend") {
             if (branches.empty()) error(at, "unmatched $" + cmd);
+            leave(at, branches.back());
             Branch b = take_back(branches);
             if (lexical.legacy_ifend && b.expression != (cmd == "ifend"))
                 error(at, b.expression ? "expected $IFEND to close $IF" : "expected $ENDIF", &b.at, "opened here");
@@ -1261,18 +1318,12 @@ struct State {
             if (assign != StringView::npos) {
                 String name = fold(trim(value.substr(0, assign)));
                 StringView text = trim(value.substr(assign + 2));
-                check_symbol(at, name);
                 int number = 0;
                 auto [end, failed] = std::from_chars(text.data(), text.data() + text.size(), number);
-                defines[name].reset();
-                if (failed == std::errc() && end == text.data() + text.size()) defines[name] = number;
-                macros[name] = String(text);
-                return;
+                bool whole = failed == std::errc() && end == text.data() + text.size();
+                return define(at, name, true, whole ? Optional<int>(number) : Optional<int>(), text);
             }
-            check_symbol(at, arg);
-            macros.erase(arg);
-            if (cmd == "define") defines[arg].reset();
-            else defines.erase(arg);
+            define(at, arg, cmd == "define");
         } else if (cmd == "include" || (cmd == "i" && arg != "+" && arg != "-")) {
             include(at, path_argument(at, value), depth);
         } else if (cmd == "unitpath") {
@@ -1280,12 +1331,16 @@ struct State {
             if (path.empty()) error(at, "expected directory in $UNITPATH");
             result.unit_dirs.push_back(join(directory(*at.file), path));
         } else if (cmd == "fatal" || cmd == "error" || cmd == "stop") fail(at, value);
-        else if (cmd == "warning") warn_at(Warn::Cpp, at, String(value));
+        else if (cmd == "warning") warn(at, value);
         else if (cmd == "info") {
             if (Quiet::discard) throw Error{};
             if (scanner.options.verbose)
                 std::fprintf(stderr, "%s:%u:%u: %s\n", at.file->c_str(), at.line, at.column, String(value).c_str());
-        } else if (cmd == "mode") dialect(at, arg);
+        } else if (cmd == "mode") {
+            // A mode also defines symbols, and changes most switches.
+            if (waiting()) fail(at, "a mode cannot depend on declarations");
+            else dialect(at, arg);
+        }
         else if (cmd == "message") message(at, value);
         else if (cmd == "macro") lexical.macros = flag(at, arg);
         else if (cmd == "legacyifend") lexical.legacy_ifend = flag(at, arg);
@@ -1443,13 +1498,13 @@ struct State {
 
 } // namespace scan_impl
 
-bool evaluate(const Token& at, const Vec<Token>& condition, ConditionOperands& operands) {
-    static const scan_impl::Defines none;
+Optional<bool> evaluate(const Token& at, const Vec<Token>& condition, const Defines& symbols, ConditionOperands* operands) {
     static Words words;
-    scan_impl::Condition again{at, none, {words, at.file, {}}};
-    again.operands = &operands;
+    scan_impl::Condition again{at, symbols, {words, at.file, {}}};
+    again.operands = operands;
     again.saved = &condition;
-    return again.evaluate();
+    bool value = again.evaluate();
+    return again.undecided ? Optional<bool>() : value;
 }
 
 String Scanner::find_unit(const String& name, const String& from, const Vec<String>& unit_dirs, const String& explicit_path) {

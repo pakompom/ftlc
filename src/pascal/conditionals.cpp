@@ -3,8 +3,8 @@
 
 namespace Ftl::Pascal {
 
-// $IF directives that depend on declarations. The tokens of a unit keep every
-// branch. The parser removes the others when it is about to read them, so the
+// $IF directives that depend on declarations. The scanner keeps every branch.
+// The parser chooses one when it is about to read the conditional, so that the
 // condition sees exactly what the program declared before it.
 
 namespace conditionals {
@@ -37,7 +37,7 @@ static usize next_part(const Vec<Token>& tokens, usize start) {
         if (tokens[i].kind != TK::Directive) continue;
         auto part = get(tokens[i]).part;
         if (part == Conditional::If) ++depth;
-        else if (part == Conditional::Message) continue;
+        else if (part > Conditional::End) continue;
         else if (!depth) return i;
         else if (part == Conditional::End) --depth;
     }
@@ -45,34 +45,64 @@ static usize next_part(const Vec<Token>& tokens, usize start) {
 
 } // namespace conditionals
 
-void Parser::decide(At directive) {
-    using conditionals::get;
+// Moves tokens to where the parser reads them, up to the next conditional
+// that needs its declarations. Only the first can use the operands.
+void Parser::advance(ConditionOperands* operands) {
     auto& unit = *c.active_module;
-    Vec<Token>& tokens = unit.tokens;
-    if (directive < tokens.data() || directive >= tokens.data() + tokens.size())
+    auto& [rest, next, filled, choosing, symbols] = *unit.undecided;
+    // Tokens that were moved keep their addresses, since declarations refer
+    // to them. The space that the other branches leave ends the unit.
+    unit.tokens[filled] = unit.tokens.back();
+    while (next < rest.size()) {
+        Token& t = rest[next];
+        if (t.kind != TK::Directive) {
+            unit.tokens[filled++] = std::move(t);
+            ++next;
+            continue;
+        }
+        const Conditional& entry = conditionals::get(t);
+        choosing |= entry.part == Conditional::If;
+        if (choosing) {
+            if (entry.part != Conditional::Else && entry.part != Conditional::End) {
+                auto answer = evaluate(t, entry.condition, symbols, operands);
+                if (!answer) {
+                    unit.tokens[filled] = t;
+                    return;
+                }
+                if (!*answer) {
+                    next = conditionals::next_part(rest, next);
+                    continue;
+                }
+            }
+            choosing = false;
+            operands = nullptr;
+            ++next;
+            continue;
+        }
+        switch (entry.part) {
+        case Conditional::If: break;
+        case Conditional::ElseIf:
+        case Conditional::Else: // after the branch that was chosen
+            while (conditionals::get(rest[next]).part != Conditional::End) next = conditionals::next_part(rest, next);
+            break;
+        case Conditional::End: break;
+        case Conditional::Define: symbols[entry.spelling] = entry.value; break;
+        case Conditional::Undefine: symbols.erase(entry.spelling); break;
+        case Conditional::Resources: c.resources.insert(c.resources.end(), entry.resources.begin(), entry.resources.end()); break;
+        case Conditional::Warning: warn_at(Warn::Cpp, t, entry.spelling); break;
+        case Conditional::Failure: error(t, entry.spelling);
+        }
+        ++next;
+    }
+    unit.undecided.reset();
+}
+
+void Parser::decide(At directive) {
+    auto& unit = *c.active_module;
+    if (!unit.undecided || directive != &unit.tokens[unit.undecided->filled])
         error(*directive, "a conditional that depends on declarations cannot be used here");
-    if (get(*directive).part == Conditional::Message) error(*directive, directive->spelling());
-    const usize first = directive - tokens.data();
-    usize chosen = 0, chosen_end = 0, last = first;
     conditionals::Operands operands(*this);
-    while (get(tokens[last]).part != Conditional::End) {
-        usize start = last;
-        const Conditional& entry = get(tokens[start]);
-        last = conditionals::next_part(tokens, start);
-        if (!chosen && (entry.part == Conditional::Else || evaluate(tokens[start], entry.condition, operands)))
-            chosen = start + 1, chosen_end = last;
-    }
-    // Earlier tokens keep their addresses, since declarations refer to them.
-    usize to = first;
-    for (usize i = first; i <= last; ++i) {
-        if (i >= chosen && i < chosen_end) tokens[to++] = std::move(tokens[i]);
-        else unit.undecided -= tokens[i].kind == TK::Directive;
-    }
-    auto rest = std::move(tokens.begin() + last + 1, tokens.end(), tokens.begin() + to);
-    for (; rest != tokens.end(); ++rest) {
-        rest->word = &end_word;
-        rest->kind = TK::End;
-    }
+    advance(&operands);
 }
 
 void Parser::settle() {

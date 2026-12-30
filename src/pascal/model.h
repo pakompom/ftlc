@@ -551,12 +551,22 @@ String guid_text(StringView text); // in lower case, or empty if it is no GUID
 String guid_bytes(const String& guid);
 bool owns_storage(const Symbol* v);
 
+// The tokens of a unit behind the first conditional that the parser still has
+// to decide. They move to the unit's own once it has.
+struct Undecided {
+    Vec<Token> rest;
+    usize next = 0; // the first one that has not moved
+    usize filled = 0; // where it goes
+    bool choosing = false; // between the parts of a conditional
+    Defines symbols; // those that a conditional can change
+};
+
 struct Module : Names {
     String path, name;
     String title = "Program"; // its name as written
     Vec<Token> tokens;
     Vec<Unique<Conditional>> conditionals;
-    usize undecided = 0; // of these that are still among the tokens
+    Unique<Undecided> undecided; // while some of these remain
     Vec<String> unit_dirs; // that its own directives add
     Scope* exports = nullptr;
     Scope* impl = nullptr;
@@ -802,6 +812,7 @@ struct Parser {
     // Decide the conditionals in the next declaration or list item.
     void settle();
     void decide(At directive);
+    void advance(ConditionOperands* operands);
     String fresh(StringView prefix = "p") { return String(prefix) + std::to_string(++c.temporary); }
     void uses();
     Scope* unit_qualifier(At first);

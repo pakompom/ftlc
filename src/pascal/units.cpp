@@ -181,14 +181,21 @@ Module* Compiler::load(const String& path, const String& builtin) {
         text = m->builtin ? scanner.scan_text(path, builtin, "delphi") : scanner.scan(path);
     m->tokens = std::move(text.tokens);
     m->conditionals = std::move(text.conditionals);
-    m->undecided = m->conditionals.size();
     m->unit_dirs = std::move(text.unit_dirs);
     for (auto& r : text.resources) resources.push_back(std::move(r));
     bool root = m->builtin && path == "<system>";
     m->exports = root ? &system : scope(&system, m);
     if (root) system.module = m;
     m->impl = scope(m->exports);
+    if (!m->conditionals.empty()) {
+        Token last = m->tokens.back();
+        m->undecided = std::make_unique<Undecided>();
+        m->undecided->rest = std::move(m->tokens);
+        m->undecided->symbols = std::move(text.symbols);
+        m->tokens.assign(m->undecided->rest.size(), last);
+    }
     Parser p(*this, m->exports, m->tokens.data(), &m->tokens.back());
+    if (m->undecided) p.advance(nullptr);
     m->program = !p.take("unit");
     if (!m->program || p.take("program")) {
         At id = p.ident();

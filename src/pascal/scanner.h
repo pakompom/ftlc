@@ -95,19 +95,9 @@ struct Quiet {
 };
 void warn_at(Warn kind, const Token& at, const String& message);
 
-// $IF SizeOf(T) = 8 needs the declaration of T. All branches stay among the
-// tokens, between these, until the parser gets there. A message such as
-// $FATAL in one of them also waits.
-struct Conditional : Lexeme {
-    enum Part : u8 { If, ElseIf, Else, End, Message };
-    Part part = End;
-    Vec<Token> condition; // ends with an End token
-};
-struct ConditionOperands {
-    virtual bool declared(const String& name) = 0;
-    virtual i64 value(Vec<Token> expression) = 0;
-};
-bool evaluate(const Token& at, const Vec<Token>& condition, ConditionOperands& operands);
+// Conditional symbols, and the values of those defined as an integer.
+using Defines = StringMap<Optional<int>>;
+
 struct Resource {
     Token at;
     String type, name;
@@ -115,11 +105,30 @@ struct Resource {
     String data;
 };
 
+// $IF SizeOf(T) = 8 needs the declaration of T. All branches stay among the
+// tokens, between these, until the parser gets there. What a directive in one
+// of them does waits as well, and so does any later use of a symbol that one
+// of them defines.
+struct Conditional : Lexeme {
+    enum Part : u8 { If, ElseIf, Else, End, Define, Undefine, Resources, Warning, Failure };
+    Part part = End;
+    Vec<Token> condition; // ends with an End token
+    Optional<int> value; // of the symbol that the spelling names
+    Vec<Resource> resources;
+};
+struct ConditionOperands {
+    virtual bool declared(const String& name) = 0;
+    virtual i64 value(Vec<Token> expression) = 0;
+};
+// Empty if the answer depends on declarations and there are no operands.
+Optional<bool> evaluate(const Token& at, const Vec<Token>& condition, const Defines& symbols, ConditionOperands* operands);
+
 // Everything that the text of one unit defines.
 struct Scanned {
     Vec<Token> tokens;
     Vec<Resource> resources;
     Vec<Unique<Conditional>> conditionals;
+    Defines symbols; // those that a conditional can change, as they were before it
     Vec<String> unit_dirs;
 };
 
