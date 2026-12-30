@@ -84,7 +84,9 @@ Groups::Groups(Compiler& compiler, bool separate) : c(compiler), whole(!separate
     c.import_accessors = count() > 1 && c.options.import_accessors;
     // Other groups compile class tests against these numbers. Only a whole
     // program can wait for the classes that its bodies specialize.
-    if (separate) c.number_classes();
+    if (!separate) return;
+    c.number_classes();
+    hash_units(); // here once, rather than in each worker process
 }
 
 // Counting costs every allocation, so only do it for programs that look.
@@ -468,7 +470,6 @@ Program::Group Groups::translate(usize group) {
     out += storage;
     out += body.text;
     if (!whole) {
-        hash_units();
         result.imports = imported(foreign) + specialized;
     }
     check_unused_generics(group);
@@ -500,7 +501,6 @@ Hash128 Groups::hash(Range range, Vec<Range> skip) const {
 }
 
 void Groups::hash_units() {
-    if (!units.empty()) return;
     usize tokens = 0;
     for (auto* m : c.order) units.try_emplace(m), tokens += m->tokens.size();
     parallel_for(iota_order(c.order.size()), tokens * 4 * work_ns, [&](u32 i) {
@@ -627,6 +627,7 @@ Hash128 Groups::own(Module* m) const {
 // routines of another unit only matter to code that mentions their names.
 // Operators have no name to look for.
 Hash128 Groups::visible(Module* unit) {
+    if (auto it = visible_.find(unit); it != visible_.end()) return it->second;
     Vec<Module*> found;
     UnorderedSet<Module*> seen;
     auto add = [&](Scope* scope) {
@@ -649,7 +650,7 @@ Hash128 Groups::visible(Module* unit) {
         }
         add_contracts(h, hashed, [&](const Lexeme* name) { return name->mentioned == query; });
     }
-    return h.finish();
+    return visible_[unit] = h.finish();
 }
 
 String Groups::result(Routine* r) const {
@@ -679,6 +680,8 @@ String Groups::instances(const Mentions& used) const {
     return out;
 }
 
+static String class_range(const Type* t) { return std::to_string(t->class_id) + "+" + std::to_string(t->class_count); }
+
 String Groups::imported(const Vec<Routine*>& uses) {
     String out;
     auto line = [&](char kind, const String& name, const String& value) {
@@ -692,18 +695,23 @@ String Groups::imported(const Vec<Routine*>& uses) {
     }
     for (usize i = known_functions; i < c.functions.size(); ++i)
         if (auto* m = module_of(c.functions[i])) generic.insert(m);
+    UnorderedSet<const Type*> tested;
     for (auto* m : c.order) {
         if (copied.contains(m)) line('D', m->name, hashes(m).declarations.hex() + visible(m).hex());
         if (generic.contains(m)) line('G', m->name, own(m).hex() + visible(m).hex());
         for (auto* t : m->class_tests)
-            if (t->class_count) line('C', t->tag, std::to_string(t->class_id) + "+" + std::to_string(t->class_count));
+            if (t->class_count && tested.insert(t).second) line('C', t->tag, class_range(t));
     }
     return out;
 }
 
 bool Groups::unchanged(const String& imports) {
-    if (by_name.empty())
+    if (by_name.empty()) {
         for (usize i = 0; i < known_functions; ++i) by_name.emplace(c.functions[i]->cpp, c.functions[i]);
+        for (usize i = 0; i < known_types; ++i)
+            if (auto* t = c.types[i].get(); t->kind == Kind::Class) classes.emplace(t->tag, t);
+        for (auto* m : c.order) unit_names.emplace(m->name, m);
+    }
     StringView rest = imports;
     while (!rest.empty()) {
         StringView line = rest.substr(0, rest.find('\n'));
@@ -725,20 +733,15 @@ bool Groups::unchanged(const String& imports) {
             examine(r);
             if (value.size() < 34 || result(r) != value.substr(33)) return false;
         } else if (kind == 'D' || kind == 'G') {
-            Module* m = nullptr;
-            for (auto* unit : c.order) if (unit->name == name) m = unit;
-            if (!m) return false;
+            auto it = unit_names.find(name);
+            if (it == unit_names.end()) return false;
+            Module* m = it->second;
             if ((kind == 'D' ? hashes(m).declarations : own(m)).hex() + visible(m).hex() != value) return false;
         } else if (kind == 'K' || kind == 'L') {
             if (known_instances.contains(name) != (kind == 'K')) return false;
         } else if (kind == 'C') {
-            bool same = false;
-            for (usize i = 0; i < known_types && !same; ++i) {
-                Type* t = c.types[i].get();
-                same = t->kind == Kind::Class && t->tag == name &&
-                       std::to_string(t->class_id) + "+" + std::to_string(t->class_count) == value;
-            }
-            if (!same) return false;
+            auto it = classes.find(name);
+            if (it == classes.end() || class_range(it->second) != value) return false;
         } else return false;
     }
     return true;
@@ -783,7 +786,6 @@ void Groups::add_specializations(Hasher& h, usize group) {
 }
 
 String Groups::key(usize group, const String& imports) {
-    hash_units();
     if (!unchanged(imports)) return {};
     Hasher h;
     auto add = [&](Hash128 x) { h.add_u64(x.lo).add_u64(x.hi); };

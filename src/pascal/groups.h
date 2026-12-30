@@ -65,6 +65,9 @@ private:
     UnorderedMap<Module*, Unit> units;
     u32 query = 0;
     StringMap<Routine*> by_name;
+    StringMap<const Type*> classes;
+    StringMap<Module*> unit_names;
+    UnorderedMap<Module*, Hash128> visible_;
     Optional<Root> root_;
 
     bool local_prototype(const Routine* r) const;
