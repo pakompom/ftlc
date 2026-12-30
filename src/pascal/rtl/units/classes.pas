@@ -535,6 +535,7 @@ function Rect(L,T,R,B: Integer): TRect;
 implementation
 threadvar
   ActiveThread: TThread;
+procedure MoveItems(Items: Pointer; Size, Source, Dest, Count: NativeInt); external name 'ps_move_items';
 function NewThread: Pointer; external name 'ps_thread_new';
 procedure DisposeThread(State: Pointer); external name 'ps_thread_dispose';
 function StartThread(State: Pointer; RunMethod: TThreadMethod): Boolean; external name 'ps_thread_start';
@@ -649,19 +650,17 @@ begin
   Inc(FCount)
 end;
 procedure TList.Insert(Index: Integer; Item: Pointer);
-var I: Integer;
 begin
   if (Index < 0) or (Index > FCount) then ListIndexError;
   Add(nil);
-  for I := FCount-1 downto Index+1 do FItems[I] := FItems[I-1];
+  MoveItems(Pointer(FItems),SizeOf(Pointer),FCount-1,Index,1);
   FItems[Index] := Item
 end;
 procedure TList.Delete(Index: Integer);
-var I: Integer;
 begin
   if (Index < 0) or (Index >= FCount) then ListIndexError;
   Dec(FCount);
-  for I := Index to FCount-1 do FItems[I] := FItems[I+1];
+  MoveItems(Pointer(FItems),SizeOf(Pointer),Index,FCount,1);
   FItems[FCount] := nil
 end;
 function TList.IndexOf(Item: Pointer): Integer;
@@ -1767,7 +1766,6 @@ begin
   Changed
 end;
 procedure TStringList.InsertItem(Index: Integer; const Value: string; Obj: TObject);
-var I: Integer;
 begin
   Changing;
   if FCount = Length(FItems) then begin
@@ -1775,7 +1773,7 @@ begin
     else if FCount < 256 then SetCapacity(FCount*4)
     else SetCapacity(FCount+FCount div 4)
   end;
-  for I := FCount downto Index+1 do FItems[I] := FItems[I-1];
+  MoveItems(Pointer(FItems),SizeOf(TStringItem),FCount,Index,1);
   FItems[Index].FString := Value;
   FItems[Index].FObject := Obj;
   Inc(FCount);
@@ -1798,13 +1796,12 @@ begin
   InsertItem(Result,Value,Obj)
 end;
 procedure TStringList.Delete(Index: Integer);
-var I: Integer;
 begin
   CheckIndex(Index);
   Changing;
   ReleaseItem(Index);
   Dec(FCount);
-  for I := Index to FCount-1 do FItems[I] := FItems[I+1];
+  MoveItems(Pointer(FItems),SizeOf(TStringItem),Index,FCount,1);
   FItems[FCount].FString := '';
   FItems[FCount].FObject := nil;
   Changed

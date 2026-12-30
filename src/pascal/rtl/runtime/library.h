@@ -148,21 +148,38 @@ PS_RTL PsStr ps_trim_range(const PsStr& s, bool left, bool right) {
     intptr_t i=0, n=s.size();
     if (left) while (i<n && ps_space(s[i])) ++i;
     if (right) while (i<n && ps_space(s[n-1])) --n;
-    return PsStr(s.data()+i,n-i);
+    return n-i == s.size() ? s : PsStr(s.data()+i,n-i);
 }
 PS_RTL PsStr ps_trim_left(const PsStr& s) { return ps_trim_range(s,true,false); }
 PS_RTL PsStr ps_trim_right(const PsStr& s) { return ps_trim_range(s,false,true); }
 PS_RTL PsStr ps_trim(const PsStr& s) { return ps_trim_range(s,true,true); }
-PS_RTL PsStr ps_lower_case(PsStr s) {
-    ps_unique(s);
-    for (intptr_t i=0; i<s.size(); ++i)
-        if (s[i]>='A' && s[i]<='Z') s.data()[i] = s[i]+32;
-    return s;
+// Only letters between `first` and `last` change, so a string without any is shared.
+PS_LOCAL PsStr ps_change_case(const PsStr& s, char first, char last) {
+    intptr_t i=0, n=s.size();
+    while (i<n && (s[i]<first || s[i]>last)) ++i;
+    PsStr out = s;
+    if (i==n) return out;
+    ps_unique(out);
+    for (char* p=out.data(); i<n; ++i)
+        if (p[i]>=first && p[i]<=last) p[i] ^= 32;
+    return out;
 }
-PS_RTL PsStr ps_upper_case(PsStr s) {
-    ps_unique(s);
-    for (intptr_t i=0; i<s.size(); ++i) s.data()[i] = ps_upper(s[i]);
-    return s;
+PS_RTL PsStr ps_lower_case(const PsStr& s) { return ps_change_case(s,'A','Z'); }
+PS_RTL PsStr ps_upper_case(const PsStr& s) { return ps_change_case(s,'a','z'); }
+
+// Move `count` items of a list from one place to another. Those in between
+// make room. References move along with their bytes.
+PS_RTL void ps_move_items(void* items, intptr_t size, intptr_t from, intptr_t to, intptr_t count) {
+    if (from == to || count <= 0) return;
+    char small[256], *p = (char*)items;
+    size_t bytes = size_t(count * size);
+    char* held = bytes <= sizeof(small) ? small : (char*)ps_malloc(bytes);
+    if (!held) throw std::bad_alloc();
+    memcpy(held, p + from * size, bytes);
+    if (from < to) memmove(p + from * size, p + (from + count) * size, size_t((to - from) * size));
+    else memmove(p + (to + count) * size, p + to * size, size_t((from - to) * size));
+    memcpy(p + to * size, held, bytes);
+    if (held != small) ps_dealloc(held);
 }
 PS_RTL int ps_compare_str(const PsStr& a, const PsStr& b) { return a.compare(b); }
 // Simple one-code-unit case pairs for the Latin, Greek and Cyrillic

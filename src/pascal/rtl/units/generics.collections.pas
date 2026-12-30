@@ -202,7 +202,7 @@ type
     function HashOf(const Key: TKey): Integer;
     function Find(const Key: TKey; Hash: Integer; out Slot: Integer): Integer;
     procedure Resize(Size: Integer);
-    procedure Append(const Key: TKey; const Value: TValue; Hash: Integer);
+    procedure Append(const Key: TKey; const Value: TValue; Hash, Slot: Integer);
     procedure Take(Entry, Slot: Integer; Action: TCollectionNotification);
     procedure Replace(Entry: Integer; const Value: TValue);
     function GetItem(const Key: TKey): TValue;
@@ -264,6 +264,7 @@ type
 
 implementation
 
+procedure MoveItems(Items: Pointer; Size, Source, Dest, Count: NativeInt); external name 'ps_move_items';
 procedure IndexError;
 begin raise EArgumentOutOfRangeException.Create('Argument out of range') end;
 procedure EmptyError;
@@ -480,12 +481,12 @@ begin InsertRange(FCount, Values) end;
 procedure TList<T>.AddRange(Collection: TEnumerable<T>);
 begin AddRange(Collection.ToArray) end;
 procedure TList<T>.Insert(Index: Integer; const Value: T);
-var I: Integer; Item: T;
+var Item: T;
 begin
   if (Index < 0) or (Index > FCount) then IndexError;
   Item := Value; // could be one of the items that move
   if FCount = Length(FItems) then Grow(FCount + 1);
-  for I := FCount downto Index + 1 do FItems[I] := FItems[I - 1];
+  MoveItems(Pointer(FItems), SizeOf(T), FCount, Index, 1);
   FItems[Index] := Item;
   Inc(FCount);
   Notify(Item, cnAdded)
@@ -496,18 +497,18 @@ begin
   if (Index < 0) or (Index > FCount) then IndexError;
   N := Length(Values);
   if FCount + N > Length(FItems) then Grow(FCount + N);
-  for I := FCount - 1 downto Index do FItems[I + N] := FItems[I];
+  MoveItems(Pointer(FItems), SizeOf(T), FCount, Index, N);
   for I := 0 to N - 1 do FItems[Index + I] := Values[I];
   Inc(FCount, N);
   for I := 0 to N - 1 do Notify(Values[I], cnAdded)
 end;
 procedure TList<T>.Take(Index: Integer; Action: TCollectionNotification);
-var I: Integer; Item: T;
+var Item: T;
 begin
   CheckIndex(Index);
   Item := FItems[Index];
   Dec(FCount);
-  for I := Index to FCount - 1 do FItems[I] := FItems[I + 1];
+  MoveItems(Pointer(FItems), SizeOf(T), Index, FCount, 1);
   FItems[FCount] := Default(T);
   Notify(Item, Action)
 end;
@@ -518,7 +519,7 @@ var Removed: TArray<T>; I: Integer;
 begin
   if (Index < 0) or (ACount < 0) or (Index + ACount > FCount) then IndexError;
   Removed := Copy(FItems, Index, ACount);
-  for I := Index to FCount - ACount - 1 do FItems[I] := FItems[I + ACount];
+  MoveItems(Pointer(FItems), SizeOf(T), Index, FCount - ACount, ACount);
   for I := FCount - ACount to FCount - 1 do FItems[I] := Default(T);
   Dec(FCount, ACount);
   for I := 0 to ACount - 1 do Notify(Removed[I], cnRemoved)
@@ -546,14 +547,10 @@ begin
   FItems[Index2] := Item
 end;
 procedure TList<T>.Move(CurIndex, NewIndex: Integer);
-var Item: T; I: Integer;
 begin
   CheckIndex(CurIndex);
   CheckIndex(NewIndex);
-  Item := FItems[CurIndex];
-  if CurIndex < NewIndex then for I := CurIndex to NewIndex - 1 do FItems[I] := FItems[I + 1]
-  else for I := CurIndex downto NewIndex + 1 do FItems[I] := FItems[I - 1];
-  FItems[NewIndex] := Item
+  MoveItems(Pointer(FItems), SizeOf(T), CurIndex, NewIndex, 1)
 end;
 function TList<T>.First: T;
 begin Result := GetItem(0) end;
@@ -728,11 +725,13 @@ begin
     FIndex[Slot] := I + 1
   end
 end;
-procedure TDictionary<TKey, TValue>.Append(const Key: TKey; const Value: TValue; Hash: Integer);
-var Slot: Integer;
+// The slot is the free one that Find returned.
+procedure TDictionary<TKey, TValue>.Append(const Key: TKey; const Value: TValue; Hash, Slot: Integer);
 begin
-  if FCount = Length(FEntries) then Resize(FCount * 2 + 6);
-  Find(Key, Hash, Slot);
+  if FCount = Length(FEntries) then begin
+    Resize(FCount * 2 + 6);
+    Find(Key, Hash, Slot)
+  end;
   FEntries[FCount].Pair.Key := Key;
   FEntries[FCount].Pair.Value := Value;
   FEntries[FCount].Hash := Hash;
@@ -809,14 +808,14 @@ var Hash, Slot: Integer;
 begin
   Hash := HashOf(Key);
   Result := Find(Key, Hash, Slot) < 0;
-  if Result then Append(Key, Value, Hash)
+  if Result then Append(Key, Value, Hash, Slot)
 end;
 procedure TDictionary<TKey, TValue>.AddOrSetValue(const Key: TKey; const Value: TValue);
 var Hash, Entry, Slot: Integer;
 begin
   Hash := HashOf(Key);
   Entry := Find(Key, Hash, Slot);
-  if Entry < 0 then Append(Key, Value, Hash)
+  if Entry < 0 then Append(Key, Value, Hash, Slot)
   else Replace(Entry, Value)
 end;
 procedure TDictionary<TKey, TValue>.Remove(const Key: TKey);

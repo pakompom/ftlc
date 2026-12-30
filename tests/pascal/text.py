@@ -201,3 +201,25 @@ begin
   WriteLn(Ord(Table[0,3]), Table[0,6], Table[1,2], Ord(Table[1,3]), Ord(Table[1,6]), Letter[1], Ord(Letter[2]))
 end.
 """, "0ey130q0\n")
+
+
+def test_resize_in_place(compiler, work):
+    check(compiler, work, """program Resize;
+{$mode objfpc}{$H+}
+uses SysUtils;
+var S, T: string; W: UnicodeString; I: Integer;
+begin
+  S := 'abc'; UniqueString(S);
+  SetLength(S, 5); WriteLn(Length(S), Ord(S[4]), Ord(S[5]), StrLen(PChar(S)));
+  SetLength(S, 2); WriteLn(S, StrLen(PChar(S)));
+  T := S; SetLength(S, 3); S[3] := 'z'; WriteLn(S, T);
+  S := ''; for I := 1 to 1000 do begin SetLength(S, I); S[I] := Chr(97 + I mod 26) end;
+  T := ''; for I := 1 to 1000 do T := T + Chr(97 + I mod 26); WriteLn(S = T);
+  SetLength(S, 0); WriteLn(S = '');
+  W := 'ab'; UniqueString(W); SetLength(W, 4); W[4] := 'd'; WriteLn(Ord(W[3]), W[4], Length(W));
+  // An unchanged result can share its text, but not a later change.
+  S := 'low er'; UniqueString(S); T := LowerCase(S); T[1] := 'L'; WriteLn(S, '|', T);
+  T := Trim(S); T[1] := 'T'; WriteLn(S, '|', T);
+  WriteLn(UpperCase('aZ[z{1'), LowerCase('Az[Z@1'), Trim('  '), '|')
+end.
+""", "5003\nab2\nabzab\nTRUE\nTRUE\n0d4\nlow er|Low er\nlow er|Tow er\nAZ[Z{1az[z@1|\n")

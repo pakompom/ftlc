@@ -254,7 +254,16 @@ template<class C> struct PsText {
     }
     void resize(intptr_t n) {
         intptr_t len = size();
-        if (len == n && (!ptr || __atomic_load_n(&header()->refs, __ATOMIC_RELAXED) == 1)) return;
+        bool own = ptr && __atomic_load_n(&header()->refs, __ATOMIC_RELAXED) == 1;
+        if (len == n && (own || !ptr)) return;
+        if (own && n > 0) {
+            auto h = (PsStringHeader*)ps_value_resize(header(), n, sizeof(C), sizeof(PsStringHeader) + sizeof(C));
+            h->length = n;
+            ptr = (C*)(h + 1);
+            if (n > len) memset(ptr + len, 0, (n - len) * sizeof(C));
+            ptr[n] = 0;
+            return;
+        }
         C* next = allocate(n);
         if (next && ptr) ((PsStringHeader*)next)[-1].codepage = header()->codepage;
         intptr_t keep = len < n ? len : n;

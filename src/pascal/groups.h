@@ -64,6 +64,7 @@ private:
     UnorderedSet<Routine*> bound, quiet;
     UnorderedMap<Module*, Unit> units;
     u32 query = 0;
+    // What the lists of earlier builds name.
     StringMap<Routine*> by_name;
     StringMap<const Type*> classes;
     StringMap<Module*> unit_names;

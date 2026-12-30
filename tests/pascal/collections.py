@@ -155,3 +155,37 @@ begin
   WriteLn; L.Free; N.Free
 end.
 """, "TRUE TRUE FALSE 1 2\n0 65 128 200 -128 -56 0 65 \n")
+
+
+def test_list_moves(compiler, work):
+    # Items move as bytes, which must keep every reference counted once. The
+    # program itself holds the last one until it ends.
+    check(compiler, work, """program Moves;
+{$mode delphi}
+uses Classes, Generics.Collections;
+type
+  TItem = class(TInterfacedObject) N: Integer; constructor Create(Value: Integer); destructor Destroy; override; end;
+constructor TItem.Create(Value: Integer); begin N := Value end;
+destructor TItem.Destroy; begin Write('-', N, ' ') end;
+var L: TList<IInterface>; S: TList<string>; T: TStringList; I: Integer; V: string;
+procedure Show;
+begin for V in S do Write(V, ' '); WriteLn end;
+begin
+  L := TList<IInterface>.Create;
+  for I := 1 to 5 do L.Insert(0, TItem.Create(I));
+  L.Delete(1); L.Move(0, 3); L.DeleteRange(0, 2); WriteLn(L.Count);
+  L.Insert(1, L[0]); L.Delete(0); WriteLn(L.Count);
+  L.Free; WriteLn;
+  S := TList<string>.Create;
+  S.AddRange(['a', 'b', 'c', 'd']); S.InsertRange(1, ['x', 'y', 'z']); Show;
+  S.Move(6, 0); S.Move(1, 5); Show;
+  S.DeleteRange(1, 3); S.Insert(4, S[0]); Show;
+  S.InsertRange(0, S.ToArray); S.InsertRange(3, S.ToArray); Show;
+  T := TStringList.Create;
+  for I := 1 to 6 do T.InsertObject(0, Chr(64 + I), TObject(PtrInt(I)));
+  T.Delete(0); T.Delete(4); T.Insert(2, 'new');
+  for I := 0 to T.Count - 1 do Write(T[I], PtrInt(T.Objects[I]), ' ');
+  WriteLn
+end.
+""", "-4 -3 -2 2\n2\n-5 \na x y z b c d \nd x y z b a c \nd b a c d \n"
+     "d b a d b a c d d b a c d c d d b a c d \nE5 D4 new0 C3 B2 \n-1 ")
