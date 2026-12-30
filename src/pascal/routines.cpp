@@ -75,7 +75,7 @@ static void check_operator(Parser& p, Routine* r) {
         bool power = op == "**"; // which has no built-in meaning
         if (!power && (numbers || (text(a) && text(b)) || (a->pointer() && (b->pointer() || b->kind == Kind::Int)) || a->kind == Kind::Set || b->kind == Kind::Set))
             error(*r->at, "operator requires a record or fixed array operand");
-        if (!power) p.c.scalar_operators = true;
+        if (!power) p.c.scalar_operators.insert(op);
     }
     if ((op == "=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=") && r->result->kind != Kind::Bool)
         error(*r->at, "comparison operator must return Boolean");

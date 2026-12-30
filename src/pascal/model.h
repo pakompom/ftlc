@@ -630,7 +630,7 @@ struct Compiler : Context {
     Vec<Unique<Symbol>> symbols;
     u32 declaration_order = 0;
     bool generic_routines = false; // skip the extra lookups of programs without any
-    bool scalar_operators = false; // some operator has no record or array operand
+    UnorderedSet<String> scalar_operators; // those declared without a record or array operand
     bool frozen_order = false; // replaying a generic at its original position
     bool trial = false; // specializing an unused generic only to check it
     u32 binding_limit() const { return declaration_order; }
@@ -833,8 +833,8 @@ struct Parser {
     unsigned generic_depth = 0;
     bool pending_angle = false;
     Type* real_constant_type(X87Bits v);
-    bool overloadable(const Type* a, const Type* b) const {
-        return c.scalar_operators || a->operator_operand() || b->operator_operand();
+    bool overloadable(const String& op, const Type* a, const Type* b) const {
+        return a->operator_operand() || b->operator_operand() || (!c.scalar_operators.empty() && c.scalar_operators.contains(op));
     }
     Type* specialization(Type* type, At at, bool explicit_specialize = false);
     Vec<Param> parameters(StringView close = ")");

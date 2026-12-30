@@ -147,7 +147,7 @@ Expr Parser::unary(At at, Expr e) {
     Type* t = e.type;
     if (e.prepared_call) return prepared_unary(std::move(e), [&](Expr v) { return unary(at, std::move(v)); });
     if (e.is_type || !t) error(*at, "expected operand of '" + at->text() + "'");
-    if (overloadable(t, t))
+    if (overloadable(at->text(), t, t))
         if (auto overloaded = operator_call(at, at->text(), {e})) return std::move(*overloaded);
     if (t == b.variant) return variant::unary(*this, at, std::move(e));
     if (e.borrow) {
@@ -745,7 +745,7 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     Type *l = left.type, *r = right.type;
     if (!l || !r) error(*at, "missing operand for '" + op + "'");
     bool variant = l == b.variant || r == b.variant;
-    if (op == "**" || overloadable(l, r))
+    if (op == "**" || overloadable(op, l, r))
         if (auto overloaded = operator_call(at, op, {left, right})) return std::move(*overloaded);
     if (op == "**" && !variant) error(*at, "no matching '**' operator for '" + display_type(l) + "' and '" + display_type(r) + "'");
     // The elements belong to an array from here on. Saving the operand must

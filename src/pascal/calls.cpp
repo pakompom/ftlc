@@ -438,7 +438,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
             // reporting failures in discarded candidates. A conversion's
             // own argument must be accepted without another user conversion.
             if (!fits && !ref && !probe &&
-                p.overloadable(param.type, args[i].type) &&
+                p.overloadable(":=", param.type, args[i].type) &&
                 r->operation != ":=" && r->operation != "explicit" &&
                 find_operator(p, at, ":=", {args[i]}, param.type, true))
                 fits = Conversion{Loss::Custom};
