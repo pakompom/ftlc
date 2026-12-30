@@ -912,14 +912,19 @@ Expr Builtin::utf8() {
 struct BuiltinEntry {
     u8 least, most;
     Expr (*emit)(Builtin&);
+    BuiltinFacts facts = {};
 };
 static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
     constexpr u8 any = 255;
+    constexpr BuiltinFacts takes_type{.takes_type = true}, type_only{.takes_type = true, .type_only = true};
+    constexpr BuiltinFacts extent{.takes_type = true, .extent = true}, unary{.unary = true};
+    constexpr BuiltinFacts unary_real{.unary = true, .variant = BuiltinFacts::Real};
+    constexpr BuiltinFacts first{.writes = 1}, updated{.updates = 1}, filled{.addresses = 1};
 #define PS_CALL(member) [](Builtin& f) { return f.member(); }
 #define PS_VALUE(value) [](Builtin& f) -> Expr { return value; }
     static const UnorderedMap<StringView, BuiltinEntry> table = {
-        {"read", {0, any, PS_CALL(io)}},
-        {"readln", {0, any, PS_CALL(io)}},
+        {"read", {0, any, PS_CALL(io), {.writes = 0xff}}},
+        {"readln", {0, any, PS_CALL(io), {.writes = 0xff}}},
         {"write", {0, any, PS_CALL(io)}},
         {"writeln", {0, any, PS_CALL(io)}},
         {"halt", {0, 1, PS_CALL(halt)}},
@@ -929,10 +934,10 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"seekeoln", {0, 1, PS_CALL(end_of)}},
         {"getfpcheapstatus", {0, 0, PS_CALL(heap_status)}},
         {"random", {0, 1, PS_CALL(random)}},
-        {"str", {2, 2, PS_CALL(str)}},
-        {"val", {2, 3, PS_CALL(val)}},
-        {"assign", {2, 2, PS_CALL(assign)}},
-        {"assignfile", {2, 2, PS_CALL(assign)}},
+        {"str", {2, 2, PS_CALL(str), {.writes = 2}}},
+        {"val", {2, 3, PS_CALL(val), {.writes = 6}}},
+        {"assign", {2, 2, PS_CALL(assign), first}},
+        {"assignfile", {2, 2, PS_CALL(assign), first}},
         {"close", {1, 1, PS_CALL(close)}},
         {"closefile", {1, 1, PS_CALL(close)}},
         {"flush", {1, 1, PS_CALL(close)}},
@@ -942,17 +947,17 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"filepos", {1, 1, PS_CALL(position)}},
         {"filesize", {1, 1, PS_CALL(position)}},
         {"seek", {2, 2, PS_CALL(seek)}},
-        {"blockread", {3, 4, PS_CALL(transfer)}},
-        {"blockwrite", {3, 4, PS_CALL(transfer)}},
+        {"blockread", {3, 4, PS_CALL(transfer), {.writes = 8, .addresses = 2}}},
+        {"blockwrite", {3, 4, PS_CALL(transfer), {.writes = 8}}},
         {"assert", {1, 2, PS_CALL(assertion)}},
         {"assigned", {1, 1, PS_CALL(assigned)}},
-        {"sizeof", {1, 1, PS_CALL(size_of)}},
-        {"bitsizeof", {1, 1, PS_CALL(bit_size_of)}},
-        {"typeinfo", {1, 1, PS_CALL(type_info)}},
-        {"default", {1, 1, PS_CALL(default_value)}},
-        {"length", {1, 1, PS_CALL(bounds)}},
-        {"low", {1, 1, PS_CALL(bounds)}},
-        {"high", {1, 1, PS_CALL(bounds)}},
+        {"sizeof", {1, 1, PS_CALL(size_of), type_only}},
+        {"bitsizeof", {1, 1, PS_CALL(bit_size_of), type_only}},
+        {"typeinfo", {1, 1, PS_CALL(type_info), type_only}},
+        {"default", {1, 1, PS_CALL(default_value), takes_type}},
+        {"length", {1, 1, PS_CALL(bounds), {.takes_type = true, .extent = true, .variant = BuiltinFacts::Text}}},
+        {"low", {1, 1, PS_CALL(bounds), type_only}},
+        {"high", {1, 1, PS_CALL(bounds), extent}},
         {"slice", {2, 2, PS_CALL(slice)}},
         {"bsfbyte", {1, 1, PS_CALL(bit_scan)}},
         {"bsfword", {1, 1, PS_CALL(bit_scan)}},
@@ -966,42 +971,42 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"sarsmallint", {1, 2, PS_CALL(arithmetic_shift)}},
         {"sarlongint", {1, 2, PS_CALL(arithmetic_shift)}},
         {"sarint64", {1, 2, PS_CALL(arithmetic_shift)}},
-        {"inc", {1, 2, PS_CALL(step_variable)}},
-        {"dec", {1, 2, PS_CALL(step_variable)}},
-        {"odd", {1, 1, PS_CALL(odd)}},
+        {"inc", {1, 2, PS_CALL(step_variable), updated}},
+        {"dec", {1, 2, PS_CALL(step_variable), updated}},
+        {"odd", {1, 1, PS_CALL(odd), unary}},
         {"upcase", {1, 1, PS_CALL(upcase)}},
-        {"ord", {1, 1, PS_CALL(ordinal)}},
-        {"chr", {1, 1, PS_CALL(ordinal)}},
-        {"succ", {1, 1, PS_CALL(ordinal)}},
-        {"pred", {1, 1, PS_CALL(ordinal)}},
+        {"ord", {1, 1, PS_CALL(ordinal), unary}},
+        {"chr", {1, 1, PS_CALL(ordinal), unary}},
+        {"succ", {1, 1, PS_CALL(ordinal), unary}},
+        {"pred", {1, 1, PS_CALL(ordinal), unary}},
         {"ntole", {1, 1, PS_CALL(byte_order)}},
         {"leton", {1, 1, PS_CALL(byte_order)}},
-        {"abs", {1, 1, PS_CALL(magnitude)}},
-        {"sqr", {1, 1, PS_CALL(magnitude)}},
-        {"round", {1, 1, PS_CALL(nearest)}},
-        {"trunc", {1, 1, PS_CALL(nearest)}},
-        {"sin", {1, 1, PS_CALL(real_function)}},
-        {"cos", {1, 1, PS_CALL(real_function)}},
-        {"arctan", {1, 1, PS_CALL(real_function)}},
-        {"ln", {1, 1, PS_CALL(real_function)}},
-        {"exp", {1, 1, PS_CALL(real_function)}},
-        {"int", {1, 1, PS_CALL(real_function)}},
-        {"frac", {1, 1, PS_CALL(real_function)}},
-        {"sqrt", {1, 1, PS_CALL(real_function)}},
+        {"abs", {1, 1, PS_CALL(magnitude), unary_real}},
+        {"sqr", {1, 1, PS_CALL(magnitude), unary_real}},
+        {"round", {1, 1, PS_CALL(nearest), unary}},
+        {"trunc", {1, 1, PS_CALL(nearest), unary}},
+        {"sin", {1, 1, PS_CALL(real_function), unary_real}},
+        {"cos", {1, 1, PS_CALL(real_function), unary_real}},
+        {"arctan", {1, 1, PS_CALL(real_function), unary_real}},
+        {"ln", {1, 1, PS_CALL(real_function), unary_real}},
+        {"exp", {1, 1, PS_CALL(real_function), unary_real}},
+        {"int", {1, 1, PS_CALL(real_function), unary_real}},
+        {"frac", {1, 1, PS_CALL(real_function), unary_real}},
+        {"sqrt", {1, 1, PS_CALL(real_function), unary_real}},
         {"initialize", {1, 2, PS_CALL(lifetime)}},
         {"finalize", {1, 2, PS_CALL(lifetime)}},
-        {"new", {1, 2, PS_CALL(pointer_storage)}},
+        {"new", {1, 2, PS_CALL(pointer_storage), {.takes_type = true, .writes = 1}}},
         {"dispose", {1, 2, PS_CALL(pointer_storage)}},
-        {"getmem", {1, 2, PS_CALL(allocate)}},
+        {"getmem", {1, 2, PS_CALL(allocate), first}},
         {"allocmem", {1, 1, PS_CALL(allocate)}},
         {"freemem", {1, 2, PS_CALL(free_memory)}},
         {"reallocmem", {2, 2, PS_CALL(reallocate)}},
-        {"move", {3, 3, PS_CALL(move)}},
-        {"fillchar", {3, 3, PS_CALL(fill_or_index)}},
-        {"fillbyte", {3, 3, PS_CALL(fill_or_index)}},
-        {"fillword", {3, 3, PS_CALL(fill_or_index)}},
-        {"filldword", {3, 3, PS_CALL(fill_or_index)}},
-        {"fillqword", {3, 3, PS_CALL(fill_or_index)}},
+        {"move", {3, 3, PS_CALL(move), {.addresses = 2}}},
+        {"fillchar", {3, 3, PS_CALL(fill_or_index), filled}},
+        {"fillbyte", {3, 3, PS_CALL(fill_or_index), filled}},
+        {"fillword", {3, 3, PS_CALL(fill_or_index), filled}},
+        {"filldword", {3, 3, PS_CALL(fill_or_index), filled}},
+        {"fillqword", {3, 3, PS_CALL(fill_or_index), filled}},
         {"indexchar", {3, 3, PS_CALL(fill_or_index)}},
         {"indexbyte", {3, 3, PS_CALL(fill_or_index)}},
         {"indexword", {3, 3, PS_CALL(fill_or_index)}},
@@ -1016,9 +1021,9 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"entercriticalsection", {1, 1, PS_CALL(critical_section)}},
         {"leavecriticalsection", {1, 1, PS_CALL(critical_section)}},
         {"tryentercriticalsection", {1, 1, PS_CALL(critical_section)}},
-        {"interlockedincrement", {1, 1, PS_CALL(interlocked)}},
-        {"interlockeddecrement", {1, 1, PS_CALL(interlocked)}},
-        {"interlockedcompareexchange", {3, 3, PS_CALL(interlocked)}},
+        {"interlockedincrement", {1, 1, PS_CALL(interlocked), updated}},
+        {"interlockeddecrement", {1, 1, PS_CALL(interlocked), updated}},
+        {"interlockedcompareexchange", {3, 3, PS_CALL(interlocked), updated}},
         {"include", {2, 2, PS_CALL(set_member)}},
         {"exclude", {2, 2, PS_CALL(set_member)}},
         {"setlength", {2, any, PS_CALL(set_length)}},
@@ -1028,7 +1033,7 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"copy", {1, 3, PS_CALL(copy)}},
         {"delete", {3, 3, PS_CALL(delete_range)}},
         {"insert", {3, 3, PS_CALL(insert)}},
-        {"pos", {2, 3, PS_CALL(position_of)}},
+        {"pos", {2, 3, PS_CALL(position_of), {.variant = BuiltinFacts::Text}}},
         {"concat", {1, any, PS_CALL(concat)}},
         {"stringofchar", {2, 2, PS_CALL(repeat)}},
         {"strlen", {1, 1, PS_CALL(terminated)}},
@@ -1048,8 +1053,8 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"exceptframes", {0, 0, PS_VALUE(Expr(f.c.pointer(f.b.ptr), "((void**)nullptr)"))}},
         {"exceptframecount", {0, 0, PS_VALUE(Expr(f.b.i32, "0"))}},
         {"dumpexceptionbacktrace", {1, 1, PS_VALUE(f.action("ps_dump_exception(" + f.file(Builtin::Text) + ")"))}},
-        {"ismanagedtype", {1, 1, PS_VALUE(ordinal_value(f.b.boolean, intr::holds_references(f.t), false))}},
-        {"gettypekind", {1, 1, PS_VALUE(ordinal_value(f.c.system.local("ttypekind")->type, rtti::kind(f.t), false))}},
+        {"ismanagedtype", {1, 1, PS_VALUE(ordinal_value(f.b.boolean, intr::holds_references(f.t), false)), type_only}},
+        {"gettypekind", {1, 1, PS_VALUE(ordinal_value(f.c.system.local("ttypekind")->type, rtti::kind(f.t), false)), type_only}},
         {"setmultibyteconversioncodepage", {1, 1, PS_VALUE(f.action("(ps_default_codepage=" + f.as(0, f.b.u16) + ")"))}},
         {"stringcodepage", {1, 1, PS_VALUE(f.pure(f.b.u16, "ps_string_code_page(" + f.as(0, f.t->wide ? f.b.wide : f.b.str) + ")"))}},
     };
@@ -1058,24 +1063,23 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
     return table;
 }
 
-bool is_intrinsic(StringView name) { return builtins().contains(name); }
+const BuiltinFacts* builtin_facts(StringView name) {
+    auto it = builtins().find(name);
+    return it == builtins().end() ? nullptr : &it->second.facts;
+}
 
 Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     auto entry = builtins().find(name);
     if (entry == builtins().end()) fail("unknown intrinsic '" + name + "'");
-    const auto& [least, most, emit] = entry->second;
-    // These take a Variant as text or as a real number.
-    static constexpr StringView numeric[] = {"abs", "sqr", "sqrt", "sin", "cos", "arctan", "exp", "ln", "int", "frac"};
-    bool text = name == "length" || name == "pos";
-    if (c.uses_variants() && (text || contains(numeric, name)))
+    const auto& [least, most, emit, facts] = entry->second;
+    if (c.uses_variants() && facts.variant != BuiltinFacts::Keep)
         for (Expr& e : args)
-            if (e.type == b.variant && !e.is_type) e = convert(std::move(e), text ? b.str : b.extended);
+            if (e.type == b.variant && !e.is_type)
+                e = convert(std::move(e), facts.variant == BuiltinFacts::Text ? b.str : b.extended);
     Builtin call(*this, name, args, at ? at : pos);
-    // Type inquiries are special forms. In a value position a type's C++
-    // spelling must never be treated as an expression by a runtime helper.
-    bool inquiry = name == "sizeof" || name == "bitsizeof" || name == "typeinfo" || name == "ismanagedtype" || name == "gettypekind" ||
-                   name == "default" || name == "low" || name == "high" || name == "length" || name == "new";
-    if (!inquiry) for (usize i = 0; i < args.size(); ++i) {
+    // In a value position a type's C++ spelling must never be treated as an
+    // expression by a runtime helper.
+    if (!facts.takes_type) for (usize i = 0; i < args.size(); ++i) {
         if (args[i].is_type && args[i].type->kind != Kind::Class)
             error(call.site(i), "expected a value for '" + name + "', got a type");
         if (args[i].type == b.nothing)

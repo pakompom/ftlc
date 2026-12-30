@@ -606,3 +606,16 @@ begin
   WriteLn(SizeOf(Random(1024)), ' ', Random(1024))
 end.
 """, "8 36\n4 36\n")
+
+
+def test_type_inquiries_read_nothing(compiler, work):
+    check(compiler, work, """program Inquiries;
+{$mode objfpc}{$H+}
+uses TypInfo;
+procedure Run;
+var S: string; N: Integer; P: PInteger;
+begin
+  WriteLn(IsManagedType(S), Ord(GetTypeKind(N)), SizeOf(N), IsManagedType(P^), Low(N) < 0)
+end;
+begin Run end.
+""", "TRUE14FALSETRUE\n", flags=("-Werror",))

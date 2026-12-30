@@ -3,25 +3,15 @@
 
 namespace Ftl::Pascal {
 
-// Unlike ordinary calls, intrinsics have no formal parameter list to tell
-// the binder which actuals denote destinations. Unknown by-reference
-// effects (including a partial byte copy) can initialize the storage.
 void Parser::intrinsic_access(const String& name, const Vec<Expr>& args) {
+    const auto& facts = *builtin_facts(name);
     for (usize i = 0; i < args.size(); ++i) {
         const auto& arg = args[i];
-        if (!arg.use) continue;
-        if (((name == "read" || name == "readln") && (i || arg.type->cpp != "PsFile")) ||
-            ((name == "assign" || name == "assignfile") && i == 0) || (name == "val" && i > 0) ||
-            (name == "str" && i == 1) || (name == "getmem" && i == 0 && args.size() == 2) ||
-            (name == "new" && i == 0) || ((name == "blockread" || name == "blockwrite") && i == 3))
-            access(arg, Access::Write);
-        else if ((i == 0 && (name == "inc" || name == "dec" || name == "interlockedincrement" ||
-                 name == "interlockeddecrement" || name == "interlockedcompareexchange")))
-            access(arg, Access::Update);
-        else if ((i == 0 && (name == "fillchar" || name == "fillbyte" || name == "fillword" ||
-                             name == "filldword" || name == "fillqword")) ||
-                 (i == 1 && (name == "move" || name == "blockread")))
-            access(arg, Access::Address);
+        // GetMem(Size) is a function. Read can start with a file.
+        if (!arg.use || (name == "getmem" && args.size() == 1) || (!i && facts.writes == 0xff && arg.type->cpp == "PsFile")) continue;
+        if (facts.has(facts.writes, i)) access(arg, Access::Write);
+        else if (facts.has(facts.updates, i)) access(arg, Access::Update);
+        else if (facts.has(facts.addresses, i)) access(arg, Access::Address);
     }
 }
 

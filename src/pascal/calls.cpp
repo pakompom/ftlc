@@ -704,14 +704,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     const bool delphi = call_at->mode.delphi_order;
     if (s && s->role == Role::Intrinsic) {
         if (uses_in_statement) intrinsic_access(s->name, args);
-        if (args.size() == 1 && args[0].prepared_call) {
-            const String& name = s->name;
-            if (name == "abs" || name == "sqr" || name == "sqrt" || name == "round" || name == "trunc" ||
-                name == "int" || name == "frac" || name == "odd" || name == "chr" || name == "ord" ||
-                name == "succ" || name == "pred" || name == "sin" || name == "cos" || name == "exp" ||
-                name == "ln" || name == "arctan")
-                return prepared_unary(std::move(args[0]), [&](Expr v) { return intrinsic(name, {v}, call_at); });
-        }
+        if (args.size() == 1 && args[0].prepared_call && builtin_facts(s->name)->unary)
+            return prepared_unary(std::move(args[0]), [&](Expr v) { return intrinsic(s->name, {v}, call_at); });
         Expr value = intrinsic(s->name, std::move(args), call_at);
         value.terminates = s->name == "halt";
         return value;

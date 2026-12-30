@@ -108,9 +108,6 @@ template<class T> intptr_t ps_compare_words(const void* a, const void* b, intptr
     }
     return 0;
 }
-PS_RTL bool ps_equal(const void* a, const void* b, intptr_t count) {
-    return count <= 0 || memcmp(a, b, size_t(count)) == 0;
-}
 PS_RTL intptr_t ps_compare_byte(const void* a, const void* b, intptr_t count) {
     int result = count > 0 ? memcmp(a, b, size_t(count)) : 0;
     return (result > 0) - (result < 0);

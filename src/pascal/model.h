@@ -889,7 +889,21 @@ i64 delphi_stride(Type* t);
 bool renamed(const Type* a, const Type* b);
 bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b);
 bool matching(const Vec<Param>& a, const Vec<Param>& b);
-bool is_intrinsic(StringView name);
+
+// What the binder needs to know about a built-in routine, which has no formal
+// parameters to tell. The masks have a bit for each argument, and the last
+// one also stands for those after it.
+struct BuiltinFacts {
+    bool takes_type = false; // accepts a type in place of a value
+    bool type_only = false;  // does not evaluate its argument
+    bool extent = false;     // does not either, if the type has a fixed length
+    bool unary = false;      // applies to a scheduled call's result
+    enum : u8 { Keep, Text, Real } variant = Keep; // how to read one
+    u8 writes = 0, updates = 0;
+    u8 addresses = 0; // accessed in a way that can initialize the storage
+    static bool has(u8 mask, usize i) { return mask >> min(i, usize{7}) & 1; }
+};
+const BuiltinFacts* builtin_facts(StringView name); // null if there is no such routine
 String param_type(const Param& p);
 String unit_id(const Module* m);
 // The frame through which one routine reaches another nested routine.

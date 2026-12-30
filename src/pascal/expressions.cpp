@@ -416,8 +416,8 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
         // Type inquiries and disabled assertions bind and typecheck the
         // argument, but do not evaluate even its innermost calls or reads.
         auto* uses = p.uses_in_statement;
-        bool type_query = intrinsic && (sym->name == "sizeof" || sym->name == "bitsizeof" || sym->name == "typeinfo" || sym->name == "low");
-        bool bound = intrinsic && (sym->name == "high" || sym->name == "length");
+        const auto* facts = intrinsic ? builtin_facts(sym->name) : nullptr;
+        bool type_query = facts && facts->type_only, bound = facts && facts->extent;
         if (type_query || (intrinsic && sym->name == "assert" && !p.pos->mode.assertions)) p.uses_in_statement = nullptr;
         usize before = uses ? uses->size() : 0;
         Expr a = p.expression(0, hint, type_query || bound ? Designator::TypeQuery : Designator::Value);
@@ -644,7 +644,7 @@ Expr Parser::lookup(At at) {
     }
     Vec<Symbol*> candidates;
     Symbol* sym = where->lookup(id, binding_limit, &candidates, qualified);
-    if (!sym && (!qualified || where == &c.system) && is_intrinsic(id))
+    if (!sym && (!qualified || where == &c.system) && builtin_facts(id))
         sym = c.define(&c.system, nullptr, Role::Intrinsic, b.nothing, id);
     if (!sym) {
         // The receiver of a with statement can have a type that depends on
