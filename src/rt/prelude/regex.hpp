@@ -131,7 +131,7 @@ template <class C, class Tr = regex_traits<C>> class basic_regex {
   void __compile() {
     if (__flags & (basic | extended | awk | grep | egrep)) throw regex_error(11, "FTLC does not support the std::regex POSIX grammars (basic, extended, awk, grep, egrep)");
     void* p = nullptr;
-    int e = __ftl_rx_compile(__pat.c_str(), (long)__pat.size(), ((__flags & 1) ? 1 : 0) | ((__flags & multiline) ? 2 : 0), &p, &__groups);
+    int e = __ftl_rx_compile(__pat.c_str(), (long)__pat.size(), ((__flags & 1) ? 1 : 0) | ((__flags & multiline) ? 2 : 0) | ((__flags & nosubs) ? 8 : 0), &p, &__groups);
     if (e) throw regex_error(e - 1, regex_error::__ftl_rx_parse_msg(e - 1));
     __ftl_rx_free(__prog);
     __prog = p;
@@ -205,16 +205,20 @@ template <class It> class sub_match : public pair<It, It> {
   difference_type length() const { return matched ? (difference_type)std::distance(this->first, this->second) : 0; }
   string_type str() const { return matched ? string_type(this->first, this->second) : string_type(); }
   operator string_type() const { return str(); }
-  int compare(const string_type& s) const { return str().compare(s); }
-  int compare(const sub_match& s) const { return str().compare(s.str()); }
-  int compare(const value_type* s) const { return str().compare(s); }
+  auto __view() const {
+    if constexpr (contiguous_iterator<It>) return basic_string_view<value_type>(to_address(this->first), length());
+    else return str();
+  }
+  int compare(const string_type& s) const { return __view().compare(s); }
+  int compare(const sub_match& s) const { return __view().compare(s.__view()); }
+  int compare(const value_type* s) const { return __view().compare(s); }
   void swap(sub_match& s) {
     pair<It, It>::swap(s);
     std::swap(matched, s.matched);
   }
   bool operator==(const sub_match& o) const { return compare(o) == 0; }
   template <class ST, class SA> bool operator==(const basic_string<value_type, ST, SA>& s) const {
-    return compare(string_type(s.data(), s.size())) == 0;
+    return __view().compare(basic_string_view<value_type>(s.data(), s.size())) == 0;
   }
   bool operator==(const value_type* s) const { return compare(s) == 0; }
   bool operator==(const value_type& c) const { return compare(string_type(1, c)) == 0; }
@@ -463,13 +467,15 @@ template <class It> class __ftl_rx_cursor {
         __end = true;
         return *this;
       }
-      if (__ftl_rx_run(*__re, __b, s, __e, mode | 1 | 4, &__m)) {
+      if (__ftl_rx_run(*__re, s, s, __e, mode | 1 | 4, &__m)) {
+        __m.__base = __b;
         __m.__pre.first = s;
         __m.__pre.matched = false;
         return *this;
       }
       s += __k;
     }
+    __f |= regex_constants::match_prev_avail;
     __end = !__ftl_rx_run(*__re, __b, s, __e, mode, &__m);
     if (!__end) {
       __m.__pre.first = prevEnd;
@@ -484,16 +490,14 @@ template <class It> class __ftl_rx_cursor {
   }
   bool operator==(const __ftl_rx_cursor& o) const {
     if (__end || o.__end) return __end == o.__end;
-    return __re == o.__re && __e == o.__e && __m.__s[0].first == o.__m.__s[0].first && __m.__s[0].second == o.__m.__s[0].second;
+    return __b == o.__b && __e == o.__e && __re == o.__re && __f == o.__f && __m.__s[0].first == o.__m.__s[0].first && __m.__s[0].second == o.__m.__s[0].second;
   }
   bool operator==(default_sentinel_t) const { return __end; }
 };
 using cregex_iterator = __ftl_rx_cursor<const char*>;
 using sregex_iterator = __ftl_rx_cursor<string::const_iterator>;
-inline string regex_replace(const string& s, const regex& re, const string& fmt, regex_constants::match_flag_type f) {
+inline string __ftl_rx_replace(const char* b, const char* e, const regex& re, const string& fmt, regex_constants::match_flag_type f) {
   string out;
-  const char* b = s.c_str();
-  const char* e = b + s.size();
   const char* lastEnd = b;
   cregex_iterator it(b, e, re, f), end;
   for (; it != end; ++it) {
@@ -505,9 +509,20 @@ inline string regex_replace(const string& s, const regex& re, const string& fmt,
   if (!(f & 512)) out.append(lastEnd, (unsigned long)(e - lastEnd));
   return out;
 }
+inline string regex_replace(const string& s, const regex& re, const string& fmt, regex_constants::match_flag_type f) {
+  return __ftl_rx_replace(s.data(), s.data() + s.size(), re, fmt, f);
+}
+template <class It> string __ftl_rx_copy(It b, It e, int before) {
+  string s(before, '\n');
+  s.append(b, e);
+  if constexpr (requires { --b; })
+    if (before) s[0] = *--b;
+  return s;
+}
 template <class Out, class It> Out regex_replace(Out out, It b, It e, const regex& re, const string& fmt, regex_constants::match_flag_type f = regex_constants::match_default) {
-  string s(b, e);
-  string r = regex_replace(s, re, fmt, f);
+  int before = (f & regex_constants::match_prev_avail) != 0;
+  string s = __ftl_rx_copy(b, e, before);
+  string r = __ftl_rx_replace(s.data() + before, s.data() + s.size(), re, fmt, f);
   for (char c : r) {
     *out = c;
     ++out;
@@ -602,7 +617,8 @@ template <class It> class __ftl_rx_tokens {
   }
   bool operator==(const __ftl_rx_tokens& o) const {
     if (__end || o.__end) return __end == o.__end;
-    return __cur.first == o.__cur.first && __cur.second == o.__cur.second && __k == o.__k;
+    if (__tail || o.__tail) return __tail == o.__tail && __cur == o.__cur;
+    return __it == o.__it && __k == o.__k && __subs == o.__subs;
   }
   bool operator==(default_sentinel_t) const { return __end; }
 };
@@ -623,31 +639,41 @@ template <class It> requires(!is_same_v<It, const char*>)
 bool regex_search(It b, It e, match_results<It>& m, const regex& re, regex_constants::match_flag_type f = regex_constants::match_default) {
   if constexpr (requires { __ftl_rx_ptr(b); }) return __ftl_rx_run(re, b, b, e, __ftl_rx_mode(f) | 0, &m);
   else {
-    string s(b, e);
+    int before = (f & regex_constants::match_prev_avail) != 0;
+    string s = __ftl_rx_copy(b, e, before);
     cmatch c;
-    bool r = regex_search(s.c_str(), s.c_str() + s.size(), c, re, f);
-    __ftl_rx_map(m, b, s.data(), c);
+    bool r = regex_search(s.data() + before, s.data() + s.size(), c, re, f);
+    __ftl_rx_map(m, b, s.data() + before, c);
     return r;
   }
 }
 template <class It> requires(!is_pointer_v<It>)
 bool regex_search(It b, It e, const regex& re, regex_constants::match_flag_type f = regex_constants::match_default) {
   if constexpr (requires { __ftl_rx_ptr(b); }) return __ftl_rx_run(re, b, b, e, __ftl_rx_mode(f) | 0);
-  else return regex_search(string(b, e), re, f);
+  else {
+    int before = (f & regex_constants::match_prev_avail) != 0;
+    string s = __ftl_rx_copy(b, e, before);
+    return regex_search(s.data() + before, s.data() + s.size(), re, f);
+  }
 }
 template <class It> requires(!is_same_v<It, const char*>)
 bool regex_match(It b, It e, match_results<It>& m, const regex& re, regex_constants::match_flag_type f = regex_constants::match_default) {
   if constexpr (requires { __ftl_rx_ptr(b); }) return __ftl_rx_run(re, b, b, e, __ftl_rx_mode(f) | 3, &m);
   else {
-    string s(b, e);
+    int before = (f & regex_constants::match_prev_avail) != 0;
+    string s = __ftl_rx_copy(b, e, before);
     cmatch c;
-    bool r = regex_match(s.c_str(), s.c_str() + s.size(), c, re, f);
-    __ftl_rx_map(m, b, s.data(), c);
+    bool r = regex_match(s.data() + before, s.data() + s.size(), c, re, f);
+    __ftl_rx_map(m, b, s.data() + before, c);
     return r;
   }
 }
 template <class It> requires(!is_pointer_v<It>)
 bool regex_match(It b, It e, const regex& re, regex_constants::match_flag_type f = regex_constants::match_default) {
   if constexpr (requires { __ftl_rx_ptr(b); }) return __ftl_rx_run(re, b, b, e, __ftl_rx_mode(f) | 3);
-  else return regex_match(string(b, e), re, f);
+  else {
+    int before = (f & regex_constants::match_prev_avail) != 0;
+    string s = __ftl_rx_copy(b, e, before);
+    return regex_match(s.data() + before, s.data() + s.size(), re, f);
+  }
 }

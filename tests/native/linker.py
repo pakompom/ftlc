@@ -2,7 +2,10 @@ import json
 import subprocess
 import sys
 
-from separate_support import check
+from separate_support import Program, check
+
+
+test_environment = Program("main.cpp")
 
 
 def test_section_symbols(compiler, work):

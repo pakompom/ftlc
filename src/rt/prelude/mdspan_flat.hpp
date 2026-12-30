@@ -289,7 +289,10 @@ template <class I, unsigned long R, unsigned long... E> struct __ftl_dext : __ft
 template <class I, unsigned long... E> struct __ftl_dext<I, 0, E...> { using type = extents<I, E...>; };
 template <class I, unsigned long R> using dextents = typename __ftl_dext<I, R>::type;
 template <unsigned long R, class I = unsigned long> using dims = dextents<I, R>;
-template <class... I> extents(I...) -> extents<unsigned long, (I(), dynamic_extent)...>;
+template <class J> constexpr unsigned long __ftl_static_ext = dynamic_extent;
+template <class J> requires(__builtin_ftl_cxx26() && requires { typename integral_constant<unsigned long, J::value>; } && !is_same_v<remove_cv_t<decltype(J::value)>, bool>)
+constexpr unsigned long __ftl_static_ext<J> = J::value;
+template <class... I> extents(I...) -> extents<unsigned long, __ftl_static_ext<I>...>;
 
 struct layout_right;
 struct layout_left;
@@ -361,7 +364,7 @@ struct layout_stride {
     using size_type = typename X::size_type;
     using rank_type = typename X::rank_type;
     using layout_type = layout_stride;
-    constexpr mapping() noexcept = default;
+    constexpr mapping() noexcept : mapping(layout_right::mapping<X>()) {}
     template <class J> requires is_convertible_v<const J&, index_type>
     constexpr mapping(const X& e, span<J, X::rank()> s) noexcept : __e(e) {
       for (rank_type r = 0; r < X::rank(); ++r) __s[r] = index_type(s[r]);
@@ -399,10 +402,32 @@ struct layout_stride {
       return off;
     }
     static constexpr bool is_always_unique() noexcept { return true; }
-    static constexpr bool is_always_exhaustive() noexcept { return false; }
+    static constexpr bool is_always_exhaustive() noexcept {
+#ifndef __FTL_STRICT_STD
+      if (!__builtin_ftl_cxx26()) return false;
+#endif
+      for (rank_type r = 0; r < X::rank(); ++r)
+        if (X::static_extent(r) == 0) return true;
+      return X::rank() == 0;
+    }
     static constexpr bool is_always_strided() noexcept { return true; }
     static constexpr bool is_unique() noexcept { return true; }
-    constexpr bool is_exhaustive() const noexcept { return required_span_size() == index_type(__e.__product(0, X::rank())); }
+    constexpr bool is_exhaustive() const noexcept {
+#ifdef __FTL_STRICT_STD
+      const index_type m = index_type(__e.__product(0, X::rank()));
+      return m == 0 || required_span_size() == m;
+#endif
+      if (__builtin_ftl_cxx26() && __e.__product(0, X::rank()) == 0) return true;
+      bool used[X::rank() + 1] = {};
+      unsigned long want = 1;
+      for (rank_type n = 0, k; n < X::rank(); ++n, used[k] = true, want *= __e.extent(k)) {
+        k = X::rank();
+        for (rank_type r = 0; r < X::rank(); ++r)
+          if (!used[r] && (unsigned long)__s[r] == want && (k == X::rank() || __e.extent(r) == 1)) k = r;
+        if (k == X::rank()) return false;
+      }
+      return true;
+    }
     static constexpr bool is_strided() noexcept { return true; }
     constexpr index_type stride(rank_type r) const noexcept { return __s[r]; }
   };
@@ -480,7 +505,7 @@ template <class T, class X, class L = layout_right, class A = default_accessor<T
   constexpr index_type stride(rank_type r) const { return __m.stride(r); }
 };
 template <class T, class... J> requires((is_convertible_v<J, unsigned long> && ...) && sizeof...(J) > 0)
-explicit mdspan(T*, J...) -> mdspan<T, dextents<unsigned long, sizeof...(J)>>;
+explicit mdspan(T*, J...) -> mdspan<T, extents<unsigned long, __ftl_static_ext<J>...>>;
 template <class T, class J, unsigned long N> mdspan(T*, const array<J, N>&) -> mdspan<T, dextents<unsigned long, N>>;
 template <class T, class I, unsigned long... E> mdspan(T*, const extents<I, E...>&) -> mdspan<T, extents<I, E...>>;
 template <class T, class M> mdspan(T*, const M&) -> mdspan<T, typename M::extents_type, typename M::layout_type>;
@@ -516,6 +541,18 @@ template <class S> constexpr unsigned long __ftl_sub_first(const S& s) {
   else if constexpr (requires { s.last; }) return (unsigned long)s.first;
   else return (unsigned long)get<0>(s);
 }
+template <class S> constexpr bool __ftl_sub_unit = !is_convertible_v<S, unsigned long>;
+template <class S> requires requires(S s) { s.stride; }
+constexpr bool __ftl_sub_unit<S> = __ftl_static_ext<decltype(S::stride)> == 1;
+template <class L, class... S> constexpr bool __ftl_sub_keeps(unsigned long rank) {
+  constexpr bool right = is_same_v<L, layout_right>;
+  const bool full[] = {(is_same_v<S, full_extent_t>)..., false}, unit[] = {__ftl_sub_unit<S>..., false};
+  for (unsigned long i = 0; i < rank; ++i) {
+    unsigned long r = right ? sizeof...(S) - 1 - i : i;
+    if (!(i + 1 < rank ? full[r] : unit[r])) return false;
+  }
+  return right || is_same_v<L, layout_left>;
+}
 template <class T, class X, class L, class A, class... S, unsigned long... K>
 constexpr auto __ftl_submdspan(const mdspan<T, X, L, A>& m, index_sequence<K...>, const S&... s) {
   using E = typename __ftl_sub_ext<extents<typename X::index_type>, 0, X, S...>::type;
@@ -540,7 +577,9 @@ constexpr auto __ftl_submdspan(const mdspan<T, X, L, A>& m, index_sequence<K...>
   bool past = ((!is_convertible_v<S, unsigned long> && __ftl_sub_first(s) == (unsigned long)m.extent(K)) || ...);
   unsigned long off = past ? (unsigned long)m.mapping().required_span_size() : (unsigned long)m.mapping()(I(__ftl_sub_first(s))...);
   using Acc = typename A::offset_policy;
-  return mdspan<T, E, layout_stride, Acc>(m.accessor().offset(m.data_handle(), off),
+  if constexpr (__ftl_sub_keeps<L, S...>(E::rank()))
+    return mdspan<T, E, L, Acc>(m.accessor().offset(m.data_handle(), off), typename L::template mapping<E>(E(ext)), Acc(m.accessor()));
+  else return mdspan<T, E, layout_stride, Acc>(m.accessor().offset(m.data_handle(), off),
                                           typename layout_stride::template mapping<E>(E(ext), str), Acc(m.accessor()));
 }
 template <class T, class X, class L, class A, class... S> requires(sizeof...(S) == X::rank())

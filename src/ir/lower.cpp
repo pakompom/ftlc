@@ -134,7 +134,8 @@ static u32 vector_object_align(const Type* t, u64 isa = target_isa_bits, int dep
 bool flatten_ret(Type* t, u32 off, SmallVec<Function::RetPiece, 2>& out, u32 limit) {
     if (t->is_struct()) {
         const StructDef* sd = t->sd;
-        if (!sd || sd->dtor || sd->polymorphic || !sd->vbases.empty()) return false;
+        if (!sd || sd->polymorphic || !sd->vbases.empty()) return false;
+        if ((sd->dtor && !sd->dtor->defaulted) || sd->sm.del(SmCopyCtor)) return false;
         if (sd->is_union) {
             UnionScalar one;
             for (const Field& fl : sd->fields) {
@@ -538,6 +539,7 @@ class Lowerer {
         for (Var* g : prog.globals) {
             Global& gl = mod.globals.emplace_back();
             gl.name = String(interner().name(g->link_name ? g->link_name : g->name));
+            if (g->own_name && gl.name == "environ") gl.name += '.';
             if (mod.native_object) {
                 gl.undefined = g->undefined || g->weak_undef;
                 gl.external = g->external || gl.undefined;
@@ -819,13 +821,13 @@ class Lowerer {
     }
     static void report_one_undefined(Program& prog, Func* g, Func* user, const Vec<String>* units) {
         if (diag_error_limit_reached()) return;
-        String sig = Types::signature(g);
+        String sig = Types::signature(g, true);
         StringView name = interner().name(g->name);
         const Expr* use = user && !user->runtime ? use_in(user->body, g) : nullptr;
         if (use && !use->loc.line) use = nullptr;
         if (const AbsentFacility* what = g->runtime || !g->cls ? absent_facility(name) : nullptr)
             fatal_absent(use ? name_loc(use->loc, g) : SrcLoc{}, name, *what,
-                         user && user->runtime ? Types::signature(user).c_str() : nullptr);
+                         user && user->runtime ? Types::signature(user, true).c_str() : nullptr);
         Func* best = nullptr;
         auto dist = [&](const Func* f) {
             return std::abs(long(f->ty->params.size()) - long(g->ty->params.size()));
@@ -848,7 +850,7 @@ class Lowerer {
                     }
         }
         if (best) {
-            String bsig = Types::signature(best);
+            String bsig = Types::signature(best, true);
             SrcLoc def = best->def_loc.line ? best->def_loc : best->loc;
             if (bsig == sig)
                 diag_help(
@@ -863,7 +865,7 @@ class Lowerer {
         if (!best && !g->runtime && dot != StringView::npos && file.substr(dot + 1).starts_with('h'))
             diag_help("if a library defines it, add the library's sources to the command (Triac does not link prebuilt "
                       "libraries)");
-        if (use) diag_secondary(name_loc(use->loc, g), 0, "used here, in '{}'", Types::signature(user));
+        if (use) diag_secondary(name_loc(use->loc, g), 0, "used here, in '{}'", Types::signature(user, true));
         if (units && !units->empty()) {
             String list;
             for (usize k = 0; k < units->size() && k < 4; ++k) list += (k ? ", " : "") + (*units)[k];
@@ -3355,6 +3357,7 @@ class Lowerer {
         if (ft == Ty::F64) {
             if (tt == Ty::I32 && (!to->is_unsigned() || to->size < 4)) return narrow(emit(Op::FToSI, Ty::I32, {v}), to);
             Inst* i = emit(Op::FToSI, Ty::I64, {v});
+            i->nsw = tt == Ty::I32;
             if (tt == Ty::I64 && to->is_unsigned()) {
                 Inst* hi = emit(Op::FToSI, Ty::I64, {emit(Op::FSub, Ty::F64, {v, fconst(9223372036854775808.0)})});
                 Inst* big = emit(Op::Sar, Ty::I64, {i, iconst(63, Ty::I64)});
@@ -3665,7 +3668,9 @@ class Lowerer {
                         ret_dst = v;
                         v = ret_tmp = new_alloca(e->fn->ty->base->size, e->fn->ty->base->align);
                     }
-                    if (k < callee->params.size() && callee->params[k] == Ty::F32 && v->ty == Ty::F64)
+                    bool f32 = k < callee->params.size() ? callee->params[k] == Ty::F32
+                        : a->ty->kind == TypeKind::Float && callee->is_runtime && callee->name == "__ftl_fnptr_raw";
+                    if (f32 && v->ty == Ty::F64)
                         v = to_f32(v);
                     c->ops.push_back(v);
                 }

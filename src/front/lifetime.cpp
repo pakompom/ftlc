@@ -194,7 +194,8 @@ void Parser::check_moves(Func* f) {
         }
         for (usize k = c.at, opened = 0; ok && k > 1; --k) {
             Tok t = toks_[k - 1].kind;
-            if (t == Tok::Semi || t == Tok::LBrace || t == Tok::RBrace) break;
+            bool arg = opened || (t == Tok::RBrace && (toks_[k].kind == Tok::Comma || toks_[k].kind == Tok::RParen));
+            if (t == Tok::Semi || (!arg && (t == Tok::LBrace || t == Tok::RBrace))) break;
             if (closes(t)) ++opened;
             else if (opens(t) && opened) --opened;
             else if (t == Tok::LParen && tok_named(k - 2, "try_emplace")) ok = false;

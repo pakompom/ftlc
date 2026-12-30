@@ -1006,7 +1006,7 @@ Expr* Parser::cast_full(Expr* e, Type* to, bool expl) {
     if (e->ty->bf_of() && e->ty != to && same_type(e->ty, to)) [[unlikely]]
         return to->is_scalar() ? un(ExprKind::Cast, to, e) : reinterpret128(e, to);
     if (e->ty->is_arith() && to->is_arith() && !e->ty->mem_of && !to->mem_of) [[likely]]
-        return same_type(e->ty, to) ? e : scalar_cast(e, to);
+        return !same_type(e->ty, to) ? scalar_cast(e, to) : same_type(operand_type(e), to) ? e : un(ExprKind::Cast, to, e);
     if (comma_func_ref(e)) [[unlikely]]
         return comma(e->a, cast_full(e->b, to, expl));
     if (e->ty->block_signature() && to->is_ptr() && to->base->kind == TypeKind::Func && !expl && !cstyle_cast_) {
@@ -1310,7 +1310,7 @@ Type* Parser::operand_type(Expr* e) {
     if (t->bf_of()) [[unlikely]]
         return t->bf_of();
     const Expr* m = comma_last(e);
-    if ((m->kind == ExprKind::Assign || m->kind == ExprKind::PreInc || m->kind == ExprKind::PostInc) && m->a)
+    if ((m->kind == ExprKind::Assign || m->kind == ExprKind::PreInc || (m->kind == ExprKind::PostInc && !cxx())) && m->a)
         m = m->a;
     if (m->kind != ExprKind::Member || !m->bit_width || !t->is_integer() || t->kind == TypeKind::Bool) return t;
     if (cxx() && t->is_enum) return t;
@@ -1342,6 +1342,7 @@ Expr* Parser::rvalue(Expr* e) {
 }
 
 bool Parser::lvalue_operand(const Expr* e) {
+    if (e->kind == ExprKind::Deref && e->a->kind == ExprKind::Var && e->a->var->prvalue) return false;
     if (e->kind != ExprKind::Comma) return e->is_lvalue();
     while (e->kind == ExprKind::Comma && e->b) e = e->b;
     return e->is_lvalue() && !(e->kind == ExprKind::Var && e->var && e->var->prvalue);

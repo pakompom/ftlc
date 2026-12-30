@@ -57,15 +57,17 @@ alignas(256) thread_local int n = 7;
 int bump() { return n++; }
 """)
     (work / "main.cpp").write_text("""
+#include <sys/single_threaded.h>
 #include <thread>
 int bump();
 int main() {
+    if (!__libc_single_threaded) return 2;
     std::thread::id seen;
     int n = 0;
     std::thread t([&] { seen = std::this_thread::get_id(); n = bump(); });
     auto id = t.get_id();
     t.join();
-    return seen != id || n != 7 || bump() != 7;
+    return __libc_single_threaded || seen != id || n != 7 || bump() != 7;
 }
 """)
     check(compiler, work, ["main.cpp", "tls.cpp"], 2, "")

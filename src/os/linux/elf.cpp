@@ -260,6 +260,13 @@ StartFixups start_fixups(const LinkImage& img, const IR::Module& m) {
     return live_fixups(m, glob_live, false);
 }
 
+// Reserve the maximum static PIE header count so AArch64 can place loops
+// before the final set of live relocations is known.
+usize text_start(const LinkImage& img, usize min_offset) {
+    usize align = max<usize>(img.code_align, 16), headers = img.pie ? 8 : 4;
+    return target_os_windows ? page : (max(64 + headers * 56, min_offset) + align - 1) & ~(align - 1);
+}
+
 void write_executable(const char* path, LinkImage& img, IR::Module& m) {
 #if defined(FTL_NATIVE_LINK)
     if (m.native_object) return Native::write(path, img, m);
@@ -284,9 +291,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     // A hosted process always needs PHDR, INTERP, DYNAMIC and the
     // read-only-after-relocation segment pair, even without -pie.
     const u16 headers = u16(4 + (hosted ? 5 + host_tls : img.pie + need.relocates() + 2 * need.relro));
-    usize text_align = max<usize>(img.code_align, 16);
     usize interp_at = 64 + headers * 56;
-    usize text_off = target_os_windows ? page : (interp_at + interpreter.size() + hosted + text_align - 1) & ~(text_align - 1);
+    usize text_off = text_start(img, interp_at + interpreter.size() + hosted);
     usize text_end = text_off + img.code_size + stubs;
     const u64 segment_align = img.pie ? need.image_align() : page;
     auto next_segment = [&](u64 prev_end, usize off) {

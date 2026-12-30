@@ -879,10 +879,10 @@ constexpr AcceptedOption accepted_f_options[] = {
     {"-f[no-]contract-disable-optimized-checks"}, {"-f[no-]contracts-conservative-ipa"},
     {"-fstrong-eval-order"}, {"-fstrong-eval-order=all"}, {"-fsigned-bitfields"}, {"-fuse-cxa-atexit"},
     {"-fsized-deallocation"}, {"-faligned-new"}, {"-fextended-identifiers"},
-    {"-f[no-]diagnostics-*"}, {"-f[no-]color-diagnostics"}, {"-fmessage-length=*"}, {"-fdebug-prefix-map=*"},
+    {"-f[no-]diagnostics-*"}, {"-f[no-]color-diagnostics"}, {"-f[no-]caret-diagnostics"}, {"-fmessage-length=*"}, {"-fdebug-prefix-map=*"},
     {"-fprofile-prefix-map=*"}, {"-f[no-]profile-correction"}, {"-f[no-]profile-partial-training"}, {"-fprofile-update=*"},
     {"-f[no-]profile-values"}, {"-f[no-]profile-reorder-functions"}, {"-fcanon-prefix-map"}, {"-f[no-]working-directory"}, {"-ftrack-macro-expansion*"},
-    {"-f[no-]canonical-system-headers"}, {"-fno-ident"}, {"-f[no-]verbose-asm"}, {"-frecord-gcc-switches"},
+    {"-f[no-]canonical-system-headers"}, {"-fno-ident"}, {"-f[no-]verbose-asm"}, {"-frecord-gcc-switches"}, {"-f[no-]objc-arc"},
     {"-fstack-usage"}, {"-f[no-]show-column"}, {"-f[no-]var-tracking"}, {"-f[no-]var-tracking-assignments"},
     {"-f[no-]debug-types-section"}, {"-f[no-]eliminate-unused-debug-types"}, {"-f[no-]dwarf2-cfi-asm"},
     {"-f[no-]stack-clash-protection"}, {"-f[no-]stack-check"}, {"-fstack-check=*"},
@@ -1036,6 +1036,7 @@ Options parse_args(int argc, char** argv) {
         else if (takes_value(a)) ++i;
     }
     if (!raw_diagnostics) Ftl::Plugin::install_explainers();
+    bool stack_size = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strncmp(argv[i], "--std=", 6) == 0) ++argv[i];
         if (argv[i][0] != '-') {
@@ -1049,7 +1050,7 @@ Options parse_args(int argc, char** argv) {
             continue;
         }
         String a = argv[i];
-        if (!Ftl::target_os_unix && a == "-Xlinker" && i + 1 < argc) a = "-Wl," + String(argv[++i]);
+        if ((!Ftl::target_os_unix || Ftl::target_os_windows) && a == "-Xlinker" && i + 1 < argc) a = "-Wl," + String(argv[++i]);
         auto f_switch = [&a](StringView name, bool& flag, bool on = true) {
             StringView r = StringView(a).substr(min<usize>(2, a.size()));
             bool no = r.starts_with("no-");
@@ -1153,6 +1154,16 @@ Options parse_args(int argc, char** argv) {
                 StringView flag = StringView(a).substr(at, e - at);
                 if (flag == "-shared" || flag == "--shared" || flag == "-Bshareable")
                     option_error("'%s': Triac does not support shared libraries (it writes static executables)", a.c_str());
+                if (Ftl::target_os_windows && (stack_size || flag == "--stack" || flag.starts_with("--stack="))) {
+                    String n(stack_size ? flag : flag.substr(min<usize>(8, flag.size())));
+                    stack_size = flag == "--stack";
+                    if (stack_size) continue;
+                    char* end = nullptr;
+                    u64 bytes = std::strtoull(n.c_str(), &end, 0);
+                    if (*end || !std::isdigit(u8(n[0])) || bytes < 65536 || bytes >> 40)
+                        option_error("'%s': expected --stack,<bytes>, at least 65536", a.c_str());
+                    Ftl::Backend::windows_stack_reserve = bytes;
+                }
                 if (e == v && e < a.size() && (flag == "-l" || flag == "-L" || flag == "-z")) v = e + 1, e = min(a.find(',', v), a.size());
                 if (e > v && a.compare(at, 2, "-l") == 0) o.libs.push_back({o.inputs.size(), a.substr(v, e - v)});
                 if (e > v && a.compare(at, 2, "-L") == 0) o.lib_dirs.push_back(a.substr(v, e - v));
@@ -1246,6 +1257,7 @@ Options parse_args(int argc, char** argv) {
                 pic_option = o.pic ? a : String();
             }
             if (a == "-fopenmp-simd" || a == "-fno-openmp-simd") continue;
+            if (a == "-framework") option_error(Ftl::target_os_macos ? "missing argument to '-framework'" : "'-framework' requires a macOS target");
             if (a == "-fopenmp" || a == "-fopenacc" || a.starts_with("-fopenmp-"))
                 option_error("'%s': Triac does not support OpenMP or OpenACC", a.c_str());
             if (!e)
@@ -1377,6 +1389,8 @@ Options parse_args(int argc, char** argv) {
             unknown_warnings.push_back("unknown warning option '" + a + "'"
                                     + (s.empty() ? String() : "; did you mean '-W" + s + "'?"));
         } else if (a.starts_with("-W")) continue;
+        else if (Ftl::target_is_x64 && (a == "-mno-sse" || a == "-mno-sse2"))
+            option_error("'%s': Triac does not support x86-64 code without SSE2", a.c_str());
         else if (isa.apply(a)) continue;
         else if (Ftl::target_is_x64 && a.starts_with("-march="))
             option_error("'%s': unknown CPU (for example haswell, x86-64-v3, znver4, native)", a.c_str());
@@ -1483,6 +1497,7 @@ Options parse_args(int argc, char** argv) {
     darwin_sdk(o.headers);
     if (o.link.blocks) o.predefs.insert(0, "#define __BLOCKS__ 1\n");
 #endif
+    if (stack_size) option_error("'--stack': expected --stack,<bytes>");
     if (o.inputs.empty()) usage("no input files", nullptr, true);
     for (usize k = 0; k < o.inputs.size(); ++k) {
         StringView in = o.inputs[k];
@@ -1495,6 +1510,12 @@ Options parse_args(int argc, char** argv) {
         if (by_ext && (elf_library_path(base) || base.ends_with(".dylib")))
             Ftl::fatal("'%s': Triac does not support shared libraries", o.inputs[k]);
     }
+#if defined(__ftl_windows__)
+    if (o.output_set && !o.compile_only && !o.assembly && !o.preprocess && !o.syntax_only
+        && o.output.find('.', o.output.rfind('/') + 1) == String::npos && !o.output.starts_with("/dev/")
+        && o.output != "NUL")
+        o.output += ".exe";
+#endif
     for (const String* out : {&o.output, &o.dep_file, &o.facts})
         if (struct stat os{}; (out != &o.output || o.output_set) && *out != "-" && !out->empty()
                               && stat(out->c_str(), &os) == 0 && !S_ISCHR(os.st_mode))
@@ -1999,7 +2020,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         if (p->collects[0] && seen.insert("span").second) sel.headers.push_back("span");
     }
     if (!cxx) return sel;
-    if (Ftl::lex_options.contracts && names_contracts(src) && seen.insert("contracts").second) sel.headers.push_back("contracts");
+    if (Ftl::lex_options.contracts && (names_contracts(src) || dunder_import) && seen.insert("contracts").second) sel.headers.push_back("contracts");
     if (!sel.all) add_implied_algorithm_header(src, sel.headers);
     // codecvt implies locale. The inferred streambuf and format headers
     // below already require a stream or chrono header, respectively.
@@ -2464,7 +2485,7 @@ void link_summary(const Ftl::Program& prog, bool cxx, Unit& u) {
         bool def = f->body && (!f->runtime || f->user_def);
         bool library_use = !def && f->runtime && f->referenced && (!cxx || f->c_linkage || f->extern_c);
         if (!def && !library_use
-            && (f->body || !(f->referenced || f->is_virtual) || (f->attrs & Ftl::FnAttr::Weak)))
+            && (f->body || !(f->referenced || f->address_used || f->is_virtual) || (f->attrs & Ftl::FnAttr::Weak)))
             continue;
         StringView n = Ftl::interner().name(f->name);
         if (f->extern_c)
@@ -3046,7 +3067,8 @@ struct ProviderPass {
         }
         StringView bytes = cached->second;
         Out o;
-        Ftl::Plugin::FileIn in{.path = found, .bytes = bytes, .diags = &o};
+        o.plugin = pl;
+        Ftl::Plugin::FileIn in{.path = found, .bytes = bytes, .diags = &o, .plugin = pl};
         pl->provide(in, o);
         if (Ftl::lex_options.plugin_trace) {
             String tr;
@@ -4114,13 +4136,13 @@ int replay(const Ftl::BuildCache::Result& r) {
 }
 
 StringView uncached_variable() {
-    static constexpr StringView same_output[] = {"FTLC_CACHE=", "FTLC_CACHE_DIR=", "FTLC_CACHE_SIZE=",
-        "FTLC_CACHE_VERIFY=", "FTLC_NOCACHE=", "FTLC_JOBS=", "FTLC_UNIT_JOBS=", "FTLC_MIN_PARALLEL_WORK=",
-        "FTLC_VERIFY_IR=", "FTLC_RUN_CACHE_MAX=", "FTLC_DIFF_TIMEOUT=", "FTLC_REQUIRE_LEVEL=",
-        "FTLC_LINK_AGAIN="};
+    static constexpr StringView changes_output[] = {"FTLC_BUILD_STAMP=", "FTLC_CHECK_TARGET_IR=",
+        "FTLC_DEMAND_ALL=", "FTLC_IMAGE_RECORDS=", "FTLC_LIBIMAGE=", "FTLC_OPTMEMO=", "FTLC_PASS_CLAIMS=", "FTLC_PGO_DEBUG=",
+        "FTLC_PROFILE=", "FTLC_RTMEMO_", "FTLC_STRUCT_DISPATCH=", "FTLC_STRUCT_STATS=", "FTLC_STRUCT_VERIFY=", "FTLC_SYMS=",
+        "FTLC_TARGET_OPS=", "FTLC_VERIFY_MEMO=", "FTLC_WASM_LOCALS="};
     for (char** e = environ; *e; ++e) {
         StringView v(*e);
-        if (v.starts_with("FTLC_") && none_of(same_output, [&](StringView a) { return v.starts_with(a); }))
+        if (any_of(changes_output, [&](StringView a) { return v.starts_with(a); }))
             return v.substr(0, v.find('='));
     }
     return {};
@@ -4239,12 +4261,6 @@ int main_on_large_stack(int argc, char** argv) {
     }
     WpArgs wp = expand_wp_options(argc, argv);
     Options opt = parse_args(wp.argc, wp.argv);
-#if defined(__ftl_windows__)
-    if (opt.output_set && !opt.compile_only && !opt.assembly && !opt.preprocess && !opt.syntax_only
-        && opt.output.find('.', opt.output.rfind('/') + 1) == String::npos && !opt.output.starts_with("/dev/")
-        && opt.output != "NUL")
-        opt.output += ".exe";
-#endif
     catch_crashes(opt.inputs);
     if (wp.source_dep_target && opt.deps && opt.input)
         opt.dep_target = make_quote(source_stem(opt.input) + ".o");

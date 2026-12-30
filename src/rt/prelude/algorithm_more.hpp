@@ -41,12 +41,22 @@ template <class It, class It2, class P = __ftl_eq_pred> It find_end(It f, It l, 
   }
   return res;
 }
-template <class It, class T, class P = __ftl_eq_pred> It search_n(It f, It l, long n, const T& v, P p = P()) {
-  if (n <= 0) return f;
+template <class It, class Size, class T, class P = __ftl_eq_pred> It search_n(It f, It l, Size count, const T& v, P p = P()) {
+  if (count <= 0) return f;
+  const unsigned long n = count;
+  if constexpr (__ftl_rand_it<It>) if (n > 1) {
+    for (It seen = f; (unsigned long)(l - f) >= n;) {
+      It end = f + (long)n, a = end;
+      while (a != seen && p(*(a - 1), v)) --a;
+      if (a == seen) return f;
+      f = a, seen = end;
+    }
+    return l;
+  }
   for (; f != l; ++f) {
     if (!p(*f, v)) continue;
     It s = f;
-    for (long c = 1;; ++c) {
+    for (unsigned long c = 1;; ++c) {
       if (c == n) return s;
       if (++f == l) return l;
       if (!p(*f, v)) break;
@@ -84,12 +94,13 @@ template <class It, class P> It partition_point(It f, It l, P p) { return __ftl_
 template <class It, class R, class C> R partial_sort_copy(It f, It l, R rf, R rl, C c) {
   typedef __ftl_val_t<R> V;
   long cap = rl - rf, k = 0;
-  for (; k < cap && f != l; ++f, ++k) rf[k] = *f;
+  for (; k < cap && f != l; ++f, ++k) *(rf + k) = *f;
   if (k == 0) return rf;
   __ftl_heap_build<V>(rf, k, c);
   for (; f != l; ++f)
     if (c(*f, *rf)) {
-      V v = *f;
+      *rf = *f;
+      V v = static_cast<V&&>(*rf);
       __ftl_heap_down<V>(rf, 0, k, static_cast<V&&>(v), c);
     }
   __ftl_heap_drain<V>(rf, k, c);
@@ -144,7 +155,7 @@ template <class T> requires(is_arithmetic_v<T> && !is_same_v<T, bool>) T midpoin
     return a <= b ? (T)(a + (T)((U)((U)b - (U)a) / 2)) : (T)(a - (T)((U)((U)a - (U)b) / 2));
   }
 }
-template <class T> T* midpoint(T* a, T* b) { return a + (b - a) / 2; }
+template <class T> requires is_object_v<T> T* midpoint(T* a, T* b) { return a + (b - a) / 2; }
 inline double lerp(double a, double b, double t) {
   if ((a <= 0 && b >= 0) || (a >= 0 && b <= 0)) return t * b + (1 - t) * a;
   if (t == 1) return b;
@@ -246,7 +257,7 @@ __attribute__((always_inline)) inline unsigned long __ftl_dec_prefix8(const char
   a = (a * 100 + (a >> 16)) & 0x0000ffff0000ffffUL;
   return ((a * 10000 + (a >> 32)) & 0xffffffffUL) << 4 | (unsigned long)n;
 }
-template <class T> requires(!is_same_v<T, bool> && !is_floating_point_v<T>) from_chars_result from_chars(const char* f, const char* l, T& value, int base = 10) {
+template <class T> requires(is_integral_v<T> && !is_same_v<T, bool>) from_chars_result from_chars(const char* f, const char* l, T& value, int base = 10) {
   from_chars_result r;
   r.ptr = f;
   r.ec = errc::invalid_argument;
@@ -275,24 +286,17 @@ template <class T> requires(!is_same_v<T, bool> && !is_floating_point_v<T>) from
   int ovf = 0;
   long nd;
   const char* q = p;
-  if constexpr (sizeof(T) <= 4) {
-    unsigned long a = 0;
-    if (base == 10) {
-      if (l - p >= 4) {
-        unsigned long r8 = __ftl_dec_prefix8(p, l - p);
-        q = p + (r8 & 15), a = r8 >> 4;
-      }
-      const char* e = l - p > 19 ? p + 19 : l;
-      while (q < e && (unsigned)(*q - '0') < 10) a = a * 10 + (unsigned)(*q++ - '0');
+  unsigned long a = 0;
+  if (base == 10) {
+    if (l - p >= 4) {
+      unsigned long r8 = __ftl_dec_prefix8(p, l - p);
+      q = p + (r8 & 15), a = r8 >> 4;
     }
-    if (base == 10 && (q != p + 19 || q == l || (unsigned)(*q - '0') >= 10)) nd = q - p, u = a;
-    else nd = __ftl_parse_u64(p, l, base, &u, &ovf);
-  } else {
-    if (base == 10)
-      while (q < l && q - p < 8 && (unsigned)(*q - '0') < 10) u = u * 10 + (unsigned)(*q++ - '0');
-    if (base == 10 && (q - p < 8 || q == l || (unsigned)(*q - '0') >= 10)) nd = q - p;
-    else nd = __ftl_parse_u64(p, l, base, &u, &ovf);
+    const char* e = l - p > 19 ? p + 19 : l;
+    while (q < e && (unsigned)(*q - '0') < 10) a = a * 10 + (unsigned)(*q++ - '0');
   }
+  if (base == 10 && (q != p + 19 || q == l || (unsigned)(*q - '0') >= 10)) nd = q - p, u = a;
+  else nd = __ftl_parse_u64(p, l, base, &u, &ovf);
   if (nd == 0) return r;
   r.ptr = p + nd;
   int bits = (int)sizeof(T) * 8;
@@ -376,7 +380,7 @@ template <class T> to_chars_result __ftl_to_chars_any(char* f, char* l, T value,
   n += __ftl_u64_base(u, base, buf + n);
   return __ftl_tc_put(f, l, buf, n);
 }
-template <class T> requires(!is_same_v<T, bool> && !is_floating_point_v<T>) inline to_chars_result to_chars(char* f, char* l, T value, int base = 10) {
+template <class T> requires(is_integral_v<T> && !is_same_v<T, bool>) inline to_chars_result to_chars(char* f, char* l, T value, int base = 10) {
   if (base == 10 && (value >= 0 || (T)-1 > (T)0) && value < 100 && l - f >= 2) {
     unsigned v = (unsigned)value;
     to_chars_result r;
@@ -771,7 +775,7 @@ template <class It, class D> constexpr void advance(It& a, D d) {
     a += n;
   } else {
     for (; n > 0; n--) ++a;
-    if constexpr (requires { --a; })
+    if constexpr (bidirectional_iterator<It> || requires { --a; requires is_base_of_v<bidirectional_iterator_tag, typename iterator_traits<It>::iterator_category>; })
       for (; n < 0; n++) --a;
   }
 }
@@ -855,6 +859,20 @@ template <class It> void __ftl_rot_flip(It a, It b) {
 template <class It> It rotate(It first, It mid, It last) {
   if (first == mid) return last;
   if (mid == last) return first;
+  if constexpr (__ftl_flat_v<It>) {
+    if (last - mid == 1) {
+      auto x = std::move(*mid);
+      std::move_backward(first, mid, last);
+      *first = std::move(x);
+      return first + 1;
+    }
+    if (mid - first == 1) {
+      auto x = std::move(*first);
+      std::move(mid, last, first);
+      *(last - 1) = std::move(x);
+      return last - 1;
+    }
+  }
   It result = first;
   if constexpr (requires { first + (last - mid); }) result = first + (last - mid);
   else

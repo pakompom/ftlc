@@ -1293,7 +1293,15 @@ void Parser::check_template_names() {
                     Tok t2 = toks_[j - 2].kind, t3 = toks_[j - 3].kind;
                     return after == Tok::Assign && (t2 != Tok::Ident || !expr_before(t3) || t3 == Tok::LParen);
                 };
-                if (expr_before(before) && expr_after(after)
+                auto names_fn = [&] {
+                    const Token& t = toks_[j - 2];
+                    if (before != Tok::LParen || after != Tok::RParen || toks_[j + 2].kind != Tok::LParen) return false;
+                    const Entry* e = t.kind == Tok::Ident ? lookup(t.sym) : nullptr;
+                    return t.kind == Tok::Ident ? !e || e->kind == EntryKind::Type
+                        : t.kind == Tok::Star || t.kind == Tok::Amp || t.kind == Tok::Gt
+                            || (t.kind >= Tok::KwInt && t.kind <= Tok::KwFloat);
+                };
+                if (expr_before(before) && expr_after(after) && !names_fn()
                     && !(before == Tok::AmpAmp && (after == Tok::Comma || after == Tok::RParen || rref_decl())))
                     ops.push_back(j);
                 continue;

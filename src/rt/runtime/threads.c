@@ -432,10 +432,10 @@ void __ftl_fork_after(int child) {
     __ftl_out_mu = 0;
     __ftl_tid = 0;
     __ftl_par_workers = -1, __ftl_par_users = 0, __ftl_par_lock = 0, __ftl_par_cur = 0;
-    extern struct __ftl_flock { int owner, depth, waiters; } __ftl_flocks[257];
+    extern struct __ftl_flock { int owner, depth, waiters; } __ftl_flocks[__FTL_STREAMS + 1];
     memset(__ftl_flocks, 0, sizeof __ftl_flocks);
     if (__ftl_threaded)
-      for (int i = 0; i < 256; i++) __ftl_files[i].wmu = 0;
+      for (int i = 0; i < __FTL_STREAMS; i++) __ftl_files[i].wmu = 0;
     __ftl_exit_mu = 0;
   } else {
     __ftl_mutex_unlock(&__ftl_tz_mu);

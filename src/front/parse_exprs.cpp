@@ -408,13 +408,9 @@ bool Parser::lvalue_behind_comma(const Expr* e) {
 
 bool Parser::arm_converts_to_class(Expr* x, Type* ct) {
     if (x->ty->kind == TypeKind::Void) return false;
-    if (x->ty->is_class()) {
-        // [expr.cond] considers related class operands in the derived-to-base
-        // direction only, even when Derived has a converting constructor from Base.
-        if (x->ty->sd == ct->sd || is_base_of(ct, x->ty, nullptr)) return true;
-        if (is_base_of(x->ty, ct, nullptr)) return false;
-        if (has_conversion_to(x, ct)) return true;
-    }
+    if (x->ty->is_class() && (x->ty->sd == ct->sd || is_base_of(ct, x->ty, nullptr))) return true;
+    if (x->ty->is_class() && is_base_of(x->ty, ct, nullptr)) return false;
+    if (x->ty->is_class() && has_conversion_to(x, ct)) return true;
     if (is_function_wrapper(ct)) return true;
     if (ct->sd->str_view) return !x->ty->is_class() || x->ty->sd->std_string || string_like_base(x->ty);
     Vec<Func*> ctors;
@@ -554,6 +550,7 @@ Expr* Parser::conditional_parse(Expr* c) {
     if (!accept(Tok::Question)) return c;
     usize t0 = temps_.size();
     Expr* a;
+    Type* promoted = is(Tok::Colon) && c->ty->is_integer() ? operand_type(c) : nullptr;
     if (is(Tok::Colon)) a = omitted_middle_arm(c);
     else {
         int known = bounds_cond(c);
@@ -568,6 +565,7 @@ Expr* Parser::conditional_parse(Expr* c) {
     bounds_quiet_ += known_b == 1;
     Expr* b = assignment();
     bounds_quiet_ -= known_b == 1;
+    if (promoted && !same_type(promoted, operand_type(a)) && !(cxx() && same_type(a->ty, b->ty))) a = cast(a, promoted);
     return finish_cond(c, a, b, {q0, a1, pos_, t0, t1, is_assign_or_incdec(peek(is(Tok::RParen) ? 1 : 0).kind)});
 }
 
@@ -626,8 +624,15 @@ Expr* Parser::omitted_middle_arm(Expr*& c) {
     if (!fn_ || (c->ty->is_integer() && constant_int(c, &cval))) {
         return c;
     }
-    if (cxx() && c->is_lvalue() && !c->bit_width && c->ty->kind != TypeKind::Array && c->ty->kind != TypeKind::Func) {
-        bool xv = c->xvalue;
+    bool cls = cxx() && c->ty->is_class() && !value_temp(c->ty);
+    if (cls && !c->is_lvalue()) {
+        c = materialize(c);
+        const Expr* obj = comma_last(c);
+        if (obj->kind == ExprKind::Var && (obj->var->prvalue || obj->var->is_temp))
+            return as_xvalue(var_ref(obj->var, c->loc));
+    }
+    if (cxx() && (c->is_lvalue() || cls) && !c->bit_width && c->ty->kind != TypeKind::Array && c->ty->kind != TypeKind::Func) {
+        bool xv = c->xvalue || comma_last(c)->xvalue;
         Var* t = new_temp(ptr(c->ty), c->loc);
         Expr* set = assign(var_ref(t, c->loc), addr_of(c));
         c = comma(set, deref(var_ref(t, c->loc), c->loc));
@@ -979,8 +984,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
     } else if (int ka = cxx() ? ordering_kind(a->ty) : -1, kb = ka >= 0 ? ordering_kind(b->ty) : -1; kb >= 0 && ka != kb)
         t = ka > kb ? a->ty : b->ty;
     else if (a->ty->is_arith() && b->ty->is_arith())
-        t = cxx() ? (same_type(a->ty, b->ty) ? a->ty : arith_conv(a->ty, b->ty))
-                  : arith_conv(operand_type(a), operand_type(b));
+        t = cxx() && same_type(a->ty, b->ty) ? a->ty : arith_conv(operand_type(a), operand_type(b));
     else if (cxx() && (a->ty->mem_of || b->ty->mem_of) && Types::unqual((a->ty->mem_of ? b : a)->ty) == nullptr_type)
         t = a->ty->mem_of ? a->ty : b->ty;
     else if (cxx() && Types::unqual(b->ty) == nullptr_type && a->ty->is_ptr())
@@ -2068,6 +2072,8 @@ Expr* Parser::finish_sizeof(Expr* e, const SizeofSyntax& syntax) {
     if (e->kind == ExprKind::Var && e->var == dependent_var_ && dependent_var_) return e;
     if (e->kind == ExprKind::Member && e->bit_width && !sfinae_fails())
         fatal(loc, "invalid application of 'sizeof' to a bit-field");
+    if (cxx() && !in_runtime() && program_overload_set(e))
+        return soft_error(loc, "invalid application of 'sizeof' to an overloaded function");
     if (temps_.size() > tmark) temps_.resize(tmark);
     if (Type* vt = vla_type_of(e)) return size_expr(vt);
     if (has_vla(e->ty))
@@ -2445,6 +2451,15 @@ Expr* Parser::postfix_full(Expr* e) {
                     ++k;
                 }
                 if (k > pos_ && toks_[k].kind == Tok::Tilde && toks_[k - 1].kind == Tok::ColonColon) pos_ = k;
+                else if (e->ty->is_owning() && k > pos_ && toks_[k - 1].kind == Tok::ColonColon) {
+                    usize at = pos_;
+                    StringView own = e->ty->is_vector() ? "vector" : "basic_string";
+                    toks_[k - 1].kind = Tok::Semi;
+                    bool same = (at + 2 == k && interner().name(peek().sym) == own)
+                        || softly([&] { return same_type(Types::unqual(decl_spec().ty), Types::unqual(e->ty)) && pos_ == k - 1; });
+                    toks_[k - 1].kind = Tok::ColonColon;
+                    pos_ = same ? k : at;
+                }
             }
             if (accept(Tok::Tilde)) {
                 bool qualified = toks_[pos_ - 2].kind == Tok::ColonColon;
@@ -4063,7 +4078,7 @@ Expr* Parser::fn_template_value(TemplateDef* td, Vec<TArg>& targs, bool has_expl
     if (has_explicit) {
         Vec<Func*> alts;
         for (TemplateDef* o = td->next; o; o = o->next) {
-            if (o->is_class || o->is_var || targs.size() > o->params.size()) continue;
+            if (o->is_class || o->is_var || targs.size() > o->params.size() || !pointer_args_fit(o, targs)) continue;
             Func* of = nullptr;
             softly([&] {
                 Vec<TArg> oa = targs.size() < o->params.size() || (!o->params.empty() && o->params.back().is_pack)
@@ -4078,7 +4093,8 @@ Expr* Parser::fn_template_value(TemplateDef* td, Vec<TArg>& targs, bool has_expl
         bool partial = targs.size() < td->params.size() || (!td->params.empty() && td->params.back().is_pack);
         auto first = [&] {
             if (partial) targs = template_args(td, targs);
-            return (!td->constraints() || check_constraints(td, targs)) && (fi = instantiate_func(td, targs)) != nullptr;
+            return pointer_args_fit(td, targs) && (!td->constraints() || check_constraints(td, targs))
+                && (fi = instantiate_func(td, targs)) != nullptr;
         };
         if (alts.empty() && targs.size() < td->params.size() && !td->params[targs.size()].dflt_pos
             && !td->params[targs.size()].is_pack) {
@@ -5709,6 +5725,7 @@ Expr* Parser::scalar_functional_cast(Type* ty, const Vec<Expr*>& args, SrcLoc lo
 }
 
 Expr* Parser::finish_class_cast(Type* ty, Vec<Expr*>& args, Expr* list, bool is_const, SrcLoc loc) {
+    complete_lazy(ty);
     if (cxx()) check_abstract(ty, 0, loc, nullptr, true);
     if (!list) {
         if (args.empty() && ty->is_class() && ty->sd && deleted_default_ctors_.contains(ty->sd)) {

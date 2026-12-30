@@ -30,6 +30,7 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
         Ty mem = Ty::None, val = Ty::None;
         u8 ok = 1, punned = 0, wide8 = 0, live_in = 0;
         i8 load_signed = -1;
+        bool both_signs = false;
         i32 promo = -1, last_store = -1;
     };
     Scratch<Vec<Slot>> sl;
@@ -82,10 +83,10 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
             if (l->op != Op::Load || (i->op == Op::Store && l->mem != i->mem)) continue;
             if (pass == 0 && i->op == Op::Load) {
                 if (sl[s].load_signed < 0) sl[s].load_signed = l->mem_signed;
-                else if (sl[s].load_signed != l->mem_signed) sl[s].ok = 0;
+                else if (sl[s].load_signed != l->mem_signed) sl[s].load_signed = 1, sl[s].both_signs = true;
             } else if (pass == 1 && i->op == Op::Store && sl[s].load_signed >= 0
                 && sl[s].load_signed != l->mem_signed) {
-                sl[s].ok = 0;
+                sl[s].both_signs = true;
             }
         }
     i32 np = 0;
@@ -203,6 +204,13 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
         inserts.push_back({at, c});
         return c;
     };
+    Scratch<Vec<const Slot*>> slot_at;
+    slot_at.assign(usize(np), nullptr);
+    for (const Slot& a : sl)
+        if (a.promo >= 0) slot_at[a.promo] = &a;
+    auto extension = [](Ty mem, bool is_signed) {
+        return mem == Ty::I16 ? (is_signed ? Op::SExt16 : Op::ZExt16) : is_signed ? Op::SExt8 : Op::ZExt8;
+    };
     struct Frame {
         Block* b;
         usize child;
@@ -235,6 +243,8 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
                         v = convert(i, Op::Bitcast, i->mem, v);
                         if (i->mem == Ty::F32) v = convert(i, Op::FExt, Ty::F64, v);
                     }
+                    if (const Slot& a = *slot_at[p]; a.both_signs && i->mem_signed != (a.load_signed > 0))
+                        v = convert(i, extension(i->mem, i->mem_signed), v->ty, v);
                     rep.set(i, v);
                     kill(i);
                 }
@@ -258,7 +268,6 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
                     }
                     if (i8 sg = sl[slot].load_signed; sg >= 0 && !i->lifetime) {
                         bool wide = i->mem == Ty::I16;
-                        Op same = sg ? (wide ? Op::SExt16 : Op::SExt8) : (wide ? Op::ZExt16 : Op::ZExt8);
                         i64 lo = sg ? (wide ? -32768 : -128) : 0,
                             hi = sg ? (wide ? 32767 : 127) : (wide ? 65535 : 255);
                         auto leaves = [&](bool byte, bool s) {
@@ -269,6 +278,10 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
                             if (x->is_const()) return x->imm < lo || x->imm > hi;
                             if (x->op >= Op::SExt8 && x->op <= Op::ZExt16)
                                 return leaves(x->op <= Op::ZExt8, x->op == Op::SExt8 || x->op == Op::SExt16);
+                            if (x->op == Op::Phi && usize(x->id) >= n) {
+                                const Slot& a = *slot_at[x->imm];
+                                return a.load_signed < 0 || leaves(a.mem == Ty::I8, a.load_signed > 0);
+                            }
                             bool narrow_mem = x->mem == Ty::I8 || x->mem == Ty::I16;
                             if (x->op == Op::Arg || x->op == Op::Call || x->op == Op::Load)
                                 return !narrow_mem || leaves(x->mem == Ty::I8, x->mem_signed);
@@ -296,7 +309,7 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
                                 if (x->ops[j] && self(self, rep.resolve(x->ops[j]), depth - 1)) return true;
                             return false;
                         };
-                        if (other_way(other_way, v, 3)) v = convert(i, same, v->ty, v);
+                        if (other_way(other_way, v, 3)) v = convert(i, extension(i->mem, sg), v->ty, v);
                     }
                     define(p, i->lifetime ? undef[p] : v);
                     kill(i);

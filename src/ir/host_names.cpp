@@ -6,21 +6,27 @@
 
 namespace Ftl::IR {
 
-static Function* host_wrapper(Function* f, bool native) {
+static bool narrow_pointer(const Type* t) { return target_ptr_size == 4 && t->kind == TypeKind::Ptr; }
+
+static Function* host_wrapper(Function* f, const Type* ft, bool native) {
     Function* w = arena().make<Function>();
     w->name = "__ftl_export." + f->name;
     w->params = f->params, w->ret_ty = f->ret_ty, w->ret_bool = f->ret_bool;
     IRBuilder b(*w, w->new_block());
-    Inst* call = b.make(Op::Call, f->ret_ty);
-    call->callee = f;
+    Vec<Inst*> args;
     for (usize k = 0; k < f->params.size(); ++k) {
         bool narrow = !native && arch_info.arch == Arch::A64
             && f->params[k] == Ty::I32;
-        Inst* arg = w->new_inst(Op::Arg, narrow ? w->params[k] = Ty::I64 : f->params[k]);
+        bool pointer = k < ft->params.size() && narrow_pointer(ft->params[k]);
+        Inst* arg = w->new_inst(Op::Arg, narrow ? w->params[k] = Ty::I64 : pointer ? w->params[k] = Ty::I32 : f->params[k]);
         arg->imm = i64(k);
         w->blocks[0]->insert_at(k, arg);
-        call->ops.push_back(narrow ? b.make(Op::Trunc, Ty::I32, {arg}) : arg);
+        args.push_back(narrow ? b.make(Op::Trunc, Ty::I32, {arg}) : pointer ? b.make(Op::ZExt, Ty::I64, {arg}) : arg);
     }
+    Inst* call = b.make(Op::Call, f->ret_ty);
+    call->callee = f;
+    for (Inst* arg : args) call->ops.push_back(arg);
+    if (narrow_pointer(ft->base)) w->ret_ty = Ty::I32, call = b.make(Op::Trunc, Ty::I32, {call});
     if (f->ret_ty == Ty::None) b.make(Op::Ret, Ty::None);
     else b.make(Op::Ret, Ty::None, {call});
     return w;
@@ -57,12 +63,16 @@ void lower_host_names(const Program& prog, Module& mod, Function* (*irf_of)(cons
                         f->loc, "'{}' is named to the host: a parameter passed on the stack must have 8 bytes",
                         irf->name);
         }
-        if (!f->body && (names[0] || names[1]))
+        if (!f->body && (names[0] || names[1])) {
             mod.host_imports[irf] = {names[0] ? text(names[0]) : String("env"), names[1] ? text(names[1]) : irf->name};
+            for (usize k = 0; k < f->ty->params.size(); ++k)
+                if (narrow_pointer(f->ty->params[k])) irf->params[k] = Ty::I32;
+            if (narrow_pointer(f->ty->base)) irf->ret_ty = Ty::I32;
+        }
         if (f->body && names[2]) {
             if (mod.native_object && f->va)
                 fatal(f->loc, "'{}': cannot forward variadic arguments through export_name", irf->name);
-            Function* w = host_wrapper(irf, mod.native_object);
+            Function* w = host_wrapper(irf, f->ty, mod.native_object);
             w->native_abi = irf->native_abi;
             if (w->native_abi && w->native_abi->expand) mod.native_aggregates.push_back(w);
             mod.funcs.push_back(w);

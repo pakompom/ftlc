@@ -1063,7 +1063,7 @@ class list : public __ftl_seq_ops<list<T, A>> {
       clear();
       std::swap(s, o.s);
       std::swap(n, o.n);
-      if constexpr (__NT::propagate_on_container_move_assignment::value) __a = o.__a;
+      if constexpr (__NT::propagate_on_container_move_assignment::value) __a = static_cast<__NA&&>(o.__a);
     } else {
       assign(make_move_iterator(o.begin()), make_move_iterator(o.end()));
     }
@@ -1319,6 +1319,7 @@ class list : public __ftl_seq_ops<list<T, A>> {
     while (!o.empty()) {
       iterator b = o.begin();
       while (a != end() && !c(*b, *a)) ++a;
+      if (a == end()) return (void)__link_all(a, o);
       splice(a, o, b);
     }
   }
@@ -1517,7 +1518,7 @@ class forward_list : public __ftl_seq_ops<forward_list<T, A>> {
     if (this == &o) return *this;
     if (__NT::propagate_on_container_move_assignment::value || __a == o.__a) {
       clear();
-      if constexpr (__NT::propagate_on_container_move_assignment::value) __a = o.__a;
+      if constexpr (__NT::propagate_on_container_move_assignment::value) __a = static_cast<__NA&&>(o.__a);
       h = o.h;
       o.h = nullptr;
     } else {

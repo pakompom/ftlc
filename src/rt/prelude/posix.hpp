@@ -711,6 +711,7 @@ int tcgetsid(int fd) {
   int sid;
   return ioctl(fd, 0x5429, (long)&sid) < 0 ? -1 : sid;
 }
+//@section-cr termios.h stdlib.h cstdlib
 int posix_openpt(int flags) { return open("/dev/ptmx", flags); }
 int grantpt(int fd) {
   int n;
@@ -741,6 +742,15 @@ char* ptsname(int fd) {
   static char buf[32];
   return ptsname_r(fd, buf, sizeof buf) ? 0 : buf;
 }
+//@section-cr netinet/in.h arpa/inet.h net/route.h netdb.h netinet/icmp6.h netinet/igmp.h netinet/ip.h netinet/ip6.h netinet/ip_icmp.h resolv.h
+struct ip_mreqn { struct in_addr imr_multiaddr, imr_address; int imr_ifindex; };
+#if defined(__APPLE__)
+struct ip_mreq_source { struct in_addr imr_multiaddr, imr_sourceaddr, imr_interface; };
+#else
+struct ip_mreq_source { struct in_addr imr_multiaddr, imr_interface, imr_sourceaddr; };
+#endif
+struct group_req { unsigned int gr_interface; struct sockaddr_storage gr_group; };
+struct group_source_req { unsigned int gsr_interface; struct sockaddr_storage gsr_group, gsr_source; };
 //@section-cr netdb.h libintl.h
 struct protoent { char* p_name; char** p_aliases; int p_proto; };
 struct servent { char* s_name; char** s_aliases; int s_port; char* s_proto; };
@@ -842,6 +852,7 @@ template <> struct __ftl_vmask<16> { using type = __int128; };
 template <class T> constexpr bool __ftl_vfp = (T)0.5 != 0;
 template <> constexpr bool __ftl_vfp<__int128> = false;
 template <> constexpr bool __ftl_vfp<unsigned __int128> = false;
+template <> constexpr bool __ftl_vfp<long double> = true;
 template <class T, int B> struct __ftl_gvec {
   static constexpr int __n = B / (int)sizeof(T);
   using __m = __ftl_gvec<typename __ftl_vmask<sizeof(T)>::type, B>;

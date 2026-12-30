@@ -143,6 +143,10 @@ String signature(StringView file, StringView ident, u64 text_size, bool main_bin
 
 }
 
+usize text_start(const LinkImage& img, usize min_offset) {
+    return (max(headers_size, min_offset) + img.code_align - 1) & ~usize(img.code_align - 1);
+}
+
 void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     if (m.native_object) return Native::write(path, img, m);
     const auto& output = img.dylib_output;
@@ -169,7 +173,9 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             (it != m.host_imports.end() || target_host_function(f->name))
             && import_index.try_emplace(f, imports.size()).second) {
             if (it == m.host_imports.end()) {
-                imports.push_back({"_" + f->name.substr(target_host_prefixes[0].prefix.size()), 1});
+                String name = "_" + f->name.substr(target_host_prefixes[0].prefix.size());
+                if (name == "_realpath") name += "$DARWIN_EXTSN";
+                imports.push_back({std::move(name), 1});
                 return;
             }
             StringView library =
@@ -201,7 +207,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                                 "/System/Library/Frameworks/" + String(l) + ".framework/" + String(l));
     }
     for (const String& rpath : img.rpaths) put_string_command(loads, 0x8000001c, {}, rpath);
-    usize text_off = (max(2048 + loads.size(), headers_size) + img.code_align - 1) & ~usize(img.code_align - 1);
+    usize text_off = text_start(img, 2048 + loads.size());
     u64 text_addr = image_base + text_off;
     while (!work.empty())
         for (const auto& r : m.globals[take_back(work)].relocs)
@@ -538,8 +544,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         for (u32 v : l) put_le(lc, v);
     };
     words(
-        {0x80000022, 48, rebase_off, u32(rebase.size()), bind_off, u32(bind.size()), 0, 0, 0,
-         0, exports_off, u32(exports.size())}
+        {0x80000022, 48, rebase_off, u32((rebase.size() + 7) & ~7ull), bind_off, u32((bind.size() + 7) & ~7ull), 0, 0, 0,
+         0, exports_off, u32((exports.size() + 7) & ~7ull)}
     );
     u32 first_import = n_local + n_exports;
     words({2, 24, sym_off, first_import + n_imports, str_off, u32(strings.size())});

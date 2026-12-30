@@ -77,6 +77,9 @@ class path {
   template <class Tr, class A> path(const basic_string<char, Tr, A>& s, format = auto_format) : __s(s.data(), s.size()) {}
   path(const char* s, format = auto_format) : __s(s) {}
   template <class S> requires is_same_v<S, string_view> path(const S& s, format = auto_format) : __s(s.data(), s.size()) {}
+  template <class C, class Tr>
+  requires(!is_same_v<basic_string_view<C, Tr>, string_view> && (is_same_v<C, char> || __ftl_wide_char<C>))
+  path(const basic_string_view<C, Tr>& s, format = auto_format) : path(s.begin(), s.end()) {}
   path(const char8_t* s, format = auto_format) : __s((const char*)s) {}
   template <class C> requires is_same_v<C, char8_t>
   path(const basic_string<C>& s, format = auto_format) : __s((const char*)s.data(), s.size()) {}
@@ -94,6 +97,14 @@ class path {
       for (; first != last; ++first) w.push_back(*first);
       __s = __narrow(w.data(), w.size());
     }
+  }
+  template <class It, class C = typename iterator_traits<It>::value_type,
+            class = typename iterator_traits<It>::iterator_category>
+  requires(!is_pointer_v<It> && (is_same_v<C, char> || __ftl_wide_char<C>))
+  path(It it, format = auto_format) {
+    basic_string<C> w;
+    for (; *it != C(); ++it) w.push_back(*it);
+    *this = path(w.begin(), w.end());
   }
   auto wstring() const { return __widen<wchar_t>(__s); }
   auto u16string() const { return __widen<char16_t>(__s); }
@@ -118,6 +129,7 @@ class path {
   const char* c_str() const noexcept { return __s.c_str(); }
   __str string() const { return __s; }
   __str generic_string() const {
+    if (__s.find("//") == __str::npos) return __s;
     __str r;
     for (char c : __s)
       if (c != '/' || r.empty() || r.back() != '/') r += c;
@@ -136,13 +148,13 @@ class path {
   path root_path() const { return root_directory(); }
   bool has_root_path() const { return is_absolute(); }
   bool has_root_name() const { return false; }
-  bool has_relative_path() const { return !relative_path().empty(); }
-  bool has_stem() const { return !stem().empty(); }
+  bool has_relative_path() const { return __s.find_first_not_of('/') != __str::npos; }
+  bool has_stem() const { return has_filename(); }
   path filename() const {
     unsigned long k = __s.rfind('/');
     return k == __str::npos ? path(__s) : path(__s.substr(k + 1));
   }
-  bool has_filename() const { return !filename().empty(); }
+  bool has_filename() const { return !__s.empty() && __s.back() != '/'; }
   path parent_path() const {
     unsigned long k = __s.rfind('/');
     if (k == __str::npos) return path();
@@ -152,7 +164,7 @@ class path {
     if (e == 0) return path("/");
     return path(__s.substr(0, e));
   }
-  bool has_parent_path() const { return !parent_path().empty(); }
+  bool has_parent_path() const { return __s.find('/') != __str::npos; }
   path stem() const {
     __str f = filename().__s;
     if (f == "." || f == "..") return path(f);
@@ -165,7 +177,11 @@ class path {
     unsigned long d = f.rfind('.');
     return d == __str::npos || d == 0 ? path() : path(f.substr(d));
   }
-  bool has_extension() const { return !extension().empty(); }
+  bool has_extension() const {
+    unsigned long d = __s.rfind('.');
+    return d != __str::npos && d && __s[d - 1] != '/' && __s.find('/', d) == __str::npos
+           && !(d + 1 == __s.size() && __s[d - 1] == '.' && (d == 1 || __s[d - 2] == '/'));
+  }
   path relative_path() const {
     unsigned long k = 0;
     while (k < __s.size() && __s[k] == '/') ++k;
@@ -185,9 +201,9 @@ class path {
     __s = p.__s;
     return *this;
   }
-  template <class It> path& assign(It f, It l) { return assign(path(__str(f, l))); }
-  template <class It> path& append(It f, It l) { return *this /= path(__str(f, l)); }
-  template <class It> path& concat(It f, It l) { return *this += path(__str(f, l)); }
+  template <class It> path& assign(It f, It l) { return assign(path(f, l)); }
+  template <class It> path& append(It f, It l) { return *this /= path(f, l); }
+  template <class It> path& concat(It f, It l) { return *this += path(f, l); }
   path& operator+=(const path& p) {
     __s += p.__s;
     return *this;
@@ -196,6 +212,7 @@ class path {
     __s += c;
     return *this;
   }
+  template <class C> requires __ftl_wide_char<C> path& operator+=(C c) { return *this += path(&c, &c + 1); }
   path& concat(const path& p) { return *this += p; }
   path& remove_filename() {
     unsigned long k = __s.rfind('/');
@@ -1073,7 +1090,7 @@ inline bool __fs_rm_at(int d, const char* name, unsigned long& n, error_code& ec
     long k;
     while ((k = __fs_getdents(fd, buf, 4096)) > 0)
       for (long i = 0; i < k; i += *(unsigned short*)(buf + i + 16)) {
-        const char* e = buf + i + 19;
+        const char* e = buf + i + __builtin_offsetof(struct dirent, d_name);
         if (!(e[0] == '.' && (e[1] == 0 || (e[1] == '.' && e[2] == 0)))) names.push_back(__str(e));
       }
     bool ok = k == 0 || (ec.assign((int)-k, generic_category()), false);
@@ -1189,6 +1206,9 @@ inline bool copy_file(const path& from, const path& to, copy_options opts, error
     ::close(in);
     return false;
   }
+#ifdef __linux__
+  while (::sendfile(out, in, nullptr, 1L << 30) > 0) {}
+#endif
   char buf[65536];
   long n;
   while (!ec && (n = ::read(in, buf, sizeof buf)) > 0)

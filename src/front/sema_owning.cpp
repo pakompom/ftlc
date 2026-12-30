@@ -56,7 +56,7 @@ Expr* Parser::owning_index(Expr* base, Expr* idx, SrcLoc loc) {
     };
     if (cxx() && has_effects(idx) && !at_check(idx)) {
         Expr* pre = nullptr;
-        if (has_effects(base)) {
+        if (has_effects(base) || (!in_runtime() && index_moves(base, idx))) {
             Var* p = new_temp(ptr(base->ty), loc);
             pre = assign(var_ref(p, loc), addr_of(materialize(base)));
             base = deref(var_ref(p, loc), loc);

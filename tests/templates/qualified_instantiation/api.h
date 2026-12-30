@@ -1,6 +1,12 @@
 namespace math {
 template<bool clear = false> int value(int n);
 inline int reset() { return value<true>(42); }
+template<class T> struct Box {
+    T& value;
+    Box(T&);
+    ~Box();
+    T twice() const;
+};
 }
 
 template<int N> struct Count {};

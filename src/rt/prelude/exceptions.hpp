@@ -734,9 +734,10 @@ inline const error_category& system_category() noexcept {
   static const error_category* c = new (b) __ftl_system_category();
   return *c;
 }
-template <class T> struct is_error_code_enum { static constexpr bool value = false; };
-template <class T> struct is_error_condition_enum { static constexpr bool value = false; };
-template <> struct is_error_condition_enum<errc> { static constexpr bool value = true; };
+enum class io_errc;
+enum class future_errc;
+template <class T> struct is_error_code_enum : bool_constant<is_same_v<T, io_errc> || is_same_v<T, future_errc>> {};
+template <class T> struct is_error_condition_enum : bool_constant<is_same_v<T, errc>> {};
 template <class T> inline constexpr bool is_error_code_enum_v = is_error_code_enum<T>::value;
 template <class T> inline constexpr bool is_error_condition_enum_v = is_error_condition_enum<T>::value;
 //@expand
@@ -794,7 +795,6 @@ class system_error : public runtime_error {
   const error_code& code() const { return __ec; }
 };
 enum class io_errc { stream = 1 };
-template <> struct is_error_code_enum<io_errc> { static constexpr bool value = true; };
 struct __ftl_iostream_category final : error_category {
   const char* name() const noexcept override { return "iostream"; }
   string message(int ev) const override { return ev == 1 ? "iostream error" : "Unknown error"; }
@@ -1278,13 +1278,16 @@ template <int Op, class M> bool __ftl_seq_relop(const M& a, const M& b) {
 //@section *
 template <class It, class P> It stable_partition(It first, It last, P p) {
   using V = typename iterator_traits<It>::value_type;
-  vector<V> yes, no;
-  for (It i = first; i != last; ++i) {
-    if (p(*i)) yes.push_back(static_cast<V&&>(*i));
-    else no.push_back(static_cast<V&&>(*i));
-  }
+  vector<V> no;
+  no.reserve(std::distance(first, last));
   It out = first;
-  for (long k = 0; k < (long)yes.size(); k++, (void)++out) *out = static_cast<V&&>(yes[k]);
+  for (It i = first; i != last; ++i) {
+    if (!p(*i)) no.push_back(static_cast<V&&>(*i));
+    else {
+      if (out != i) *out = static_cast<V&&>(*i);
+      ++out;
+    }
+  }
   It mid = out;
   for (long k = 0; k < (long)no.size(); k++, (void)++out) *out = static_cast<V&&>(no[k]);
   return mid;

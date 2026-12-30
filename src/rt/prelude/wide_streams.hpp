@@ -249,7 +249,13 @@ template <class C, class Tr> bool __ftl_copy_buf(basic_streambuf<C, Tr>* f, basi
 template <class C, class Tr> requires __ftl_generic_stream<C, Tr>
 basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, C c) { return os.__put(&c, 1); }
 template <class C, class Tr> requires(!is_same_v<C, char>)
-basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, char c) { return os.__put_widened(&c, 1); }
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, char c) {
+  return os.__do([&] {
+    if (!os.__classifies()) return false;
+    const C w = os.widen(c);
+    return os.__insert(&w, 1);
+  });
+}
 template <class Tr, class B> requires(__ftl_generic_stream<char, Tr> && (is_same_v<B, signed char> || is_same_v<B, unsigned char>))
 basic_ostream<char, Tr>& operator<<(basic_ostream<char, Tr>& os, B c) { return os << (char)c; }
 template <class C, class Tr> requires __ftl_generic_stream<C, Tr>

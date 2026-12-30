@@ -271,9 +271,10 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
     {"SYS_getcwd", 79}, {"SYS_chdir", 80}, {"SYS_rename", 82}, {"SYS_mkdir", 83}, {"SYS_rmdir", 84},
     {"SYS_unlink", 87}, {"SYS_readlink", 89}, {"SYS_chmod", 90}, {"SYS_gettimeofday", 96}, {"SYS_getrlimit", 97},
     {"SYS_getuid", 102}, {"SYS_getgid", 104}, {"SYS_geteuid", 107}, {"SYS_getppid", 110}, {"SYS_gettid", 186},
-    {"__NR_gettid", 186}, {"SYS_futex", 202}, {"SYS_epoll_create", 213}, {"SYS_getdents64", 217},
+    {"__NR_gettid", 186}, {"__NR_eventfd2", 290}, {"SYS_futex", 202}, {"SYS_epoll_create", 213}, {"SYS_getdents64", 217},
     {"SYS_clock_gettime", 228}, {"SYS_clock_nanosleep", 230}, {"SYS_exit_group", 231}, {"SYS_epoll_wait", 232},
     {"SYS_epoll_ctl", 233}, {"SYS_tgkill", 234}, {"SYS_openat", 257}, {"SYS_newfstatat", 262},
+    {"SYS_rt_tgsigqueueinfo", 297}, {"__NR_rt_tgsigqueueinfo", 297},
     {"SYS_epoll_pwait", 281}, {"SYS_accept4", 288}, {"SYS_eventfd2", 290}, {"SYS_epoll_create1", 291},
     {"SYS_pipe2", 293}, {"SYS_prlimit64", 302}, {"SYS_getrandom", 318}, {"__NR_getrandom", 318},
     {"SYS_memfd_create", 319}, {"SYS_statx", 332}, {"SYS_io_uring_setup", 425}, {"SYS_io_uring_enter", 426},
@@ -290,6 +291,62 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
     {"SYS_pwritev2", 328}, {"__NR_pwritev2", 328}, {"SYS_setxattr", 188}, {"__NR_setxattr", 188},
     {"SYS_getxattr", 191}, {"__NR_getxattr", 191}, {"SYS_capget", 125}, {"__NR_capget", 125}, {"SYS_capset", 126},
     {"__NR_capset", 126}, {"SYS_setuid", 105}, {"__NR_setuid", 105}, {"SYS_setgid", 106}, {"__NR_setgid", 106},
+    {"SYS_rt_sigreturn", 15}, {"SYS_msync", 26}, {"SYS_mincore", 27}, {"SYS_shmget", 29}, {"SYS_shmat", 30},
+    {"SYS_shmctl", 31}, {"SYS_pause", 34}, {"SYS_getitimer", 36}, {"SYS_alarm", 37}, {"SYS_setitimer", 38},
+    {"SYS_semget", 64}, {"SYS_semop", 65}, {"SYS_semctl", 66}, {"SYS_shmdt", 67}, {"SYS_msgget", 68},
+    {"SYS_msgsnd", 69}, {"SYS_msgrcv", 70}, {"SYS_msgctl", 71}, {"SYS_getdents", 78}, {"SYS_fchdir", 81},
+    {"SYS_creat", 85}, {"SYS_link", 86}, {"SYS_symlink", 88}, {"SYS_fchmod", 91}, {"SYS_chown", 92}, {"SYS_fchown", 93},
+    {"SYS_lchown", 94}, {"SYS_umask", 95}, {"SYS_getrusage", 98}, {"SYS_sysinfo", 99}, {"SYS_times", 100},
+    {"SYS_ptrace", 101}, {"SYS_syslog", 103}, {"SYS_getegid", 108}, {"SYS_setpgid", 109}, {"SYS_getpgrp", 111},
+    {"SYS_setsid", 112}, {"SYS_setreuid", 113}, {"SYS_setregid", 114}, {"SYS_getgroups", 115}, {"SYS_setresuid", 117},
+    {"SYS_getresuid", 118}, {"SYS_setresgid", 119}, {"SYS_getresgid", 120}, {"SYS_getpgid", 121}, {"SYS_setfsuid", 122},
+    {"SYS_setfsgid", 123}, {"SYS_getsid", 124}, {"SYS_rt_sigpending", 127}, {"SYS_rt_sigtimedwait", 128},
+    {"SYS_rt_sigqueueinfo", 129}, {"SYS_rt_sigsuspend", 130}, {"SYS_sigaltstack", 131}, {"SYS_utime", 132},
+    {"SYS_mknod", 133}, {"SYS_uselib", 134}, {"SYS_ustat", 136}, {"SYS_statfs", 137}, {"SYS_fstatfs", 138},
+    {"SYS_sysfs", 139}, {"SYS_getpriority", 140}, {"SYS_setpriority", 141}, {"SYS_sched_setparam", 142},
+    {"SYS_sched_getparam", 143}, {"SYS_sched_setscheduler", 144}, {"SYS_sched_getscheduler", 145},
+    {"SYS_sched_get_priority_max", 146}, {"SYS_sched_get_priority_min", 147}, {"SYS_sched_rr_get_interval", 148},
+    {"SYS_mlock", 149}, {"SYS_munlock", 150}, {"SYS_mlockall", 151}, {"SYS_munlockall", 152}, {"SYS_vhangup", 153},
+    {"SYS_modify_ldt", 154}, {"SYS_pivot_root", 155}, {"SYS__sysctl", 156}, {"SYS_prctl", 157}, {"SYS_adjtimex", 159},
+    {"SYS_setrlimit", 160}, {"SYS_chroot", 161}, {"SYS_sync", 162}, {"SYS_acct", 163}, {"SYS_settimeofday", 164},
+    {"SYS_mount", 165}, {"SYS_umount2", 166}, {"SYS_swapon", 167}, {"SYS_swapoff", 168}, {"SYS_reboot", 169},
+    {"SYS_sethostname", 170}, {"SYS_setdomainname", 171}, {"SYS_iopl", 172}, {"SYS_ioperm", 173},
+    {"SYS_create_module", 174}, {"SYS_init_module", 175}, {"SYS_delete_module", 176}, {"SYS_get_kernel_syms", 177},
+    {"SYS_query_module", 178}, {"SYS_quotactl", 179}, {"SYS_nfsservctl", 180}, {"SYS_getpmsg", 181},
+    {"SYS_putpmsg", 182}, {"SYS_afs_syscall", 183}, {"SYS_tuxcall", 184}, {"SYS_security", 185}, {"SYS_readahead", 187},
+    {"SYS_lsetxattr", 189}, {"SYS_fsetxattr", 190}, {"SYS_lgetxattr", 192}, {"SYS_fgetxattr", 193},
+    {"SYS_listxattr", 194}, {"SYS_llistxattr", 195}, {"SYS_flistxattr", 196}, {"SYS_removexattr", 197},
+    {"SYS_lremovexattr", 198}, {"SYS_fremovexattr", 199}, {"SYS_tkill", 200}, {"SYS_time", 201},
+    {"SYS_set_thread_area", 205}, {"SYS_get_thread_area", 211}, {"SYS_lookup_dcookie", 212}, {"SYS_epoll_ctl_old", 214},
+    {"SYS_epoll_wait_old", 215}, {"SYS_remap_file_pages", 216}, {"SYS_set_tid_address", 218},
+    {"SYS_restart_syscall", 219}, {"SYS_semtimedop", 220}, {"SYS_fadvise64", 221}, {"SYS_timer_create", 222},
+    {"SYS_timer_settime", 223}, {"SYS_timer_gettime", 224}, {"SYS_timer_getoverrun", 225}, {"SYS_timer_delete", 226},
+    {"SYS_clock_settime", 227}, {"SYS_clock_getres", 229}, {"SYS_utimes", 235}, {"SYS_vserver", 236},
+    {"SYS_mq_open", 240}, {"SYS_mq_unlink", 241}, {"SYS_mq_timedsend", 242}, {"SYS_mq_timedreceive", 243},
+    {"SYS_mq_notify", 244}, {"SYS_mq_getsetattr", 245}, {"SYS_kexec_load", 246}, {"SYS_add_key", 248},
+    {"SYS_request_key", 249}, {"SYS_keyctl", 250}, {"SYS_inotify_init", 253}, {"SYS_inotify_add_watch", 254},
+    {"SYS_inotify_rm_watch", 255}, {"SYS_migrate_pages", 256}, {"SYS_mkdirat", 258}, {"SYS_mknodat", 259},
+    {"SYS_fchownat", 260}, {"SYS_futimesat", 261}, {"SYS_unlinkat", 263}, {"SYS_renameat", 264}, {"SYS_linkat", 265},
+    {"SYS_symlinkat", 266}, {"SYS_readlinkat", 267}, {"SYS_fchmodat", 268}, {"SYS_faccessat", 269},
+    {"SYS_pselect6", 270}, {"SYS_ppoll", 271}, {"SYS_unshare", 272}, {"SYS_set_robust_list", 273},
+    {"SYS_get_robust_list", 274}, {"SYS_splice", 275}, {"SYS_tee", 276}, {"SYS_sync_file_range", 277},
+    {"SYS_vmsplice", 278}, {"SYS_move_pages", 279}, {"SYS_utimensat", 280}, {"SYS_signalfd", 282},
+    {"SYS_timerfd_create", 283}, {"SYS_eventfd", 284}, {"SYS_fallocate", 285}, {"SYS_timerfd_settime", 286},
+    {"SYS_timerfd_gettime", 287}, {"SYS_signalfd4", 289}, {"SYS_inotify_init1", 294}, {"SYS_preadv", 295},
+    {"SYS_pwritev", 296}, {"SYS_recvmmsg", 299}, {"SYS_fanotify_init", 300}, {"SYS_fanotify_mark", 301},
+    {"SYS_name_to_handle_at", 303}, {"SYS_open_by_handle_at", 304}, {"SYS_clock_adjtime", 305}, {"SYS_syncfs", 306},
+    {"SYS_sendmmsg", 307}, {"SYS_setns", 308}, {"SYS_process_vm_readv", 310}, {"SYS_process_vm_writev", 311},
+    {"SYS_kcmp", 312}, {"SYS_finit_module", 313}, {"SYS_sched_setattr", 314}, {"SYS_sched_getattr", 315},
+    {"SYS_seccomp", 317}, {"SYS_kexec_file_load", 320}, {"SYS_bpf", 321}, {"SYS_execveat", 322},
+    {"SYS_userfaultfd", 323}, {"SYS_membarrier", 324}, {"SYS_mlock2", 325}, {"SYS_pkey_mprotect", 329},
+    {"SYS_pkey_alloc", 330}, {"SYS_pkey_free", 331}, {"SYS_io_pgetevents", 333}, {"SYS_rseq", 334},
+    {"SYS_open_tree", 428}, {"SYS_move_mount", 429}, {"SYS_fsopen", 430}, {"SYS_fsconfig", 431}, {"SYS_fsmount", 432},
+    {"SYS_fspick", 433}, {"SYS_clone3", 435}, {"SYS_pidfd_getfd", 438}, {"SYS_faccessat2", 439},
+    {"SYS_process_madvise", 440}, {"SYS_mount_setattr", 442}, {"SYS_quotactl_fd", 443}, {"SYS_memfd_secret", 447},
+    {"SYS_process_mrelease", 448}, {"SYS_futex_waitv", 449}, {"SYS_set_mempolicy_home_node", 450},
+    {"SYS_cachestat", 451}, {"SYS_fchmodat2", 452}, {"SYS_map_shadow_stack", 453}, {"SYS_futex_wake", 454},
+    {"SYS_futex_wait", 455}, {"SYS_futex_requeue", 456}, {"SYS_statmount", 457}, {"SYS_listmount", 458},
+    {"SYS_lsm_get_self_attr", 459}, {"SYS_lsm_set_self_attr", 460}, {"SYS_lsm_list_modules", 461},
     {"SYS_setgroups", 116}, {"__NR_setgroups", 116}, {"SYS_get_mempolicy", 239}, {"__NR_get_mempolicy", 239},
     {"SYS_set_mempolicy", 238}, {"__NR_set_mempolicy", 238}, {"SYS_mbind", 237}, {"__NR_mbind", 237},
     {"SYS_io_setup", 206}, {"__NR_io_setup", 206}, {"SYS_io_destroy", 207}, {"__NR_io_destroy", 207},
@@ -310,9 +367,10 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
     {"SYS_exit", 93}, {"SYS_wait4", 260}, {"SYS_kill", 129}, {"SYS_uname", 160}, {"SYS_fcntl", 25}, {"SYS_flock", 32},
     {"SYS_fsync", 82}, {"SYS_fdatasync", 83}, {"SYS_truncate", 45}, {"SYS_ftruncate", 46}, {"SYS_getcwd", 17},
     {"SYS_chdir", 49}, {"SYS_gettimeofday", 169}, {"SYS_getrlimit", 163}, {"SYS_getuid", 174}, {"SYS_getgid", 176},
-    {"SYS_geteuid", 175}, {"SYS_getppid", 173}, {"SYS_gettid", 178}, {"__NR_gettid", 178}, {"SYS_futex", 98},
+    {"SYS_geteuid", 175}, {"SYS_getppid", 173}, {"SYS_gettid", 178}, {"__NR_gettid", 178}, {"__NR_eventfd2", 19}, {"SYS_futex", 98},
     {"SYS_getdents64", 61}, {"SYS_clock_gettime", 113}, {"SYS_clock_nanosleep", 115}, {"SYS_exit_group", 94},
     {"SYS_epoll_ctl", 21}, {"SYS_tgkill", 131}, {"SYS_openat", 56}, {"SYS_newfstatat", 79}, {"SYS_epoll_pwait", 22},
+    {"SYS_rt_tgsigqueueinfo", 240}, {"__NR_rt_tgsigqueueinfo", 240},
     {"SYS_accept4", 242}, {"SYS_eventfd2", 19}, {"SYS_epoll_create1", 20}, {"SYS_pipe2", 59}, {"SYS_prlimit64", 261},
     {"SYS_getrandom", 278}, {"__NR_getrandom", 278}, {"SYS_memfd_create", 279}, {"SYS_statx", 291},
     {"SYS_io_uring_setup", 425}, {"SYS_io_uring_enter", 426}, {"SYS_io_uring_register", 427}, {"SYS_close_range", 436},
@@ -335,6 +393,54 @@ static constexpr HeaderInt arch_header_ints[] = {{"FE_INVALID", 1}, {"FE_DIVBYZE
 #if defined(FTL_OS_MACOS)
     {"MINSIGSTKSZ", 32768}, {"SIGSTKSZ", 131072}};
 #else
+    {"SYS_lsetxattr", 6}, {"SYS_fsetxattr", 7}, {"SYS_lgetxattr", 9}, {"SYS_fgetxattr", 10}, {"SYS_listxattr", 11},
+    {"SYS_llistxattr", 12}, {"SYS_flistxattr", 13}, {"SYS_removexattr", 14}, {"SYS_lremovexattr", 15},
+    {"SYS_fremovexattr", 16}, {"SYS_lookup_dcookie", 18}, {"SYS_inotify_init1", 26}, {"SYS_inotify_add_watch", 27},
+    {"SYS_inotify_rm_watch", 28}, {"SYS_mknodat", 33}, {"SYS_mkdirat", 34}, {"SYS_unlinkat", 35}, {"SYS_symlinkat", 36},
+    {"SYS_linkat", 37}, {"SYS_renameat", 38}, {"SYS_umount2", 39}, {"SYS_mount", 40}, {"SYS_pivot_root", 41},
+    {"SYS_nfsservctl", 42}, {"SYS_statfs", 43}, {"SYS_fstatfs", 44}, {"SYS_fallocate", 47}, {"SYS_faccessat", 48},
+    {"SYS_fchdir", 50}, {"SYS_chroot", 51}, {"SYS_fchmod", 52}, {"SYS_fchmodat", 53}, {"SYS_fchownat", 54},
+    {"SYS_fchown", 55}, {"SYS_vhangup", 58}, {"SYS_quotactl", 60}, {"SYS_preadv", 69}, {"SYS_pwritev", 70},
+    {"SYS_pselect6", 72}, {"SYS_ppoll", 73}, {"SYS_signalfd4", 74}, {"SYS_vmsplice", 75}, {"SYS_splice", 76},
+    {"SYS_tee", 77}, {"SYS_readlinkat", 78}, {"SYS_sync", 81}, {"SYS_sync_file_range", 84}, {"SYS_timerfd_create", 85},
+    {"SYS_timerfd_settime", 86}, {"SYS_timerfd_gettime", 87}, {"SYS_utimensat", 88}, {"SYS_acct", 89},
+    {"SYS_set_tid_address", 96}, {"SYS_unshare", 97}, {"SYS_set_robust_list", 99}, {"SYS_get_robust_list", 100},
+    {"SYS_getitimer", 102}, {"SYS_setitimer", 103}, {"SYS_kexec_load", 104}, {"SYS_init_module", 105},
+    {"SYS_delete_module", 106}, {"SYS_timer_create", 107}, {"SYS_timer_gettime", 108}, {"SYS_timer_getoverrun", 109},
+    {"SYS_timer_settime", 110}, {"SYS_timer_delete", 111}, {"SYS_clock_settime", 112}, {"SYS_clock_getres", 114},
+    {"SYS_syslog", 116}, {"SYS_ptrace", 117}, {"SYS_sched_setparam", 118}, {"SYS_sched_setscheduler", 119},
+    {"SYS_sched_getscheduler", 120}, {"SYS_sched_getparam", 121}, {"SYS_sched_get_priority_max", 125},
+    {"SYS_sched_get_priority_min", 126}, {"SYS_sched_rr_get_interval", 127}, {"SYS_restart_syscall", 128},
+    {"SYS_tkill", 130}, {"SYS_sigaltstack", 132}, {"SYS_rt_sigsuspend", 133}, {"SYS_rt_sigpending", 136},
+    {"SYS_rt_sigtimedwait", 137}, {"SYS_rt_sigqueueinfo", 138}, {"SYS_rt_sigreturn", 139}, {"SYS_setpriority", 140},
+    {"SYS_getpriority", 141}, {"SYS_reboot", 142}, {"SYS_setregid", 143}, {"SYS_setreuid", 145}, {"SYS_setresuid", 147},
+    {"SYS_getresuid", 148}, {"SYS_setresgid", 149}, {"SYS_getresgid", 150}, {"SYS_setfsuid", 151},
+    {"SYS_setfsgid", 152}, {"SYS_times", 153}, {"SYS_setpgid", 154}, {"SYS_getpgid", 155}, {"SYS_getsid", 156},
+    {"SYS_setsid", 157}, {"SYS_getgroups", 158}, {"SYS_sethostname", 161}, {"SYS_setdomainname", 162},
+    {"SYS_setrlimit", 164}, {"SYS_getrusage", 165}, {"SYS_umask", 166}, {"SYS_prctl", 167}, {"SYS_settimeofday", 170},
+    {"SYS_adjtimex", 171}, {"SYS_getegid", 177}, {"SYS_sysinfo", 179}, {"SYS_mq_open", 180}, {"SYS_mq_unlink", 181},
+    {"SYS_mq_timedsend", 182}, {"SYS_mq_timedreceive", 183}, {"SYS_mq_notify", 184}, {"SYS_mq_getsetattr", 185},
+    {"SYS_msgget", 186}, {"SYS_msgctl", 187}, {"SYS_msgrcv", 188}, {"SYS_msgsnd", 189}, {"SYS_semget", 190},
+    {"SYS_semctl", 191}, {"SYS_semtimedop", 192}, {"SYS_semop", 193}, {"SYS_shmget", 194}, {"SYS_shmctl", 195},
+    {"SYS_shmat", 196}, {"SYS_shmdt", 197}, {"SYS_readahead", 213}, {"SYS_add_key", 217}, {"SYS_request_key", 218},
+    {"SYS_keyctl", 219}, {"SYS_fadvise64", 223}, {"SYS_swapon", 224}, {"SYS_swapoff", 225}, {"SYS_msync", 227},
+    {"SYS_mlock", 228}, {"SYS_munlock", 229}, {"SYS_mlockall", 230}, {"SYS_munlockall", 231}, {"SYS_mincore", 232},
+    {"SYS_remap_file_pages", 234}, {"SYS_migrate_pages", 238}, {"SYS_move_pages", 239}, {"SYS_recvmmsg", 243},
+    {"SYS_fanotify_init", 262}, {"SYS_fanotify_mark", 263}, {"SYS_name_to_handle_at", 264},
+    {"SYS_open_by_handle_at", 265}, {"SYS_clock_adjtime", 266}, {"SYS_syncfs", 267}, {"SYS_setns", 268},
+    {"SYS_sendmmsg", 269}, {"SYS_process_vm_readv", 270}, {"SYS_process_vm_writev", 271}, {"SYS_kcmp", 272},
+    {"SYS_finit_module", 273}, {"SYS_sched_setattr", 274}, {"SYS_sched_getattr", 275}, {"SYS_seccomp", 277},
+    {"SYS_bpf", 280}, {"SYS_execveat", 281}, {"SYS_userfaultfd", 282}, {"SYS_membarrier", 283}, {"SYS_mlock2", 284},
+    {"SYS_pkey_mprotect", 288}, {"SYS_pkey_alloc", 289}, {"SYS_pkey_free", 290}, {"SYS_io_pgetevents", 292},
+    {"SYS_rseq", 293}, {"SYS_kexec_file_load", 294}, {"SYS_open_tree", 428}, {"SYS_move_mount", 429},
+    {"SYS_fsopen", 430}, {"SYS_fsconfig", 431}, {"SYS_fsmount", 432}, {"SYS_fspick", 433}, {"SYS_clone3", 435},
+    {"SYS_openat2", 437}, {"SYS_pidfd_getfd", 438}, {"SYS_faccessat2", 439}, {"SYS_process_madvise", 440},
+    {"SYS_mount_setattr", 442}, {"SYS_quotactl_fd", 443}, {"SYS_landlock_create_ruleset", 444},
+    {"SYS_landlock_add_rule", 445}, {"SYS_landlock_restrict_self", 446}, {"SYS_memfd_secret", 447},
+    {"SYS_process_mrelease", 448}, {"SYS_futex_waitv", 449}, {"SYS_set_mempolicy_home_node", 450},
+    {"SYS_cachestat", 451}, {"SYS_fchmodat2", 452}, {"SYS_map_shadow_stack", 453}, {"SYS_futex_wake", 454},
+    {"SYS_futex_wait", 455}, {"SYS_futex_requeue", 456}, {"SYS_statmount", 457}, {"SYS_listmount", 458},
+    {"SYS_lsm_get_self_attr", 459}, {"SYS_lsm_set_self_attr", 460}, {"SYS_lsm_list_modules", 461},
     {"MINSIGSTKSZ", 5120}, {"SIGSTKSZ", 16384}};
 #endif
 #endif
@@ -381,7 +487,7 @@ static bool linux_header(StringView n) {
 static bool apple_header(StringView n) {
     static const StringView names =
         " TargetConditionals.h Availability.h AvailabilityMacros.h AvailabilityVersions.h mach-o/dyld.h xlocale.h"
-        " mach/mach_time.h mach/mach.h mach/mach_init.h mach/task.h mach/vm_map.h mach/vm_statistics.h"
+        " mach/thread_act.h mach/thread_policy.h mach/mach_time.h mach/mach.h mach/mach_init.h mach/task.h mach/vm_map.h mach/vm_statistics.h"
         " mach/semaphore.h mach/mach_error.h malloc/malloc.h os/lock.h machine/endian.h sys/event.h sys/sysctl.h"
         " libkern/OSByteOrder.h libkern/OSCacheControl.h crt_externs.h libproc.h CommonCrypto/CommonRandom.h"
         " CommonCrypto/CommonCryptoError.h ";
@@ -414,6 +520,7 @@ bool gnu_type_trait_name(StringView name) {
         "__is_assignable", "__is_constructible", "__is_convertible",
         "__is_convertible_to", "__is_same", "__is_same_as"};
     if (std::ranges::contains(gnu, name)) return true;
+    if (name == "__builtin_is_implicit_lifetime") return true;
     if (!name.starts_with("__is_") && !name.starts_with("__has_")) return false;
     static const char* std_traits[] = {"is_integral", "is_floating_point", "is_arithmetic", "is_pointer",
         "is_class", "is_signed", "is_unsigned", "is_void", "is_enum", "is_reference", "is_array", "is_const",
@@ -759,6 +866,20 @@ static constexpr HeaderInt gated_header_ints[] = {
         {"MPOL_F_STATIC_NODES", 0x8000}, {"MPOL_MF_MOVE", 2}, {"MPOL_MF_MOVE_ALL", 4}, {"MPOL_MF_STRICT", 1},
         {"TASKSTATS_GENL_VERSION", 1}, {"TASKSTATS_VERSION", 0xF}, {"TS_COMM_LEN", 0x20}, {"XATTR_CREATE", 1},
         {"XATTR_REPLACE", 2},
+        {"NT_PRSTATUS", 1}, {"NT_PRFPREG", 2}, {"NT_FPREGSET", 2}, {"NT_PRPSINFO", 3}, {"NT_PRXREG", 4},
+        {"NT_TASKSTRUCT", 4}, {"NT_PLATFORM", 5}, {"NT_AUXV", 6}, {"NT_GWINDOWS", 7}, {"NT_ASRS", 8},
+        {"NT_PSTATUS", 10}, {"NT_PSINFO", 13}, {"NT_PRCRED", 14}, {"NT_UTSNAME", 15}, {"NT_LWPSTATUS", 16},
+        {"NT_LWPSINFO", 17}, {"NT_PRFPXREG", 20}, {"NT_SIGINFO", 0x53494749}, {"NT_FILE", 0x46494c45},
+        {"NT_PRXFPREG", 0x46e62b7f}, {"NT_386_TLS", 0x200}, {"NT_386_IOPERM", 0x201}, {"NT_X86_XSTATE", 0x202},
+        {"NT_X86_SHSTK", 0x204}, {"NT_ARM_VFP", 0x400}, {"NT_ARM_TLS", 0x401}, {"NT_ARM_HW_BREAK", 0x402},
+        {"NT_ARM_HW_WATCH", 0x403}, {"NT_ARM_SYSTEM_CALL", 0x404}, {"NT_ARM_SVE", 0x405}, {"NT_ARM_PAC_MASK", 0x406},
+        {"NT_ARM_PACA_KEYS", 0x407}, {"NT_ARM_PACG_KEYS", 0x408}, {"NT_ARM_TAGGED_ADDR_CTRL", 0x409},
+        {"NT_ARM_PAC_ENABLED_KEYS", 0x40a}, {"NT_VMCOREDD", 0x700}, {"NT_VERSION", 1}, {"NT_GNU_ABI_TAG", 1},
+        {"NT_GNU_HWCAP", 2}, {"NT_GNU_BUILD_ID", 3}, {"NT_GNU_GOLD_VERSION", 4}, {"NT_GNU_PROPERTY_TYPE_0", 5},
+        {"NT_FDO_PACKAGING_METADATA", 0xcafe1a7e, 'u'},
+        {"ALG_SET_KEY", 1}, {"ALG_SET_IV", 2}, {"ALG_SET_OP", 3}, {"ALG_SET_AEAD_ASSOCLEN", 4},
+        {"ALG_SET_AEAD_AUTHSIZE", 5}, {"ALG_SET_DRBG_ENTROPY", 6}, {"ALG_SET_KEY_BY_KEY_SERIAL", 7},
+        {"ALG_OP_DECRYPT", 0}, {"ALG_OP_ENCRYPT", 1},
         {"MAX_LINKS", 0x20}, {"NETLINK_ROUTE", 0}, {"NETLINK_ADD_MEMBERSHIP", 1}, {"NETLINK_UNUSED", 1},
         {"NETLINK_DROP_MEMBERSHIP", 2}, {"NETLINK_USERSOCK", 2}, {"NETLINK_FIREWALL", 3}, {"NETLINK_PKTINFO", 3},
         {"NETLINK_BROADCAST_ERROR", 4}, {"NETLINK_INET_DIAG", 4}, {"NETLINK_SOCK_DIAG", 4}, {"NETLINK_NFLOG", 5},
@@ -880,6 +1001,17 @@ static constexpr HeaderInt gated_enumerators[] = {
         {"TCP_LAST_ACK", 9}, {"TCP_SYN_SENT", 2}, {"TCP_SYN_RECV", 3}, {"TCP_TIME_WAIT", 6}
 };
 static const char* header_int_gate(const HeaderInt* c) {
+#if defined(FTL_OS_LINUX)
+    static const HeaderInt *af = find_header_int("AF_FILE"), *last = find_header_int("SIOCGSTAMPNS_OLD");
+    if (c >= af && c <= last)
+        return " arpa/inet.h ifaddrs.h linux/atmbr2684.h linux/gsmmux.h linux/icmp.h linux/if.h linux/if_arp.h"
+               " linux/if_bonding.h linux/if_pppox.h linux/if_tunnel.h linux/ip6_tunnel.h linux/llc.h linux/mctp.h"
+               " linux/mptcp.h linux/net.h linux/netdevice.h linux/netfilter_bridge.h linux/route.h linux/sockios.h"
+               " linux/tipc.h linux/vm_sockets.h linux/wireless.h net/if.h net/if_arp.h net/if_ppp.h net/if_shaper.h"
+               " net/route.h netdb.h netinet/ether.h netinet/icmp6.h netinet/if_ether.h netinet/igmp.h netinet/in.h"
+               " netinet/ip.h netinet/ip6.h netinet/ip_icmp.h netinet/tcp.h protocols/routed.h protocols/talkd.h"
+               " resolv.h sys/socket.h sys/socketvar.h ";
+#endif
     if (c >= gated_enumerators && c < std::end(gated_enumerators)) return "";
     if (c < gated_header_ints || c >= std::end(gated_header_ints)) return nullptr;
     struct Gate {
@@ -888,11 +1020,11 @@ static const char* header_int_gate(const HeaderInt* c) {
     };
     static constexpr const char* netlink
         = " linux/netlink.h linux/rtnetlink.h linux/genetlink.h linux/if_link.h linux/if_addr.h linux/neighbour.h ";
-    static constexpr const char* input = " linux/input.h linux/uinput.h ";
+    static constexpr const char* input = " linux/input.h linux/uinput.h linux/joystick.h ";
     static constexpr Gate gates[] = {{"HID", " linux/hidraw.h "}, {"CAP_", " linux/capability.h sys/capability.h "},
         {"_LINUX_CAP", " linux/capability.h sys/capability.h "}, {"FIEMAP_", " linux/fiemap.h "},
         {"IOCB_", " linux/aio_abi.h "}, {"MPOL_", " linux/mempolicy.h numaif.h "},
-        {"TASKSTATS_", " linux/taskstats.h "}, {"TS_COMM", " linux/taskstats.h "},
+        {"ALG_", " linux/if_alg.h "}, {"NT_", " elf.h link.h "}, {"TASKSTATS_", " linux/taskstats.h "}, {"TS_COMM", " linux/taskstats.h "},
         {"XATTR_", " sys/xattr.h linux/xattr.h "}, {"IFLA_", " linux/if_link.h linux/rtnetlink.h "},
         {"IFA_", " linux/if_addr.h linux/rtnetlink.h "}, {"NDA_", " linux/neighbour.h linux/rtnetlink.h "},
         {"NTF_", " linux/neighbour.h linux/rtnetlink.h "}, {"NUD_", " linux/neighbour.h linux/rtnetlink.h "},
@@ -904,7 +1036,7 @@ static const char* header_int_gate(const HeaderInt* c) {
     StringView n = c->n;
     for (const Gate& g : gates)
         if (n.starts_with(g.prefix)) return g.headers;
-    return n.ends_with("_MAGIC") ? " linux/magic.h " : " linux/input.h linux/input-event-codes.h linux/uinput.h ";
+    return n.ends_with("_MAGIC") ? " linux/magic.h " : " linux/input.h linux/input-event-codes.h linux/uinput.h linux/joystick.h ";
 }
 const HeaderInt* find_header_int(StringView name) {
     if (name == "CHAR_MIN" || name == "CHAR_MAX") {
@@ -1125,9 +1257,38 @@ const HeaderInt* find_header_int(StringView name) {
         {"IPV6_UNICAST_HOPS", 16}, {"IPV6_MULTICAST_IF", 17}, {"IPV6_MULTICAST_HOPS", 18}, {"IPV6_MULTICAST_LOOP", 19},
         {"IPV6_ADD_MEMBERSHIP", 20}, {"IPV6_DROP_MEMBERSHIP", 21}, {"IPV6_JOIN_GROUP", 20}, {"IPV6_LEAVE_GROUP", 21},
         {"IPV6_TCLASS", 67}, {"IPV6_RECVPKTINFO", 49}, {"IPV6_PKTINFO", 50}, {"IPV6_RECVTCLASS", 66},
+#if defined(FTL_OS_LINUX) || defined(FTL_OS_MACOS)
+        {"IPTOS_ECN_MASK", 0x03}, {"IPTOS_ECN_ECT1", 0x01}, {"IPTOS_ECN_ECT0", 0x02}, {"IPTOS_ECN_CE", 0x03},
+        {"IPTOS_LOWDELAY", 0x10}, {"IPTOS_THROUGHPUT", 0x08}, {"IPTOS_RELIABILITY", 0x04}, {"IPTOS_MINCOST", 0x02},
+        {"IPTOS_PREC_ROUTINE", 0x00}, {"IPTOS_PREC_PRIORITY", 0x20}, {"IPTOS_PREC_IMMEDIATE", 0x40},
+        {"IPTOS_PREC_FLASH", 0x60}, {"IPTOS_PREC_FLASHOVERRIDE", 0x80}, {"IPTOS_PREC_CRITIC_ECP", 0xa0},
+        {"IPTOS_PREC_INTERNETCONTROL", 0xc0}, {"IPTOS_PREC_NETCONTROL", 0xe0},
+#endif
+#if defined(FTL_OS_LINUX)
+        {"IPTOS_ECN_NOT_ECT", 0x00}, {"IPTOS_LOWCOST", 0x02}, {"IPTOS_TOS_MASK", 0x1e}, {"IPTOS_PREC_MASK", 0xe0},
+        {"IPTOS_CLASS_MASK", 0xe0}, {"IPTOS_CLASS_DEFAULT", 0x00}, {"IPTOS_CLASS_CS0", 0x00},
+        {"IPTOS_CLASS_CS1", 0x20}, {"IPTOS_CLASS_CS2", 0x40}, {"IPTOS_CLASS_CS3", 0x60}, {"IPTOS_CLASS_CS4", 0x80},
+        {"IPTOS_CLASS_CS5", 0xa0}, {"IPTOS_CLASS_CS6", 0xc0}, {"IPTOS_CLASS_CS7", 0xe0}, {"IPTOS_DSCP_MASK", 0xfc},
+        {"IPTOS_DSCP_AF11", 0x28}, {"IPTOS_DSCP_AF12", 0x30}, {"IPTOS_DSCP_AF13", 0x38}, {"IPTOS_DSCP_AF21", 0x48},
+        {"IPTOS_DSCP_AF22", 0x50}, {"IPTOS_DSCP_AF23", 0x58}, {"IPTOS_DSCP_AF31", 0x68}, {"IPTOS_DSCP_AF32", 0x70},
+        {"IPTOS_DSCP_AF33", 0x78}, {"IPTOS_DSCP_AF41", 0x88}, {"IPTOS_DSCP_AF42", 0x90}, {"IPTOS_DSCP_AF43", 0x98},
+        {"IPTOS_DSCP_EF", 0xb8}, {"IPTOS_DSCP_VA", 0xb0}, {"IPTOS_DSCP_LE", 0x04},
+#endif
+#if defined(FTL_OS_MACOS)
+        {"IPTOS_ECN_NOTECT", 0x00}, {"IPTOS_CE", 0x01}, {"IPTOS_ECT", 0x02}, {"IPTOS_DSCP_SHIFT", 2},
+#endif
+#if defined(FTL_OS_LINUX) || defined(FTL_OS_MACOS)
+        {"IP_UNBLOCK_SOURCE", 37}, {"IP_BLOCK_SOURCE", 38}, {"IP_ADD_SOURCE_MEMBERSHIP", 39},
+        {"IP_DROP_SOURCE_MEMBERSHIP", 40}, {"MCAST_JOIN_GROUP", 42}, {"MCAST_BLOCK_SOURCE", 43},
+        {"MCAST_UNBLOCK_SOURCE", 44}, {"MCAST_LEAVE_GROUP", 45}, {"MCAST_JOIN_SOURCE_GROUP", 46},
+        {"MCAST_LEAVE_SOURCE_GROUP", 47},
+#endif
         {"IP_PKTINFO", 8}, {"IP_RECVTOS", 13}, {"IP_TOS", 1}, {"IP_TTL", 2}, {"IP_MULTICAST_IF", 32}, {"IP_MULTICAST_TTL", 33},
         {"IP_MULTICAST_LOOP", 34}, {"IP_ADD_MEMBERSHIP", 35}, {"IP_DROP_MEMBERSHIP", 36}, {"TCP_NODELAY", 1},
-        {"TCP_MAXSEG", 2}, {"TCP_CORK", 3}, {"TCP_KEEPIDLE", 4}, {"TCP_KEEPINTVL", 5}, {"TCP_KEEPCNT", 6},
+#if !defined(FTL_OS_MACOS)
+        {"TCP_CORK", 3},
+#endif
+        {"TCP_MAXSEG", 2}, {"TCP_KEEPIDLE", 4}, {"TCP_KEEPINTVL", 5}, {"TCP_KEEPCNT", 6},
         {"TCP_DEFER_ACCEPT", 9}, {"TCP_QUICKACK", 12}, {"TCP_USER_TIMEOUT", 18}, {"TCP_FASTOPEN", 23},
         {"TCP_NOTSENT_LOWAT", 25}, {"MSG_OOB", 1}, {"MSG_PEEK", 2}, {"MSG_DONTROUTE", 4}, {"MSG_TRUNC", 32},
         {"MSG_DONTWAIT", 64}, {"MSG_WAITALL", 256}, {"MSG_NOSIGNAL", 16384}, {"MSG_MORE", 32768},
@@ -1233,6 +1394,12 @@ const HeaderInt* find_header_int(StringView name) {
         {"CLONE_PTRACE", 0x2000}, {"CLONE_SETTLS", 0x80000}, {"CLONE_SIGHAND", 0x800}, {"CLONE_SYSVSEM", 0x40000},
         {"CLONE_THREAD", 0x10000}, {"CLONE_UNTRACED", 0x800000}, {"FUTEX_CMP_REQUEUE", 4}, {"FUTEX_LOCK_PI", 6},
         {"FUTEX_REQUEUE", 3}, {"FUTEX_TRYLOCK_PI", 8}, {"FUTEX_UNLOCK_PI", 7}, {"FUTEX_WAKE_OP", 5},
+        {"FUTEX_FD", 2}, {"FUTEX_WAIT_REQUEUE_PI", 11}, {"FUTEX_CMP_REQUEUE_PI", 12}, {"FUTEX_LOCK_PI2", 13},
+        {"FUTEX_CLOCK_REALTIME", 256}, {"FUTEX_CMD_MASK", -385}, {"FUTEX_REQUEUE_PRIVATE", 131},
+        {"FUTEX_CMP_REQUEUE_PRIVATE", 132}, {"FUTEX_WAKE_OP_PRIVATE", 133}, {"FUTEX_LOCK_PI_PRIVATE", 134},
+        {"FUTEX_UNLOCK_PI_PRIVATE", 135}, {"FUTEX_TRYLOCK_PI_PRIVATE", 136}, {"FUTEX_WAIT_REQUEUE_PI_PRIVATE", 139},
+        {"FUTEX_CMP_REQUEUE_PI_PRIVATE", 140}, {"FUTEX_LOCK_PI2_PRIVATE", 141}, {"FUTEX_WAITERS", 0x80000000, 'u'},
+        {"FUTEX_OWNER_DIED", 0x40000000}, {"FUTEX_TID_MASK", 0x3fffffff},
         {"POSIX_SPAWN_USEVFORK", 0x40}, {"SO_PASSCRED", 0x10}, {"ST_NOATIME", 0x400}, {"ST_NODEV", 4},
         {"ST_NODIRATIME", 0x800}, {"ST_NOEXEC", 8}, {"ST_RELATIME", 0x1000}, {"ST_SYNCHRONOUS", 0x10},
         {"TIMER_ABSTIME", 1},
@@ -1272,7 +1439,7 @@ const HeaderInt* find_header_int(StringView name) {
         {"SHM_RDONLY", 010000}, {"SHM_RND", 020000}, {"SHM_LOCK", 11}, {"SHM_UNLOCK", 12},
         {"EDQUOT", 122}, {"POLLRDHUP", 0x2000}, {"PR_SET_CHILD_SUBREAPER", 36}, {"PR_GET_CHILD_SUBREAPER", 37},
         {"PR_SET_PTRACER", 0x59616d61}, {"PR_SET_PTRACER_ANY", -1, 'L'}, {"_SC_GETGR_R_SIZE_MAX", 69},
-        {"_SC_GETPW_R_SIZE_MAX", 70}, {"_SC_SYMLOOP_MAX", 173}, {"RE_DUP_MAX", 0x7fff}, {"WSTOPPED", 2},
+        {"_SC_GETPW_R_SIZE_MAX", 70}, {"_SC_SYMLOOP_MAX", 173}, {"_SC_THREAD_STACK_MIN", 75}, {"RE_DUP_MAX", 0x7fff}, {"WSTOPPED", 2},
         {"WEXITED", 4}, {"WNOWAIT", 0x01000000}, {"CLD_EXITED", 1}, {"CLD_KILLED", 2}, {"CLD_DUMPED", 3},
         {"CLD_TRAPPED", 4}, {"CLD_STOPPED", 5}, {"CLD_CONTINUED", 6}, {"CLONE_VM", 0x100}, {"CLONE_PIDFD", 0x1000},
         {"CLONE_VFORK", 0x4000},
@@ -1370,6 +1537,7 @@ const HeaderInt* find_header_int(StringView name) {
     if (name.size() < 3) return nullptr;
     for (u16 i = idx.head[bucket(name)]; i; i = idx.next[i - 1])
         if (name == entry(i - 1).n) return &entry(i - 1);
+    if (name.starts_with("__NR_")) return find_header_int(String("SYS_") + String(name.substr(5)));
     return nullptr;
 }
 
@@ -1417,6 +1585,12 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool u
            "htole32(x) ((unsigned int)(x))\nle32toh(x) ((unsigned int)(x))\nhtobe64(x) __builtin_bswap64(x)\n"
            "be64toh(x) __builtin_bswap64(x)\nhtole64(x) ((unsigned long)(x))\nle64toh(x) ((unsigned long)(x))\n");
     if (included("link.h")) fn("ElfW(t) Elf64_##t\n");
+#if defined(FTL_OS_LINUX)
+    if (included("netinet/ip.h") || included("netinet/ip_icmp.h"))
+        fn("IPTOS_ECN(x) ((x) & IPTOS_ECN_MASK)\nIPTOS_DSCP(x) ((x) & IPTOS_DSCP_MASK)\n"
+           "IPTOS_CLASS(x) ((x) & IPTOS_CLASS_MASK)\nIPTOS_PREC(x) IPTOS_CLASS(x)\n"
+           "IPTOS_TOS(x) ((x) & IPTOS_TOS_MASK)\n");
+#endif
     if (included("unistd.h")) {
         intm("_POSIX_TIMERS", 200809);
         if constexpr (target_os_macos) text("_POSIX_THREAD_ATTR_STACKSIZE 200112L\n");
@@ -1424,10 +1598,17 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool u
     }
     if (included("limits.h") || included("climits"))
         intm("_POSIX_ARG_MAX", 4096), intm("_POSIX_PIPE_BUF", 512), intm("PIPE_BUF", target_os_macos ? 512 : 4096);
+#if defined(FTL_OS_LINUX)
+    if (included("malloc.h"))
+        text("M_MXFAST 1\nM_NLBLKS 2\nM_GRAIN 3\nM_KEEP 4\nM_TRIM_THRESHOLD -1\nM_TOP_PAD -2\nM_MMAP_THRESHOLD -3\n"
+             "M_MMAP_MAX -4\nM_CHECK_ACTION -5\nM_PERTURB -6\nM_ARENA_TEST -7\nM_ARENA_MAX -8\n");
+#endif
     if (included("sysexits.h"))
         text("EX_OK 0\nEX__BASE 64\nEX_USAGE 64\nEX_DATAERR 65\nEX_NOINPUT 66\nEX_NOUSER 67\nEX_NOHOST 68\n"
              "EX_UNAVAILABLE 69\nEX_SOFTWARE 70\nEX_OSERR 71\nEX_OSFILE 72\nEX_CANTCREAT 73\nEX_IOERR 74\n"
              "EX_TEMPFAIL 75\nEX_PROTOCOL 76\nEX_NOPERM 77\nEX_CONFIG 78\nEX__MAX 78\n");
+    if (included("sys/param.h")) intm("NOFILE", 256), intm("MAXHOSTNAMELEN", target_os_macos ? 256 : 64);
+    if (included("sys/stat.h")) intm("ACCESSPERMS", 0777), intm("ALLPERMS", 07777), intm("DEFFILEMODE", 0666);
     if (included("dirent.h")) fn("IFTODT(mode) (((mode) & 0170000) >> 12)\nDTTOIF(dirtype) ((dirtype) << 12)\n");
     if (included("sys/time.h"))
         fn("timerisset(t) ((t)->tv_sec || (t)->tv_usec)\ntimerclear(t) ((t)->tv_sec = (t)->tv_usec = 0)\n"
@@ -1495,7 +1676,8 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool u
              "LANDLOCK_ACCESS_NET_CONNECT_TCP (1ULL << 1)\nLANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET (1ULL << 0)\n"
              "LANDLOCK_SCOPE_SIGNAL (1ULL << 1)\n");
 #if !defined(FTL_OS_MACOS)
-    bool input = uapi && included("linux/input.h"), hidraw = uapi && included("linux/hidraw.h");
+    bool joystick = uapi && included("linux/joystick.h"), input = joystick || (uapi && included("linux/input.h")),
+         hidraw = uapi && included("linux/hidraw.h");
     if (included("sys/ioctl.h") || input || hidraw || (uapi && included("linux/ioctl.h"))) {
         text("_IOC_NONE 0U\n_IOC_WRITE 1U\n_IOC_READ 2U\n_IOC_NRBITS 8\n_IOC_TYPEBITS 8\n_IOC_SIZEBITS 14\n"
              "_IOC_DIRBITS 2\n_IOC_NRSHIFT 0\n_IOC_TYPESHIFT 8\n_IOC_SIZESHIFT 16\n_IOC_DIRSHIFT 30\n");
@@ -1512,6 +1694,15 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool u
            "EVIOCGSW(len) _IOC(_IOC_READ, 'E', 0x1b, len)\nEVIOCGBIT(ev, len) _IOC(_IOC_READ, 'E', 0x20 + (ev), len)\n"
            "EVIOCGABS(abs) _IOR('E', 0x40 + (abs), struct input_absinfo)\n"
            "EVIOCSABS(abs) _IOW('E', 0xc0 + (abs), struct input_absinfo)\n");
+    if (joystick) {
+        text("JS_VERSION 0x020100\nJS_EVENT_BUTTON 0x01\nJS_EVENT_AXIS 0x02\nJS_EVENT_INIT 0x80\nJS_CORR_NONE 0x00\n"
+             "JS_CORR_BROKEN 0x01\nJSIOCGVERSION _IOR('j', 0x01, __u32)\nJSIOCGAXES _IOR('j', 0x11, __u8)\n"
+             "JSIOCGBUTTONS _IOR('j', 0x12, __u8)\nJSIOCSCORR _IOW('j', 0x21, struct js_corr)\n"
+             "JSIOCGCORR _IOR('j', 0x22, struct js_corr)\nJSIOCSAXMAP _IOW('j', 0x31, __u8[ABS_CNT])\n"
+             "JSIOCGAXMAP _IOR('j', 0x32, __u8[ABS_CNT])\nJSIOCSBTNMAP _IOW('j', 0x33, __u16[KEY_MAX - BTN_MISC + 1])\n"
+             "JSIOCGBTNMAP _IOR('j', 0x34, __u16[KEY_MAX - BTN_MISC + 1])\n");
+        fn("JSIOCGNAME(len) _IOC(_IOC_READ, 'j', 0x13, len)\n");
+    }
     if (hidraw)
         fn("HIDIOCGRAWNAME(len) _IOC(_IOC_READ, 'H', 0x04, len)\nHIDIOCGRAWPHYS(len) _IOC(_IOC_READ, 'H', 0x05, len)\n"
            "HIDIOCSFEATURE(len) _IOC(_IOC_WRITE | _IOC_READ, 'H', 0x06, len)\n"
@@ -1584,16 +1775,19 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool u
              "__MAC_14_0 140000\n__MAC_OS_X_VERSION_MIN_REQUIRED 110000\n__MAC_OS_X_VERSION_MAX_ALLOWED 140000\n"
              "MAC_OS_X_VERSION_MIN_REQUIRED 110000\nMAC_OS_X_VERSION_MAX_ALLOWED 140000\n");
     if (included("sys/stat.h"))
-        text("st_atimespec st_atim\nst_mtimespec st_mtim\nst_ctimespec st_ctim\n"
-             "S_IREAD S_IRUSR\nS_IWRITE S_IWUSR\nS_IEXEC S_IXUSR\n");
+        text("st_atimespec st_atim\nst_mtimespec st_mtim\nst_ctimespec st_ctim\nst_birthtime st_birthtimespec.tv_sec\n");
     if (included("fcntl.h"))
         text("F_RDADVISE 44\nF_RDAHEAD 45\nF_NOCACHE 48\nF_GETPATH 50\nF_FULLFSYNC 51\n");
-    if (included("mach/mach.h") || included("mach/mach_init.h") || included("mach/task.h") || included("mach/vm_map.h")
-        || included("mach/semaphore.h") || included("mach/mach_error.h") || included("mach/vm_statistics.h"))
+    if (included("mach/mach_time.h") || included("mach/mach.h") || included("mach/mach_init.h") || included("mach/task.h") || included("mach/vm_map.h")
+        || included("mach/semaphore.h") || included("mach/mach_error.h") || included("mach/vm_statistics.h")
+        || included("mach/thread_act.h") || included("mach/thread_policy.h"))
         text("KERN_SUCCESS 0\nKERN_INVALID_ARGUMENT 4\nKERN_FAILURE 5\nKERN_ABORTED 14\nKERN_OPERATION_TIMED_OUT 49\n"
+             "THREAD_AFFINITY_POLICY 4\nTHREAD_AFFINITY_POLICY_COUNT 1\n"
              "SYNC_POLICY_FIFO 0\nMACH_PORT_NULL 0\nTASK_NULL 0\nMACH_TASK_BASIC_INFO 20\nMACH_TASK_BASIC_INFO_COUNT 12\n"
              "TASK_BASIC_INFO 18\nTASK_BASIC_INFO_64 18\nTASK_BASIC_INFO_COUNT 10\n"),
-            fn("VM_MAKE_TAG(tag) ((tag) << 24)\n");
+            fn("VM_MAKE_TAG(tag) ((tag) << 24)\n"),
+        text("VM_FLAGS_FIXED 0\nVM_FLAGS_ANYWHERE 1\nHOST_VM_INFO64 4\n"
+             "HOST_VM_INFO64_COUNT ((mach_msg_type_number_t)(sizeof(vm_statistics64_data_t) / sizeof(integer_t)))\n");
     if (included("sys/sysctl.h"))
         text("CTL_KERN 1\nCTL_HW 6\nKERN_OSRELEASE 2\nKERN_PROC 14\nKERN_PROC_PID 1\nP_TRACED 0x800\nHW_NCPU 3\n"
              "HW_PAGESIZE 7\nHW_MEMSIZE 24\nHW_AVAILCPU 25\n");
@@ -1614,7 +1808,7 @@ static void header_gated_macros(I&& included, T&& text, F&& fn, N&& intm, bool u
              "EVFILT_TIMER (-7)\nEVFILT_USER (-10)\nEV_ADD 0x1\nEV_DELETE 0x2\nEV_ENABLE 0x4\nEV_DISABLE 0x8\n"
              "EV_ONESHOT 0x10\nEV_CLEAR 0x20\nEV_RECEIPT 0x40\nEV_DISPATCH 0x80\nEV_FLAG0 0x1000\nEV_FLAG1 0x2000\nEV_OOBAND 0x2000\nEV_ERROR 0x4000\nEV_EOF 0x8000\n"
              "NOTE_TRIGGER 0x1000000\nNOTE_DELETE 0x1\nNOTE_WRITE 0x2\nNOTE_EXTEND 0x4\nNOTE_ATTRIB 0x8\nNOTE_LINK 0x10\n"
-             "NOTE_RENAME 0x20\nNOTE_REVOKE 0x40\nNOTE_EXIT 0x80000000\nNOTE_FORK 0x40000000\nNOTE_EXEC 0x20000000\n"
+             "NOTE_RENAME 0x20\nNOTE_REVOKE 0x40\nNOTE_EXIT 0x80000000\nNOTE_FORK 0x40000000\nNOTE_EXEC 0x20000000\nNOTE_EXITSTATUS 0x4000000\n"
              "NOTE_SECONDS 0x1\nNOTE_USECONDS 0x2\nNOTE_NSECONDS 0x4\nNOTE_ABSOLUTE 0x8\nNOTE_CRITICAL 0x20\n"),
             fn("EV_SET(k, a, b, c, d, e, f) do { struct kevent* __k = (k); __k->ident = (a); __k->filter = (b); "
                "__k->flags = (c); __k->fflags = (d); __k->data = (e); __k->udata = (f); } while (0)\n");
@@ -2043,6 +2237,12 @@ struct Preprocessor {
         };
         StringView n = c->n;
         if (n.starts_with("LOG_")) return any_included({"syslog.h", "sys/syslog.h"}) ? c : nullptr;
+        if (n.starts_with("IPTOS_")) return any_included({"netinet/ip.h", "netinet/ip_icmp.h"}) ? c : nullptr;
+        if (n.starts_with("MCAST_") || (n.starts_with("IP_") && n.contains("_SOURCE")))
+            return any_included({"netinet/in.h", "arpa/inet.h", "net/route.h", "netdb.h", "netinet/icmp6.h",
+                       "netinet/igmp.h", "netinet/ip.h", "netinet/ip6.h", "netinet/ip_icmp.h", "resolv.h"})
+                ? c
+                : nullptr;
         if (n != "BYTE_ORDER" && n != "LITTLE_ENDIAN" && n != "BIG_ENDIAN" && n != "PDP_ENDIAN") return c;
         if (any_included({"endian.h", "machine/endian.h", "sys/types.h", "sys/param.h", "stdlib.h", "aio.h",
                 "aliases.h", "arpa/inet.h", "arpa/nameser.h", "arpa/nameser_compat.h", "fts.h", "ftw.h", "ifaddrs.h",
@@ -2086,7 +2286,7 @@ struct Preprocessor {
                 "__STDCPP_DEFAULT_NEW_ALIGNMENT__", "__STDCPP_FLOAT16_T__", "__STDCPP_FLOAT32_T__", "__STDCPP_FLOAT64_T__",
                 "__STDCPP_FLOAT128_T__", "__STDCPP_BFLOAT16_T__", "__STDCPP_THREADS__", "__cpp_exceptions", "__VERSION__", "__FTLC_MAJOR__", "__FTLC_MINOR__", "__FTLC_PATCHLEVEL__", "__OPTIMIZE__", "__OPTIMIZE_SIZE__",
                 "__ATOMIC_RELAXED", "__ATOMIC_CONSUME", "__ATOMIC_ACQUIRE", "__ATOMIC_RELEASE", "__ATOMIC_ACQ_REL",
-                "__ATOMIC_SEQ_CST", "__STDC_ENDIAN_LITTLE__", "__STDC_ENDIAN_BIG__", "__STDC_ENDIAN_NATIVE__"};
+                "__ATOMIC_SEQ_CST", "__STDC_ENDIAN_LITTLE__", "__STDC_ENDIAN_BIG__", "__STDC_ENDIAN_NATIVE__", "__cpp_lib_string_udls"};
             for (const char* n : names) r.insert(interner().intern(n));
             // A feature query can appear in an expression even in a file without directives.
             for (usize k = BHasCAttr; k < std::size(builtin_names); ++k) r.insert(interner().intern(builtin_names[k]));
@@ -2292,25 +2492,25 @@ struct Preprocessor {
             "__ATOMIC_RELEASE", "__ATOMIC_ACQ_REL", "__ATOMIC_SEQ_CST"};
         for (int i = 0; i < 6; ++i) int_macro(orders[i], i);
         if (lex_options.cxx) {
-            for (auto [n, v] : InitList<Pair<const char*, i64>>{{"__cpp_constexpr", 201304},
+            for (auto [n, v] : InitList<Pair<const char*, i64>>{{"__cpp_constexpr", 202211},
                     {"__cpp_decltype", 200707}, {"__cpp_lambdas", 200907}, {"__cpp_rvalue_references", 200610},
                     {"__cpp_variadic_templates", 200704}, {"__cpp_user_defined_literals", 200809},
                     {"__cpp_alias_templates", 200704}, {"__cpp_delegating_constructors", 200604},
-                    {"__cpp_inheriting_constructors", 200802}, {"__cpp_raw_strings", 200710},
+                    {"__cpp_inheriting_constructors", 201511}, {"__cpp_raw_strings", 200710},
                     {"__cpp_unicode_literals", 200710}, {"__cpp_initializer_lists", 200806},
-                    {"__cpp_static_assert", 201411}, {"__cpp_generic_lambdas", 201304},
+                    {"__cpp_static_assert", 201411}, {"__cpp_generic_lambdas", 201707},
                     {"__cpp_variable_templates", 201304}, {"__cpp_return_type_deduction", 201304},
                     {"__cpp_aggregate_bases", 201603}, {"__cpp_if_constexpr", 201606},
-                    {"__cpp_binary_literals", 201304}, {"__cpp_init_captures", 201304},
+                    {"__cpp_binary_literals", 201304}, {"__cpp_init_captures", 201803},
                     {"__cpp_decltype_auto", 201304}, {"__cpp_aggregate_nsdmi", 201304},
                     {"__cpp_structured_bindings", 201606}, {"__cpp_fold_expressions", 201603},
-                    {"__cpp_deduction_guides", 201703}, {"__cpp_inline_variables", 201606},
+                    {"__cpp_deduction_guides", 202207}, {"__cpp_inline_variables", 201606},
                     {"__cpp_guaranteed_copy_elision", 201606}, {"__cpp_capture_star_this", 201603},
                     {"__cpp_hex_float", 201603}, {"__cpp_nested_namespace_definitions", 201411},
                     {"__cpp_size_t_suffix", 202011}, {"__cpp_digit_separators", 201309},
                     {"__cpp_unicode_characters", 201411}})
                 int_macro(n, v, true);
-            int_macro("__cpp_lib_ranges", 201911, true);
+            int_macro("__cpp_lib_ranges", 202302, true);
             int_macro("__cpp_exceptions", 199711, true);
             for (auto& [n, v] : cxx_feature_macros) int_macro(n, v, true);
             if (lex_options.contracts) int_macro("__cpp_contracts", 202502, true);
@@ -2391,6 +2591,12 @@ struct Preprocessor {
         if (!lex_options.optimize) int_macro("__NO_INLINE__", 1);
         if (macros.ldbl != ldbl_kind()) text_macros(x87_long_double ? gnu_ldbl_x87 : gnu_ldbl_double());
         auto included = [&](const char* h) { return std::ranges::contains(lx.includes, h); };
+        static constexpr const char* string_users[] = {"bits/stdc++.h", "barrier", "bitset", "chrono", "complex",
+            "condition_variable", "execution", "filesystem", "flat_map", "format", "fstream", "future", "generator",
+            "iomanip", "ios", "iostream", "istream", "iterator", "locale", "memory", "ostream", "print", "queue",
+            "random", "ranges", "regex", "spanstream", "sstream", "stack", "stacktrace", "stdexcept", "stop_token",
+            "streambuf", "string", "syncstream", "system_error", "thread", "version"};
+        if (lex_options.cxx && any_of(string_users, included)) int_macro("__cpp_lib_string_udls", 201304, true);
         if (lex_options.cxx && (included("stdbool.h") || included("cstdbool")))
             int_macro("__bool_true_false_are_defined", 1);
         if (lex_options.cxx && (included("signal.h") || included("csignal")))
@@ -2622,7 +2828,9 @@ struct Preprocessor {
                 return t;
             }
         }
-        if (!s.empty() && is_id_start(s[0]) && std::ranges::all_of(s, [](char c) { return is_id_char(c); })) {
+        StringView id = s;
+        if (a.kind == Tok::Ident && interner().name(a.sym).starts_with("operator\"\"")) id.remove_prefix(10);
+        if (!s.empty() && is_id_start(s[0]) && std::ranges::all_of(id, [](char c) { return is_id_char(c); })) {
             u32 sym = interner().intern(s);
             if (sym >= first_non_keyword_sym()) lx.pasted_syms.push_back(sym);
             if (sym < first_non_keyword_sym()) t.kind = static_cast<Tok>(kw_base + sym);
@@ -3518,7 +3726,11 @@ struct Preprocessor {
             if (strict_directives) [[unlikely]]
                 redefinition_check(name_loc, name, m);
             unit_change(name);
-            if (share) note_define(name), m.serial = ++macro_serial;
+            if (share) {
+                note_define(name);
+                const Macro* old = macros.find(name);
+                m.serial = old && same_macro(*old, m) ? old->serial : ++macro_serial;
+            }
             macros[name] = std::move(m);
             note_macro(name);
             floatn_limits(name);
@@ -5489,7 +5701,7 @@ struct Preprocessor {
         void clear() { std::ranges::fill(read, 0); }
     };
     struct OpenRead {
-        UnorderedSet<u32> defined, expanded;
+        UnorderedSet<u32> defined, expanded, unsure;
         IdSet included;
         Vec<Dep> deps;
         UnorderedSet<u64> dep_keys;
@@ -5499,6 +5711,7 @@ struct Preprocessor {
         bool kept;
         i64 counter;
         usize state_from = 0;
+        UnorderedMap<u32, Pair<u32, u32>> was;
     };
     UnorderedMap<u32, Vec<FileRead>> file_reads;
     Vec<OpenRead> open_reads;
@@ -5536,8 +5749,26 @@ struct Preprocessor {
         return v;
     }
     String value_of(u32 sym) const { return macro_value(macros.find(sym)); }
+    bool same_macro(const Macro& a, const Macro& b) const {
+        if (a.function_like != b.function_like || a.variadic != b.variadic || a.params != b.params || a.body.size() != b.body.size())
+            return false;
+        for (usize k = 0; k < a.body.size(); ++k) {
+            const Token &x = a.body[k], &y = b.body[k];
+            if (x.kind != y.kind || x.space != y.space) return false;
+            if (x.kind == Tok::StrLit ? lx.strings[x.str] != lx.strings[y.str] || x.suffix != y.suffix
+                                      : !(x.suffix == y.suffix && x.spelling == y.spelling && x.ival == y.ival) && spell(x) != spell(y))
+                return false;
+        }
+        return true;
+    }
+    u32 macro_state(u32 sym) const {
+        const Macro* m = macros.find(sym);
+        return m ? m->serial : ~0u;
+    }
     void note_define(u32 sym) {
         if (open_reads.empty()) return;
+        u32 s = macro_state(sym), at = u32(read_file.size());
+        for (OpenRead& r : open_reads) r.was.try_emplace(sym, s, at);
         usize c = cond_now();
         for (OpenRead& r : open_reads)
             if (r.cond == c) r.defined.insert(sym);
@@ -5556,9 +5787,9 @@ struct Preprocessor {
                 at->second = u32(used_from[m].size()), used_from[m].push_back({String(value), sym, serial_of(sym)});
         record_dep(intern_test(sym, value), 0);
     }
-    void record_dep(u32 id, u32 via) {
+    void record_dep(u32 id, u32 via, u32 from = 0) {
         u32 sym = macro_tests[id].sym;
-        u32 d = sym < def_read.size() ? def_read[sym] : 0;
+        u32 d = from && defined_in(sym, from) ? 0 : sym < def_read.size() ? def_read[sym] : 0;
         auto own = [&](const OpenRead& r) {
             u32 seen = 0;
             for (u32 a = d & ~text_bit; a; a = read_parent[a])
@@ -5569,6 +5800,8 @@ struct Preprocessor {
                 }
             return seen;
         };
+        for (OpenRead& r : open_reads)
+            if (r.unsure.contains(sym)) r.kept = false;
         for (usize k = open_reads.size(); k-- > 0;) {
             OpenRead& r = open_reads[k];
             u32 o = r.defined.contains(sym) ? ~0u : own(r);
@@ -5674,6 +5907,11 @@ struct Preprocessor {
             else if (r && t[k].kind == Tok::LBrace) return 0;
         return r;
     }
+    static bool opens_unnamed(const Token* t, usize n) {
+        for (usize k = 0; k < n; ++k)
+            if (t[k].kind == Tok::KwNamespace && (k + 1 == n || t[k + 1].kind == Tok::LBrace)) return true;
+        return false;
+    }
     Vec<u8> file_state;
     u8 file_state_of(u32 file) {
         u32 id = program_files->id[file];
@@ -5684,31 +5922,38 @@ struct Preprocessor {
     u8 token_state(TokenSpan s) {
         static const u32 s_define = interner().intern("define");
         UnorderedMap<u32, u8> here;
+        UnorderedSet<u32> unnamed_here;
         Vec<u8> braces;
         usize inside = 0, parens = 0;
-        bool is_static = false, is_const = false, is_inline = false, call = false, ns = false, first = true, init = false;
-        auto fresh = [&] { is_static = is_const = is_inline = call = ns = init = false, parens = 0, first = true; };
+        bool is_static = false, is_const = false, call = false, ns = false, first = true, init = false;
+        bool shared = false;
+        auto fresh = [&] { is_static = is_const = shared = call = ns = init = false, parens = 0, first = true; };
         for (usize k = 0; k < s.size(); ++k) {
             Tok t = s[k].kind;
             if (t == Tok::Hash && s[k].line_start) {
                 usize at = k;
                 while (k + 1 < s.size() && !s[k + 1].line_start) ++k;
-                if (k > at + 3 && s[at + 2].kind == Tok::Ident && s[at + 1].kind == Tok::Ident && s[at + 1].sym == s_define)
-                    if (u8 w = static_words(&s[at + 3], k - at - 2)) here[s[at + 2].sym] = w;
+                if (k >= at + 3 && s[at + 2].kind == Tok::Ident && s[at + 1].kind == Tok::Ident && s[at + 1].sym == s_define) {
+                    if (u8 w = k > at + 3 ? static_words(&s[at + 3], k - at - 2) : 0) here[s[at + 2].sym] = w;
+                    if (opens_unnamed(&s[at + 3], k - at - 2)) unnamed_here.insert(s[at + 2].sym);
+                }
                 continue;
             }
             if (t == Tok::Ident && !inside) {
+                if (!unnamed_here.empty() && unnamed_here.contains(s[k].sym)) return 2;
                 u8 w = 0;
                 if (auto h = here.find(s[k].sym); h != here.end()) w = h->second;
-                else if (const Macro* m = needs_expansion_check(s[k].sym) ? macros.find(s[k].sym) : nullptr)
+                else if (const Macro* m = needs_expansion_check(s[k].sym) ? macros.find(s[k].sym) : nullptr) {
+                    if (opens_unnamed(m->body.data(), m->body.size())) return 2;
                     w = static_words(m->body.data(), m->body.size());
+                }
                 if (w == 2) return 2;
                 is_static |= w == 1;
             }
             if (t == Tok::KwNamespace && k + 1 < s.size() && s[k + 1].kind == Tok::LBrace) return 2;
             if (t == Tok::KwNamespace || (t == Tok::KwExtern && first)) ns = true;
             else if (t == Tok::KwStatic) is_static = true;
-            else if (t == Tok::KwInline) is_inline = true;
+            else if (t == Tok::KwInline || t == Tok::KwTemplate) shared = true;
             else if (t == Tok::KwConst || t == Tok::KwConstexpr) is_const = true;
             else if (t == Tok::Star && !init) is_const = false;
             else if (t == Tok::Comma && parens == 0) init = false;
@@ -5722,7 +5967,7 @@ struct Preprocessor {
             if (ends && !inside && is_static && (!is_const || (call && t == Tok::LBrace))) return 2;
             // A namespace-scope const lambda can have internal linkage
             // even without the static keyword. Its closure type is private.
-            if (!inside && t == Tok::Assign && (is_static || (is_const && !is_inline))
+            if (!inside && t == Tok::Assign && (is_static || (is_const && !shared))
                 && k + 1 < s.size() && s[k + 1].kind == Tok::LBrack) return 2;
             if (t == Tok::LBrace) {
                 bool open = !inside && ns && !call;
@@ -5817,11 +6062,24 @@ struct Preprocessor {
             if (auto it = reads_inside.find(m); it != reads_inside.end()) work.insert(work.end(), it->second.begin(), it->second.end());
         }
     }
+    void unsure_after(u32 sym, u32 n) {
+        usize upto = open_reads.size();
+        for (; upto; --upto)
+            if (auto w = open_reads[upto - 1].was.find(sym); w != open_reads[upto - 1].was.end() && w->second.second <= n) break;
+        for (usize k = 0; k < upto; ++k) open_reads[k].unsure.insert(sym), open_reads[k].expanded.erase(sym);
+    }
+    UnorderedMap<u32, Vec<Pair<u32, u32>>> read_net;
+    void unsure_from(u32 n) {
+        if (open_reads.empty()) return;
+        if (auto it = read_net.find(n); it != read_net.end())
+            for (auto [sym, s] : it->second)
+                if (macro_state(sym) != s) unsure_after(sym, ~0u);
+    }
     void share_read(u32 n) {
         if (!open_reads.empty()) reads_inside[open_reads.back().n].push_back(n);
         have_read(n);
         if (auto d = open_reads.empty() ? read_deps.end() : read_deps.find(n); d != read_deps.end())
-            for (const Dep& e : d->second) record_dep(e.test, e.via ? e.via : n);
+            for (const Dep& e : d->second) record_dep(e.test, e.via ? e.via : n, n);
         bool top = cond_now() == 0;
         if (!open_reads.empty() && top) read_nested[open_reads.back().n].push_back(n);
         ++share_stamp;
@@ -5831,7 +6089,7 @@ struct Preprocessor {
             if (u32& u = unit_read_of[file]; !u) u = m, walked_at[file] = share_stamp;
             else if (walked_at[file] == share_stamp) u = m;
             for (OpenRead& r : open_reads) r.included.insert(file);
-            if (top) once[file] = 1;
+            if (top && unit_reads.contains(m)) once[file] = 1;
         }
     }
     const Vec<u32>& nested_order(u32 n) {
@@ -5868,6 +6126,11 @@ struct Preprocessor {
         }
         return g;
     }
+    bool defined_in(u32 sym, u32 n) const {
+        u32 a = sym < def_read.size() ? def_read[sym] & ~text_bit : 0;
+        while (a && a != n) a = read_parent[a];
+        return a;
+    }
     void read_before(u32 n) {
         auto d = read_deps.find(n);
         if (d == read_deps.end()) return;
@@ -5875,7 +6138,7 @@ struct Preprocessor {
             if (r.kept && n < r.n)
                 r.kept = none_of(d->second, [&](const Dep& e) {
                     u32 sym = macro_tests[e.test].sym;
-                    return sym != read_guard_sym[n] && r.defined.contains(sym) && !deps_hold({e}, n);
+                    return sym != read_guard_sym[n] && (r.defined.contains(sym) || defined_in(sym, r.n)) && !deps_hold({e}, n);
                 });
     }
     bool shared_include(u32 file, u32 twin) {
@@ -5892,6 +6155,7 @@ struct Preprocessor {
         ReadGuard& rg = read_guard_of(file);
         u32 g = rg.plain ? rg.sym : 0, bg = rg.plain ? 0 : rg.sym;
         bool po = has_pragma_once(file);
+        if (u32 r = po ? unit_read_of.of(id) : 0; r && unit_reads.contains(r)) once[id] = 1;
         bool reread = g && !po && !is_defined(g);
         if (reread) once[id] = 0;
         bool skip = once[id] || (skip_guard && macros.contains(skip_guard));
@@ -5913,6 +6177,7 @@ struct Preprocessor {
         if (n && !hit) read_before(n);
         if (skip && !(g || po || bg))
             for (OpenRead& r : open_reads) r.kept = false;
+        if (n) unsure_from(n);
         if (n) {
             reuse(n, guard);
             share_read(n);
@@ -5924,6 +6189,7 @@ struct Preprocessor {
         }
         if (same && !hit) {
             bool rest = rg.closing_rest && !unit_files.contains(id);
+            unsure_from(same);
             reuse(same, bg);
             share_read(same);
             no_new_read = true;
@@ -5959,12 +6225,12 @@ struct Preprocessor {
         unit_reads.insert(n);
         if (!open_reads.empty()) read_log.push_back({read_guard_sym[n], n, 3, {}});
         if (!open_reads.empty() && c == 0) read_nested[open_reads.back().n].push_back(n);
-        open_reads.push_back({{}, {}, {}, {}, {}, n, u32(read_log.size()), frames.size() + 1, c, include_ctx, true, next_counter});
+        open_reads.push_back({{}, {}, {}, {}, {}, {}, n, u32(read_log.size()), frames.size() + 1, c, include_ctx, true, next_counter});
         open_reads.back().state_from = file_state_of(file) == 1 ? ~usize{0} : dst->size();
         u32 guard = g ? g : po ? 0 : bg;
         if (guard)
             for (OpenRead& r : open_reads) r.defined.insert(guard);
-        if (bg && is_defined(bg)) unit_read_of.note(id, n);
+        if (bg && is_defined(bg)) unit_read_of.note(id, n), open_reads.back().kept = false;
         else unit_read_of[id] = n;
         if (open_reads.size() > 1) reads_inside[open_reads[open_reads.size() - 2].n].push_back(n);
         have_read(n);
@@ -5998,6 +6264,13 @@ struct Preprocessor {
         open_reads.pop_back();
         reads[r.n] = {r.log_from, u32(read_log.size())};
         read_deps[r.n] = std::move(r.deps);
+        Vec<Pair<u32, u32>> net;
+        for (const auto& [sym, w] : r.was)
+            if (u32 now = macro_state(sym); now != w.first && sym != read_guard_sym[r.n]) {
+                net.push_back({sym, now});
+                if (!open_reads.empty()) unsure_after(sym, r.n);
+            }
+        if (!net.empty()) read_net[r.n] = std::move(net);
         Vec<u32> inside;
         if (auto it = reads_inside.find(r.n); it != reads_inside.end())
             for (u32 c : it->second) {
@@ -6021,7 +6294,7 @@ struct Preprocessor {
     bool sharing() const { return share && (!unit_langs || (*unit_langs)[unit]); }
     void end_sharing() {
         macro_tests.clear(), test_ids.clear();
-        file_reads.clear(), read_deps.clear(), read_nested.clear(), reads_inside.clear(), read_guards.clear();
+        file_reads.clear(), read_deps.clear(), read_net.clear(), read_nested.clear(), reads_inside.clear(), read_guards.clear();
         read_order.clear();
         used_from.clear(), used_at.clear(), used_inside.clear(), same_value.clear(), plain_in.clear();
     }

@@ -18,7 +18,7 @@ inline void atomic_thread_fence(memory_order o) {
 #if defined(__aarch64__)
   __atomic_thread_fence((int)o);
 #else
-  if (o == memory_order_seq_cst) __builtin_ftl_asm(6);
+  if (o == memory_order_seq_cst) __builtin_ftl_asm(6 | 1 << 8);
   else __builtin_ftl_asm(10);
 #endif
 }
@@ -49,10 +49,10 @@ template <class T> struct atomic : __ftl_atomic_dt<T> {
   T load(memory_order o = memory_order_seq_cst) const noexcept { return __ftl_aload(&__v __FTL_ORDER((int)o)); }
   void store(T v, memory_order o = memory_order_seq_cst) noexcept { __ftl_astore(&__v, v, (int)o); }
   T exchange(T v, memory_order o = memory_order_seq_cst) noexcept { return __ftl_axchg(&__v, v __FTL_ORDER((int)o)); }
-  bool compare_exchange_strong(T& e, T d, memory_order o = memory_order_seq_cst) noexcept { return __ftl_acas(&__v, e, d __FTL_ORDER((int)o)); }
-  bool compare_exchange_weak(T& e, T d, memory_order o = memory_order_seq_cst) noexcept { return __ftl_acas(&__v, e, d __FTL_ORDER((int)o)); }
-  bool compare_exchange_strong(T& e, T d, memory_order o, memory_order f) noexcept { return __ftl_acas(&__v, e, d __FTL_ORDER((int)o, (int)f)); }
-  bool compare_exchange_weak(T& e, T d, memory_order o, memory_order f) noexcept { return __ftl_acas(&__v, e, d __FTL_ORDER((int)o, (int)f)); }
+  bool compare_exchange_strong(T& e, T d, memory_order o = memory_order_seq_cst) noexcept { return __ftl_acasv(&__v, e, d __FTL_ORDER((int)o)); }
+  bool compare_exchange_weak(T& e, T d, memory_order o = memory_order_seq_cst) noexcept { return __ftl_acasv(&__v, e, d __FTL_ORDER((int)o)); }
+  bool compare_exchange_strong(T& e, T d, memory_order o, memory_order f) noexcept { return __ftl_acasv(&__v, e, d __FTL_ORDER((int)o, (int)f)); }
+  bool compare_exchange_weak(T& e, T d, memory_order o, memory_order f) noexcept { return __ftl_acasv(&__v, e, d __FTL_ORDER((int)o, (int)f)); }
   template <class D> requires __ftl_aarith<T> T fetch_add(D d, memory_order o = memory_order_seq_cst) noexcept { return __ftl_afetch<0>(&__v, (typename atomic::difference_type)d __FTL_ORDER((int)o)); }
   template <class D> requires __ftl_aarith<T> T fetch_sub(D d, memory_order o = memory_order_seq_cst) noexcept { return __ftl_afetch<1>(&__v, (typename atomic::difference_type)d __FTL_ORDER((int)o)); }
   T fetch_max(T d, memory_order = memory_order_seq_cst) noexcept requires __ftl_aarith<T> {
@@ -261,15 +261,15 @@ template <class T> struct atomic_ref {
     return v;
   }
   T exchange(T v, memory_order o = memory_order_seq_cst) const noexcept { return __ftl_axchg(__p, v __FTL_ORDER((int)o)); }
-  bool compare_exchange_strong(T& e, T d, memory_order o = memory_order_seq_cst) const noexcept { return __ftl_acas(__p, e, d __FTL_ORDER((int)o)); }
-  bool compare_exchange_strong(T& e, T d, memory_order o, memory_order f) const noexcept { return __ftl_acas(__p, e, d __FTL_ORDER((int)o, (int)f)); }
-  bool compare_exchange_weak(T& e, T d, memory_order o = memory_order_seq_cst) const noexcept { return __ftl_acas(__p, e, d __FTL_ORDER((int)o)); }
-  bool compare_exchange_weak(T& e, T d, memory_order o, memory_order f) const noexcept { return __ftl_acas(__p, e, d __FTL_ORDER((int)o, (int)f)); }
+  bool compare_exchange_strong(T& e, T d, memory_order o = memory_order_seq_cst) const noexcept { return __ftl_acasv(__p, e, d __FTL_ORDER((int)o)); }
+  bool compare_exchange_strong(T& e, T d, memory_order o, memory_order f) const noexcept { return __ftl_acasv(__p, e, d __FTL_ORDER((int)o, (int)f)); }
+  bool compare_exchange_weak(T& e, T d, memory_order o = memory_order_seq_cst) const noexcept { return __ftl_acasv(__p, e, d __FTL_ORDER((int)o)); }
+  bool compare_exchange_weak(T& e, T d, memory_order o, memory_order f) const noexcept { return __ftl_acasv(__p, e, d __FTL_ORDER((int)o, (int)f)); }
   template <class D> T fetch_add(D d, memory_order o = memory_order_seq_cst) const noexcept { return __ftl_afetch<0>(__p, (difference_type)d __FTL_ORDER((int)o)); }
   template <class D> T fetch_sub(D d, memory_order o = memory_order_seq_cst) const noexcept { return __ftl_afetch<1>(__p, (difference_type)d __FTL_ORDER((int)o)); }
-  T fetch_and(T d, memory_order o = memory_order_seq_cst) const noexcept { return __ftl_afetch<2>(__p, d __FTL_ORDER((int)o)); }
-  T fetch_or(T d, memory_order o = memory_order_seq_cst) const noexcept { return __ftl_afetch<3>(__p, d __FTL_ORDER((int)o)); }
-  T fetch_xor(T d, memory_order o = memory_order_seq_cst) const noexcept { return __ftl_afetch<4>(__p, d __FTL_ORDER((int)o)); }
+  T fetch_and(T d, memory_order o = memory_order_seq_cst) const noexcept requires __ftl_int { return __ftl_afetch<2>(__p, d __FTL_ORDER((int)o)); }
+  T fetch_or(T d, memory_order o = memory_order_seq_cst) const noexcept requires __ftl_int { return __ftl_afetch<3>(__p, d __FTL_ORDER((int)o)); }
+  T fetch_xor(T d, memory_order o = memory_order_seq_cst) const noexcept requires __ftl_int { return __ftl_afetch<4>(__p, d __FTL_ORDER((int)o)); }
   T operator++() const noexcept { return __ftl_awrap<0>(__ftl_afetch<0>(__p, 1), 1); }
   T operator--() const noexcept { return __ftl_awrap<1>(__ftl_afetch<1>(__p, 1), 1); }
   T operator++(int) const noexcept { return __ftl_afetch<0>(__p, 1); }
@@ -1308,7 +1308,6 @@ inline const error_category& future_category() noexcept {
   static const error_category* c = new (b) __ftl_future_category();
   return *c;
 }
-template <> struct is_error_code_enum<future_errc> { static constexpr bool value = true; };
 inline error_code make_error_code(future_errc e) noexcept { return error_code((int)e, future_category()); }
 inline error_condition make_error_condition(future_errc e) noexcept { return error_condition((int)e, future_category()); }
 class future_error : public logic_error {

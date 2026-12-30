@@ -465,7 +465,8 @@ struct Var {
     static constexpr u8 stolen = 2;
     bool in_return_slot = false;
     u8 header_static = 0;
-    bool header_code_use = false;
+    bool header_code_use : 1 = false;
+    bool own_name : 1 = false;
     bool spec_def = false;
     bool unused_cand = false;
     SrcLoc loc;

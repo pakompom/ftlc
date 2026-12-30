@@ -1173,7 +1173,7 @@ template <class F> struct __ftl_ualloc : F {
       if constexpr (is_move_assignable_v<H>) this->t.__h = static_cast<H&&>(o.t.__h);
       if constexpr (is_move_assignable_v<E>) this->t.__e = static_cast<E&&>(o.t.__e);
       __tswap<false, false>(o);
-      if constexpr (pocma) this->t.__na() = o.t.__na();
+      if constexpr (pocma) this->t.__na() = static_cast<NA&&>(o.t.__na());
     } else {
       if constexpr (is_copy_assignable_v<H>) this->t.__h = o.t.__h;
       if constexpr (is_copy_assignable_v<E>) this->t.__e = o.t.__e;

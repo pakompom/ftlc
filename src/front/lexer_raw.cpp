@@ -1720,6 +1720,7 @@ struct RawLexer {
         }
         usize use_at = outer_use != ~usize{0} ? outer_use : first_tok - 1;
         Plugin::Out o;
+        o.plugin = pl;
         const Plugin::LiteralIn::Part* empty = nullptr;
         for (const Plugin::LiteralIn::Part& p : in.parts)
             if (!empty && p.hole && !pl->empty_holes && in.part(p).find_first_not_of(" \t\r\n") == StringView::npos)

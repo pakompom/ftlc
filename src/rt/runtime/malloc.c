@@ -452,6 +452,27 @@ long __ftl_class_size(long c) {
 __thread char* __ftl_big_cache[2];
 #define __FTL_BIG_KEEP (8388608L - 16)
 long __ftl_big_size(char* b) { return b ? __FTL_SIZE(*(long*)(b - 16)) : 0; }
+#define __FTL_BIG_SHARED 4
+char* __ftl_big_shared[__FTL_BIG_SHARED];
+unsigned __ftl_big_turn;
+void __ftl_big_unmap(char* b) { __builtin_syscall(__FTL_NR_munmap, (long)(b - 16), __ftl_big_size(b) + 16); }
+__attribute__((noinline)) char* __ftl_big_take(long n) {
+  for (int k = 0; k < __FTL_BIG_SHARED; k++) {
+    if (!__FTL_LOADP(&__ftl_big_shared[k])) continue;
+    char* b = (char*)__FTL_XCHGP(&__ftl_big_shared[k], 0);
+    if (!b) continue;
+    long sz = __ftl_big_size(b);
+    if (sz >= n && sz / 2 <= n) return b;
+    if (__FTL_CASP(&__ftl_big_shared[k], 0, (long)b) != 0) __ftl_big_unmap(b);
+  }
+  return 0;
+}
+__attribute__((noinline)) void __ftl_big_give(char* b) {
+  for (int k = 0; k < __FTL_BIG_SHARED; k++)
+    if (!__FTL_LOADP(&__ftl_big_shared[k]) && __FTL_CASP(&__ftl_big_shared[k], 0, (long)b) == 0) return;
+  b = (char*)__FTL_XCHGP(&__ftl_big_shared[(unsigned)__FTL_XADD4(&__ftl_big_turn, 1) % __FTL_BIG_SHARED], (long)b);
+  if (b) __ftl_big_unmap(b);
+}
 __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
   if (__FTL_HARD && !__ftl_heap_key) __ftl_heap_key_init();
   if (n > 1048576) {
@@ -459,9 +480,14 @@ __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
     long s0 = __ftl_big_size(__ftl_big_cache[0]), s1 = __ftl_big_size(__ftl_big_cache[1]);
     int k = s0 >= s1 ? 0 : 1;
     if ((k ? s1 : s0) < (long)n) k = -1;
+    char* b = 0;
     if (k >= 0) {
-      char* b = __ftl_big_cache[k];
+      b = __ftl_big_cache[k];
       __ftl_big_cache[k] = 0;
+    } else if (__builtin_ftl_threads_used() && __ftl_threaded) {
+      b = __ftl_big_take((long)n);
+    }
+    if (b) {
       __ftl_mem_live += __ftl_big_size(b);
       *(long*)(b - 8) = __FTL_TAG(b);
       __ftl_last_block_zeroed = 0;
@@ -598,12 +624,19 @@ void __ftl_free_slow(char* c, long w) {
     if (sz <= 67108864) {
       int k = __ftl_big_size(__ftl_big_cache[0]) <= __ftl_big_size(__ftl_big_cache[1]) ? 0 : 1;
       char* e = __ftl_big_cache[k];
-      if (__ftl_big_size(e) < sz &&
+      int own = __ftl_big_size(e) < sz, share = __builtin_ftl_threads_used() && __ftl_threaded;
+      if ((own || share) &&
           (sz <= __FTL_BIG_KEEP || !__builtin_syscall(__FTL_NR_madvise, (long)(c + __FTL_BIG_KEEP), sz - __FTL_BIG_KEEP, 4))) {
-        __ftl_big_cache[k] = c;
-        if (!e) return;
-        c = e;
-        sz = __ftl_big_size(e);
+        if (own) {
+          __ftl_big_cache[k] = c;
+          if (!e) return;
+          c = e;
+          sz = __ftl_big_size(e);
+        }
+        if (share) {
+          __ftl_big_give(c);
+          return;
+        }
       }
     }
     __builtin_syscall(__FTL_NR_munmap, (long)(c - 16), sz + 16);
@@ -616,6 +649,9 @@ __attribute__((noinline)) void __ftl_free_dead(char* c) {
   long cls = *(long*)(c - 16) >> 48;
   if (cls < 105 && ((long*)c)[1] == __ftl_heap_key) __ftl_double_free_check(c, __ftl_free_lists[cls]);
   if (cls == 255 && (c == __ftl_big_cache[0] || c == __ftl_big_cache[1])) __ftl_double_free_check(c, c);
+  if (__builtin_ftl_threads_used() && cls == 255)
+    for (int k = 0; k < __FTL_BIG_SHARED; k++)
+      if (c == (char*)__FTL_LOADP(&__ftl_big_shared[k])) __ftl_double_free_check(c, c);
 }
 __attribute__((noinline)) void __ftl_free_hdr(char* c) {
 #if defined(__APPLE__)
@@ -759,6 +795,10 @@ unsigned long malloc_usable_size(void* p) {
   if ((w >> 48) == 254) return (unsigned long)(__FTL_SIZE(*(long*)((char*)p - sz - 16)) - sz);
   return (unsigned long)sz;
 }
+#if defined(__linux__)
+int mallopt(int option, int value) { return 1; }
+int malloc_trim(unsigned long pad) { return 0; }
+#endif
 void* calloc(unsigned long n, unsigned long m) {
   unsigned long t = n * m;
   if ((m && t / m != n) || t > 0x7fffffffffffUL) { errno = 12; return 0; }

@@ -3,6 +3,7 @@
 
 unsigned long strnlen(const char* s, unsigned long n);
 long __ftl_strdiff16(const char* a, const char* b);
+long __ftl_strdiff32(const char* a, const char* b);
 __attribute__((noinline, pure)) int __ftl_strcmp_rest(const char* a, const char* b);
 __attribute__((pure)) int strcmp(const char* a, const char* b) {
   int x, y;
@@ -13,7 +14,14 @@ __attribute__((pure)) int strcmp(const char* a, const char* b) {
 }
 __attribute__((noinline, pure)) int __ftl_strcmp_rest(const char* a, const char* b) {
   for (;;)
-    if ((((unsigned long)a | (unsigned long)b) & 4095) <= 4080) {
+    if ((__builtin_ftl_isa() & 256) && ((unsigned long)a & 4095) <= 4064 && ((unsigned long)b & 4095) <= 4064) {
+      long m = __ftl_strdiff32(a, b);
+      if (m) {
+        unsigned k = (unsigned)__builtin_ctz((unsigned)m);
+        return (unsigned char)a[k] - (unsigned char)b[k];
+      }
+      a += 32, b += 32;
+    } else if ((((unsigned long)a | (unsigned long)b) & 4095) <= 4080) {
       long m = __ftl_strdiff16(a, b);
       if (m) {
         unsigned k = (unsigned)__builtin_ctz((unsigned)m);
@@ -236,6 +244,7 @@ void _exit(int code);
 typedef int sig_atomic_t;
 typedef void (*__sighandler_t)(int);
 typedef void (*sighandler_t)(int);
+typedef void (*sig_t)(int);
 __sighandler_t __ftl_sig_handlers[65];
 int __ftl_sig_flags[65];
 void __ftl_sig_dispatch(int sig, void* info, void* uc);
@@ -603,8 +612,10 @@ static int __ftl_fnmatch(const char* p, const char* s, int fl) {
     if (c == '*') {
       while (p[1] == '*') p++;
       if (lead) return 1;
+      c = (unsigned char)p[1];
+      int lit = c && c != '?' && c != '[' && c != '\\' && !(fl & 16);
       for (;; s++) {
-        int r = __ftl_fnmatch(p + 1, s, fl | 1 << 16);
+        int r = lit && c != (unsigned char)*s ? 1 : __ftl_fnmatch(p + 1, s, fl | 1 << 16);
         if (r != 1) return r;
         if (!*s || ((fl & 1) && *s == '/')) return 2;
       }
@@ -727,8 +738,18 @@ unsigned long strlcat(char* d, const char* s, unsigned long n) {
   if (dl == n) return n + strlen(s);
   return dl + strlcpy(d + dl, s, n - dl);
 }
+static unsigned long __ftl_lower8(unsigned long w) {
+  unsigned long o = ~0UL / 255, l = w & 127 * o;
+  return w + (((l + 63 * o) & ~(l + 37 * o) & ~w & 128 * o) >> 2);
+}
 int strncasecmp(const char* a, const char* b, unsigned long n) {
   for (; n; n--, a++, b++) {
+    for (; n >= 8 && ((unsigned long)a & 4095) <= 4088 && ((unsigned long)b & 4095) <= 4088; n -= 8, a += 8, b += 8) {
+      unsigned long x = __ftl_lower8(*(const unsigned long*)a), y = __ftl_lower8(*(const unsigned long*)b);
+      unsigned long m = (x ^ y) | ((x - ~0UL / 255) & ~x & 128 * (~0UL / 255));
+      if (m) return m = __builtin_ctzl(m) & 56, (int)(x >> m & 255) - (int)(y >> m & 255);
+    }
+    if (!n) return 0;
     int x = *a >= 'A' && *a <= 'Z' ? *a + 32 : (unsigned char)*a;
     int y = *b >= 'A' && *b <= 'Z' ? *b + 32 : (unsigned char)*b;
     if (x != y || !x) return x - y;
@@ -1780,16 +1801,16 @@ __attribute__((cold, noinline)) void __ftl_ubsan(long how, const char* site, lon
                     kind == 23 ? "load of" : kind == 24 ? "store to" : "member access within", a);
       __ftl_ubsan_str(&o, ty);
       o += snprintf(o, 120, "', which requires %ld byte alignment\n0x%012lx: note: pointer points here\n", b, a);
-      unsigned long lo = (unsigned long)a - 4, page = (unsigned long)a & ~4095UL;
+      unsigned long lo = (unsigned long)a - 4, size = (unsigned long)__ftl_page_size(), page = (unsigned long)a & -size;
 #ifdef __FTL_NR_mincore
       unsigned char mv;
-      if (__builtin_syscall(__FTL_NR_mincore, (long)page, 4096, (long)&mv) == -12) {
+      if (__builtin_syscall(__FTL_NR_mincore, (long)page, (long)size, (long)&mv) == -12) {
         o += snprintf(o, 40, "<memory cannot be printed>");
         break;
       }
 #endif
       for (unsigned long q = lo; q != lo + 32; ++q) {
-        if (q < page || q >= page + 4096) break;
+        if (q < page || q >= page + size) break;
         if (q % 8 == 0) *o++ = ' ';
         o += snprintf(o, 8, " %02x", *(const unsigned char*)q);
       }

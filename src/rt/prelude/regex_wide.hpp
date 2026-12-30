@@ -430,7 +430,10 @@ template <class It, class C, class Tr> class __ftl_rx_token_iter {
   }
   bool operator==(const __ftl_rx_token_iter& o) const {
     if (__it.__end || o.__it.__end) return __it.__end == o.__it.__end;
-    return __b == o.__b && __cur.first == o.__cur.first && __cur.second == o.__cur.second && __it.__k == o.__it.__k;
+    if (__it.__tail || o.__it.__tail) return __it.__tail == o.__it.__tail && __cur == o.__cur;
+    const sregex_iterator &x = __it.__it, &y = o.__it.__it;
+    return __b == o.__b && x.__e - x.__b == y.__e - y.__b && x.__re == y.__re && x.__f == y.__f && __it.__k == o.__it.__k
+           && x.__m.position() == y.__m.position() && x.__m.length() == y.__m.length() && __it.__subs == o.__it.__subs;
   }
   bool operator==(default_sentinel_t) const { return __it.__end; }
 };

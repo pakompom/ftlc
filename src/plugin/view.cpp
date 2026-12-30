@@ -519,7 +519,7 @@ void Parser::run_derive() {
             d->qualified = ns_prefix(cur_ns_) + String(d->name);
         }
     }
-    if (!d && (deleted || deleted_fns_.contains(pa.target))) {
+    if (pa.deleted || (!d && (deleted || deleted_fns_.contains(pa.target)))) {
         error(pa.at, "plugin attribute `{}::{}` on `{}`, a deleted function", pl->name, attr_name,
               String(interner().name(pa.target)));
         return;
@@ -555,6 +555,7 @@ void Parser::run_derive() {
     view.decls.push_back(d);
     vm.link_enums();
     Plugin::Out out;
+    out.plugin = pl;
     diag_add_expansion(SrcLoc{pa.at.line, pa.at.col - 1}, pa.at, "derive", pl->name, pa.at);
     pl->derive(Plugin::DeriveIn{*d, d->attrs.back()}, out);
     if (Plugin::report(pl, out.messages, pa.at, "derive")) return;

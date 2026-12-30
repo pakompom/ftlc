@@ -1248,11 +1248,16 @@ struct ConstEval {
             else if (a->kind == ExprKind::Str && et->kind == TypeKind::Array) {
                 const String& s = (*p->prog_.strings)[a->ival];
                 put_text(base + off, s, et->size);
-            } else if (et->is_aggregate() && overlapped_empty(ty, off, et)) {
+            } else if (et->is_aggregate() && (overlapped_empty(ty, off, et) || empty_over_data(et, base + off))) {
                 eval(a);
             } else if (et->is_aggregate()) copy(base + off, eval(a), et->size);
             else store(base + off, et, eval(a));
         }
+    }
+    bool empty_over_data(Type* t, i64 dst) const {
+        if (!cxx || !t->is_struct() || !p->empty_class(t)) return false;
+        u64 blk = blk_of(dst);
+        return blk < mem.size() && !mem[blk].partial && (!mem[blk].check_init || mem[blk].written);
     }
     bool overlapped_empty(Type* outer, i64 off, Type* et) const {
         if (!cxx || !et->is_struct() || !outer || !outer->is_struct() || !outer->sd || !p->empty_class(et))
@@ -2961,6 +2966,13 @@ bool Parser::image_relocs(ConstEval& ev, u32 b, Type* t, Var* self, const Vec<u3
     UnorderedMap<u64, i64> str_of;
     UnorderedMap<u64, Var*> global_of;
     bool indexed = false;
+    auto byte_storage = [](auto& rec, const Type* x) -> bool {
+        if (x->vkind() == TypeKind::Array) return (x->base->is_integer() && x->base->size == 1) || rec(rec, x->base);
+        if (x->vkind() != TypeKind::Struct || !x->sd) return false;
+        return any_of(x->sd->fields, [&](const Field& f) { return f.ty && rec(rec, f.ty); })
+            || any_of(x->sd->bases, [&](const BaseSpec& s) { return rec(rec, s.ty); });
+    };
+    bool to_self = self && self->global && !byte_storage(byte_storage, t);
     for (u32 off : ptrs) {
         i64 ptr;
         bool null_only = off & null_only_offset, in_union = off & union_offset;
@@ -2986,7 +2998,7 @@ bool Parser::image_relocs(ConstEval& ev, u32 b, Type* t, Var* self, const Vec<u3
             for (auto& [si, sb] : ev.strs)
                 if (auto [it, fresh] = str_of.try_emplace(sb, si); !fresh) it->second = min(it->second, si);
             for (auto& [gv, gb] : ev.globals)
-                if (gv != self && !ev.mem[gb].dead && !gv->tls) global_of[gb] = gv;
+                if ((gv != self || to_self) && !ev.mem[gb].dead && !gv->tls) global_of[gb] = gv;
         }
         auto s = str_of.find(blk);
         i64 idx = s == str_of.end() ? -1 : s->second;

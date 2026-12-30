@@ -304,7 +304,7 @@ struct LexResult {
         u32 name;
         u32 target;
         u8 kind;
-        bool dtor;
+        bool dtor, deleted;
         SrcLoc at, target_at;
         Vec<Token> args;
         Vec<u32> outer;

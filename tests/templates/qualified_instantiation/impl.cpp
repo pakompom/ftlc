@@ -4,6 +4,18 @@ template<bool clear> int math::value(int n) { return clear ? 0 : n; }
 template int math::value<true>(int);
 template int math::value<false>(int);
 
+// Only the client uses these members. Each instantiation must survive
+// even when the class as a whole is never explicitly instantiated.
+namespace {
+template<class T> T doubled(T x) { return x + x; }
+}
+template<class T> math::Box<T>::Box(T& x) : value(x) { ++x; }
+template<class T> math::Box<T>::~Box() { --value; }
+template<class T> T math::Box<T>::twice() const { return doubled<T>(value); }
+template math::Box<int>::Box(int&);
+template math::Box<int>::~Box();
+template int math::Box<int>::twice() const;
+
 template<int N, int M> int Scale::product() { return N * M; }
 template int Scale::product<2>();
 template<int N> int Scale::apply(const Count<N>&) { return N; }

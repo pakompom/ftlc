@@ -13,6 +13,8 @@ class seed_seq {
   using result_type = unsigned int;
   vector<unsigned int> __v;
   seed_seq() noexcept {}
+  seed_seq(const seed_seq&) = delete;
+  seed_seq& operator=(const seed_seq&) = delete;
   seed_seq(initializer_list<unsigned int> il) : seed_seq(il.begin(), il.end()) {}
   template <class T> requires is_integral_v<T> seed_seq(initializer_list<T> il) : seed_seq(il.begin(), il.end()) {}
   template <class It> seed_seq(It first, It last) {
@@ -58,7 +60,7 @@ class mersenne_twister_engine {
   static constexpr U xor_mask = a, tempering_d = d, tempering_b = b, tempering_c = c, initialization_multiplier = f;
   static constexpr unsigned long tempering_u = u, tempering_s = s, tempering_t = t, tempering_l = l;
   static constexpr U default_seed = 5489u;
-  static constexpr U __wmask = U(~U() >> (__ftl_numeric_limits<U>::digits - w));
+  static constexpr U __wmask = U(U(~U()) >> (__ftl_numeric_limits<U>::digits - w));
   unsigned long __x[n], __p;
   static constexpr U min() { return 0; }
   static constexpr U max() { return __wmask; }
@@ -193,6 +195,7 @@ template <class U, unsigned long A, unsigned long C, unsigned long M>
 class linear_congruential_engine {
  public:
   using result_type = U;
+  static_assert(M == 0 || (A < M && C < M), "multiplier and increment must be less than the modulus");
   static constexpr U multiplier = A;
   static constexpr U increment = C;
   static constexpr U modulus = M;
@@ -212,7 +215,7 @@ class linear_congruential_engine {
     else __x = __mod(s);
   }
   template <__ftl_seed_seq Q> void seed(Q& q) {
-    constexpr int bits = M == 0 ? (int)sizeof(U) * 8 : 64 - __builtin_clzl(M);
+    constexpr int bits = M == 0 ? (int)sizeof(U) * 8 : 64 - __builtin_clzl((M - 1) | 1);
     constexpr int k = (bits + 31) / 32;
     unsigned int a[k + 3];
     q.generate(a, a + k + 3);
@@ -249,6 +252,8 @@ class random_device {
  public:
   using result_type = unsigned int;
   random_device() {}
+  random_device(const random_device&) = delete;
+  random_device& operator=(const random_device&) = delete;
   explicit random_device(const string&) {}
   static constexpr unsigned int min() { return 0; }
   static constexpr unsigned int max() { return 0xffffffffu; }
@@ -1001,6 +1006,8 @@ template <class T = double> class piecewise_linear_distribution
 template <class U, unsigned long W, unsigned long S, unsigned long R> class subtract_with_carry_engine {
  public:
   using result_type = U;
+  static_assert(0 < S && S < R && 0 < W && W <= sizeof(U) * 8,
+                "subtract_with_carry_engine needs 0 < s < r and 0 < w <= digits of UIntType");
   static constexpr unsigned long word_size = W, short_lag = S, long_lag = R;
   static constexpr unsigned default_seed = 19780503u;
   unsigned long __x[R], __carry, __p;
@@ -1069,6 +1076,7 @@ template <class U, unsigned long W, unsigned long S, unsigned long R> class subt
 template <class E, unsigned long P, unsigned long Rr> class discard_block_engine {
  public:
   using result_type = typename E::result_type;
+  static_assert(0 < Rr && Rr <= P, "discard_block_engine needs 0 < r <= p");
   static constexpr unsigned long block_size = P, used_block = Rr;
   E __b;
   unsigned long __n = 0;
@@ -1099,6 +1107,7 @@ template <class E, unsigned long P, unsigned long Rr> class discard_block_engine
 template <class E, unsigned long K> class shuffle_order_engine {
  public:
   using result_type = typename E::result_type;
+  static_assert(K > 0, "shuffle_order_engine needs a table");
   static constexpr unsigned long table_size = K;
   E __b;
   unsigned long __v[K], __y;
@@ -1136,6 +1145,7 @@ template <class E, unsigned long K> class shuffle_order_engine {
 };
 template <class E, unsigned long W, class U> class independent_bits_engine {
  public:
+  static_assert(0 < W && W <= sizeof(U) * 8, "independent_bits_engine needs 0 < w <= digits of UIntType");
   using result_type = U;
   E __b;
   static constexpr U min() { return 0; }

@@ -86,8 +86,22 @@ u64 key_flags(const Function& f) {
          | u64(f.ret_align) << 48 | u64(u8(f.ret_ty)) << 56;
 }
 
+// Lambda numbering changes after unrelated edits. Relocations identify
+// callees by ordinal, so only the memo key needs to ignore these numbers.
+void key_name(KeyWords& h, StringView n) {
+    constexpr StringView mark = "__lambda";
+    usize at = n.find(mark);
+    if (at == StringView::npos) [[likely]] return void(h.field(n));
+    String r;
+    for (; at != StringView::npos; at = n.find(mark)) {
+        r.append(n.substr(0, at + mark.size()));
+        n.remove_prefix(min(n.find_first_not_of("0123456789", at + mark.size()), n.size()));
+    }
+    h.field(r.append(n));
+}
+
 void key_signature(KeyWords& h, const Function& f) {
-    h.field(f.name);
+    key_name(h, f.name);
     key_bytes(h, f.no_capture);
     key_u64(h, f.written_params);
     key_u64(h, key_flags(f) | u64(f.reachable) << 12);
@@ -119,7 +133,7 @@ void key_global(KeyWords& h, const Module& m, i64 g, bool bytes, const CodeRefs*
     if (g < 0 || u64(g) >= m.globals.size()) return key_u64(h, ~u64{0});
     const Global& x = m.globals[g];
     usize dot = refs ? x.name.find_last_not_of("0123456789") : 0;
-    h.field(dot != StringView::npos && dot && dot + 1 < x.name.size() && x.name[dot] == '.'
+    key_name(h, dot != StringView::npos && dot && dot + 1 < x.name.size() && x.name[dot] == '.'
                 ? StringView(x.name).substr(0, dot) : StringView(x.name));
     if (bytes && context && x.data.size() >= MemoContext::large) {
         Hash128 data = context->images.at(i32(g));
@@ -151,7 +165,7 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
                    bool portable) {
     static thread_local KeyWords h;
     h.w.clear();
-    h.field("ftlc function code 5").field(salt);
+    h.field("ftlc function code 7").field(salt);
     key_u64(h, (o.isa & (Avx | Bmi | Bmi2 | Lzcnt)) | prefetchw_bit(m, f));
     key_u64(h, u64(o.optimize) | u64(o.stack_protector) << 5 | u64(o.frame_pointer) << 9 | u64(o.pie) << 10);
     key_u64(h, u64(m.avx2) | u64(m.zmm) << 1 | u64(m.popcnt) << 2 | u64(m.fma) << 3 | u64(m.avx512) << 4
@@ -197,7 +211,7 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
                     key_u64(h, u64(k) | u64(i->callee == &f) << 40);
                     if (refs.callees.size() > n) {
                         const Function& c = *i->callee;
-                        h.field(c.name);
+                        key_name(h, c.name);
                         key_u64(h, u64(c.attrs) | u64(c.reg_ret) << 16 | u64(c.is_runtime) << 17
                                        | u64(c.fnptr_table.size()) << 18
                                        | u64(c.fnptr_unchecked) << 63);
@@ -230,6 +244,11 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
             if (k < n) key_u64(h, op_id(i->ops[k]));
         }
     }
+    // Codegen can call a dispatcher target or stack check directly,
+    // without an explicit IR call to supply the relocation ordinal.
+    for (usize i = 0, n = refs.callees.size(); i < n; ++i)
+        if (const auto& t = refs.callees.list[i]->fnptr_table; !t.empty() && t[0]) key_u64(h, u64(refs.callees.ordinal(t[0])));
+    if (o.stack_protector && o.stack_chk_fail) key_u64(h, u64(refs.callees.ordinal(o.stack_chk_fail)));
     h.add_u64(f.switches.size());
     for (const SwitchTable& t : f.switches)
         key_u64(h, u64(t.begin) | u64(t.end) << 32), key_u64(h, u64(t.weights) | u64(t.in_range) << 32);
@@ -246,7 +265,7 @@ Hash128 code_key(const Function& f, const Module& m, const CodegenOptions& o, St
 void code_put(String& out, u64 v) { out.append(reinterpret_cast<const char*>(&v), 8); }
 
 static void key_callee_facts(KeyWords& h, const Function& c) {
-    h.field(c.name);
+    key_name(h, c.name);
     key_u64(h, c.target_isa);
     key_bytes(h, c.no_capture);
     key_u64(h, c.written_params);
@@ -261,7 +280,7 @@ static void key_callee_facts(KeyWords& h, const Function& c) {
     key_bytes(h, c.params);
     key_pieces(h, c);
     h.add_u64(c.fnptr_table.size());
-    for (const Function* t : c.fnptr_table) h.field(t ? StringView(t->name) : StringView());
+    for (const Function* t : c.fnptr_table) key_name(h, t ? StringView(t->name) : StringView());
 }
 
 // A local pass can introduce a runtime call or pool an existing vector

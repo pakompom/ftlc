@@ -307,7 +307,7 @@ struct IncludeFiles {
         bool done = false;
     };
     void chain(Vec<Probe>& probes, Vec<u32>& chains, StringView name, bool angle, const String& dir, int from) {
-        if (name.empty() || name.find('/') != StringView::npos) return;
+        if (name.empty() || name.find_first_of("/\\") != StringView::npos) return;
         const auto& [dirs, quote_dirs, builtin_from] = include;
         usize end = search_end(name);
         chains.push_back(u32(probes.size()));
@@ -686,7 +686,7 @@ struct IncludePlan : Ftl::ProgramFiles {
     bool odd_directive = false;
     // A later scan can find an earlier #undef. In that case the
     // preprocessor resolves skipped includes on demand with the full prelude.
-    bool predefined = true, late_defs = false;
+    bool predefined = true, guard_used = false, late_defs = false;
     Vec<u32> end_lines;
     UnorderedMap<String, u32> ids, canon_ids;
     Vec<Unique<String>> late_owned;
@@ -899,6 +899,7 @@ struct IncludePlan : Ftl::ProgramFiles {
     u8 known_if(u32 f, StringView c) {
         if (c.starts_with("ifdef") || c.starts_with("ifndef")) {
             if (!predefined) return 0;
+            guard_used = true;
             bool positive = c.starts_with("ifdef");
             bool defined = IncludeText::word(c, positive ? 5 : 6) == "__FTLC__" || context(f).cxx;
             return defined == positive ? 1 : 2;
@@ -1137,7 +1138,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                 continue;
             }
             if (m.kind == MarkGuardChange) {
-                predefined = false, late_defs = true;
+                predefined = false, late_defs |= guard_used;
                 continue;
             }
             if (m.kind == MarkOdd) {
@@ -1488,7 +1489,7 @@ struct IncludePlan : Ftl::ProgramFiles {
         first_line.push_back(next_line);
         for (usize f = 1; f < first_line.size(); ++f)
             end_lines.push_back(first_line[f] - 2), end_lines.push_back(first_line[f] - 1);
-        return ok && predefined;
+        return ok && (predefined || !guard_used);
     }
 };
 

@@ -54,6 +54,8 @@ struct Dynamic {
                 symbols.push_back({"environ", ExportData, i});
                 exports += 2;
             }
+            // Library callbacks may run on threads created outside our runtime.
+            if (g.name == "__libc_single_threaded" && g.size == 1) g.zero = true;
             if (g.name == "__ftl_threaded" && g.size == 4) {
                 g.zero = false;
                 g.data.assign(4, 0), g.data[0] = 1;

@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 struct __ftl_mstream { char** bufp; unsigned long* sizep; char* buf; unsigned long size; int own, writable, wide; };
-struct __ftl_mstream* __ftl_mstreams[256];
+struct __ftl_mstream* __ftl_mstreams[__FTL_STREAMS];
 int __ftl_mstream_sync(long fd, int closing) {
   if (fd < 0) {
-    for (long i = 3; i < 256; i++) if (__ftl_mstreams[i]) __ftl_mstream_sync(i, 0);
+    for (long i = 3; i < __FTL_STREAMS; i++) if (__ftl_mstreams[i]) __ftl_mstream_sync(i, 0);
     return 0;
   }
-  struct __ftl_mstream* m = fd < 256 ? __ftl_mstreams[fd] : 0;
+  struct __ftl_mstream* m = fd < __FTL_STREAMS ? __ftl_mstreams[fd] : 0;
   if (!m) return 0;
   int full = 0;
   struct __ftl_stream* r = &__ftl_files[fd];
@@ -39,13 +39,13 @@ int __ftl_mstream_sync(long fd, int closing) {
 }
 extern long (*__ftl_mstream_size)(long fd);
 static long __ftl_mstream_cap(long fd) {
-  struct __ftl_mstream* m = fd >= 0 && fd < 256 ? __ftl_mstreams[fd] : 0;
+  struct __ftl_mstream* m = fd >= 0 && fd < __FTL_STREAMS ? __ftl_mstreams[fd] : 0;
   return m && !m->bufp ? (long)m->size : -1;
 }
 FILE* __ftl_mstream_open(struct __ftl_mstream* m, const char* init, long n, int readable) {
   long fd = __ftl_above_std(__builtin_syscall(__FTL_NR_memfd_create, (long)"memstream", 1), 1);
-  if (fd >= 256) __builtin_syscall(__FTL_NR_close, fd);
-  if (fd < 0 || fd >= 256) {
+  if (fd >= __FTL_STREAMS) __builtin_syscall(__FTL_NR_close, fd);
+  if (fd < 0 || fd >= __FTL_STREAMS) {
     errno = fd < 0 ? (int)-fd : 24;
     if (m->own) free(m->buf);
     free(m);
@@ -184,8 +184,8 @@ char* hasmntopt(const struct mntent* m, const char* opt) {
   }
   return 0;
 }
-struct __ftl_flock __ftl_flocks[257];
-static int __ftl_flock_slot(FILE* f) { long i = (long)f; return i > 0 && i < 257 ? (int)i : 0; }
+struct __ftl_flock __ftl_flocks[__FTL_STREAMS + 1];
+static int __ftl_flock_slot(FILE* f) { long i = (long)f; return i > 0 && i <= __FTL_STREAMS ? (int)i : 0; }
 int ftrylockfile(FILE* f) {
   int i = __ftl_flock_slot(f), me = __ftl_gettid();
   if (__FTL_LOAD4(&__ftl_flocks[i].owner) == me) return __ftl_flocks[i].depth++, 0;
@@ -577,7 +577,7 @@ int regexec(const regex_t* re, const char* s, unsigned long nm, regmatch_t* m, i
   const char* b = (ef & 4) ? s + m[0].rm_so : s;
   const char* e = (ef & 4) ? s + m[0].rm_eo : s + strlen(s);
   for (long i = 0; i < ng * 2; i++) caps[i] = -1;
-  int r = __ftl_rx_exec_posix(re->__prog, b, b, e, 256 | ((ef & 1) ? 8 : 0) | ((ef & 2) ? 16 : 0), caps);
+  int r = __ftl_rx_exec_posix(re->__prog, b, b, e, 256 | ((ef & 1) ? 8 : 0) | ((ef & 2) ? 16 : 0) | (nm && m && !(re->__cflags & 8) ? 0 : 512), caps);
   if (r == 1 && !(re->__cflags & 8) && m)
     for (unsigned long i = 0; i < nm; i++) {
       int set = (long)i < ng && caps[2 * i] >= 0;
@@ -919,7 +919,7 @@ void vsyslog(int pri, const char* f, va_list ap) {
   else n += m;
   if (n >= (int)sizeof buf) n = sizeof buf - 1;
   if (__ftl_log_fd < 0) __ftl_log_fd = socket(1, 2 | 0x80000, 0);
-  struct sockaddr_un a = {1, "/dev/log"};
+  struct sockaddr_un a = {.sun_family = 1, .sun_path = "/dev/log"};
   if (__ftl_log_fd >= 0) sendto(__ftl_log_fd, buf, (unsigned long)n, 0x4000, (struct sockaddr*)&a, sizeof a);
   if (__ftl_log_opt & 0x20) {
     const char* gt = strchr(buf, '>');
@@ -1144,3 +1144,28 @@ void __ftl_progname_init(void) {
   char* s = strrchr(program_invocation_name, '/');
   program_invocation_short_name = s ? s + 1 : program_invocation_name;
 }
+#if !defined(__APPLE__) && !defined(__ftl_host_os__)
+int getlogin_r(char* buf, unsigned long len) {
+  char id[16], line[1024];
+  int fd = open("/proc/self/loginuid", 0);
+  long n = fd < 0 ? -1 : read(fd, id, sizeof id - 1);
+  if (fd >= 0) close(fd);
+  if (n <= 0) return 6;
+  id[n] = 0;
+  unsigned long uid = strtoul(id, 0, 10);
+  FILE* f = uid == 0xffffffffUL ? 0 : fopen("/etc/passwd", "re");
+  if (!f) return 6;
+  int r = 6;
+  while (r == 6 && fgets(line, sizeof line, f)) {
+    char* name_end = strchr(line, ':');
+    char* uid_at = name_end ? strchr(name_end + 1, ':') : 0;
+    if (!uid_at || strtoul(uid_at + 1, 0, 10) != uid) continue;
+    *name_end = 0;
+    unsigned long need = (unsigned long)(name_end - line) + 1;
+    r = need > len ? 34 : 0;
+    if (!r) memcpy(buf, line, need);
+  }
+  fclose(f);
+  return r;
+}
+#endif

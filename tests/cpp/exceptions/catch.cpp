@@ -6,5 +6,8 @@ int main() {
         if (e.code != 41) return 1;
         before = cleaned;
     }
-    return before < 0 || cleaned != before + 1;
+    if (before < 0 || cleaned != before + 1) return 2;
+    try { fail_pointer(); }
+    catch (Error* e) { return !e || e->code != 41; }
+    return 3;
 }

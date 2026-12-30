@@ -627,6 +627,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
             number_dominators(f_);
             compute_loop_depth(f_);
             f_.blocks = std::move(layout);
+            auto rare = [](const Block* b) {
+                return b->cold || (b->hint_cold && b->loop_depth > 0) || (!b->insts.empty() && b->insts.back()->op == Op::Unreachable);
+            };
+            std::stable_partition(f_.blocks.begin() + 1, f_.blocks.end(), [&](const Block* b) {
+                return !rare(b) && !(b->insts.size() == 1 && b->preds.size() == 1 && b->insts[0]->op == Op::Br && rare(b->preds[0]));
+            });
         }
         number_blocks(f_);
         place_call_hi_insts(f_);
@@ -913,10 +919,15 @@ class FuncGen : public FuncAlloc<FuncGen> {
             });
             if (!pays()) return false;
         }
+        Vec<Inst*> made;
         auto before = [&](Block* b, Op op, Inst* x, Inst* y) {
+            auto same = [](const Inst* v, const Inst* w) { return v == w || (v->op == Op::Const && w->op == Op::Const && v->imm == w->imm); };
+            for (Inst* m : made)
+                if (b == pre && m->op == op && same(m->ops[0], x) && same(m->ops[1], y)) return m;
             Inst* i = f_.new_inst(op, Ty::I64);
             i->ops.push_back(x), i->ops.push_back(y);
             b->insert_before_terminator(i);
+            if (b == pre) made.push_back(i);
             return i;
         };
         auto constant = [&](i64 v) {
@@ -929,6 +940,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
             if (v->op == Op::Const) return constant(i64(u64(v->imm) * u64(k)));
             if (k == 1) return v;
             if (k > 0 && std::has_single_bit(u64(k))) return before(pre, Op::Shl, v, constant(std::countr_zero(u64(k))));
+            if (k < 0 && std::has_single_bit(0 - u64(k))) {
+                Inst* x = k == -1 ? v : before(pre, Op::Shl, v, constant(std::countr_zero(u64(k))));
+                return before(pre, Op::Sub, constant(0), x);
+            }
             return before(pre, Op::Mul, v, constant(k));
         };
         auto sum = [&](Inst* x, Inst* y) {
@@ -1354,6 +1369,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
         else if ((op == Op::Uge || op == Op::Ult) && v != 0) --v;
         return v;
     }
+    bool far_offset(const Inst* a, i64 off) const {
+        auto users = uses_[a->id];
+        return a->ty == Ty::I64 && off >= 4096 && !users.empty() && std::ranges::all_of(users, [&](const Inst* u) {
+            if (!mem_user(u, a)) return false;
+            u32 log2 = access_log2(u);
+            return !(off & ((i64{1} << log2) - 1)) && (off >> log2) < 4096;
+        });
+    }
     bool imm_use(const Inst* u, const Inst* c) const {
         i64 v = c->imm;
         switch (u->op) {
@@ -1361,6 +1384,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case Op::Call:
             case Op::Ret: return true;
             case Op::Add:
+                if (u->ops[1] == c && u->ops[0] != c && far_offset(u, v)) return true;
+                [[fallthrough]];
             case Op::Sub:
                 return (u->ops[1] == c || u->op == Op::Add) && v != INT64_MIN
                     && (add_imm_ok(v) || add_imm_ok(-v));
@@ -1762,7 +1787,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 }
                 bool add_sub = u->op == Op::Add || (u->op == Op::Sub && second);
                 bool logic = u->op == Op::And || u->op == Op::Or || u->op == Op::Xor;
-                bool ok = i->op == Op::Mul ? add_sub : ext ? add_sub : i->op == Op::Not || ror ? logic : add_sub || logic;
+                bool ok = i->op == Op::Mul ? add_sub && u->block->loop_depth <= b->loop_depth : ext ? add_sub : i->op == Op::Not || ror ? logic : add_sub || logic;
                 Inst* other = u->ops[second ? 0 : 1];
                 if (!ok || !plain(other)) continue;
                 bool ubfx = u->op == Op::And && (i->op == Op::Shr || i->op == Op::Sar) && other->op == Op::Const && other->imm > 0
@@ -4291,9 +4316,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     else if (u32 r = F(x, FS0); d != r) a_.ins(fp_unary(FpUnary::Mov, 1, d, r));
                     return done(i, d);
                 } else {
-                    u32 d = D(i, S0);
-                    if (i32 l = loc_of(x); l >= V) a_.ins(fmov_to_gpr(1, d, u32(l - V)));
-                    else if (u32 r = R(x, S0); d != r) a_.ins(mov_reg(1, d, r));
+                    u32 d = D(i, S0), wide = x->ty != Ty::F32;
+                    if (i32 l = loc_of(x); l >= V) a_.ins(fmov_to_gpr(wide, d, u32(l - V)));
+                    else if (u32 r = R(x, S0); d != r || !wide) a_.ins(mov_reg(wide, d, r));
                     return done(i, d);
                 }
             default: fatal("internal: a64: cannot generate code for '{}' (in {})", op_name(i->op), codegen_fn);
@@ -5201,6 +5226,23 @@ void append_relocator(String& text, LinkImage& img, Module& m) {
 }
 #endif
 
+static u32 split_loops(const Vec<u32>& code, u64 addr) {
+    constexpr u64 page = 4096, short_loop = 128;
+    const u64 end = addr + code.size() * 4;
+    u32 n = 0;
+    for (u64 edge = (addr / page + 1) * page; edge < end; edge += page)
+        for (u64 at = edge; at < edge + short_loop && at < end; at += 4) {
+            u32 w = code[usize(at - addr) / 4];
+            i32 words = 0;
+            if (w >> 26 == 0x05) words = i32(w << 6) >> 6;
+            else if ((w & 0xff000010) == 0x54000000 || (w & 0x7e000000) == 0x34000000) words = i32(w << 8) >> 13;
+            else if ((w & 0x7e000000) == 0x36000000) words = i32(w << 13) >> 18;
+            u64 to = at + u64(i64{words} * 4);
+            if (words < 0 && to >= addr && to < edge && at + 4 - to <= short_loop) ++n;
+        }
+    return n;
+}
+
 void Executable::write(const char* path) {
     IR::Module& m = *m_;
     LinkImage link;
@@ -5234,6 +5276,13 @@ void Executable::write(const char* path) {
             link.relocs.push_back({u32(base + c.at), RelocKind::A64Call26, false, -1, 0, c.target});
     };
     add(0, s_->entry.data, s_->entry.calls, nullptr);
+    // The native linker reorders bodies. A tentative object offset tells
+    // us nothing about page crossings or branch reach in the final image.
+    const usize loop_padding = opts_.optimize && !m.native_object ? 256 : 0;
+    if (!m.native_object)
+        for (const Function* f : m.funcs)
+            if (const auto* fc = static_cast<const FuncCode*>(f->code); fc && !fc->a.code.empty()) link.code_align = max(link.code_align, f->align);
+    usize start = loop_padding ? text_start(link) : 0;
     for (usize k = 0; k < m.funcs.size(); ++k) {
         Unique<FuncCode> owned(static_cast<FuncCode*>(m.funcs[k]->code));
         m.funcs[k]->code = nullptr;
@@ -5241,12 +5290,12 @@ void Executable::write(const char* path) {
         if (!fc.cached.key.empty()) func_code_cache->fresh.push_back(std::move(fc.cached));
         if (fc.a.code.empty()) continue;
         u32 al = max<u32>(16, m.funcs[k]->align);
-        link.code_align = max(link.code_align, al);
-        // Native objects are reordered by the final link. Only the final
-        // placement can determine which calls cross a branch island.
-        if (!m.native_object) link.branches.before(text, fc.a.pos(), al);
-        while (text.size() % (al / 4)) text.push_back(nop());
-        usize base = text.size() * 4;
+        if (!m.native_object) link.branches.before(text, fc.a.pos() + loop_padding, al);
+        usize base = (text.size() * 4 + al - 1) & ~usize(al - 1);
+        if (u32 least = loop_padding ? split_loops(fc.a.code, start + base) : 0)
+            for (usize to = base + al; least && to <= base + loop_padding; to += al)
+                if (u32 n = split_loops(fc.a.code, start + to); n < least) least = n, base = to;
+        while (text.size() * 4 < base) text.push_back(nop());
         m.funcs[k]->text_pos = i64(base);
         text.insert(text.end(), fc.a.code.begin(), fc.a.code.end());
         if (fc.dbg) {

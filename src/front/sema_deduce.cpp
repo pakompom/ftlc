@@ -786,6 +786,8 @@ static bool tparams_given(const Type* t, u64 n) {
             for (const Type* p : t->params)
                 if (!tparams_given(p, n)) return false;
             return tparams_given(t->base, n);
+        case TypeKind::Struct:
+            return (!t->mem_of || tparams_given(t->mem_of, n)) && tparams_given(t->base, n);
         default: return !t->mem_of || (tparams_given(t->mem_of, n) && tparams_given(t->base, n));
     }
 }

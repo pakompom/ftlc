@@ -142,6 +142,7 @@ struct ImportLibrary {
 };
 #endif
 inline bool windows_gui = false;
+inline u64 windows_stack_reserve = 8 << 20;
 
 struct LinkImage {
     u8* code = nullptr;
@@ -240,6 +241,7 @@ struct StartFixups {
     [[nodiscard]] u32 image_align(u32 page = os_info.max_page) const { return max(page, align); }
 };
 StartFixups start_fixups(const LinkImage& img, const IR::Module& m);
+usize text_start(const LinkImage& img, usize min_offset = 0);
 void write_executable(const char* path, LinkImage& img, IR::Module& m);
 #if defined(FTL_OS_LINUX)
 void append_relocator(String& text, LinkImage& img, IR::Module& m);

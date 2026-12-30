@@ -12,8 +12,12 @@ static void __ftl_stream_open(long fd, long at, int readable, int append) {
   r->twin = 0;
   r->append = append;
   r->kown = !readable;
-  r->noseek = __builtin_syscall(__FTL_NR_lseek, fd, 0, 1) < 0;
+  r->noseek = -1;
   if (append && !readable) r->pos = __builtin_syscall(__FTL_NR_lseek, fd, 0, 2);
+}
+static int __ftl_noseek(struct __ftl_stream* r) {
+  if (r->noseek < 0) r->noseek = __builtin_syscall(__FTL_NR_lseek, r - __ftl_files, 0, 1) < 0;
+  return r->noseek;
 }
 static FILE* __ftl_no_stream(long fd) {
   __builtin_syscall(__FTL_NR_close, fd);
@@ -45,7 +49,7 @@ FILE* fopen(const char* path, const char* mode) {
   if (fd < 0) { errno = (int)-fd; return (FILE*)0; }
   int readable = mode[0] == 'r' || (flags & 3) == 2;
   if (fd <= 2 && (flags & 3) != (fd ? 1 : 0)) fd = __ftl_above_std(fd, (flags & 0x80000) != 0);
-  if (fd >= 256) return readable ? __ftl_no_stream(fd) : (FILE*)(fd + 1);
+  if (fd >= __FTL_STREAMS) return readable ? __ftl_no_stream(fd) : (FILE*)(fd + 1);
   __ftl_stream_open(fd, 0, readable, mode[0] == 'a');
   return (FILE*)(fd + 1);
 }
@@ -55,17 +59,17 @@ FILE* fdopen(int fd, const char* mode) {
   if (mode[0] != 'r' && mode[0] != 'w' && mode[0] != 'a') { errno = 22; return (FILE*)0; }
   if (mode[0] == 'a' && !(fl & 1024)) __builtin_syscall(__FTL_NR_fcntl, fd, 4, fl | 1024);
   int readable = mode[0] == 'r' || strchr(mode, '+') != 0;
-  if (fd >= 256 && readable) { errno = 24; return (FILE*)0; }
-  if (fd > 2 && fd < 256 && __ftl_files[fd].used) {
+  if (fd >= __FTL_STREAMS && readable) { errno = 24; return (FILE*)0; }
+  if (fd > 2 && fd < __FTL_STREAMS && __ftl_files[fd].used) {
     long n = __builtin_syscall(__FTL_NR_fcntl, fd, 1030, 3);
     if (n < 0) { errno = (int)-n; return (FILE*)0; }
-    if (n >= 256) return __ftl_no_stream(n);
+    if (n >= __FTL_STREAMS) return __ftl_no_stream(n);
     long at = __builtin_syscall(__FTL_NR_lseek, n, 0, 1);
     __ftl_stream_open(n, at > 0 ? at : 0, readable, mode[0] == 'a');
     __ftl_files[n].twin = fd + 1, __ftl_files[fd].twin = (int)n + 1;
     return (FILE*)(n + 1);
   }
-  if (fd > 2 && fd < 256) {
+  if (fd > 2 && fd < __FTL_STREAMS) {
     long at = mode[0] != 'a' ? __builtin_syscall(__FTL_NR_lseek, fd, 0, 1) : 0;
     __ftl_stream_open(fd, at > 0 ? at : 0, readable, mode[0] == 'a');
   }
@@ -82,7 +86,7 @@ FILE* tmpfile(void) {
   }
   if (fd < 0) { errno = (int)-fd; return (FILE*)0; }
   fd = __ftl_above_std(fd, 0);
-  if (fd >= 256) return __ftl_no_stream(fd);
+  if (fd >= __FTL_STREAMS) return __ftl_no_stream(fd);
   __ftl_stream_open(fd, 0, 1, 0);
   return (FILE*)(fd + 1);
 }
@@ -95,9 +99,9 @@ static int __ftl_fclose(FILE* fp, int keep) {
     if (c < 0 && !err) errno = (int)-c;
     return c == 0 && !err ? 0 : -1;
   }
-  int full = __ftl_mstream_hook && fd < 256 && __ftl_mstream_hook(fd, 1);
+  int full = __ftl_mstream_hook && fd < __FTL_STREAMS && __ftl_mstream_hook(fd, 1);
   int err = full ? (errno = 28, -1) : 0;
-  if (fd < 256 && __ftl_files[fd].used) {
+  if (fd < __FTL_STREAMS && __ftl_files[fd].used) {
     if (__ftl_files[fd].wn) err |= __ftl_wflush(fd, &__ftl_files[fd]);
     __ftl_fsync_input(fd);
     __ftl_files[fd].used = 0;
@@ -105,7 +109,7 @@ static int __ftl_fclose(FILE* fp, int keep) {
     if (__ftl_files[fd].wbuf) free(__ftl_files[fd].wbuf);
     __ftl_files[fd].wbuf = 0;
   }
-  int t = fd < 256 ? __ftl_files[fd].twin - 1 : -1;
+  int t = fd < __FTL_STREAMS ? __ftl_files[fd].twin - 1 : -1;
   if (t >= 0) __ftl_files[fd].twin = 0;
   long c = keep ? 0 : __builtin_syscall(__FTL_NR_close, fd);
   if (t >= 0 && __ftl_files[t].twin == fd + 1) {
@@ -123,12 +127,21 @@ static void __ftl_fd_onto(long nfd, long fd, const char* mode) {
 }
 long __ftl_out_mark;
 FILE* freopen(const char* path, const char* mode, FILE* fp) {
-  if (fp && (long)fp <= 256) {
+  if (fp && (long)fp <= __FTL_STREAMS) {
     struct __ftl_stream* r = &__ftl_files[(long)fp - 1];
     r->orient = (long)fp == 2 ? 0 : 2, r->wmode &= 3;
     if ((long)fp == 2) __ftl_flush(), __ftl_out_mark = __ftl_oflushed;
   }
-  if (!path) return fp;
+  if (!path) {
+    if (mode[0] != 'w' || (long)fp <= 3 || (long)fp > __FTL_STREAMS || !__ftl_files[(long)fp - 1].used) return fp;
+    long fd = (long)fp - 1, plus = strchr(mode, '+') != 0, fl = __builtin_syscall(__FTL_NR_fcntl, fd, 3);
+    if (fl < 0 || ((fl & 3) != 2 && (plus || (fl & 3) != 1))) return fclose(fp), errno = 9, (FILE*)0;
+    __ftl_fclose(fp, 1);
+    __builtin_syscall(__FTL_NR_ftruncate, fd, 0);
+    __builtin_syscall(__FTL_NR_lseek, fd, 0, 0);
+    __ftl_stream_open(fd, 0, (int)plus, 0);
+    return fp;
+  }
   if (fp && !__ftl_rf(fp) && mode[0] != 'r') {
     fflush(fp);
     int flags = (mode[0] == 'a' ? 1024 : 512) | 64 | (strchr(mode, '+') ? 2 : 1);
@@ -152,7 +165,7 @@ FILE* freopen(const char* path, const char* mode, FILE* fp) {
       __FTL_SIN_DO(__ftl_idrop += __ftl_ilen + 2; __ftl_ipos = __ftl_ilen = __ftl_ieof = 0)
     return fp;
   }
-  if ((long)fp > 3 && (long)fp <= 256 && __ftl_files[(long)fp - 1].used
+  if ((long)fp > 3 && (long)fp <= __FTL_STREAMS && __ftl_files[(long)fp - 1].used
       && (mode[0] == 'r' || mode[0] == 'w' || mode[0] == 'a')) {
     long at = (long)fp - 1, flags = __ftl_open_flags(mode);
     __ftl_fclose(fp, 1);
@@ -173,7 +186,7 @@ FILE* freopen(const char* path, const char* mode, FILE* fp) {
   if (fp) fclose(fp);
   FILE* n = fopen(path, mode);
   long fd = (long)fp - 1, nfd = (long)n - 1;
-  if (!n || fd < 3 || fd >= 256 || nfd == fd) return n;
+  if (!n || fd < 3 || fd >= __FTL_STREAMS || nfd == fd) return n;
   __builtin_syscall(__FTL_NR_dup3, nfd, fd, strchr(mode, 'e') ? 0x80000 : 0);
   fclose(n);
   return fdopen((int)fd, mode);
@@ -188,18 +201,18 @@ static int __ftl_wflush_of(FILE* fp) {
     __ftl_std_err |= e;
     return bad ? -1 : 0;
   }
-  return fd >= 3 && fd < 256 && __ftl_files[fd].used && __ftl_files[fd].wn ? __ftl_wflush(fd, &__ftl_files[fd]) : 0;
+  return fd >= 3 && fd < __FTL_STREAMS && __ftl_files[fd].used && __ftl_files[fd].wn ? __ftl_wflush(fd, &__ftl_files[fd]) : 0;
 }
 static int __ftl_is_sin(FILE* fp) { return fp == (FILE*)1 && !__ftl_isrc && !__ftl_ifile; }
 long ftell(FILE* fp) {
   if (fp != (FILE*)2 && __ftl_wflush_of(fp)) return -1;
   struct __ftl_stream* r = __ftl_rf(fp);
-  if (r && !r->noseek && r->kown == 1) {
+  if (r && !__ftl_noseek(r) && r->kown == 1) {
     long p = __ftl_sysret(__builtin_syscall(__FTL_NR_lseek, (long)fp - 1, 0, 1));
     if (p >= 0) r->pos = p;
     return p;
   }
-  if (r && !r->noseek) return r->wmode & 8 ? r->pos / 4 : r->pos;
+  if (r && !__ftl_noseek(r)) return r->wmode & 8 ? r->pos / 4 : r->pos;
   if (r) return errno = 29, -1;
   long p = __ftl_sysret(__builtin_syscall(__FTL_NR_lseek, (long)fp - 1, 0, 1));
   return p < 0 ? p : p - (__ftl_is_sin(fp) ? __ftl_ilen - __ftl_ipos : 0) + (fp == (FILE*)2 ? __ftl_olen : 0);
@@ -215,7 +228,7 @@ int fseek(FILE* fp, long off, int whence) {
       __FTL_SIN_DO(__ftl_idrop += __ftl_ilen + 2; __ftl_ipos = __ftl_ilen = __ftl_ieof = 0)
     return 0;
   }
-  if (r->noseek) return errno = 29, -1;
+  if (__ftl_noseek(r)) return errno = 29, -1;
   if (whence && r->kown == 1) r->pos = __builtin_syscall(__FTL_NR_lseek, (long)fp - 1, 0, 1), r->kown = 2;
   long np = whence == 0 ? off : whence == 1 ? r->pos + off : __builtin_syscall(__FTL_NR_lseek, (long)fp - 1, 0, 2) + off;
   long cap = -1;
@@ -323,6 +336,7 @@ int setvbuf(FILE* fp, char* buf, int mode, unsigned long size) {
 }
 void setbuf(FILE* fp, char* buf) { setvbuf(fp, buf, buf ? 0 : 2, 8192); }
 unsigned long fread(void* p, unsigned long sz, unsigned long n, FILE* fp) {
+  if (!sz || !n) return 0;
   struct __ftl_stream* rf = __ftl_rf(fp);
   if (rf) {
     struct __ftl_fsave s;
@@ -346,7 +360,7 @@ unsigned long fread(void* p, unsigned long sz, unsigned long n, FILE* fp) {
       got += r;
     }
   }
-  return sz ? (unsigned long)got / sz : 0;
+  return (unsigned long)got / sz;
 }
 unsigned long fread_unlocked(void* p, unsigned long sz, unsigned long n, FILE* fp) { return fread(p, sz, n, fp); }
 char** environ;
@@ -585,16 +599,23 @@ int ftime(struct timeb* t) {
   return 0;
 }
 typedef char* caddr_t;
+#if defined(__APPLE__)
+#define __FTL_APPLE(field) field
+typedef unsigned char sa_family_t;
+#else
+#define __FTL_APPLE(field)
 typedef unsigned short sa_family_t;
+#endif
 typedef unsigned short in_port_t;
 typedef unsigned int in_addr_t;
-struct sockaddr { sa_family_t sa_family; char sa_data[14]; };
-struct sockaddr_storage { sa_family_t ss_family; char __ss_padding[118]; unsigned long __ss_align; };
+struct sockaddr { __FTL_APPLE(unsigned char sa_len;) sa_family_t sa_family; char sa_data[14]; };
+struct sockaddr_storage { __FTL_APPLE(unsigned char ss_len;) sa_family_t ss_family; char __ss_padding[118]; unsigned long __ss_align; };
 struct in_addr { in_addr_t s_addr; };
 struct ip_mreq { struct in_addr imr_multiaddr; struct in_addr imr_interface; };
-struct sockaddr_in { sa_family_t sin_family; in_port_t sin_port; struct in_addr sin_addr; unsigned char sin_zero[8]; };
+struct sockaddr_in { __FTL_APPLE(unsigned char sin_len;) sa_family_t sin_family; in_port_t sin_port; struct in_addr sin_addr; unsigned char sin_zero[8]; };
 struct in6_addr {
-  union { unsigned char s6_addr[16]; unsigned short s6_addr16[8]; unsigned int s6_addr32[4]; };
+  union { unsigned char s6_addr[16]; unsigned short s6_addr16[8]; unsigned int s6_addr32[4];
+    union { unsigned char __u6_addr8[16]; unsigned short __u6_addr16[8]; unsigned int __u6_addr32[4]; } __in6_u; };
 };
 struct ipv6_mreq { struct in6_addr ipv6mr_multiaddr; unsigned int ipv6mr_interface; };
 const struct in6_addr in6addr_any = {{0}};
@@ -607,6 +628,11 @@ int IN6_IS_ADDR_LOOPBACK(const struct in6_addr* a) {
 int IN6_IS_ADDR_LINKLOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xfe && (a->s6_addr[1] & 0xc0) == 0x80; }
 int IN6_IS_ADDR_SITELOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xfe && (a->s6_addr[1] & 0xc0) == 0xc0; }
 int IN6_IS_ADDR_MULTICAST(const struct in6_addr* a) { return a->s6_addr[0] == 0xff; }
+int IN6_IS_ADDR_MC_NODELOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 15) == 1; }
+int IN6_IS_ADDR_MC_LINKLOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 15) == 2; }
+int IN6_IS_ADDR_MC_SITELOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 15) == 5; }
+int IN6_IS_ADDR_MC_ORGLOCAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 15) == 8; }
+int IN6_IS_ADDR_MC_GLOBAL(const struct in6_addr* a) { return a->s6_addr[0] == 0xff && (a->s6_addr[1] & 15) == 14; }
 int IN6_IS_ADDR_V4COMPAT(const struct in6_addr* a) {
   static const unsigned char z[12];
   return !memcmp(a, z, 12) && (a->s6_addr[12] | a->s6_addr[13] | a->s6_addr[14] || a->s6_addr[15] > 1);
@@ -616,10 +642,10 @@ int IN6_IS_ADDR_V4MAPPED(const struct in6_addr* a) {
   return !memcmp(a, m, 12);
 }
 struct sockaddr_in6 {
-  sa_family_t sin6_family; in_port_t sin6_port; unsigned int sin6_flowinfo; struct in6_addr sin6_addr;
+  __FTL_APPLE(unsigned char sin6_len;) sa_family_t sin6_family; in_port_t sin6_port; unsigned int sin6_flowinfo; struct in6_addr sin6_addr;
   unsigned int sin6_scope_id;
 };
-struct sockaddr_un { sa_family_t sun_family; char sun_path[108]; };
+struct sockaddr_un { __FTL_APPLE(unsigned char sun_len;) sa_family_t sun_family; char sun_path[108]; };
 struct linger { int l_onoff; int l_linger; };
 struct iovec { void* iov_base; unsigned long iov_len; };
 struct msghdr {
@@ -1054,11 +1080,13 @@ int getaddrinfo(const char* node, const char* service, const struct addrinfo* hi
     struct sockaddr_in6* s6 = (struct sockaddr_in6*)sa;
     if (fams[i] == 2) {
       s4->sin_family = 2;
+      __FTL_APPLE(s4->sin_len = sizeof *s4;)
       s4->sin_port = htons(port);
       memcpy(&s4->sin_addr, addrs[i], 4);
       ai->ai_addrlen = sizeof(struct sockaddr_in);
     } else {
       s6->sin6_family = 10;
+      __FTL_APPLE(s6->sin6_len = sizeof *s6;)
       s6->sin6_port = htons(port);
       memcpy(s6->sin6_addr.s6_addr, addrs[i], 16);
       ai->ai_addrlen = sizeof(struct sockaddr_in6);
@@ -1116,7 +1144,7 @@ struct hostent* gethostbyaddr(const void* addr, unsigned len, int type) {
     h_errno = 3;
     return 0;
   }
-  a6.sin6_family = (unsigned short)type;
+  a6.sin6_family = (sa_family_t)type;
   memcpy(type == 2 ? (void*)&a4->sin_addr : (void*)&a6.sin6_addr, addr, len);
   if (getnameinfo((const struct sockaddr*)&a6, type == 2 ? sizeof *a4 : sizeof a6, host, sizeof host, 0, 0, 8)) {
     h_errno = 1;
@@ -1216,6 +1244,7 @@ long sysconf(int name) {
     }
     case 0: return 2097152;
     case 69: case 70: return 1024;
+    case 75: return PTHREAD_STACK_MIN;
     case 173: return -1;
     case 83: case 84: {
       cpu_set_t set;
@@ -1304,6 +1333,9 @@ struct stat64 {
   union { struct timespec st_atim; long st_atime; };
   union { struct timespec st_mtim; long st_mtime; };
   union { struct timespec st_ctim; long st_ctime; };
+#if defined(__APPLE__)
+  struct timespec st_birthtimespec;
+#endif
 #if defined(__x86_64__)
   long __unused[3];
 #else
@@ -1590,7 +1622,7 @@ int system(const char* command) {
 #endif
   return status;
 }
-int __ftl_popen_pid[256];
+int __ftl_popen_pid[__FTL_STREAMS];
 FILE* popen(const char* command, const char* mode) {
   int reading = 0, writing = 0, cloexec = 0;
   for (const char* m = mode; *m; m++)
@@ -1610,16 +1642,16 @@ FILE* popen(const char* command, const char* mode) {
   for (int i = 0; i < 2; i++) fds[i] = (int)__ftl_above_std(fds[i], ce);
 #if defined(__ftl_windows__)
   char* argv[] = {(char*)"sh", (char*)"-c", (char*)command, 0};
-  struct __ftl_spawn_action ends[3 + 256] = {{0, reading ? fds[1] : fds[0], reading ? 1 : 0, 0, 0}, {1, fds[0], 0, 0, 0}, {1, fds[1], 0, 0, 0}};
+  struct __ftl_spawn_action ends[3 + __FTL_STREAMS] = {{0, reading ? fds[1] : fds[0], reading ? 1 : 0, 0, 0}, {1, fds[0], 0, 0, 0}, {1, fds[1], 0, 0, 0}};
   posix_spawn_file_actions_t fa = {3, ends};
-  for (int i = 3; i < 256; i++)
+  for (int i = 3; i < __FTL_STREAMS; i++)
     if (__ftl_popen_pid[i]) ends[fa.__n++] = (struct __ftl_spawn_action){1, i, 0, 0, 0};
   int pid = -1, e = __ftl_spawn(&pid, "/bin/sh", &fa, 0, argv, environ, 0);
   if (e) errno = e;
 #else
   int pid = fork();
   if (pid == 0) {
-    for (int i = 0; i < 256; i++)
+    for (int i = 0; i < __FTL_STREAMS; i++)
       if (__ftl_popen_pid[i] && i != fds[0] && i != fds[1]) close(i);
     dup2(reading ? fds[1] : fds[0], reading ? 1 : 0);
     close(fds[0]);
@@ -1634,7 +1666,7 @@ FILE* popen(const char* command, const char* mode) {
   if (ce || cloexec)
     __builtin_syscall(__FTL_NR_fcntl, fd, 2, cloexec);
   if (pid < 0) { close(fd); return 0; }
-  if (fd >= 256) {
+  if (fd >= __FTL_STREAMS) {
     __ftl_no_stream(fd);
     waitpid(pid, 0, 0);
     errno = 24;
@@ -1685,7 +1717,7 @@ long __ftl_group_list(const char* user, unsigned gid, unsigned** out) {
 int pclose(FILE* fp) {
   int fd = (int)((long)fp - 1), status = 0;
   if (!fp) return errno = 22, -1;
-  int pid = fd >= 0 && fd < 256 ? __ftl_popen_pid[fd] : -1;
+  int pid = fd >= 0 && fd < __FTL_STREAMS ? __ftl_popen_pid[fd] : -1;
   fclose(fp);
   if (pid > 0) __FTL_CAS4(&__ftl_popen_pid[fd], pid, 0);
   if (pid <= 0) return 0;
@@ -1693,7 +1725,7 @@ int pclose(FILE* fp) {
     if (errno != 4) return -1;
   return status;
 }
-struct dirent { unsigned long d_ino; long d_off; unsigned short d_reclen; unsigned char d_type; char d_name[256]; };
+struct dirent { unsigned long d_ino; long d_off; unsigned short d_reclen; __FTL_APPLE(unsigned short d_namlen;) unsigned char d_type; char d_name[256]; };
 typedef struct { int fd; long pos, len; char buf[8192]; struct dirent entry; } DIR;
 int closedir(DIR* d) {
   int r = close(d->fd);
@@ -1706,7 +1738,7 @@ void rewinddir(DIR* d) {
 }
 DIR* opendir(const char* path);
 struct dirent* readdir(DIR* d);
-struct dirent64 { unsigned long d_ino; long d_off; unsigned short d_reclen; unsigned char d_type; char d_name[256]; };
+struct dirent64 { unsigned long d_ino; long d_off; unsigned short d_reclen; __FTL_APPLE(unsigned short d_namlen;) unsigned char d_type; char d_name[256]; };
 struct dirent64* readdir64(DIR* d) { return (struct dirent64*)readdir(d); }
 int __ftl_scandir_cmp(const void* a, const void* b, void* f) {
   return (*(int (**)(const struct dirent**, const struct dirent**))f)(a, b);

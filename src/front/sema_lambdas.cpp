@@ -237,16 +237,20 @@ Expr* Parser::lambda(SrcLoc loc) {
     Override self(self_decl_, nullptr);
     Override self_fn(self_decl_fn_, nullptr);
     Override self_depth(self_decl_depth_, 0);
-    if (!default_arg_fn_ || peek(1).kind != Tok::RBrack) return lambda_expr(loc);
+    const void* owner = default_arg_fn_;
+    if (!owner && pos_ >= field_init_at_.lo && pos_ < field_init_at_.hi && !unevaluated()
+        && !(fn_ && fn_->cls && fn_->cls->is_struct() && fn_->cls->sd->is_closure))
+        owner = field_init_at_.f;
+    if (!owner || peek(1).kind != Tok::RBrack) return lambda_expr(loc);
     for (const DefaultLambda& d : default_lambdas_)
-        if (d.f == default_arg_fn_ && d.pos == pos_) {
+        if (d.owner == owner && d.pos == pos_) {
             pos_ = d.end;
             Var* tmp = prvalue_temp(d.cls, loc);
             return comma(int_lit(0, int_type, loc), var_ref(tmp, loc));
         }
     usize at = pos_;
     Expr* e = lambda_expr(loc);
-    default_lambdas_.push_back({default_arg_fn_, at, pos_, comma_last(e)->ty});
+    default_lambdas_.push_back({owner, at, pos_, comma_last(e)->ty});
     return e;
 }
 
@@ -289,10 +293,13 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
         for (u32 d = max<u32>(floor_, 1); defaults && d <= depth(); ++d)
             for (u32 sym : scopes_[d]) {
                 const Entry* e = lookup(sym);
-                if (!e || e->depth != d || e->kind == EntryKind::Func || e->kind == EntryKind::Namespace
-                    || e->kind == EntryKind::Var)
-                    continue;
-                st->sd->local_names.push_back({sym, u8(e->kind), e->p, e->value});
+                if (!e || e->depth != d || e->kind == EntryKind::Func || e->kind == EntryKind::Namespace) continue;
+                void* p = e->p;
+                if (Var* v = e->kind == EntryKind::Var ? static_cast<Var*>(p) : nullptr) {
+                    if (auto it = constexpr_image_of_.find(v); it != constexpr_image_of_.end()) p = it->second;
+                    else if (!v->const_init && !v->global) continue;
+                }
+                st->sd->local_names.push_back({sym, u8(e->kind), p, e->value});
             }
     }
     L->cls = st;
@@ -587,6 +594,8 @@ void Parser::lambda_isa(Func* f, const Func* outer, usize from, usize to) {
         if (auto it = prog_.fn_low_isa.find(outer); it != prog_.fn_low_isa.end()) prog_.fn_low_isa[f] = it->second;
     if (lx_.attrs.empty() || in_runtime()) return;
     LexResult::AttrRec a = attrs_in(from, to);
+    f->always_inline |= (a.fn & FnAttr::AlwaysInline) != 0;
+    f->attrs |= a.fn & FnAttr::NoInline;
     if (auto it = std::ranges::upper_bound(lx_.attrs, from, {}, &LexResult::AttrRec::at);
         it != lx_.attrs.begin() && (std::prev(it)->fn & FnAttr::RaisesIsa) && !std::prev(it)->cls) {
         int d = 0;

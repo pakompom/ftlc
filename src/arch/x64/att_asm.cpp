@@ -92,6 +92,7 @@ constexpr Fixed fixed_ops[] = {
     {"fcos", "\xD9\xFF"}, {"fnop", "\xD9\xD0"}, {"fcompp", "\xDE\xD9"}, {"fucompp", "\xDA\xE9"},
     {"cli", "\xFA"}, {"sti", "\xFB"}, {"swapgs", "\x0F\x01\xF8"}, {"wrmsr", "\x0F\x30"}, {"rdmsr", "\x0F\x32"},
     {"rdpmc", "\x0F\x33"}, {"invd", "\x0F\x08"}, {"wbinvd", "\x0F\x09"}, {"clts", "\x0F\x06"}, {"iretq", "\x48\xCF"},
+    {"stac", "\x0F\x01\xCB"}, {"clac", "\x0F\x01\xCA"}, {"sysret", "\x0F\x07"}, {"sysretl", "\x0F\x07"}, {"sysretq", "\x48\x0F\x07"},
 };
 
 struct ExtOp {
@@ -642,6 +643,9 @@ struct Assembler {
             if (t.empty()) return o.reg = 0, true;
             return t.size() == 3 && t[0] == '(' && t[1] >= '0' && t[1] <= '7' && t[2] == ')' && (o.reg = t[1] - '0', true);
         }
+        if ((s.starts_with("cr") || s.starts_with("db") || s.starts_with("dr")) && s.size() > 2)
+            for (int k = 0; k < 16; ++k)
+                if (s.substr(2) == std::to_string(k)) return o.reg = k, o.cls = s[0] == 'c' ? 11 : 12, true;
         return att_register(s, o.reg, o.cls);
     }
 
@@ -1352,9 +1356,10 @@ struct Assembler {
                 return legacy(ops[0].cls == 8 || size == 8 ? 8 : 0, t.prefix, "\x0F\x38" + String(1, char(t.opcode)), ops.data(), 0, ops[1]), true;
         if (name == "movnti" && n == 2 && ops[0].gpr() && ops[0].cls >= 4 && ops[1].kind == 'm')
             return legacy(ops[0].cls == 8 ? 8 : 0, 0, "\x0F\xC3", ops.data(), 0, ops[1]), true;
-        static constexpr MemOp load_ops[] = {{"movdir64b", 0x66, 0xF8}, {"enqcmd", 0xF2, 0xF8}, {"enqcmds", 0xF3, 0xF8}};
+        static constexpr MemOp load_ops[] = {{"movdir64b", 0x66, 0xF8}, {"enqcmd", 0xF2, 0xF8}, {"enqcmds", 0xF3, 0xF8},
+            {"invpcid", 0x66, 0x82}};
         for (const MemOp& t : load_ops)
-            if (name == t.name && n == 2 && ops[0].kind == 'm' && ops[1].kind == 'r')
+            if (name == t.name && n == 2 && ops[0].kind == 'm' && ops[1].kind == 'r' && (t.opcode != 0x82 || ops[1].cls == 8))
                 return legacy(0, t.prefix, "\x0F\x38" + String(1, char(t.opcode)), &ops[1], 0, ops[0]), true;
         if (name == "movbe" && n == 2) {
             if (!sized()) return true;
@@ -1612,6 +1617,13 @@ struct Assembler {
                 if ((nm != "mov" && nm != "movq") || ops.size() != 2 || !ops[0].rip || !ops[1].gpr() || ops[1].cls != 8)
                     return fail("@GOTPCREL only in 'movq sym@GOTPCREL(%rip), %reg'");
                 nm = "leaq";
+            }
+            auto sys = [](const Operand& o) { return o.kind == 'r' && (o.cls == 11 || o.cls == 12); };
+            if (any_of(ops, sys)) {
+                bool load = sys(ops[0]);
+                if ((nm != "mov" && nm != "movq") || ops.size() != 2 || !ops[load].gpr() || ops[load].cls != 8)
+                    return fail("a control or debug register only in 'mov' with a 64-bit register");
+                return legacy(0, 0, "\x0F" + String(1, char((load ? 0x20 : 0x22) + (ops[!load].cls == 12))), &ops[!load], 0, ops[load]);
             }
             if (x87(nm, ops) || kmask(nm, ops) || extend(nm, ops) || vector(nm, ops)) return;
             if (general(nm, 0, ops)) return check_sizes(nm, 0, ops);

@@ -276,7 +276,7 @@ static void plugin_attributes(LexResult& lx, usize from) {
                 continue;
             }
             u32 name = kw ? interner().intern(kw) : t[k + 2].sym;
-            LexResult::PluginAttr pa{pl, name, 0, 0, false, at, {}, {}, {}};
+            LexResult::PluginAttr pa{pl, name, 0, 0, false, false, at, {}, {}, {}};
             usize e = k + 3;
             if (e < j && t[e].kind == Tok::LParen) {
                 for (int dd = 0; e < j; ++e) {
@@ -345,6 +345,7 @@ static void plugin_attributes(LexResult& lx, usize from) {
                 pa.target = t[last_ident].sym, pa.target_at = t[last_ident].loc();
                 pa.dtor = t[last_ident - 1].kind == Tok::Tilde;
                 end = decl_end(after, pa.kind == u8(Plugin::Decl::Kind::Function));
+                for (; n + 1 < min(end, t.size()); ++n) pa.deleted |= t[n].kind == Tok::Assign && t[n + 1].sym == S_delete;
             }
             for (const Open& o : scopes)
                 if (o.kind == Scope::Class) pa.outer.push_back(o.name);

@@ -195,7 +195,8 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
         fatal(loc, "static member variable template '{}' is used before its definition",
               String(interner().name(td->name)));
     Vec<TArg> spec_args;
-    TemplateDef* spec = var_init || td->partials.empty() ? nullptr : pick_partial(td, targs, spec_args);
+    bool skip_spec = td->partials.empty() || (var_init && (!td->owner || any_dependent(targs)));
+    TemplateDef* spec = skip_spec ? nullptr : pick_partial(td, targs, spec_args);
     if (spec) var_init = spec->var_init, ooc = nullptr;
     TemplateDef* primary = td;
     auto tkey = [&](const char* kind) {
@@ -265,7 +266,8 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
         pair_params(ooc->outer->params, td->owner->sd->bindings, b);
     }
     bool any_dep = any_dependent(targs);
-    if (!any_dep && td->constraints() && !check_constraints(td, targs)) {
+    bool placeholder = any_of(targs, [](const TArg& a) { return !a.ty && !a.tt() && a.vph; });
+    if (!any_dep && !placeholder && td->constraints() && !check_constraints(td, targs)) {
         if (sfinae_) return sfinae_fail_ = true, int_lit(0, int_type, loc);
         fatal(loc, "template constraint failure for '{}'", String(interner().name(td->name)));
     }
@@ -1074,7 +1076,7 @@ void Parser::enter_class_scope_cached(Type* cls, TemplateDef* td) {
 }
 
 bool Parser::hides_base_fields(const StructDef* sd, u32 name) {
-    return has_method_named(sd, name)
+    return has_method_named(sd, name) || std::ranges::contains(sd->fields, name, &Field::name)
         || any_of(sd->statics, [name](const auto& s) { return s.first == name; })
         || any_of(sd->enumerators, [name](const auto& e) { return e.sym == name; })
         || any_of(sd->member_templates, [name](const TemplateDef* t) { return t->name == name; });
@@ -1082,6 +1084,9 @@ bool Parser::hides_base_fields(const StructDef* sd, u32 name) {
 
 int Parser::hide_path(const StructDef* sd, const StructDef* to, u32 name) {
     if (sd == to) return 1;
+    for (const auto& [n, t] : sd->using_from)
+        if (n == name)
+            return hide_path(t->sd, to, name) == 1 || (to != t->sd && hide_path(to, t->sd, name) == 1) ? 1 : 2;
     int r = 0;
     for (const BaseSpec& b : sd->bases) r = max(r, hide_path(b.ty->sd, to, name));
     return r == 1 && hides_base_fields(sd, name) ? 2 : r;
@@ -1522,7 +1527,9 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
     };
     bool own = !default_arg_fn_;
     Type *cur = cur_class_, *body = body_class_, *fr = friend_class_;
-    if (ctx && ctx == trait_fn_) ctx = probe_ctx_.fn, cur = probe_ctx_.cur, body = probe_ctx_.body, fr = probe_ctx_.fr;
+    if (ctx && ctx == trait_fn_ && init_class_) ctx = nullptr, cur = init_class_, body = fr = nullptr;
+    else if (ctx && ctx == trait_fn_)
+        ctx = probe_ctx_.fn, cur = probe_ctx_.cur, body = probe_ctx_.body, fr = probe_ctx_.fr;
     if (ctx && ctx == requires_fn_) ctx = requires_ctx_;
     for (Type* c : {own ? cur : nullptr, own ? body : nullptr, ctx ? ctx->cls : nullptr, ctx ? ctx->friend_of() : nullptr,
                     own ? fr : nullptr})
@@ -2679,6 +2686,9 @@ Type* Parser::class_body(Type* st, u32 name) {
         bool is_virtual = false, is_inline = false, is_explicit = false, is_friend = false, is_static = false, is_constexpr = false;
         bool is_consteval = false, is_constinit = false;
         bool is_mutable = false, no_unique = false;
+        for (usize k = pos_; toks_[k].kind == Tok::Ident && toks_[k].sym == S_alignas && toks_[k + 1].kind == Tok::LParen;)
+            if (k = closer(k + 1) + 1; toks_[k].kind == Tok::Ident && toks_[k].sym == S___ftl_no_unique_address)
+                std::rotate(&toks_[pos_], &toks_[k], &toks_[k] + 1);
         for (;;) {
             if (is_ident(S___ftl_no_unique_address)) no_unique = true;
             else if (is_ident(S_virtual)) is_virtual = true;
@@ -2767,7 +2777,9 @@ Type* Parser::class_body(Type* st, u32 name) {
             if (is(Tok::Lt) && sd->tmpl) skip_angles();
             Vec<Var*> params;
             SrcLoc at = peek().loc();
+            decl_types_lazy_ = (sd->tmpl || in_inst) && !in_runtime();
             Type* fty = declarator(void_type, nullptr, &params);
+            decl_types_lazy_ = false;
             if (fty->kind != TypeKind::Func)
                 fatal(at, "expected a parameter list for the {}", is_dtor ? "destructor" : "constructor");
             Type* p0 = fty->params.size() == 1 ? fty->params[0] : nullptr;
@@ -2934,6 +2946,7 @@ Type* Parser::class_body(Type* st, u32 name) {
             } else
                 ds = decl_spec();
         }
+        if (ds.is_constinit && !ds.const_kw) ds.is_constexpr = false;
         // A friend specifier can follow the return type. Keep the token order
         // intact for comparison with the same class in another translation unit.
         is_friend |= ds.is_friend;
@@ -3896,7 +3909,6 @@ Type* Parser::class_body(Type* st, u32 name) {
             Func* sv_fn = exchange(fn_, global_init_func());
             bool sv_check = exchange(no_exc_check_, true);
             u32 nn = not_noexcept_;
-            Type* sv_init = init_class_;
             u32 sv_depth = field_init_depth_, sv_ns = cur_ns_;
             SavedSite sv_site = enter_site(Site::Member, 0, {});
             bool sv_sure = exchange(sure_fail_, false);
@@ -3930,7 +3942,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 as_member(true);
             sure_fail_ = sv_sure;
             leave_site(sv_site);
-            init_class_ = sv_init, field_init_depth_ = sv_depth, cur_ns_ = sv_ns;
+            field_init_depth_ = sv_depth, cur_ns_ = sv_ns;
             no_exc_check_ = sv_check;
             fn_ = sv_fn;
             temps_.resize(mark);
@@ -5202,8 +5214,14 @@ Expr* Parser::implicit_init(Type* cls, Expr* obj, SrcLoc loc) {
     vb_sub_cls_ = nullptr;
     Expr* seq = nullptr;
     if (!cls->sd->vbases.empty() && !is_pure(obj)) seq = pin_address(obj, cls, loc);
-    seq = comma(seq, vbase_init(cls, obj, nullptr, loc, as_sub));
     usize live_mark = live_.size();
+    Expr* vb_ptrs = nullptr;
+    Expr* vi = vbase_init(cls, obj, nullptr, loc, as_sub, [&](const VBase& v) {
+        usize n = live_.size();
+        track_constructed(vb_ptrs, member(obj, v.offset, v.ty), v.ty, loc, true);
+        if (live_.size() > n) live_.back().vb_cond = vb_entry_;
+    });
+    seq = comma(seq, comma(vb_ptrs, vi));
     for (const BaseSpec& b : cls->sd->bases) {
         if (b.is_virtual) continue;
         Vec<Expr*> none;
@@ -5640,7 +5658,7 @@ Expr* Parser::list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k
                          && !probe_convertible(a->is_lvalue() || a->kind == ExprKind::Str ? lvalue_of(a) : a->ty, et))
                     && !(a->kind == ExprKind::InitList && et->is_class() && et->sd && !is_init_list(et)
                          && !has_user_ctor(et) && !et->sd->polymorphic && !list_fits_aggregate(a, et))
-                    && !(a->kind == ExprKind::InitList && et->is_struct() && et->sd && et->sd->user_class
+                    && !(a->kind == ExprKind::InitList && et->is_struct() && et->sd && (et->sd->user_class || lib_tmpl(et, "pair"))
                          && !is_init_list(et) && has_user_ctor(et) && !list_converts(et, a));
                 if (viable && a->kind != ExprKind::InitList && a->kind != ExprKind::Desig
                     && (!et->is_class() || (cxx() && a->ty && et->is_struct() && et->sd
@@ -6860,8 +6878,12 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
     bool xv = src->xvalue || comma_last(src)->xvalue, mv = xv && !obj_const(src);
     bool ms = !xv && cls->is_struct() && is_move_source(src), xpart = ms && !is_rvalue(src);
     bool dmv = mv || (xpart && !obj_const(src));
+    auto copies_rvalue = [&] {
+        return dmv && no_implicit_move(cls->sd)
+            && !has_kind(special_kinds(cls->sd, false), construct ? SpecialMember::MoveCtor : SpecialMember::MoveAssign);
+    };
     auto by_parts = [&] {
-        return !deleted_copy_member(cls->sd, construct, dmv) && !trivial_copy(cls) && !cls->sd->is_union
+        return !copies_rvalue() && !deleted_copy_member(cls->sd, construct, dmv) && !trivial_copy(cls) && !cls->sd->is_union
             && none_of(cls->sd->fields, [](const Field& f) { return f.variant; })
             && !parts_hidden(cls->sd, construct, false) && !parts_hidden(cls->sd, construct, dmv);
     };
@@ -6888,6 +6910,9 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
             if (SpecialMember k = special_member_kind(cls->sd, m); k == SpecialMember::CopyCtor || k == SpecialMember::MoveCtor)
                 any = true, implicit_one |= !m->is_explicit;
         if (any && !implicit_one) {
+            Vec<Expr*> a{src};
+            if (!special_deleted(cls, true, false))
+                if (Expr* c = Parser::construct(cls, dst, a, loc, ik)) return c;
             if (sfinae_fails()) return dst;
             fatal(loc, "no matching constructor for copy-initialization of '{}'", Types::display(cls));
         }
@@ -7425,6 +7450,7 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
             loc
         ));
     }
+    usize ctor_entry = outer->list().size();
     const FuncContracts* checked = contracts_of(f);
     if (checked && (f->is_ctor || synthesized)) contract_checks(ContractKind::Pre, outer->list());
     auto track = [&](Expr* obj, Type* t, bool sub = false, Var* vb_cond = nullptr) {
@@ -7701,6 +7727,15 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
             Var* pv = new_temp(ptr(cls), loc);
             outer->list().push_back(expr_stmt(assign(var_ref(pv, loc), addr_of(this_object(loc))), loc));
             live_.push_back({pv, fn_depth, true});
+            if (!cls->sd->vbases.empty()) {
+                Var *sub = new_temp(int_type, loc), *whole = new_temp(int_type, loc);
+                outer->list().insert(outer->list().begin() + ctor_entry, expr_stmt(comma(
+                    assign(var_ref(sub, loc), var_ref(vb_skip_flag_var(), loc)),
+                    assign(var_ref(whole, loc), bin(ExprKind::Eq, int_type, var_ref(sub, loc), int_lit(0, int_type)))), loc));
+                live_.back().unless = sub;
+                live_.push_back({pv, fn_depth, true});
+                live_.back().sub = true, live_.back().unless = whole;
+            }
         }
         auto rearm = [&](Vec<Expr*>& as) {
             if (!track_members || live_.size() == live_mark) return;
@@ -8218,17 +8253,30 @@ void Parser::build_dispatcher(Func* f, Func* d) {
         i64 delta = i64(io) - i64(at);
         return delta ? bin(ExprKind::Add, ptr(impl->cls), p, int_lit(delta, long_type)) : un(ExprKind::Cast, ptr(impl->cls), p);
     };
+    VirtualArms& arms = virtual_arms_[d];
+    for (Stmt* old : {arms.sw, arms.body})
+        if (old) Vec<Stmt*>().swap(old->list());
+    arms.sw = sw, arms.body = body;
     auto add_case = [&](Type* c, i32 id, u32 at) {
         u32 io = 0;
         Func* impl = virtual_target(c, f, at, io);
         // An inherited implementation needs no adjustment of 'this' and
         // already runs after the switch. Repeated bases have their own views.
         if (impl->is_pure || (impl == f && !c->sd->poly_repeat)) return;
-        Stmt* cs = mk_stmt(StmtKind::Case, loc);
-        cs->case_value = id;
-        sw->list().push_back(cs);
-        body->list().push_back(cs);
-        body->list().push_back(forward_virtual(d, impl, adjust(impl, c, at, io)));
+        // A repeated base needs one arm per view. A covariant return may
+        // also create a temporary that cannot survive a dispatcher rebuild.
+        VirtualArm view{};
+        VirtualArm& arm = c->sd->poly_repeat ? view : arms.of[c->sd];
+        if (arm.impl != impl) {
+            usize locals = d->locals.size();
+            Stmt* cs = mk_stmt(StmtKind::Case, loc);
+            cs->case_value = id;
+            arm = {impl, cs, forward_virtual(d, impl, adjust(impl, c, at, io))};
+            if (d->locals.size() != locals) arm.impl = nullptr;
+        } else use(impl);
+        sw->list().push_back(arm.cs);
+        body->list().push_back(arm.cs);
+        body->list().push_back(arm.run);
     };
     for (Type* c : poly_family(base)) {
         if (!c->sd->has_objects && !view_on_) continue;
@@ -9325,9 +9373,11 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     if (in_runtime() && et->is_class() && derives_from_named(et, "basic_streambuf")) observable_dtor = false;
     bool constexpr_obj = is_const && !no_ptr_int && et == ty;
     if (c && ty->kind != TypeKind::Ref) constinit_dynamic(g, c, loc);
-    if (c && (et->is_class() || (ty->is_ptr() && !ty->mem_of && !in_runtime())) && (!observable_dtor || constexpr_obj)
-        && temps_.size() == tm && (ds.is_constexpr || !never_constant(c, g)) && const_eval_into(g, c, g->data())) {
+    if (c && (et->is_class() || (ty->is_ptr() && !in_runtime())) && (!observable_dtor || constexpr_obj)
+        && (ds.is_constexpr || (temps_.size() == tm && !never_constant(c, g)))
+        && const_eval_into(g, c, g->data())) {
         if (is_const) g->const_agg = true;
+        temps_.resize(tm);
         return image();
     }
     if (Expr* e = static_ref_temps(rb, tm, fn_, loc)) c = comma(c, e);
@@ -9450,6 +9500,7 @@ Expr* Parser::defaulted_compare(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     if (cls->is_struct() != r->ty->is_struct() && cxx()) {
         Type* ct = cls->is_struct() ? cls : r->ty;
         Expr*& x = cls->is_struct() ? r : l;
+        if (x->ty->kind == TypeKind::Func) x = addr_of(x);
         if (!ct->sd->default_cmp || x->ty->is_class() || !probe_convertible(x->ty, ct)) return nullptr;
         Var* t = prvalue_temp(ct, loc);
         Vec<Expr*> one{rvalue(x)};
@@ -9580,11 +9631,15 @@ Expr* Parser::variant_field(Expr* v, int k) {
 }
 
 int Parser::variant_index_of(Type* vt, Type* t, SrcLoc loc) {
+    int found = -1;
     for (int k = 0; k + 1 < int(vt->sd->fields.size()); ++k) {
         u32 off;
         const Field* f = find_field(vt, interner().intern("__" + std::to_string(k)), &off);
-        if (f && same_type_cv(f->ty, t)) return k;
+        if (!f || !same_type_cv(f->ty, t)) continue;
+        if (found >= 0 && soft_depth == 0) fatal(loc, "type occurs more than once in the variant");
+        if (found < 0) found = k;
     }
+    if (found >= 0 || soft_depth) return max(found, 0);
     fatal(loc, "type is not an alternative of the variant");
 }
 
@@ -9625,6 +9680,8 @@ Expr* Parser::variant_visit(Expr* f, Expr* v, SrcLoc loc) {
     }
     marks.push_back(temps_.size());
     Type* rt = calls[0].second->ty;
+    for (const auto& [k, c] : calls)
+        if (!same_type(c->ty, rt)) fatal(loc, "'visit' requires the visitor to return the same type for every alternative");
     bool is_void = rt->kind == TypeKind::Void;
     const Type* ref0 = nullptr;
     auto ref_call = [&](Expr* c) {
@@ -9716,6 +9773,7 @@ Expr* Parser::field_init(const Field& f, Type* cls) {
     push_scope();
     field_init_depth_ = depth();
     Expr* e = initializer();
+    if (!is(Tok::Comma)) expect(Tok::Semi);
     pop_scope();
     field_init_depth_ = sv_depth, field_init_at_ = sv_at;
     leave_site(sv);

@@ -12,6 +12,8 @@ static int contains(pthread_t thread, const void *p) {
 
 static void *worker(void *arg) {
     pthread_t *main_thread = arg;
+    thread_t self = pthread_mach_thread_np(pthread_self());
+    if (!self || self == pthread_mach_thread_np(*main_thread)) return arg;
     return contains(*main_thread, arg) && contains(pthread_self(), &arg) ? 0 : arg;
 }
 

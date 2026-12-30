@@ -949,7 +949,15 @@ void record_uses(SegSource& g, const Vec<u8>& is_key) {
         if (i == 0 || i + 1 >= toks.size()) return false;
         if (toks[i + 1].kind == Tok::LParen) {
             usize j = matching_close(toks, i + 1, Tok::LParen, Tok::RParen);
-            while (++j < toks.size() && (toks[j].kind == Tok::KwConst || toks[j].kind == Tok::Ident)) {}
+            while (++j < toks.size() && (toks[j].kind == Tok::KwConst || toks[j].kind == Tok::Ident))
+                if (toks[j].kind == Tok::Ident && toks[j].sym == S_requires) {
+                    for (int depth = 0; ++j < toks.size();) {
+                        Tok k = toks[j].kind;
+                        depth += k == Tok::LParen ? 1 : k == Tok::RParen ? -1 : 0;
+                        if (depth == 0 && (k == Tok::LBrace || k == Tok::LazyBody || k == Tok::Semi)) break;
+                    }
+                    break;
+                }
             if (j >= toks.size() || (toks[j].kind != Tok::LBrace && toks[j].kind != Tok::LazyBody)) return false;
         } else if (toks[i + 1].kind != Tok::Assign) {
             return false;

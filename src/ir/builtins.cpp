@@ -143,9 +143,9 @@ static bool literal_word(const Module& m, const Inst* base, i64 off, i64 w, u64&
 }
 
 static bool lower_small_memcmp(const Module& m, Function& f, Vec<Inst*>& cand) {
-    erase_if(cand, [](const Inst* i) {
+    erase_if(cand, [&](const Inst* i) {
         i64 len = i->ty == Ty::I32 ? known_length(i) : -1;
-        return len < 1 || len > 16;
+        return len < 1 || len > (m.optimize_size ? 16 : 64);
     });
     if (cand.empty()) return false;
     UnorderedSet<const Inst*> bad;
@@ -174,8 +174,8 @@ static bool lower_small_memcmp(const Module& m, Function& f, Vec<Inst*>& cand) {
             return sb.load(ty, int_ty_of_width(w), sb.offset(base, off));
         };
         Inst* acc = nullptr;
-        for (i64 off : {i64{0}, len - w}) {
-            if (off == 0 && acc) break;
+        for (i64 k = 0; k < len; k += w) {
+            i64 off = min(k, len - w);
             Inst* x = sb.make(Op::Xor, ty, {word(c->ops[0], off), word(c->ops[1], off)});
             acc = acc ? sb.make(Op::Or, ty, {acc, x}) : x;
         }
