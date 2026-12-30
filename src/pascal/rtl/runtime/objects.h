@@ -26,6 +26,7 @@ struct PsVmt {
     const PsInterfaceTable* interfaces;
     // The class's own QueryInterface, _AddRef and _Release.
     const PsInterfaceSlot* counting;
+    void* info; // see rtti.h, nullptr if the name says it all
     unsigned id, count;
     // Pointers to the virtual methods follow the header.
     PsCode* slots() { return (PsCode*)(this + 1); }

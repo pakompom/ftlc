@@ -77,10 +77,6 @@ static bool checked_width(const Type* t, const Mode& mode) {
 }
 static String flag(bool b) { return b ? "true" : "false"; }
 
-static bool file_type(Type* t) {
-    return t->cpp == "PsFile" || t->cpp == "PsBinaryFile";
-}
-
 // ObjFPC checks embedded storage recursively. Delphi accepts records with
 // file fields, but a file itself is never a Default operand.
 static bool default_field(Type* t, UnorderedSet<Type*>& visited) {
@@ -88,7 +84,7 @@ static bool default_field(Type* t, UnorderedSet<Type*>& visited) {
     if (t->kind == Kind::Record && visited.insert(t).second)
         for (auto* f : t->fields)
             if (!default_field(f->type, visited)) return false;
-    return !file_type(t);
+    return !rtti::file_type(t);
 }
 
 // Whether a value counts references that a plain copy would miss.
@@ -99,44 +95,6 @@ static bool holds_references(Type* t) {
                std::ranges::any_of(t->fields, [](Symbol* f) { return holds_references(f->type); });
     return t->kind == Kind::String || t->kind == Kind::Dynamic || (t->kind == Kind::Interface && !t->raw_interface) ||
            (t->kind == Kind::Proc && t->reference);
-}
-
-// Ordinals in System.TTypeKind, including the Unix WideString ABI.
-static int type_kind(Type* t) {
-    switch (t->kind) {
-        case Kind::Void: return 1; // FPC represents $void as a zero-sized tkInteger.
-        case Kind::Int: return t->bytes != 8 ? 1 : t->uns ? 20 : 19;
-        case Kind::Char: return t->wide ? 17 : 2;
-        case Kind::Enum: return 3;
-        case Kind::Float: return 4;
-        case Kind::Set: return 5;
-        case Kind::Proc: return t->of_object ? 6 : 23;
-        case Kind::ShortString: return 7;
-        case Kind::String: return t->wide ? 24 : 9;
-        case Kind::Array: return 12;
-        case Kind::Record: return 13;
-        case Kind::Interface: return t->raw_interface ? 22 : 14;
-        case Kind::Class: return 15;
-        case Kind::Bool: return 18;
-        case Kind::Dynamic: return 21;
-        case Kind::ClassRef: return 28;
-        case Kind::Pointer: return 29;
-        case Kind::Opaque: return file_type(t) ? 27 : 13;
-        default: return 0;
-    }
-}
-
-static String type_name(Type* t) {
-    if (t->kind == Kind::Void) return "$void";
-    if (t->at) return t->at->spelling();
-    if (t->name == "integer") return "LongInt";
-    if (t->name == "cardinal") return "LongWord";
-    if (t->name == "string") return "AnsiString";
-    for (auto name : {"ShortInt","Byte","SmallInt","Word","Int64","QWord","Boolean","ByteBool","WordBool",
-                      "LongBool","Char","WideChar","Single","Double","WideString","ShortString","Pointer",
-                      "PChar","PWideChar","TRTLCriticalSection","Text","Currency","Comp"})
-        if (fold(name) == t->name) return name;
-    return t->name;
 }
 
 static String enum_names(Type* t) {
@@ -289,7 +247,7 @@ struct Builtin {
         const String& cpp = args[0].type->cpp;
         if (kind == Text && cpp != "PsFile") error(site(0), "'" + name + "' requires a text file variable");
         if (kind == Binary && cpp != "PsBinaryFile") error(site(0), "'" + name + "' requires a binary file variable");
-        if (!intr::file_type(args[0].type)) error(site(0), "'" + name + "' requires a file variable");
+        if (!rtti::file_type(args[0].type)) error(site(0), "'" + name + "' requires a file variable");
         return var(0);
     }
     void numeric() const {
@@ -452,26 +410,17 @@ Expr Builtin::size_of() {
 }
 
 Expr Builtin::type_info() {
-    if (t == b.extended) t = b.dbl;
-    int kind = intr::type_kind(t);
-    if (!kind) error(site(0), "no type information available");
-    // Every group refers to the same instance of the template.
-    String metadata = "ps_typeinfo<" + std::to_string(Words::hash(c.type_key(t))) + "ULL>(" + std::to_string(kind) + "," +
-                      quoted(intr::type_name(t));
-    if (t->kind == Kind::Enum || t->kind == Kind::Bool) {
-        // Metadata escapes the expression. Store its table alongside the
-        // type descriptor instead of borrowing a temporary initializer list.
-        String names = t->kind == Kind::Bool ? R"({{0,"False"},{1,"True"}})" : intr::enum_names(t);
-        return Expr(b.ptr, "([](){static const PsEnumName items[]=" + names + ";return " +
-                    metadata + ",items,sizeof(items)/sizeof(items[0]));}())");
-    }
-    return Expr(b.ptr, metadata + ")");
+    auto info = c.type_info(t);
+    // A specialization can test its argument for having any.
+    if (!info && p.proc && p.proc->specialization_depth) return convert(Expr(b.nil, "nullptr"), b.ptr);
+    if (!info) error(site(0), "no type information available");
+    return std::move(*info);
 }
 
 Expr Builtin::default_value() {
     if (!a.is_type) error(site(0), "Default requires a type");
     UnorderedSet<Type*> visited;
-    if (intr::file_type(t) || t->kind == Kind::Helper ||
+    if (rtti::file_type(t) || t->kind == Kind::Helper ||
         (t->kind == Kind::Record && !mode.delphi && !intr::default_field(t, visited)))
         error(site(0), "Default does not support '" + display_type(t) + "'");
     if (t->ordinal()) return ordinal_value(t, 0, false);
@@ -1090,7 +1039,7 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"exceptframecount", {0, 0, PS_VALUE(Expr(f.b.i32, "0"))}},
         {"dumpexceptionbacktrace", {1, 1, PS_VALUE(f.action("ps_dump_exception(" + f.file(Builtin::Text) + ")"))}},
         {"ismanagedtype", {1, 1, PS_VALUE(ordinal_value(f.b.boolean, intr::holds_references(f.t), false))}},
-        {"gettypekind", {1, 1, PS_VALUE(ordinal_value(f.c.system.local("ttypekind")->type, intr::type_kind(f.t), false))}},
+        {"gettypekind", {1, 1, PS_VALUE(ordinal_value(f.c.system.local("ttypekind")->type, rtti::kind(f.t), false))}},
         {"setmultibyteconversioncodepage", {1, 1, PS_VALUE(f.action("(ps_default_codepage=" + f.as(0, f.b.u16) + ")"))}},
         {"stringcodepage", {1, 1, PS_VALUE(f.pure(f.b.u16, "ps_string_code_page(" + f.as(0, f.t->wide ? f.b.wide : f.b.str) + ")"))}},
     };

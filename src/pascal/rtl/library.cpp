@@ -108,6 +108,7 @@ constexpr char prelude[] = {
 #embed "runtime/numbers.h" suffix(,)
 #embed "runtime/objects.h" suffix(,)
 #embed "runtime/intrinsics.h" suffix(,)
+#embed "runtime/rtti.h" suffix(,)
 #embed "runtime/library.h" suffix(,)
 #embed "runtime/platform.h" suffix(,)
 #embed "runtime/generic.h" suffix(,)

@@ -267,7 +267,11 @@ void type_section(Parser& p, bool member) {
         if (binding && binding->role == Role::Type) binding = binding->type_variant(false);
         if (!binding || binding->type->kind == Kind::Generic)
             binding = p.c.define(p.scope, id, Role::Type, p.b.pending_type);
+        usize known = p.c.types.size();
         Type* t = p.parse_type(id);
+        // Any other type is an alias of one that already has a name.
+        for (usize i = known; i < p.c.types.size() && !t->declared; ++i)
+            if (p.c.types[i].get() == t) t->declared = id;
         if (binding->at != id)
             error(*id, "duplicate identifier '" + id->spelling() + "'", binding->at, "previous declaration here");
         binding->type = t;

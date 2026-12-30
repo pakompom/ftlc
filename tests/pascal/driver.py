@@ -1201,3 +1201,56 @@ def test_stable_groups(compiler, work):
         edited.write_text(text.replace("implementation\n", "implementation\n" + extra))
         # The new class also changes the tables that the program owns.
         build(2, "12\n")
+
+
+def test_published_property_dependencies(compiler, work):
+    # The program's object has the tables of every class, with the properties
+    # of those that another unit keeps private.
+    def shapes(default):
+        (work / "Shapes.pas").write_text(f"""unit Shapes;
+{{$mode objfpc}}
+interface
+uses Classes;
+function NewShape: TPersistent;
+implementation
+type
+  TShape = class(TPersistent)
+  private
+    FSides: Integer;
+    function GetSides: Integer;
+  published
+    property Sides: Integer read GetSides default {default};
+  end;
+function TShape.GetSides: Integer;
+begin Result := FSides + 3 end;
+function NewShape: TPersistent;
+begin Result := TShape.Create end;
+end.
+""")
+
+    (work / "Plain.pas").write_text("""unit Plain;
+interface
+function One: Integer;
+implementation
+function One: Integer;
+begin Result := 1 end;
+end.
+""")
+
+    def main(body, units=""):
+        (work / "main.pas").write_text(f"""program Main;
+{{$mode objfpc}}
+uses Shapes, Plain, Classes{units};
+var P: TPersistent;
+begin P := NewShape; {body} end.
+""")
+
+    build = _track_objects(compiler, work, 3)
+    shapes(3)
+    main("WriteLn(P.ClassName, One)")
+    build(3, "TShape1\n")
+    main("WriteLn(GetOrdProp(P, 'Sides'), ' ', GetPropInfo(P, 'Sides')^.Default, One)", ", TypInfo")
+    build(3, "3 31\n")
+    shapes(4)
+    build(2, "3 41\n")
+    build(0, "3 41\n")

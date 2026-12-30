@@ -192,7 +192,11 @@ Module* Compiler::load(const String& path, const String& builtin) {
     if (!m->program || p.take("program")) {
         At id = p.ident();
         m->name = id->text();
-        while (p.take(".")) m->name += "." + p.ident()->text();
+        m->title = id->spelling();
+        while (p.take(".")) {
+            m->name += "." + p.pos->text();
+            m->title += "." + p.ident()->spelling();
+        }
         if (m->program && p.take("(")) {
             do p.ident(); while (p.take(","));
             p.expect(")");
