@@ -390,7 +390,7 @@ begin
   WriteLn(Length(T), ' ', T = '');
 end.
 """.replace("{$H+}", "{$H+}\nuses SysUtils;"), "sHared Shared 0\nsHared Shared 0\nyxvxw\n"
-          "a<ax>\nq<qx>qx\nq<qx>qxq<qx>qxe FALSE TRUE\n14 FALSE\n")
+          "ax<ax>\nq<qx>qx\nq<qx>qxq<qx>qxe FALSE TRUE\n14 FALSE\n")
 
 
 def test_exceptional_construction(compiler, work):
@@ -458,3 +458,100 @@ begin Run; WriteLn end.
     assert ordinary != source
     for text in (source, ordinary):
         check(compiler, work, text, "12\n")
+
+
+def test_wide_booleans(compiler, work):
+    # LongBool and its relatives are true for any nonzero value. Storing a
+    # truth value sets every bit, a cast from an integer keeps its bits.
+    check(compiler, work, """
+program Flags;
+{$mode delphi}
+type TFlags = record Long: LongBool; Short: ByteBool end;
+const Fixed: TFlags = (Long: True; Short: True);
+var A, B: LongBool; Short: ByteBool; Word: WordBool; Plain: Boolean; I: Integer;
+function Raw(const X: LongBool): Integer; begin Move(X, Result, 4) end;
+begin
+  I := 5;
+  A := True; Write(Raw(A), ' '); A := I = 5; Write(Raw(A), ' '); A := I = 4; Write(Raw(A), ' ');
+  A := LongBool(2); Write(Raw(A), ' '); A := LongBool(I); WriteLn(Raw(A), ' ', Raw(Fixed.Long), ' ', Ord(Fixed.Short));
+  Short := A; Word := WordBool(LongBool(256)); Plain := A; WriteLn(Ord(Short), ' ', Ord(Word), ' ', Ord(Plain));
+  A := LongBool(2); B := LongBool(4);
+  WriteLn(A = True, ' ', A = B, ' ', A <> B, ' ', A and B, ' ', A xor B, ' ', A > False);
+  WriteLn(Raw(not A), ' ', Raw(not LongBool(False)), ' ', Raw(A and B), ' ', Integer(ByteBool(True)));
+  case A of True: WriteLn('yes') else WriteLn('no') end
+end.
+""", "-1 -1 0 2 5 -1 -1\n-1 -1 1\nTRUE TRUE FALSE TRUE FALSE TRUE\n0 -1 -1 -1\nyes\n")
+
+
+def test_set_spans(compiler, work):
+    # Operands of different ranges combine over both of them.
+    check(compiler, work, """
+program Spans;
+{$mode delphi}
+type
+  TLow = set of 0..7; THigh = set of 8..15; TAll = set of 0..15; TFar = set of 40..47;
+  {$packset 1} TPackLow = set of 0..7; TPackHigh = set of 8..15; {$packset default}
+var X: TPackLow; Y: TPackHigh; Z: TAll; L: TLow; F: TFar; N: Integer;
+begin
+  X := [2]; Y := [11]; L := [1]; F := [41]; N := 45;
+  Z := X + Y; Write(2 in Z, ' ', 11 in Z, ' ');
+  Z := Y + X; Write(2 in Z, ' ', 11 in Z, ' ');
+  Z := X + [11]; Write(2 in Z, ' ', 11 in Z, ' ');
+  Z := Y >< X; WriteLn(2 in Z, ' ', 11 in Z);
+  WriteLn(41 in L + F, ' ', 1 in F + L, ' ', 45 in L + [N], ' ', L + F = F + L, ' ', L * F = [], ' ', F - L = F);
+  X := [];
+  WriteLn(X = Y, ' ', Y = X, ' ', X >= Y, ' ', Y <= X, ' ', X <= Y, ' ', X = [11], ' ', L <> [1, 41]);
+end.
+""", "TRUE TRUE TRUE TRUE TRUE TRUE TRUE TRUE\nTRUE TRUE TRUE TRUE TRUE TRUE\nFALSE FALSE FALSE FALSE TRUE FALSE TRUE\n")
+
+
+def test_method_value_conversion(compiler, work):
+    check(compiler, work, """
+program Convert;
+{$mode delphi}
+type
+  TSource = function(X: Integer): Integer of object;
+  TDest = function(X: Integer): Integer of object;
+  TWorker = class
+    Base: Integer;
+    function Add(X: Integer): Integer;
+    function Sub(X: Integer): Integer;
+  end;
+var A, B: TWorker; Count: Integer; P: TDest;
+function TWorker.Add(X: Integer): Integer; begin Result := Base + X end;
+function TWorker.Sub(X: Integer): Integer; begin Result := Base - X end;
+function Pick: TSource;
+begin
+  Inc(Count);
+  if Count = 1 then Result := A.Add else Result := B.Sub
+end;
+begin
+  A := TWorker.Create; A.Base := 10;
+  B := TWorker.Create; B.Base := 20;
+  P := Pick(); WriteLn(Count, ' ', P(3));
+  P := Pick(); WriteLn(Count, ' ', P(3))
+end.
+""", "1 13\n2 17\n")
+
+
+def test_const_text_alias(compiler, work):
+    # A const string keeps its value when a var parameter replaces the
+    # variable it came from, with and without another argument's effects.
+    check(compiler, work, """
+program Alias;
+{$mode delphi}
+type TBytes = array of Byte;
+var S, T: AnsiString; D, E: TBytes;
+function Zero: Integer; begin Result := 0 end;
+procedure Check(const A: AnsiString; var B: AnsiString; N: Integer);
+begin B := 'new'; WriteLn(A, ' ', B, ' ', N) end;
+procedure Pass(var A, B: AnsiString); begin Check(A, B, 1) end;
+procedure Grow(const A: TBytes; var B: TBytes);
+begin B := nil; WriteLn(Length(A), ' ', Length(B)) end;
+begin
+  S := StringOfChar('x', 3); T := S;
+  Check(S, S, 0); S := T; Check(S, S, Zero()); S := T; Pass(S, S); WriteLn(T);
+  Check(T, S, 2);
+  SetLength(D, 4); E := D; Grow(D, D); Grow(E, D)
+end.
+""", "xxx new 0\nxxx new 0\nxxx new 1\nxxx\nxxx new 2\n4 0\n4 0\n")

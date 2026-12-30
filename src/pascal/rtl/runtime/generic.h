@@ -6,7 +6,8 @@
 template<class T> constexpr bool ps_is_dynamic = false;
 template<class T> constexpr bool ps_is_dynamic<PsDyn<T>> = true;
 template<class T> int ps_compare_values(const T& a, const T& b) {
-    if constexpr (ps_is_dynamic<T>) {
+    if constexpr (std::is_same_v<T, char>) return (int)(unsigned char)a - (int)(unsigned char)b; // AnsiChar has no sign
+    else if constexpr (ps_is_dynamic<T>) {
         intptr_t n = a.size() < b.size() ? a.size() : b.size();
         int order = n ? memcmp((const void*)a.data(), (const void*)b.data(), n * sizeof(*a.data())) : 0;
         return order ? (order > 0) - (order < 0) : (a.size() > b.size()) - (a.size() < b.size());
@@ -47,7 +48,14 @@ template<class T> int32_t ps_hash_value(const T& v) {
         return (int32_t)ps_hash_bytes(&d, sizeof d);
     } else if constexpr (std::is_pointer_v<T>) return (int32_t)ps_hash_bits((uint64_t)(uintptr_t)v);
     else if constexpr (std::is_integral_v<T> || std::is_enum_v<T>) return (int32_t)ps_hash_bits((uint64_t)v);
-    else if constexpr (ps_is_dynamic<T> || requires { v.compare(v); v.data(); v.size(); })
+    else if constexpr (std::is_same_v<T, PsStr>) {
+        // Equal text can have different bytes in another code page.
+        if (v.ptr && v.code_page() != 65001) {
+            PsStr text = ps_utf8_encode(v);
+            return (int32_t)ps_hash_bytes(text.data(), text.size());
+        }
+        return (int32_t)ps_hash_bytes(v.data(), v.size());
+    } else if constexpr (ps_is_dynamic<T> || requires { v.compare(v); v.data(); v.size(); })
         return (int32_t)ps_hash_bytes(v.data(), v.size() * (intptr_t)sizeof(*v.data()));
     else return (int32_t)ps_hash_bytes(&v, sizeof(T));
 }

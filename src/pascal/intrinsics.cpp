@@ -95,6 +95,9 @@ static Optional<Expr> fold_real(Builtins& b, const String& name, X87Bits v) {
     return real_constant(b.extended, fraction);
 }
 
+static bool checked_width(const Type* t, const Mode& mode) {
+    return mode.overflow_check && t->kind == Kind::Int && t->bytes == 8;
+}
 static String flag(bool b) { return b ? "true" : "false"; }
 
 static bool file_type(Type* t) {
@@ -578,6 +581,9 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
             return action("ps_step(" + dst + "," + change + delta + ")," + std::to_string(t->low) + ","
                 + std::to_string(t->high) + ")");
         }
+        // Narrower integers step in a register that has room for the result.
+        if (intr::checked_width(t, pos->mode))
+            return action("ps_checked_step(" + dst + "," + delta + (name == "inc" ? ",false)" : ",true)"));
         return action("((" + dst + ")" + op + "(" + delta + "))");
     }
     if (name == "ord" || name == "chr" || name == "succ" || name == "pred" || name == "odd" || name == "upcase") {
@@ -619,6 +625,8 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
             return pure(to, "ps_checked_cast<" + to->cpp + ">(ps_ordinal(" + x + ")" + (step == 1 ? "+1," : "-1,")
                 + std::to_string(t->low) + "," + std::to_string(t->high) + ")");
         if (a.constant) return ordinal_value(to, i64(u64(a.value) + u64(step)), false);
+        if (step && intr::checked_width(t, pos->mode))
+            return pure(to, String(step > 0 ? "ps_checked_add<" : "ps_checked_sub<") + to->cpp + ">(" + x + ",1)");
         String v = t == b.ch ? "((unsigned char)(" + x + "))" : "(" + x + ")";
         return pure(to, "((" + to->cpp + ")(" + v + (step ? step == 1 ? "+1" : "-1" : "") + "))");
     }
@@ -647,12 +655,13 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         }
         if (pc && name == "sqr" && t->real())
             return pure(r, (mode.compact ? "ps_pc_shared_sqr((" : "ps_pc_sqr((") + x + "))", 1);
-        String fn = name == "abs" ? "ps_abs" : "ps_sqr";
+        String fn = name == "sqr" ? "ps_sqr" : intr::checked_width(r, pos->mode) ? "ps_checked_abs" : "ps_abs";
         return pure(r, fn + "((" + r->cpp + ")(" + x + "))", name == "abs" && !t->real() ? 0xcc0 : 1);
     }
     if (name == "round" || name == "trunc") {
         numeric();
         if (a.real) if (auto folded = intr::fold_real(b, name, *a.real)) return *folded;
+        if (t->kind == Kind::Int) return convert(a, b.i64); // exact, unlike a Double
         return pure(b.i64, "ps_" + name + "(" + x + ")", 0x1c03);
     }
     if (name == "sin" || name == "cos" || name == "arctan" || name == "ln" || name == "exp"
@@ -889,8 +898,13 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
         String code = as(0, s);
         if (name == "pos")
             return pure(b.i64, "ps_pos(" + code + "," + as(1, s) + (n > 2 ? "," + integer(2) : "") + ")");
-        for (usize i = 1; i < n; ++i) code = "ps_concat(" + code + "," + as(i, s) + ")";
-        return pure(s, code);
+        // Two operands are only read by the join. From three on, each keeps
+        // the value it had before the next one was evaluated.
+        if (n == 1) return pure(s, code);
+        if (n == 2) return pure(s, "ps_concat(" + code + "," + as(1, s) + ")");
+        Expr sum = convert(args[0], s);
+        for (usize i = 1; i < n; ++i) sum = concatenate(std::move(sum), args[i], s);
+        return sum;
     }
     if (name == "stringofchar") {
         exact(2);
@@ -933,7 +947,16 @@ Expr Parser::intrinsic(const String& name, Vec<Expr> args, At at) {
     }
     if (name == "utf8encode" || name == "utf8decode") {
         exact(1);
-        return convert(a, name == "utf8encode" ? b.str : b.wide);
+        // The operation names the encoding, whatever the default code page
+        // is or a narrow operand is marked with.
+        bool encode = name == "utf8encode";
+        if (a.literal && t->str()) {
+            Expr text = convert(a, encode ? b.str : b.wide);
+            text.typed_text = encode;
+            return text;
+        }
+        if (encode) return pure(b.str, "ps_utf8_encode(" + as(0, wide_text(t) ? b.wide : b.str) + ")");
+        return pure(b.wide, "ps_utf8_decode(" + as(0, b.str) + ")");
     }
     fail("unknown intrinsic '" + name + "'");
 }

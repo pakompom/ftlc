@@ -162,10 +162,10 @@ Expr Parser::unary(At at, Expr e) {
         if (t->kind != Kind::Int && t->kind != Kind::Bool) error(*at, "expected integer or Boolean after 'not'");
         bool logical = t->kind == Kind::Bool;
         if (e.constant) {
-            if (logical) return ordinal_value(t, !e.value);
+            if (logical) return ordinal_value(t, e.value ? 0 : t->wide_bool() ? -1 : 1);
             return ordinal_value(t->uns && t->bytes == 8 ? b.u64 : b.i64, ~e.value, false);
         }
-        e.code = "((" + t->cpp + ")" + (logical ? "!" : "~") + "(" + e.code + "))";
+        e.code = "((" + t->cpp + ")" + (t->wide_bool() ? "-!" : logical ? "!" : "~") + "(" + e.code + "))";
         e.nonnegative = false;
         e.demand.score |= t->bytes == 8 ? 0xc00 : 0x44;
         return e;
@@ -215,6 +215,7 @@ String Concat::list() const {
 Expr Parser::concatenate(Expr left, Expr right, Type* t) {
     if (left.literal && right.literal) {
         Expr out = c.text(left.text + right.text);
+        out.typed_text = !t->wide && (left.typed_text || right.typed_text);
         return t->wide ? convert(std::move(out), t) : out;
     }
     auto plan = std::make_shared<Concat>();
@@ -235,10 +236,20 @@ Expr Parser::concatenate(Expr left, Expr right, Type* t) {
         } else plan->parts.push_back({e.code, e.literal});
     };
     bool effect = left.effect || right.effect, runtime = (!left.effect || left.runtime_call) && (!right.effect || right.runtime_call);
+    // As the reference compiler does, a sum of only two reads a variable on
+    // the left after evaluating the right. In a longer one it is saved first.
+    String late;
+    if (left.lvalue && left.type == t && !left.effect && !left.borrow && right.effect && !right.runtime_call && !right.concat)
+        late = left.code;
     append(std::move(left));
     append(std::move(right));
-    String sum = "ps_concat<" + String(t->wide ? "char16_t" : "char") + ">(" + plan->list() + ")";
-    Expr out(t, plan->prefix.empty() ? std::move(sum) : sequenced(plan->prefix, sum));
+    String join = "ps_concat<" + String(t->wide ? "char16_t" : "char") + ">(";
+    String sum = join + plan->list() + ")";
+    if (!late.empty()) {
+        String name = fresh();
+        sum = sequenced("auto " + name + "=(" + plan->parts[1].code + ");", join + "{" + late + "," + name + "})");
+    } else if (!plan->prefix.empty()) sum = sequenced(plan->prefix, sum);
+    Expr out(t, std::move(sum));
     out.effect = effect;
     out.runtime_call = effect && runtime;
     out.concat = std::move(plan);
@@ -430,7 +441,24 @@ Expr Parser::binary(At at, Expr left, Expr right) {
               op == "<>" || op == "<=" || op == ">=")) invalid();
         Type *a = left.set_base(b.set), *b_elem = right.set_base(b.set);
         if (a == b.untyped || b_elem == b.untyped || (a && b_elem && !compatible_ordinal(a, b_elem))) invalid();
-        Type* t = l == b.set ? r : r == b.set ? l : l->bytes >= r->bytes ? l : r;
+        // Members beyond the left operand cannot be in a difference, nor any
+        // that one operand lacks in an intersection. Otherwise the result
+        // needs a type with room for both.
+        auto holds = [&](Type* t, const Expr& e) {
+            i64 first = e.type->first_bit, last = first + 8 * e.type->bytes - 1;
+            if (e.type == b.set && e.text.size() == 32) {
+                while (first <= last && !(u8(e.text[first / 8]) >> (first % 8) & 1)) ++first;
+                while (first <= last && !(u8(e.text[last / 8]) >> (last % 8) & 1)) --last;
+            } else if (e.type == b.set && e.set_element && e.set_element->kind == Kind::Enum) {
+                last = min(last, e.set_element->high);
+            }
+            return first > last || (first >= t->first_bit && last < t->first_bit + 8 * t->bytes);
+        };
+        Type* t = b.set;
+        if (op == "-") t = l;
+        else if (op == "*") t = l->bytes <= r->bytes ? l : r;
+        else if (r != b.set && holds(r, left) && (l == b.set || l->bytes < r->bytes || !holds(l, right))) t = r;
+        else if (l != b.set && holds(l, right)) t = l;
         String x = l == t ? left.code : t->cpp + "(" + left.code + ")";
         String y = r == t ? right.code : t->cpp + "(" + right.code + ")";
         auto out = result(cmp ? b.boolean : t, infix(x, y));
@@ -453,6 +481,11 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     bool array_compare = cmp && (l->kind == Kind::Array || r->kind == Kind::Array);
     if (l->str() || r->str() || ((op == "+" || array_compare) && text_operand(l) && text_operand(r))) {
         if ((!cmp && op != "+") || !text_operand(l) || !text_operand(r)) invalid();
+        // A literal keeps all its characters until it is stored.
+        if (cmp)
+            for (Expr* e : {&left, &right})
+                if (e->literal && e->type->kind == Kind::ShortString) *e = c.text(e->text);
+        l = left.type, r = right.type;
         if (cmp && l->kind == Kind::ShortString && r->kind == Kind::ShortString)
             return result(b.boolean, "((" + left.code + ").compare(" + right.code + ")" + cpp + "0)");
         if (cmp && (op == "=" || op == "<>")) {
@@ -606,6 +639,8 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     }
     if (!compatible_ordinal(l, r)) invalid();
     if (cmp) {
+        if (l->wide_bool()) left = convert(std::move(left), l = b.boolean);
+        if (r->wide_bool()) right = convert(std::move(right), r = b.boolean);
         if (left.constant && right.constant) {
             bool xn = !l->uns && left.value < 0, yn = !r->uns && right.value < 0;
             bool lt = xn != yn ? xn : u64(left.value) < u64(right.value);
@@ -629,7 +664,9 @@ Expr Parser::binary(At at, Expr left, Expr right) {
             return ordinal_value(b.boolean, op == "and" ? x && y : op == "or" ? x || y : x != y);
         }
         if (lazy) cpp = op == "and" ? "&&" : "||";
-        return result(b.boolean, "(bool)" + infix("(bool)(" + left.code + ")", "(bool)(" + right.code + ")"));
+        Expr out = result(b.boolean, "(bool)" + infix("(bool)(" + left.code + ")", "(bool)(" + right.code + ")"));
+        if (l->wide_bool() && r->wide_bool()) return convert(std::move(out), l->bytes >= r->bytes ? l : r);
+        return out;
     }
     if (l->kind != Kind::Int) invalid();
     bool shift = op == "shr" || op == "shl";

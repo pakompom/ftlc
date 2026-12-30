@@ -242,6 +242,7 @@ template<class F> struct PsMethod {
     void* data;
     PsMethod(decltype(nullptr) = nullptr) : code(nullptr), data(nullptr) {}
     PsMethod(PsCode c, void* p) : code((F)c), data(p) {}
+    template<class G> explicit PsMethod(const PsMethod<G>& m) : code((F)(PsCode)m.code), data(m.data) {}
     bool operator==(const PsMethod& x) const { return code == x.code && data == x.data; }
     bool operator==(decltype(nullptr)) const { return code == nullptr; }
     explicit operator bool() const { return code != nullptr; }
