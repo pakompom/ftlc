@@ -227,7 +227,6 @@ void Compiler::prepare_generics() {
             Scoped restore(*this);
             active_module = instance->declaration->module;
             use_type(instance->self->type);
-            active_module = user;
         }
     }
     pending_generics.clear();

@@ -41,8 +41,17 @@ static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& funct
     return count + 1;
 }
 
+static bool word(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
+
+bool mentions(StringView code, StringView name) {
+    for (usize i = 0; (i = code.find(name, i)) != StringView::npos; ++i) {
+        usize after = i + name.size();
+        if ((!i || !word(code[i - 1])) && (after == code.size() || !word(code[after]))) return true;
+    }
+    return false;
+}
+
 void Mentions::scan(StringView text) {
-    auto word = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
     for (usize i = 0; i < text.size();) {
         if (!word(text[i])) {
             ++i;
@@ -388,8 +397,18 @@ Program::Group Groups::translate(usize group) {
     // up. A private out-of-line callee contributes its prototype alone.
     UnorderedSet<Routine*> seen;
     Vec<Routine*> uses, foreign;
-    usize late = known_functions;
-    for (usize k = 0; k < body.calls.size() || late < c.functions.size();) {
+    usize late = known_functions, tables = known_types;
+    String late_tables; // of the late classes, which can be all that uses a method
+    for (usize k = 0;;) {
+        if (late == c.functions.size() && k == body.calls.size()) {
+            if (whole || tables == c.types.size()) break;
+            usize end = c.types.size();
+            Scoped restore(c);
+            c.inline_uses = &body.calls;
+            late_tables += c.emit_vtables(tables, end);
+            tables = end;
+            continue;
+        }
         if (late < c.functions.size()) {
             auto* r = c.functions[late++];
             r->late = true;
@@ -415,8 +434,6 @@ Program::Group Groups::translate(usize group) {
 
     Program::Group result;
     auto from = sources(group, uses);
-    // The tables follow the prototypes of the methods they list.
-    String late_tables = whole ? String() : c.emit_vtables(known_types, c.types.size());
     UnorderedSet<Type*> tested;
     for (auto* m : c.order)
         if (from.contains(m))

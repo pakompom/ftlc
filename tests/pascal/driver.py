@@ -1254,3 +1254,39 @@ begin P := NewShape; {body} end.
     shapes(4)
     build(2, "3 41\n")
     build(0, "3 41\n")
+
+
+def test_late_interface_dispatch(compiler, work):
+    # Only the interface table of a class that a generic body specializes
+    # refers to the inline method, which belongs to another object.
+    check(compiler, work, "program Main; uses Bases, Lists; begin WriteLn(TMaker<Integer>.Make.Value) end.", "13\n",
+          flags=("--separate",), files={"Bases.pas": """
+unit Bases;
+interface
+type
+  IRead = interface ['{11223344-2222-3333-4444-555555555556}'] function Value: Integer; end;
+  TBase = class(TInterfacedObject)
+    F: array[0..3] of Integer;
+    procedure Fill(N: Integer);
+    function Value: Integer; inline;
+  end;
+implementation
+procedure TBase.Fill(N: Integer);
+var I: Integer;
+begin for I := 0 to 3 do F[I] := N + I end;
+function TBase.Value: Integer;
+begin Result := F[0] * F[1] + F[3] - F[2] end;
+end.
+""", "Lists.pas": """
+unit Lists;
+interface
+uses Bases;
+type
+  TReader<T> = class(TBase, IRead) Item: T; end;
+  TMaker<T> = class class function Make: IRead; static; end;
+implementation
+class function TMaker<T>.Make: IRead;
+var O: TReader<TArray<T>>;
+begin O := TReader<TArray<T>>.Create; O.Fill(3); Result := O end;
+end.
+"""})

@@ -15,6 +15,9 @@ struct Compiler;
 struct Groups;
 class Preload;
 
+// Whether generated text contains a name, as a whole word.
+bool mentions(StringView code, StringView name);
+
 // The unit-level names that occur in generated text.
 class Mentions {
     UnorderedSet<StringView> names;

@@ -1102,7 +1102,7 @@ Expr Parser::expression(int min_precedence, Type* expected, Designator context) 
 static bool receives(const Expr& dest, const Expr& value) {
     Symbol* s = dest.sym;
     Routine* r = s && dest.code == s->cpp ? s->frame() : nullptr;
-    if (!r || value.code.find(s->cpp) != String::npos) return false;
+    if (!r || mentions(value.code, s->cpp)) return false;
     for (const Param& p : r->params)
         if (p.name == s->name) return p.pass == Pass::Value;
     return true;

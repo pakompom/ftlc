@@ -509,3 +509,21 @@ begin T := TTwo.Create; Two := T; One := Two; { here } end.
         reject(compiler, work, "{$mode objfpc} type I = interface " + body + " end; begin end.",
                "an interface only has methods and properties")
     reject(compiler, work, "type I = interface ['text'] end; begin end.", "expected interface GUID")
+
+
+def test_release_with_similar_names(compiler, work):
+    # A call can fill a variable directly even if its argument is a variable
+    # whose generated name starts with the same characters.
+    count = range(14)
+    check(compiler, work, """program Similar;
+type TItem = class(TInterfacedObject) N: Integer; destructor Destroy; override; end;
+destructor TItem.Destroy; begin Write(-N, ' '); inherited end;
+function Make(N: Integer): IUnknown;
+var O: TItem;
+begin O := TItem.Create; O.N := N; Result := O end;
+procedure Run;
+var A: IUnknown;
+""" + "".join(f"  V{i}: Integer;\n" for i in count) + "begin\n" +
+          "".join(f"  V{i} := {i}; A := Make(V{i}); A := nil; Write({i}, ' ');\n" for i in count) +
+          "end;\nbegin Run end.\n",
+          "".join(f"{-i} {i} " for i in count))
