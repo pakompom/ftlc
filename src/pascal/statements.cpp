@@ -82,7 +82,7 @@ struct Binder {
         if (constant && !type && value.is_constant()) {
             auto* sym = p.c.define(p.scope, names[0], Role::Const, value.type);
             sym->declared_at = 0;
-            sym->value = std::move(value);
+            sym->value = std::make_unique<Expr>(std::move(value));
             return;
         }
         if (!type) type = inferred(value, at);
@@ -198,8 +198,8 @@ struct Binder {
             if (t->kind == Kind::Enum) {
                 i64 next = t->low;
                 for (auto* entry : t->fields) {
-                    if (entry->value.value < t->low || entry->value.value > t->high) continue;
-                    if (entry->value.value != next)
+                    if (entry->value->value < t->low || entry->value->value > t->high) continue;
+                    if (entry->value->value != next)
                         error(*at, "cannot enumerate an enumeration with gaps");
                     next = i64(u64(next) + 1);
                 }

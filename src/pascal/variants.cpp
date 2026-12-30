@@ -60,10 +60,6 @@ static int integer_type(const Expr& e) {
     }
 }
 
-static bool text(const Type* t) {
-    return t->str() || t->kind == Kind::Char || ((t->kind == Kind::Pointer || t->kind == Kind::Array) && t->base && t->base->kind == Kind::Char);
-}
-
 // The type of a dynamic array's elements inside a Variant, or Empty.
 static int element_type(const Type* t) {
     switch (t->kind) {
@@ -92,7 +88,7 @@ Optional<Expr> from_value(Parser& p, Expr e) {
         if (t->currency) return make("currency", e.code);
         return make("real", std::to_string(date(t) ? holds::Date : holds::Double) + "," + e.code);
     }
-    if (text(t)) {
+    if (t->text()) {
         bool wide = t->wide || (t->base && t->base->wide);
         return make(wide ? "wide" : "text", p.convert(std::move(e), wide ? p.b.wide : p.b.str).code);
     }

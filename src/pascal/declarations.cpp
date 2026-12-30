@@ -359,9 +359,7 @@ static Type* enumeration(Parser& p, At id) {
         // is only known once the whole range has been seen.
         Symbol* sym = p.c.define(p.scope, item, Role::Const, p.b.i64);
         if (p.scope != members) members->names[item->text()] = sym;
-        sym->value = Expr(p.b.i64, std::to_string(value));
-        sym->value.constant = sym->value.demand.constant = true;
-        sym->value.value = value;
+        sym->value = std::make_unique<Expr>(ordinal_value(p.b.i64, value, false));
         entries.push_back(sym);
         lo = min(lo, value);
         hi = max(hi, value);
@@ -373,7 +371,7 @@ static Type* enumeration(Parser& p, At id) {
     t->members = members;
     for (Symbol* entry : entries) {
         entry->type = t;
-        entry->value = ordinal_value(t, entry->value.value, false);
+        *entry->value = ordinal_value(t, entry->value->value, false);
     }
     t->fields = std::move(entries);
     return t;
@@ -572,7 +570,7 @@ void constants(Parser& p, bool member) {
             if (value.type == p.b.set && value.set_base(p.b.set) == p.b.untyped)
                 error(*value.origin, "set constant requires compatible ordinal elements");
             Symbol* sym = p.c.define(p.scope, id, Role::Const, value.type);
-            sym->value = std::move(value);
+            sym->value = std::make_unique<Expr>(std::move(value));
         }
         while (hint(p)) {}
         p.expect(";");

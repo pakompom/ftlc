@@ -100,7 +100,7 @@ static bool holds_references(Type* t) {
 static String enum_names(Type* t) {
     String names = "{";
     for (auto* v : t->fields)
-        names += "{" + std::to_string(v->value.value) + "," + quoted(v->at->spelling()) + "},";
+        names += "{" + std::to_string(v->value->value) + "," + quoted(v->at->spelling()) + "},";
     return names + "}";
 }
 
@@ -140,7 +140,7 @@ static String format(Parser& p, const Expr& e, String& code, String& width, bool
     }
     if (t->str()) return "PsStr(" + x + ")";
     if (t == p.b.variant) return p.convert(Expr(t, std::move(x)), p.b.str).code;
-    if ((t->kind == Kind::Pointer || t->kind == Kind::Array) && t->base && t->base->kind == Kind::Char)
+    if (t->characters())
         return p.convert(Expr(t, std::move(x)), p.b.str).code;
     error(*at, "cannot write value of type '" + display_type(t) + "'");
 }
@@ -796,11 +796,10 @@ Expr Builtin::set_string() {
         ptr = as(1, src);
     }
     if (src != b.ptr && src != b.nil && !args[1].untyped_address &&
-        !((src->kind == Kind::Pointer || src->kind == Kind::Array) && src->base->kind == Kind::Char))
+        !src->characters())
         error(site(1), "SetString requires a character pointer or character array");
     if (src->kind == Kind::Array) ptr = "(" + ptr + ").data()";
-    if ((src->kind == Kind::Pointer || src->kind == Kind::Array) &&
-        src->base->kind == Kind::Char && src->base->wide != t->wide) {
+    if (src->characters() && src->base->wide != t->wide) {
         // Count is in source characters. Decode only those bytes/units,
         // including any embedded NULs, before converting to the target.
         return action("ps_set_transcoded(" + var(0) + "," + ptr + "," + integer(2) + ")");
@@ -885,8 +884,7 @@ Expr Builtin::repeat() {
 }
 
 Expr Builtin::terminated() {
-    bool wide = name == "widechartostring" || t->wide ||
-        ((t->kind == Kind::Pointer || t->kind == Kind::Array) && t->base && t->base->kind == Kind::Char && t->base->wide);
+    bool wide = name == "widechartostring" || t->wide || (t->characters() && t->base->wide);
     // A full fixed array or ShortString need not be NUL terminated.
     String chars = t->kind == Kind::Array || t->kind == Kind::ShortString ||
             (t->kind == Kind::Pointer && t->base->kind == Kind::Char && t->base->wide != wide)
@@ -904,7 +902,7 @@ Expr Builtin::utf8() {
         text.typed_text = encode;
         return text;
     }
-    if (encode) return pure(b.str, "ps_utf8_encode(" + as(0, wide_text(t) ? b.wide : b.str) + ")");
+    if (encode) return pure(b.str, "ps_utf8_encode(" + as(0, t->wide_text() ? b.wide : b.str) + ")");
     return pure(b.wide, "ps_utf8_decode(" + as(0, b.str) + ")");
 }
 

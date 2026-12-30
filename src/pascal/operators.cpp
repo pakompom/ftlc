@@ -128,13 +128,6 @@ Expr fold_integer(Compiler& c, At at, Type* t, const Expr& left, const Expr& rig
     return c.integer_literal(at, n);
 }
 
-bool text_operand(const Type* t) {
-    return t->str() || t->kind == Kind::Char ||
-        ((t->kind == Kind::Pointer || t->kind == Kind::Array) && t->base && t->base->kind == Kind::Char);
-}
-bool wide_text(const Type* t) {
-    return t->wide || (t->base && t->base->kind == Kind::Char && t->base->wide);
-}
 
 } // namespace
 
@@ -453,7 +446,7 @@ Expr Operation::sets() {
 }
 
 Expr Operation::text() {
-    if ((!cmp && op != "+") || !text_operand(l) || !text_operand(r)) invalid();
+    if ((!cmp && op != "+") || !l->text() || !r->text()) invalid();
     // A literal keeps all its characters until it is stored.
     if (cmp)
         for (Expr* e : {&left, &right})
@@ -468,7 +461,7 @@ Expr Operation::text() {
         if (empty_left != empty_right && other.type->kind == Kind::String)
             return result(b.boolean, "((" + other.code + ").raw()" + cpp + "nullptr)");
     }
-    Type* t = wide_text(l) || wide_text(r) ? b.wide : b.str;
+    Type* t = l->wide_text() || r->wide_text() ? b.wide : b.str;
     Expr x = convert(left, t), y = convert(right, t);
     return result(cmp ? b.boolean : t, infix(x.code, y.code));
 }
@@ -723,7 +716,7 @@ Expr Operation::emit(bool real) {
     if (op == "+" && mode.array_operators && (l->kind == Kind::Dynamic || r->kind == Kind::Dynamic)) return join_arrays();
     if (l->kind == Kind::Set || r->kind == Kind::Set) return sets();
     bool array_compare = cmp && (l->kind == Kind::Array || r->kind == Kind::Array);
-    if (l->str() || r->str() || ((op == "+" || array_compare) && text_operand(l) && text_operand(r))) return text();
+    if (l->str() || r->str() || ((op == "+" || array_compare) && l->text() && r->text())) return text();
     if (cmp && (address_kind(l) || address_kind(r))) return compare_addresses();
     if ((op == "+" || op == "-") && (l->kind == Kind::Pointer || r->kind == Kind::Pointer || l == b.nil)) return offset_pointer();
     if (real) return reals();
@@ -797,9 +790,9 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         if (first) return project(std::move(out), {std::move(x), std::move(y)}, {xn, yn});
         return project(std::move(out), {std::move(y), std::move(x)}, {yn, xn});
     }
-    if (op == "+" && first && (l->str() || r->str() || (text_operand(l) && text_operand(r))) &&
-        text_operand(l) && text_operand(r) && !left.is_type && !right.is_type) {
-        Expr out = concatenate(std::move(left), std::move(right), wide_text(l) || wide_text(r) ? b.wide : b.str);
+    if (op == "+" && first && (l->str() || r->str() || (l->text() && r->text())) &&
+        l->text() && r->text() && !left.is_type && !right.is_type) {
+        Expr out = concatenate(std::move(left), std::move(right), l->wide_text() || r->wide_text() ? b.wide : b.str);
         out.demand = demand;
         return out;
     }

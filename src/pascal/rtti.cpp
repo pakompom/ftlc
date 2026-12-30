@@ -59,9 +59,9 @@ static String name(const Type* t) {
 // Enumerations with gaps have no type information in FPC. The values that it
 // numbers by itself start at zero, so a later start counts as a gap.
 bool contiguous(const Type* t) {
-    i64 next = min<i64>(0, t->fields[0]->value.value);
+    i64 next = min<i64>(0, t->fields[0]->value->value);
     for (auto* v : t->fields)
-        if (v->value.value != next++) return false;
+        if (v->value->value != next++) return false;
     return true;
 }
 
@@ -155,7 +155,7 @@ struct Describer {
                 const Type* root = enumeration(t);
                 String names;
                 for (auto* v : t->fields)
-                    if (v->value.value >= t->low && v->value.value <= t->high) names += counted(v->at->spelling());
+                    if (v->value->value >= t->low && v->value->value <= t->high) names += counted(v->at->spelling());
                 names += unit_name(t);
                 return {"PsEnumeration<" + number(names.size() / 4 + 1) + ">",
                         "{" + bounds(ordinal(t->bytes, t->low >= 0), t->low, t->high, root == t ? "nullptr" : cell(const_cast<Type*>(root))) + ",\"" + names + "\"}"};

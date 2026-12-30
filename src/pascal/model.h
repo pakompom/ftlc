@@ -218,7 +218,7 @@ struct Symbol {
     Symbol* overload = nullptr;
     Symbol* ancestor = nullptr; // tail of a method group links to the nearest inherited group
     Symbol* composed = nullptr; // nested field through which this member is visible
-    Expr value;
+    Unique<Expr> value; // of a constant, or how to read untyped storage
     String init;
     bool boxed = false; // lives in its routine's shared box
     String box_reference() const;
@@ -345,6 +345,9 @@ struct Type {
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
     bool real() const { return kind == Kind::Float; }
     bool str() const { return kind == Kind::String || kind == Kind::ShortString; }
+    bool characters() const { return (kind == Kind::Pointer || kind == Kind::Array) && base && base->kind == Kind::Char; }
+    bool text() const { return str() || kind == Kind::Char || characters(); }
+    bool wide_text() const { return wide || (base && base->kind == Kind::Char && base->wide); }
     bool array() const { return kind == Kind::Array || kind == Kind::Dynamic || kind == Kind::Open; }
     bool operator_operand() const { return kind == Kind::Record || kind == Kind::Array; }
     bool record_receiver() const { return kind == Kind::Record || (kind == Kind::Helper && !base->pointer() && base->kind != Kind::Interface); }

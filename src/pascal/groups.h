@@ -7,6 +7,8 @@
 
 namespace Ftl::Pascal {
 
+inline Module* module_of(const Routine* r) { return r->scope ? r->scope->module : nullptr; }
+
 // Partitions a program into native objects. Each group is translated on its
 // own from the bound declarations, with copies of the small inline bodies it
 // takes from other groups.

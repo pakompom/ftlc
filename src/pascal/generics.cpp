@@ -130,7 +130,7 @@ generic::Instance* Compiler::instantiate(Generic* declaration, Vec<generic::Argu
             const auto& parameter = declaration->parameters[i];
             const auto& argument = instance->arguments[i];
             auto* name = define(instance->scope, parameter.at, argument.constant ? Role::Const : Role::Type, argument.type);
-            if (argument.constant) name->value = argument.value;
+            if (argument.constant) name->value = std::make_unique<Expr>(argument.value);
             else if (parameter.constraint) generic::check_constraint(*this, *instance, i, at);
         }
         Parser p(*this, instance->scope, declaration->body);

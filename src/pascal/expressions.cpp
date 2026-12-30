@@ -138,14 +138,14 @@ static Expr symbol(Parser& p, Symbol* s, At at) {
     if (s->deprecated && s->type->kind != Kind::Generic) s->warn_deprecated(at);
     if (s->role == Role::Var) s->referenced = true;
     if (s->role == Role::Const && !s->typed_const) {
-        Expr e = s->value;
+        Expr e = *s->value;
         e.origin = nullptr; // diagnose at this use, not the constant's initializer
         e.array_constructor = false; // a named set has already acquired its element domain
         e.readonly = true;
         e.invoked = false;
         return e;
     }
-    Expr e = s->value.type ? s->value : Expr(s->type, s->cpp);
+    Expr e = s->value ? *s->value : Expr(s->type, s->cpp);
     if (p.proc && p.proc->nested && (s->role == Role::Var || s->role == Role::Result || s->typed_const))
         capture_storage(p.proc, s, at);
     if (s->routine && s->routine->nested) e.origin = at;

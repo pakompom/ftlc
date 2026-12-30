@@ -68,9 +68,7 @@ static void check_operator(Parser& p, Routine* r) {
         Type* a = r->params[0].type;
         Type* b = conversion ? r->result : r->params.back().type;
         // An operator cannot replace a meaning the language already defines.
-        auto text = [](Type* t) {
-            return t->str() || t->kind == Kind::Char || ((t->array() || t->kind == Kind::Pointer) && t->base->kind == Kind::Char);
-        };
+        auto text = [](Type* t) { return t->text() || (t->array() && t->base->kind == Kind::Char); };
         bool numbers = (a->ordinal() || a->real()) && (b->ordinal() || b->real());
         bool power = op == "**"; // which has no built-in meaning
         if (!power && (numbers || (text(a) && text(b)) || (a->pointer() && (b->pointer() || b->kind == Kind::Int)) || a->kind == Kind::Set || b->kind == Kind::Set))

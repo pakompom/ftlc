@@ -718,7 +718,7 @@ void Compiler::open_routine(Scope* s, Routine* r) {
         auto* param = define(body, p.at, Role::Var, p.type, p.name);
         param->readonly = p.pass == Pass::Const || p.pass == Pass::ConstRef;
         body->vars.pop_back(); // storage belongs to the parameter
-        if (p.type == b.untyped) param->value = Expr(b.untyped, "(*(unsigned char*)" + param->cpp + ")", true);
+        if (p.type == b.untyped) param->value = std::make_unique<Expr>(b.untyped, "(*(unsigned char*)" + param->cpp + ")", true);
     }
     if (r->result != b.nothing) {
         if (auto* param = body->local("result"))
@@ -855,17 +855,20 @@ void Compiler::setup() {
     for (auto* name : {"input","stdin"}) var(name, b.text_file, "ps_input");
     for (auto* name : {"output","stdout"}) var(name, b.text_file, "ps_output");
     for (auto* name : {"erroutput","stderr"}) var(name, b.text_file, "ps_erroutput");
+    auto constant = [&](const char* name, Expr value) -> Expr& {
+        auto* sym = define(&system, nullptr, Role::Const, value.type, name);
+        sym->value = std::make_unique<Expr>(std::move(value));
+        return *sym->value;
+    };
     auto number = [&](const char* name, Type* t, i64 n) {
-        auto& e = define(&system, nullptr, Role::Const, t, name)->value;
-        e = Expr(t, std::to_string(n));
+        auto& e = constant(name, Expr(t, std::to_string(n)));
         e.value = n;
         e.constant = e.literal = e.demand.constant = true;
         if (t == b.ch) e.text += char(n);
     };
     number("nilhandle", b.u64, 0);
     auto resource = [&](const char* name, int id) {
-        auto& e = define(&system, nullptr, Role::Const, b.pchar, name)->value;
-        e = Expr(b.pchar, "((char*)(uintptr_t)" + std::to_string(id) + ")");
+        auto& e = constant(name, Expr(b.pchar, "((char*)(uintptr_t)" + std::to_string(id) + ")"));
         e.value = id;
         e.numeric_address = e.static_value = e.demand.constant = true;
     };
@@ -904,10 +907,8 @@ void Compiler::setup() {
     number("stderrorhandle", b.i32, 2);
     number("pathdelim", b.ch, '/');
     number("pathseparator", b.ch, ':');
-    auto& nl = define(&system, nullptr, Role::Const, b.str, "lineending")->value;
-    nl = text("\n");
-    auto& pi = define(&system, nullptr, Role::Const, b.extended, "pi")->value;
-    pi = Expr(b.extended, "3.14159265358979323846");
+    constant("lineending", text("\n"));
+    auto& pi = constant("pi", Expr(b.extended, "3.14159265358979323846"));
     pi.real = real_literal("3.14159265358979323846");
     pi.literal = pi.demand.constant = true;
     setup_objects();
