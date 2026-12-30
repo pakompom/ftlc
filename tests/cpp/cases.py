@@ -34,6 +34,7 @@ test_header_guard_cycle = Program("first.cpp", "main.cpp")
 test_header_relocations = Program("first.cpp", "main.cpp")
 test_header_using = Program("first.cpp", "main.cpp")
 test_mixed_header = Program("first.cpp", "second.cpp", "main.cpp", "load.c")
+test_mixed_template_members = Program("main.cpp", "body.cpp", "other.c")
 test_typedef_linkage = Program("impl.cpp", "main.cpp")
 test_typedef_declarators = Program("types.cpp")
 

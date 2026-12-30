@@ -1829,9 +1829,16 @@ void Parser::end_translation_unit() {
     poly_unit_start_ = poly_classes_.size();
     unit_member_defs_ = false;
     define_decl_only_instances();
+    bool group_end = unit_langs_ ? lang_at(pos_ - 1) != lang_at(pos_) || !lang_at(pos_ - 1) : !cxx();
+    if (group_end && cxx()) {
+        // The driver groups C++ inputs before C. Give members awaiting a
+        // definition in another unit the same final pass as a C++-only
+        // build, before the language switch drops their header declarations.
+        Override finish(program_end_, true);
+        define_decl_only_instances();
+    }
     if (!contracts_.empty()) check_undefined_contracts();
     finish_noproto_calls(false);
-    bool group_end = unit_langs_ ? lang_at(pos_ - 1) != lang_at(pos_) || !lang_at(pos_ - 1) : !cxx();
     if (group_end) {
         // The group logs remember the original declarations. Remove the
         // current copies and their aliases before switching languages.
