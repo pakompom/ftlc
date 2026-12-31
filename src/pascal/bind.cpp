@@ -427,15 +427,10 @@ Type* Compiler::integer(int bytes, bool uns) {
 }
 
 Native native(const Type* t) {
-    StringView name = t->cpp;
-    if (name == "double") return {8, false, true};
-    if (name == "float") return {4, false, true};
-    if (name == "bool" || name == "char" || name == "char16_t") return {4};
-    bool uns = name.starts_with('u');
-    if (uns) name.remove_prefix(1);
-    if (name == "int64_t") return {8, uns};
-    if (name == "int32_t") return {4, uns};
-    return name == "int16_t" || name == "int8_t" ? Native{4} : Native{};
+    if (t->real() && !t->currency) return {u8(t->bytes), false, true};
+    if (!t->ordinal()) return {};
+    // Integer promotion converts all smaller ordinals to signed int.
+    return t->bytes < 4 ? Native{4} : Native{u8(t->bytes), t->uns};
 }
 
 Native common(Native a, Native b) {
@@ -447,15 +442,15 @@ Native common(Native a, Native b) {
 // A literal of exactly the given type. Int and unsigned literals already
 // have the type of the 32-bit integers.
 Code number_code(const Type* t, i64 value) {
-    const String& type = t->cpp;
-    if (type == "bool") return cpp::flag(value);
+    if (t->native_bool()) return cpp::flag(value);
     if (t->kind == Kind::Bool && !t->wide_bool()) value = value != 0;
-    if (type == "uint32_t") return cpp::number(cpp::literal_unsigned, value);
+    bool word32 = t->ordinal() && t->bytes == 4;
+    if (word32 && t->uns) return cpp::number(cpp::literal_unsigned, value);
     if (t->kind == Kind::Char && !t->wide && value >= ' ' && value < 127 && value != '\'' && value != '\\')
         return cpp::number(cpp::literal_char, value);
     bool small = fits_int(t, value);
     Code number = cpp::number(small ? cpp::literal_int : cpp::literal_wide, value);
-    return small && type == "int32_t" ? number : cpp::cast(t, number, native(t).bytes != 0);
+    return small && word32 ? number : cpp::cast(t, number, native(t).bytes != 0);
 }
 
 // In comparisons and subscripts no destination requires an exact storage type.

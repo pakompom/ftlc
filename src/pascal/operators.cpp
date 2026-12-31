@@ -178,7 +178,7 @@ Expr Parser::unary(At at, Expr e) {
         e.code = cpp::prefix(logical ? '!' : '~', e.code);
         if (t->wide_bool()) e.code = cpp::prefix('-', e.code);
         // Both operators can produce a different type from their operand.
-        if (logical ? t->cpp != "bool" : t->bytes < 4) e.code = cpp::cast(t, e.code, true);
+        if (logical ? !t->native_bool() : t->bytes < 4) e.code = cpp::cast(t, e.code, true);
         e.nonnegative = false;
         e.demand.score |= t->bytes == 8 ? 0xc00 : 0x44;
         return e;
@@ -535,9 +535,7 @@ Expr Operation::reals() {
     if ((l->kind != Kind::Int && !l->real()) || (r->kind != Kind::Int && !r->real()) ||
         (!cmp && op != "+" && op != "-" && op != "*" && op != "/" && !(exact && (op == "div" || op == "mod")))) invalid();
     auto x = real_value(left), y = real_value(right);
-    // Only floating-point operands other than Currency determine precision.
-    auto wide_real = [](Type* t) { return t->real() && !t->currency && t->bytes == 8; };
-    bool single = !mode.pc24 && !mode.excess_precision && !wide_real(l) && !wide_real(r) &&
+    bool single = !mode.pc24 && !mode.excess_precision && !l->wide_real() && !r->wide_real() &&
         ((l->real() && !l->currency) || (r->real() && !r->currency));
     if (x && y) {
         if (cmp) {
@@ -610,8 +608,8 @@ Expr Operation::reals() {
         return result(b.extended, split ? cpp::compute(fn, {xa, ya, xt, yt}) : cpp::compute(fn, {xa, ya}));
     }
     // Preserve the first wide real operand's declared type, e.g. TDateTime.
-    Type* named = wide_real(l) ? l : r;
-    if (!wide_real(named) || !named->alias_of) named = b.extended;
+    Type* named = l->wide_real() ? l : r;
+    if (!named->wide_real() || !named->alias_of) named = b.extended;
     return result(cmp ? b.boolean : named, compute(xa, ya, {8, false, true}));
 }
 
@@ -624,7 +622,7 @@ Expr Operation::compare_ordinals() {
         bool eq = xn == yn && left.value == right.value;
         return ordinal_value(b.boolean, constant_compare(op, eq, lt, !lt && !eq));
     }
-    if (l->cpp == r->cpp && (op == "=" || op == "<>") && !left.constant && !right.constant)
+    if (l->bytes == r->bytes && l->uns == r->uns && (op == "=" || op == "<>") && !left.constant && !right.constant)
         return result(b.boolean, infix(left.code, right.code));
     Operand x(left), y(right);
     // Widen if the common type is unsigned and an operand can be negative.
@@ -645,7 +643,7 @@ Expr Operation::logic() {
     }
     if (lazy) symbol = op == "and" ? "&&" : "||";
     else if (op == "xor") symbol = "!=";
-    auto truth = [](const Expr& e) { return e.type->cpp == "bool" ? e.code : cpp::cast("bool", e.code); };
+    auto truth = [](const Expr& e) { return e.type->native_bool() ? e.code : cpp::cast("bool", e.code); };
     Code value = infix(truth(left), truth(right));
     Expr out = result(b.boolean, lazy || op == "xor" ? value : cpp::cast("bool", value));
     if (l->wide_bool() && r->wide_bool()) return convert(std::move(out), l->bytes >= r->bytes ? l : r);

@@ -313,18 +313,23 @@ end.
 
 def test_sized_booleans(compiler, work):
     check(compiler, work, """{$mode objfpc}
+type TFlag = type Boolean; TMask = type LongBool;
 var a: Boolean16; b: Boolean64; c: QWordBool; d: Boolean32; e: Boolean; w: Word;
+    Flag: TFlag; Mask: TMask;
 procedure P(x: Boolean); begin Write(x,' ') end;
 begin
   a := True; b := a; c := b; d := not c; e := d;
   WriteLn(a, b, c, d, e, SizeOf(a), SizeOf(b), SizeOf(c), SizeOf(d)); w := Word(a); WriteLn(w, ' ', Ord(b), ' ', Ord(c), ' ', Ord(High(Boolean16)), ' ', Ord(High(QWordBool)));
   P(a); P(b and d); a := 3 > 4; if a or b then WriteLn('or'); if a = e then WriteLn('eq'); WriteLn(a and b, a xor b, Ord(Succ(a)));
+  Flag := not e; Mask := Flag;
+  WriteLn(Ord(Flag), ' ', Ord(Mask), ' ', Flag and Mask);
 end.
 """, """TRUETRUETRUEFALSEFALSE2884
 1 1 -1 1 9223372036854775807
 TRUE FALSE or
 eq
 FALSETRUE1
+1 -1 TRUE
 """)
 
 

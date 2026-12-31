@@ -702,7 +702,7 @@ Expr Builtin::real_function() {
     if (!pc && name == "sqrt" && t->real() && t->bytes == 4 && !a.real) return pure(b.single, cpp::compute("std::sqrt", {x}), 1);
     // The PC24 helpers return float for a value recorded as Extended, which
     // would select the float overload.
-    bool wide = t->cpp == "double" && (!pc || a.lvalue);
+    bool wide = t->wide_real() && (!pc || a.lvalue);
     Vec<Code> list{wide ? x : cpp::cast(b.extended, x)};
     if (pc && name == "exp" && a.real) list.push_back(real_code(real_residual(*a.real, x87_to_f64(*a.real))));
     return pure(b.extended, cpp::compute(fn, list), 1);

@@ -321,6 +321,7 @@ struct Type {
     bool reference = false; // counted closure, "reference to function"
     bool nested = false; // routine with its enclosing frame
     bool late = false; // created while binding a routine body
+    bool native_bool() const { return kind == Kind::Bool && uns && bytes == 1; }
     // ByteBool, WordBool and LongBool treat any nonzero value as true.
     // Converting Boolean True sets all bits.
     bool wide_bool() const { return kind == Kind::Bool && !uns; }
@@ -354,6 +355,7 @@ struct Type {
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
     bool real() const { return kind == Kind::Float; }
     bool byte_string() const { return kind == Kind::String && !wide; }
+    bool wide_real() const { return real() && !currency && bytes == 8; }
     bool str() const { return kind == Kind::String || kind == Kind::ShortString; }
     bool characters() const { return (kind == Kind::Pointer || kind == Kind::Array) && !element_bits && base && base->kind == Kind::Char; }
     bool text() const { return str() || kind == Kind::Char || characters(); }

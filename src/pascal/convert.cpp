@@ -585,11 +585,11 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         // the bits. Use integer storage so C++ bool cannot normalize a byte.
         if (cast && t->bytes == from->bytes)
             return hard_cast(cpp::cast(c.integer(t->bytes, t->uns), e.code));
-        Code value = from->cpp == "bool" ? e.code : cpp::cast("bool", e.code);
+        Code value = from->native_bool() ? e.code : cpp::cast("bool", e.code);
         // Ord uses the Boolean's storage type. Keep its width even when
         // true is 1 (Boolean16/32/64) rather than -1 (WordBool etc.).
         if (t->wide_bool()) value = cpp::prefix('-', value);
-        if (t->cpp != "bool") value = cpp::cast(t, value, true);
+        if (!t->native_bool()) value = cpp::cast(t, value, true);
         return result(value);
     }
     if (t->ordinal() && e.constant) {
