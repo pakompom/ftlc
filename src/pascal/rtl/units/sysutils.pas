@@ -578,7 +578,8 @@ function SetCurrentDir(const Path: string): Boolean; external name 'ps_set_curre
 function CreateDir(const Path: string): Boolean; external name 'ps_create_dir';
 function RemoveDir(const Path: string): Boolean; external name 'ps_remove_dir';
 function DirectoryExists(const Path: string): Boolean; external name 'ps_directory_exists';
-function ExpandFileName(const Path: string): string; external name 'ps_expand_file_name';
+function ExpandFileName(const Path: string): string; overload; external name 'ps_expand_file_name';
+function ExpandFileName(const Path,BasePath: string): string; overload; external name 'ps_expand_file_name_at';
 function IncludeTrailingPathDelimiter(const Path: string): string;
 function ExcludeTrailingPathDelimiter(const Path: string): string;
 function IncludeTrailingBackslash(const Path: string): string;
@@ -612,6 +613,7 @@ function FindFirst(const Pattern: UnicodeString; Attr: Integer; out Entry: TUnic
 function FindNext(var Entry: TUnicodeSearchRec): Integer; overload;
 procedure FindClose(var Entry: TUnicodeSearchRec); overload;
 function Now: TDateTime; external name 'ps_now';
+function NowUTC: TDateTime; external name 'ps_now_utc';
 function Date: TDateTime;
 function Time: TDateTime;
 function IsLeapYear(Year: Word): Boolean;

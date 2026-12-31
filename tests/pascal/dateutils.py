@@ -113,6 +113,7 @@ program Dates;
 uses SysUtils, DateUtils;
 var A,B: TDateTime; Y,M,D: Word;
 begin
+  if Abs(DateTimeToUnix(NowUTC,True)-DateTimeToUnix(Now,False)) > 5 then Halt(1);
   A := EncodeDateTime(1899,12,29,23,59,59,999);
   B := IncMilliSecond(A);
   WriteLn(DateToISO8601(A),' ',DateToISO8601(B),' ',Round(TimeOf(A)*MSecsPerDay));

@@ -7,6 +7,10 @@ program PathDelimiters;
 uses SysUtils;
 const Delims = '/'+DriveDelim;
 begin
+  if ExpandFileName('../child/', '/a/b') <> '/a/child/' then Halt(1);
+  if ExpandFileName('/file', '/a/b') <> '/file' then Halt(2);
+  if ExpandFileName('file', 'relative') <> 'relative/file' then Halt(3);
+  if ExpandFileName('', '/a/b') <> '/a/b/' then Halt(4);
   WriteLn(Length(System.DriveSeparator),' ',Length(SysUtils.DriveDelim),
           ' ',Ord(SysUtils.PathSep),' ',Ord(System.ExtensionSeparator),' ',LastDelimiter(Delims,'foo/bar'))
 end.

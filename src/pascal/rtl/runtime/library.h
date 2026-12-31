@@ -505,30 +505,42 @@ PS_RTL PsStr ps_current_dir() {
 }
 
 // Normalize lexically because realpath requires the path to exist.
-PS_RTL PsStr ps_expand_file_name(PsStr p) {
-    if (p[0]!='/') p=ps_current_dir()+PsStr("/")+p;
+PS_LOCAL PsStr ps_expand_path(PsStr p,const PsStr* base) {
+    auto separator = [](char c) { return c=='/' || c=='\\'; };
+    if (p[0]=='~' && (p.size()==1 || separator(p[1]))) {
+        if (const char* home=getenv("HOME")) p=PsStr(home)+ps_copy(p,2);
+    }
+    if (!separator(p[0])) p=(base ? *base : ps_current_dir())+PsStr("/")+p;
     PsStr r;
     r.resize(p.size()+1);
     char* dest=r.data();
-    intptr_t len=1, i=0;
+    intptr_t prefix=separator(p[0]) ? 1 : 0;
+    intptr_t len=prefix, root=len, i=0;
     dest[0]='/';
     while (i<p.size()) {
-        if (p[i]=='/') { ++i; continue; }
+        if (separator(p[i])) { ++i; continue; }
         intptr_t start=i;
-        while (i<p.size() && p[i]!='/') ++i;
+        while (i<p.size() && !separator(p[i])) ++i;
         intptr_t n=i-start;
         if (n==1 && p[start]=='.') continue;
-        if (n==2 && p[start]=='.' && p[start+1]=='.') {
-            while (len>1 && dest[--len]!='/') {}
+        bool parent=n==2 && p[start]=='.' && p[start+1]=='.';
+        if (parent && (len>root || prefix)) {
+            while (len>root && dest[--len]!='/') {}
         } else {
-            if (len>1) dest[len++]='/';
+            if (len>prefix) dest[len++]='/';
             memcpy(dest+len,p.data()+start,n);
             len+=n;
+            // A relative base may start with unresolved parent segments.
+            if (parent) root=len;
         }
     }
-    if (len>1 && p[p.size()-1]=='/') dest[len++]='/';
+    if (len>prefix && separator(p[p.size()-1])) dest[len++]='/';
     r.resize(len);
     return r;
+}
+PS_RTL PsStr ps_expand_file_name(const PsStr& p) { return ps_expand_path(p,nullptr); }
+PS_RTL PsStr ps_expand_file_name_at(const PsStr& p,const PsStr& base) {
+    return ps_expand_path(p,&base);
 }
 
 struct PsSearch {
@@ -611,11 +623,13 @@ PS_RTL int64_t ps_date_to_unix(double value,bool utc) {
 PS_RTL double ps_unix_to_date(int64_t seconds,bool utc) {
     return ps_serial_date((utc ? seconds : ps_local_seconds(seconds))*1000);
 }
-PS_RTL double ps_now() {
+PS_LOCAL double ps_read_clock(bool utc) {
     struct timespec t{};
     clock_gettime(CLOCK_REALTIME,&t);
-    return ps_serial_date(ps_local_seconds(t.tv_sec)*1000+t.tv_nsec/1000000);
+    return ps_serial_date((utc ? t.tv_sec : ps_local_seconds(t.tv_sec))*1000+t.tv_nsec/1000000);
 }
+PS_RTL double ps_now() { return ps_read_clock(false); }
+PS_RTL double ps_now_utc() { return ps_read_clock(true); }
 PS_RTL int ps_compare_date(double a,double b) {
     int64_t x=ps_epoch_ms(a), y=ps_epoch_ms(b);
     return (x>y)-(x<y);
