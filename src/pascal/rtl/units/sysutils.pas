@@ -135,6 +135,45 @@ type
   TTimeStamp = record
     Time, Date: LongInt
   end;
+  TAnsiStringBuilder = class
+  public type
+    TCharEnumerator = record
+      Builder: TAnsiStringBuilder;
+      Index: Integer;
+      function MoveNext: Boolean;
+      function GetCurrent: AnsiChar;
+      property Current: AnsiChar read GetCurrent;
+    end;
+  private
+    FData: array of AnsiChar;
+    FCount: Integer;
+    function GetCapacity: Integer;
+    procedure Reserve(Extra: SizeInt);
+    function GetChar(Index: Integer): AnsiChar;
+    procedure SetChar(Index: Integer; Value: AnsiChar);
+    function AppendBytes(Source: PAnsiChar; Count: SizeInt): TAnsiStringBuilder;
+  public
+    constructor Create(InitialCapacity: Integer = 64);
+    function Append(Value: AnsiChar): TAnsiStringBuilder; overload;
+    function Append(const Value: AnsiString): TAnsiStringBuilder; overload;
+    function Append(const Value: array of AnsiChar): TAnsiStringBuilder; overload;
+    function Append(const Value: array of AnsiChar; Start, Count: Integer): TAnsiStringBuilder; overload;
+    function AppendFormat(const Fmt: string; const Args: array of const): TAnsiStringBuilder;
+    procedure Clear;
+    function Remove(Start, Count: Integer): TAnsiStringBuilder;
+    function Replace(const OldValue, NewValue: string): TAnsiStringBuilder; overload;
+    function Replace(const OldValue, NewValue: string; Start, Count: Integer): TAnsiStringBuilder; overload;
+    function Equals(Other: TAnsiStringBuilder): Boolean; reintroduce;
+    function GetEnumerator: TCharEnumerator;
+    function ToString: AnsiString; overload; override;
+    function ToString(UpdateCapacity: Boolean): AnsiString; overload;
+    function ToString(Start, Count: Integer): AnsiString; overload;
+    property Length: Integer read FCount;
+    property Capacity: Integer read GetCapacity;
+    property Chars[Index: Integer]: AnsiChar read GetChar write SetChar; default;
+  end;
+  TStringBuilder = TAnsiStringBuilder;
+
   TStringHelper = record helper for string
     function Trim: string;
     function TrimLeft: string;
@@ -1537,6 +1576,128 @@ function WideFormat(const Fmt: WideString; const Args: array of const): WideStri
 begin Result := UnicodeFormat(Fmt,Args,DefaultFormatSettings) end;
 function WideFormat(const Fmt: WideString; const Args: array of const; const Settings: TFormatSettings): WideString;
 begin Result := FormatText<UnicodeString>(Fmt,Args,Settings) end;
+procedure CheckTextRange(Start, Count, Limit: SizeInt);
+begin
+  if (Start < 0) or (Count < 0) or (Count > Limit-Start) then
+    raise ERangeError.Create('String builder index out of range')
+end;
+
+constructor TAnsiStringBuilder.Create(InitialCapacity: Integer);
+begin
+  if InitialCapacity < 0 then raise EArgumentOutOfRangeException.Create('Negative capacity');
+  SetLength(FData,InitialCapacity)
+end;
+function TAnsiStringBuilder.GetCapacity: Integer;
+begin Result := System.Length(FData) end;
+procedure TAnsiStringBuilder.Reserve(Extra: SizeInt);
+var N: SizeInt;
+begin
+  if Extra > High(Integer)-FCount then raise ERangeError.Create('String builder capacity exceeded');
+  N := System.Length(FData);
+  if Extra <= N-FCount then Exit;
+  N := N*2;
+  if N < 64 then N := 64;
+  if N < FCount+Extra then N := FCount+Extra;
+  if N > High(Integer) then N := High(Integer);
+  SetLength(FData,N)
+end;
+function TAnsiStringBuilder.GetChar(Index: Integer): AnsiChar;
+begin
+  CheckTextRange(Index,1,FCount);
+  Result := FData[Index]
+end;
+procedure TAnsiStringBuilder.SetChar(Index: Integer; Value: AnsiChar);
+begin
+  CheckTextRange(Index,1,FCount);
+  FData[Index] := Value
+end;
+function TAnsiStringBuilder.Append(Value: AnsiChar): TAnsiStringBuilder;
+begin
+  if FCount = System.Length(FData) then Reserve(1);
+  FData[FCount] := Value;
+  Inc(FCount);
+  Result := Self
+end;
+function TAnsiStringBuilder.AppendBytes(Source: PAnsiChar; Count: SizeInt): TAnsiStringBuilder;
+begin
+  if Count > 0 then begin
+    Reserve(Count);
+    Move(Source^,FData[FCount],Count);
+    Inc(FCount,Count)
+  end;
+  Result := Self
+end;
+function TAnsiStringBuilder.Append(const Value: AnsiString): TAnsiStringBuilder;
+begin Result := AppendBytes(PAnsiChar(Value),System.Length(Value)) end;
+function TAnsiStringBuilder.Append(const Value: array of AnsiChar): TAnsiStringBuilder;
+var N: SizeInt;
+begin
+  N := 0;
+  while (N < System.Length(Value)) and (Value[N] <> #0) do Inc(N);
+  Result := Append(Value,0,N)
+end;
+function TAnsiStringBuilder.Append(const Value: array of AnsiChar; Start, Count: Integer): TAnsiStringBuilder;
+begin
+  CheckTextRange(Start,Count,System.Length(Value));
+  if Count = 0 then Exit(Self);
+  Result := AppendBytes(@Value[Start],Count)
+end;
+function TAnsiStringBuilder.AppendFormat(const Fmt: string; const Args: array of const): TAnsiStringBuilder;
+begin Result := Append(Format(Fmt,Args)) end;
+procedure TAnsiStringBuilder.Clear;
+begin FCount := 0 end;
+function TAnsiStringBuilder.Equals(Other: TAnsiStringBuilder): Boolean;
+begin
+  Result := (Other <> nil) and (FCount = Other.FCount) and
+    ((FCount = 0) or CompareMem(@FData[0],@Other.FData[0],FCount))
+end;
+function TAnsiStringBuilder.Remove(Start, Count: Integer): TAnsiStringBuilder;
+begin
+  CheckTextRange(Start,Count,FCount);
+  Dec(FCount,Count);
+  if Start < FCount then Move(FData[Start+Count],FData[Start],FCount-Start);
+  Result := Self
+end;
+function TAnsiStringBuilder.Replace(const OldValue, NewValue: string): TAnsiStringBuilder;
+begin Result := Replace(OldValue,NewValue,0,FCount) end;
+function TAnsiStringBuilder.Replace(const OldValue, NewValue: string; Start, Count: Integer): TAnsiStringBuilder;
+var Text: string; N, Tail: SizeInt;
+begin
+  if OldValue = '' then raise EArgumentException.Create('Empty search string');
+  Text := StringReplace(ToString(Start,Count),OldValue,NewValue,[rfReplaceAll]);
+  N := System.Length(Text);
+  if N > Count then Reserve(N-Count);
+  Tail := FCount-Start-Count;
+  if (Tail > 0) and (N <> Count) then Move(FData[Start+Count],FData[Start+N],Tail);
+  if N > 0 then Move(Text[1],FData[Start],N);
+  FCount := Start+N+Tail;
+  Result := Self
+end;
+function TAnsiStringBuilder.ToString: AnsiString;
+begin Result := ToString(0,FCount) end;
+function TAnsiStringBuilder.ToString(UpdateCapacity: Boolean): AnsiString;
+begin
+  if UpdateCapacity then SetLength(FData,FCount);
+  Result := ToString(0,FCount)
+end;
+function TAnsiStringBuilder.ToString(Start, Count: Integer): AnsiString;
+begin
+  CheckTextRange(Start,Count,FCount);
+  if Count > 0 then SetString(Result,PAnsiChar(@FData[Start]),Count)
+end;
+function TAnsiStringBuilder.GetEnumerator: TCharEnumerator;
+begin
+  Result.Builder := Self;
+  Result.Index := -1
+end;
+function TAnsiStringBuilder.TCharEnumerator.MoveNext: Boolean;
+begin
+  Inc(Index);
+  Result := Index < Builder.Length
+end;
+function TAnsiStringBuilder.TCharEnumerator.GetCurrent: AnsiChar;
+begin Result := Builder[Index] end;
+
 function TStringHelper.Trim: string;
 begin Result := SysUtils.Trim(Self) end;
 function TStringHelper.TrimLeft: string;

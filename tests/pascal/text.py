@@ -528,3 +528,24 @@ str 7 7 7 7 7
 4.5
 setstring 122 7 7 7 7
 """)
+
+
+def test_string_builder(compiler, work):
+    check(compiler, work, """
+{$mode delphi}
+uses SysUtils;
+var B: TStringBuilder; Saved: string; C: Char;
+begin
+  B := TStringBuilder.Create(0);
+  B.Append('x').Append('bc').AppendFormat('-%d',[17]);
+  Saved := B.ToString;
+  B[0] := 'a';
+  B.Replace('b','XYZ').Remove(4,1);
+  WriteLn(Saved,' ',B.Length);
+  for C in B do Write(C);
+  B.Clear;
+  B.ToString(True);
+  WriteLn(' ',B.Append('ok').ToString);
+  B.Free
+end.
+""", "xbc-17 7\naXYZ-17 ok\n", flags=("--separate",))
