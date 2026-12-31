@@ -66,9 +66,9 @@ struct Operand {
         code = cpp::number(cpp::literal_int, e.value);
         type = {4};
     }
-    void to(const Type* t) {
+    void to(const Type* t, bool implicit = false) {
         if (type == native(t)) return;
-        code = cpp::cast(t, code);
+        code = cpp::cast(t, code, implicit);
         type = native(t);
     }
 };
@@ -701,6 +701,11 @@ Expr Operation::integers() {
             u64 divisor = u64(right.value) & mask;
             if (divisor && (t->uns || divisor != mask)) {
                 Operand x(left), y(right);
+                // With zero and signed -1 excluded, the quotient and remainder
+                // fit the dividend's type. Widen the result for its next use.
+                if (t->bytes == 8 && x.type.bytes == 4 && plain_constant(right)
+                    && (x.type.uns ? right.value > 0 : !t->uns))
+                    return arithmetic_result(cpp::cast(t, infix(x.code, y.code), true));
                 x.to(t);
                 if (common(x.type, y.type) != native(t)) y.to(t);
                 return arithmetic_result(infix(x.code, y.code));
@@ -725,8 +730,8 @@ Expr Operation::integers() {
         Code bits = infix(x.code, y.code);
         return arithmetic_result(x.type == native(t) ? bits : cpp::cast(t, bits, true));
     }
-    if (common(x.type, y.type).bytes < width.bytes) x.to(t);
-    Code value = infix(x.code, y.code);
+    if (common(x.type, y.type).bytes < width.bytes) x.to(t, true);
+    Code value = cpp::infix(x.code, symbol, y.code, t);
     bool exact = t->bytes >= 4 && common(x.type, y.type) == native(t);
     return arithmetic_result(exact ? value : cpp::cast(t, value, true));
 }

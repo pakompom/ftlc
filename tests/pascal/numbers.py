@@ -256,6 +256,41 @@ end.
 """, "0 4294967296\n0 2147483647\n4294967296\n1099511627776 4294967294\n2147483648\n")
 
 
+def test_truncated_arithmetic(compiler, work):
+    check(compiler, work, """
+program LowBits;
+{$mode objfpc}{$Q-}{$R-}
+uses SysUtils;
+type TValues = array of LongInt;
+function Dot(const A, B: TValues): LongInt;
+var I, S: LongInt;
+begin
+  S := 0;
+  for I := 0 to High(A) do S := S + A[I]*B[I];
+  Result := S
+end;
+var I, X, S: LongInt; Y: Int64; A, B: TValues;
+begin
+  X := 65537;
+  SetLength(A, 35);
+  SetLength(B, 35);
+  for I := 0 to 32 do begin A[I] := X; B[I] := X end;
+  A[33] := -1; B[33] := 2;
+  A[34] := Low(LongInt); B[34] := 1;
+  WriteLn(Dot(A, B), ' ', X*X);
+  S := (X*X shr 32) + X*X div 65536;
+  WriteLn(S, ' ', Byte((X*X-3) xor 5));
+  S := Low(LongInt);
+  WriteLn(S div 2 * 4, ' ', S mod 3, ' ', S div (-1), ' ', LongWord(S) div 2);
+  {$R+}
+  try S := X*X except on ERangeError do WriteLn('range') end;
+  {$R-}{$Q+}
+  Y := High(Int64);
+  try S := Y+X except on EIntOverflow do WriteLn('overflow') end
+end.
+""", "-2143158241 4295098369\n65539 251\n-4294967296 -2 2147483648 1073741824\nrange\noverflow\n")
+
+
 def test_integer_constant_width(compiler, work):
     check(compiler, work, """
 program constants;

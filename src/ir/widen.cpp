@@ -311,7 +311,11 @@ class Widener {
     }
     Vec<i8> acc_false_, acc_true_;
     bool narrow_accumulator(Inst* v, int depth) {
-        if (usize(v->id) >= n0_ || depth == 0 || !widenable(v)) return false;
+        if (usize(v->id) >= n0_ || depth == 0 || v->ty != Ty::I32) return false;
+        // Follow wrapping and bitwise reductions too. Widening their exit
+        // phi would put a sign extension inside the loop and block SIMD.
+        if (!widenable(v) && v->op != Op::Add && v->op != Op::Sub && v->op != Op::And
+            && v->op != Op::Or && v->op != Op::Xor) return false;
         if (acc_false_.empty()) acc_false_.assign(n0_, 0), acc_true_.assign(n0_, 127);
         if (depth <= acc_false_[v->id]) return false;
         if (depth >= acc_true_[v->id]) return true;

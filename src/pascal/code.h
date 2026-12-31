@@ -87,7 +87,7 @@ struct Node {
     u32 count;
     u32 length; // bytes of text
     u32 slot_flags;
-    const Type* type; // target of a conversion, or exactly the type of a number
+    const Type* type; // conversion target, number type or wrapping integer result
     union {
         const char* text;
         i64 value;
@@ -173,7 +173,7 @@ Code cast(const Type* type, Code x, bool implicit = false);
 Code cast(Fragment type, Code x, bool implicit = false); // set implicit if C++ would convert the operand by itself
 Code pointer_cast(const Type* target, Code x);
 Code prefix(char op, Code x);
-Code infix(Code x, StringView op, Code y);
+Code infix(Code x, StringView op, Code y, const Type* wrapping = nullptr);
 ExprKind binary_kind(Code x);
 Code deref(Code x);
 Code address(Code x);

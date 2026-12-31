@@ -221,11 +221,12 @@ Code prefix(char op, Code x) {
     return node(Op(u8(Op::Deref) + i), Level::Unary, {x});
 }
 
-Code infix(Code x, StringView op, Code y) {
+Code infix(Code x, StringView op, Code y, const Type* wrapping) {
     for (usize i = 0; i < std::size(operators); ++i) {
         if (operators[i].text != op) continue;
         Node* n = node(Op::Binary, operators[i].level, {x, y});
         n->detail = u8(i);
+        n->type = wrapping;
         return n;
     }
     fatal("unknown Pascal binary operator '{}'", op);

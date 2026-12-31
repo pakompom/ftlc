@@ -258,6 +258,17 @@ static Code nested_value(Routine* r, Routine* caller, Type* t, At at) {
                          frame.empty() ? String("nullptr") : "(void*)&" + frame});
 }
 
+// With -fwrapv, integer promotions to at least 32 bits preserve the low
+// word of a sum, product or bitwise operation. Stop at checked operations,
+// division and shifts, which can observe the high bits.
+static Code low_word(Code x, int depth = 32) {
+    if (!depth || (x->op != Op::Cast && x->op != Op::Binary)) return x;
+    if (!x->type || x->type->kind != Kind::Int || x->type->bytes != 8) return x;
+    if (x->op == Op::Cast) return x->detail & Node::Implicit ? low_word((*x)[0], depth - 1) : x;
+    Code parts[]{low_word((*x)[0], depth - 1), low_word((*x)[1], depth - 1)};
+    return parts[0] == (*x)[0] && parts[1] == (*x)[1] ? x : cpp::with(x, parts);
+}
+
 } // namespace convert_impl
 
 // A bracketed list starts as a set. Converting its elements for an array
@@ -659,6 +670,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast, At site) {
         (t == b.ptr && from->kind == Kind::Proc) ||
         (cast && (t->ordinal() || t->pointer()) && (from->ordinal() || from->pointer() || from->kind == Kind::Proc))) {
         Code value = e.code;
+        if (t->kind == Kind::Int && t->bytes <= 4 && from->kind == Kind::Int && from->bytes == 8)
+            value = convert_impl::low_word(value);
         if (from == b.ch && t->bytes > 1) value = cpp::cast("unsigned char", value);
         if ((from->pointer() && t->ordinal()) || (from->ordinal() && t->pointer())) value = cpp::cast("uintptr_t", value);
         // C++ performs these conversions by itself, except for a cast to Boolean.
