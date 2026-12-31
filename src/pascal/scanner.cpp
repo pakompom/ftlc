@@ -190,8 +190,9 @@ static const String* source_file(const String& path, String& storage) {
             return &it->second.bytes;
         }
     }
+    String stamp = Track::on() ? Track::stat_sig(path.c_str(), true) : String();
     if (!read_regular_file(path, storage)) return nullptr;
-    Track::read(path, storage);
+    Track::read(path, storage, stamp);
     return &storage;
 }
 

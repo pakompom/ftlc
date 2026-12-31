@@ -66,7 +66,8 @@ void key_pieces(KeyWords& h, const Function& f) {
     // Scalar IR cannot distinguish an HFA from several independent
     // floating arguments, or an indirect result from an ordinary pointer.
     if (f.native_abi) {
-        h.add_u64(u64(f.native_abi->sret) | u64(f.native_abi->variadic) << 1 | u64(f.native_abi->forwards_varargs) << 2);
+        h.add_u64(u64(f.native_abi->sret) | u64(f.native_abi->variadic) << 1 | u64(f.native_abi->result.count) << 2
+                  | u64(f.native_abi->forwards_varargs) << 8);
         key_bytes(h, f.native_abi->args);
     }
     h.add_u64(f.ret_pieces.size());
@@ -86,18 +87,25 @@ u64 key_flags(const Function& f) {
          | u64(f.ret_align) << 48 | u64(u8(f.ret_ty)) << 56;
 }
 
-// Lambda numbering changes after unrelated edits. Relocations identify
-// callees by ordinal, so only the memo key needs to ignore these numbers.
-void key_name(KeyWords& h, StringView n) {
-    constexpr StringView mark = "__lambda";
-    usize at = n.find(mark);
-    if (at == StringView::npos) [[likely]] return void(h.field(n));
-    String r;
-    for (; at != StringView::npos; at = n.find(mark)) {
-        r.append(n.substr(0, at + mark.size()));
-        n.remove_prefix(min(n.find_first_not_of("0123456789", at + mark.size()), n.size()));
+// Unrelated edits can renumber generated names. Relocations use ordinals.
+void key_name(KeyWords& h, StringView name) {
+    auto numbered = [&](usize k) {
+        if (u8(name[k] - '0') > 9 || u8(name[k - 1] - '0') <= 9) return false;
+        StringView s = name.substr(0, k);
+        return s.ends_with('@') || s.ends_with("__lambda") || s.ends_with("(anonymous");
+    };
+    usize k = 1;
+    while (k < name.size() && !numbered(k)) ++k;
+    if (k >= name.size()) [[likely]] return void(h.field(name));
+    String plain;
+    usize from = 0;
+    for (; k < name.size(); ++k) {
+        if (!numbered(k)) continue;
+        plain.append(name.substr(from, k - from));
+        while (k < name.size() && u8(name[k] - '0') <= 9) ++k;
+        from = k;
     }
-    h.field(r.append(n));
+    h.field(plain.append(name.substr(from)));
 }
 
 void key_signature(KeyWords& h, const Function& f) {
@@ -120,6 +128,7 @@ void key_string(KeyWords& h, const Module& m, i64 s) {
 
 struct MemoContext {
     Hash128 common;
+    Vec<Function*> helpers;
     static constexpr usize large = 4096;
     UnorderedMap<i32, Hash128> images;
 
@@ -180,6 +189,10 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
                         return g->is_runtime && !g->user_body && g->name == "memcpy" && g->params.size() == 3;
                     }));
     key_u64(h, u64(f.next_id));
+    const bool doms = !portable || f.dom_epoch == f.cfg_epoch;
+    if (portable)
+        key_u64(h, u64(doms) | u64(f.rpo_epoch == f.cfg_epoch) << 1 | u64(f.loop_epoch == f.cfg_epoch) << 2
+                       | u64(f.reach_epoch == f.cfg_epoch) << 3);
     h.add_u64(f.blocks.size());
     for (const Block* b : f.blocks) {
         key_u64(h, u64(b->id) | u64(b->cold) << 32 | u64(b->in_handler) << 33);
@@ -187,7 +200,7 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
             key_u64(h, u64(b->dispatch) | u64(b->hint_cold) << 1 | u64(b->vector_loop) << 2 | u64(b->likely_case) << 3),
                 key_u64(h, b->count);
         key_u64(h, u64(u32(b->rpo)) | u64(u32(b->loop_depth)) << 32);
-        key_u64(h, b->idom ? u64(b->idom->id) : ~u64{0});
+        key_u64(h, doms && b->idom ? u64(b->idom->id) : ~u64{0});
         h.add_u64(b->preds.size());
         for (const Block* p : b->preds) key_u64(h, u64(p->id));
         h.add_u64(b->succs.size());
@@ -269,12 +282,13 @@ static void key_callee_facts(KeyWords& h, const Function& c) {
     key_u64(h, c.target_isa);
     key_bytes(h, c.no_capture);
     key_u64(h, c.written_params);
-    key_u64(h, key_flags(c) | u64(c.exc_entry_clear) << 12 | u64(c.keeps_exc_flag) << 13 | u64(c.exc_always) << 14
+    key_u64(h, key_flags(c) | u64(c.exc_entry_clear) << 12 | u64(c.exc_always) << 14
                    | u64(c.loops) << 15);
     key_u64(h, u64(c.ret_bool) | u64(c.vec_alloc) << 1 | u64(c.calls_vec_alloc) << 2 | u64(c.user_body) << 3
                    | u64(c.undefined) << 4 | u64(c.tmpl_inst) << 5 | u64(c.naked_asm) << 6 | u64(c.fnptr_thunk) << 7
                    | u64(c.fnptr_unchecked) << 8 | u64(c.may_div) << 9 | u64(c.stack_vectors) << 10
-                   | u64(c.calls_setjmp) << 11 | u64(c.dispatch_targets) << 16 | u64(c.sret_size) << 32);
+                   | u64(c.calls_setjmp) << 11 | u64(c.may_hang) << 12 | u64(c.keeps_exc_flag) << 13
+                   | u64(c.dispatch_targets) << 16 | u64(c.sret_size) << 32);
     key_bytes(h, c.restrict_params);
     key_bytes(h, c.deref_params);
     key_bytes(h, c.params);
@@ -287,17 +301,20 @@ static void key_callee_facts(KeyWords& h, const Function& c) {
 // constant that was not in the original body. Record these inputs once,
 // without duplicating the optimizer's list of possible transformations.
 static MemoContext memo_context(const Module& m, const FunctionSink::MemoInputs& inputs) {
+    MemoContext context;
     KeyWords h;
     h.field(arch_info.name).field(os_info.name).add_u64(inputs.new_noreturn).add_u64(m.native_object);
     if constexpr (arch_info.arch == Arch::A64 && target_os_linux) h.add_u64(a64_lse);
     key_global(h, m, m.exc_flag, true);
     for (const Function* g : inputs.helpers) {
         h.add_u64(g != nullptr);
-        if (g) key_callee_facts(h, *g);
+        if (g) {
+            key_callee_facts(h, *g);
+            context.helpers.push_back(const_cast<Function*>(g));
+        }
     }
     h.add_u64(m.const_pool.size());
     for (i32 g : m.const_pool) key_global(h, m, g, true);
-    MemoContext context;
     context.common = Hasher().add({reinterpret_cast<const char*>(h.w.data()), h.w.size() * 8}).finish();
     // Hundreds of functions can read the same large table. Hash its bytes
     // once, keeping relocation targets and ordinals local to each function.
@@ -328,13 +345,19 @@ static bool function_memo_key(Hash128& key, CodeRefs& refs, const Function& f, c
     h.add_u64(f.low_isa);
     key_callee_facts(h, f);
     h.add_u64(refs.callees.size());
-    for (const Function* c : refs.callees.list) {
+    for (usize k = 0; k < refs.callees.size(); ++k) {
+        const Function* c = refs.callees.list[k];
         // AArch64 replays the call edges to host imports on a hit.
         // Leave unresolved user calls to the normal diagnostic path.
         if (c->undefined && !m.native_object &&
             !(arch_info.arch == Arch::A64 && f.c_runtime && target_host_function(c->name))) return false;
         key_callee_facts(h, *c);
+        for (Function* t : c->fnptr_table)
+            if (t) key_u64(h, u64(refs.callees.ordinal(t)));
     }
+    // Local optimization can introduce calls to these helpers. Their
+    // summaries are already part of the common key.
+    for (Function* g : context.helpers) key_u64(h, u64(refs.callees.ordinal(g)));
     // Folding a pointer load can expose other initializers, including cycles.
     // Assign each target an ordinal before recording the edges to it.
     h.add_u64(refs.globals.size());

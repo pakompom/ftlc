@@ -105,6 +105,7 @@ enum class RelocKind : u8 {
 #if defined(FTL_OS_MACOS)
     A64PagePair,
 #endif
+    A64Adr21,    A64Literal19,
 };
 enum class ImageMark : u8 { Base, Relr, RelrEnd, Rela, RelaEnd, Relro, RelroEnd };
 struct Reloc {

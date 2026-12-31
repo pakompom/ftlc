@@ -2324,6 +2324,8 @@ String asm_preprocess(const Options& opt, const char* path, StringView text, boo
         if (Ftl::Track::Recorder* r = Ftl::Track::recorder; status == 0) {
             String rec = std::to_string(said.size()) + '\n' + said;
             for (const Ftl::Track::Entry& e : r->entries) rec += String(1, e.kind) + e.path + '\0' + e.value + '\0';
+            rec += r->uncacheable ? 'u' : 'c';
+            Ftl::BuildCache::seal(rec);
             if (FILE* f = std::fopen(reads.c_str(), "wb")) std::fwrite(rec.data(), 1, rec.size(), f), std::fclose(f);
         }
         std::fflush(nullptr);
@@ -2332,7 +2334,10 @@ String asm_preprocess(const Options& opt, const char* path, StringView text, boo
     int ws = 0;
     bool ok = pid > 0 && waitpid(pid, &ws, 0) == pid && WIFEXITED(ws) && WEXITSTATUS(ws) == 0;
     ok = ok && Ftl::read_regular_file(tmp, out);
-    if (String rec; ok && Ftl::read_regular_file(reads, rec)) {
+    StringView body;
+    if (String rec; ok && Ftl::read_regular_file(reads, rec) && Ftl::BuildCache::unseal(rec, {}, body) && !body.empty()) {
+        if (body.back() != 'c') Ftl::Track::uncacheable("assembly preprocessing was not cacheable");
+        rec.resize(body.size() - 1);
         usize said = std::strtoull(rec.c_str(), nullptr, 10), from = rec.find('\n') + 1;
         Ftl::diag_captured(StringView(rec).substr(from, said));
         rec.erase(0, from + said);
@@ -2343,7 +2348,7 @@ String asm_preprocess(const Options& opt, const char* path, StringView text, boo
             Ftl::Track::add(static_cast<Ftl::Track::Kind>(rec[at]), StringView(rec).substr(at + 1, p - at - 1),
                             rec.substr(p + 1, z - p - 1));
         }
-    }
+    } else if (ok) Ftl::Track::uncacheable("missing assembly dependencies");
     unlink(tmp.c_str()), unlink(reads.c_str());
     if (!ok) std::exit(1);
     String result;
@@ -3218,7 +3223,11 @@ FuncCodeCache* func_code_cache = nullptr;
 
 struct FunctionPack {
     Ftl::Backend::FuncCodeCache funcs;
-    String path, bytes;
+    const Ftl::BuildCache::Config* config = nullptr;
+    Ftl::Hash128 key;
+    Span<const Ftl::Hash128> related;
+    String bytes;
+    bool borrowed = false;
 
     static void report(bool json, usize reused, usize generated) {
         if (!reused && !generated) return;
@@ -3227,32 +3236,49 @@ struct FunctionPack {
         else std::fprintf(stderr, "triac: function code cache: %zu reused, %zu generated\n", reused, generated);
     }
 
-    void load(const Ftl::BuildCache::Config& cfg, Ftl::Hash128 key, String salt) {
+    void load(const Ftl::BuildCache::Config& cfg, Ftl::Hash128 command, String salt,
+              Span<const Ftl::Hash128> alternatives = {}) {
         using namespace Ftl;
-        path = BuildCache::entry_path(cfg, 'p', key);
-        if (read_regular_file(path, bytes) && !BuildCache::decode_pack(bytes, funcs.old)) {
-            funcs.old.clear();
-            unlink(path.c_str());
-        } else if (!bytes.empty()) BuildCache::touch(path);
+        config = &cfg, key = command, related = alternatives;
+        auto read_pack = [&](Hash128 from) {
+            String path = BuildCache::entry_path(cfg, 'p', from);
+            if (!read_regular_file(path, bytes)) return false;
+            if (!BuildCache::decode_pack(bytes, funcs.old, from)) {
+                funcs.old.clear();
+                unlink(path.c_str());
+                return false;
+            }
+            BuildCache::touch(path);
+            return true;
+        };
+        if (!read_pack(key))
+            for (Hash128 r : related)
+                if (Hash128 from; BuildCache::load_link(cfg, r, from) && read_pack(from)) {
+                    borrowed = true;
+                    break;
+                }
         funcs.salt = std::move(salt);
         const char* verify = std::getenv("FTLC_CACHE_VERIFY");
         funcs.verify = verify && *verify && std::strcmp(verify, "0") != 0;
         Backend::func_code_cache = &funcs;
     }
 
-    void finish(bool success, const Ftl::BuildCache::Config* limit = nullptr, bool quiet = false) {
+    void finish(bool success, bool quiet = false) {
         using namespace Ftl;
         Backend::func_code_cache = nullptr;
         if (!success || funcs.fresh.empty()) return;
-        if (funcs.misses.load() || funcs.old.empty()) {
-            String next = BuildCache::encode_pack(funcs.fresh);
+        if (borrowed || funcs.misses.load() || funcs.old.empty()) {
+            String next = BuildCache::encode_pack(funcs.fresh, key);
+            String path = BuildCache::entry_path(*config, 'p', key);
             // Separate builds don't store a whole build result, so apply
             // the cache's space budget here when adding a pack.
-            if (!limit) BuildCache::put_atomic(path, next);
-            else if (next.size() <= BuildCache::pack_cap(*limit)) {
-                BuildCache::mark(*limit);
-                if (BuildCache::put_atomic(path, next) && funcs.old.empty()) BuildCache::evict(*limit);
-            }
+            if (related.empty()) {
+                if (next.size() <= BuildCache::pack_cap(*config)) {
+                    BuildCache::mark(*config);
+                    if (BuildCache::put_atomic(path, next) && funcs.old.empty()) BuildCache::evict(*config);
+                }
+            } else if (BuildCache::put_atomic(path, next))
+                for (Hash128 r : related) BuildCache::store_link(*config, r, key);
         }
         if (funcs.verify && !quiet)
             std::fprintf(stderr, "function code cache: %zu reused (verified), %zu generated\n",
@@ -3262,10 +3288,10 @@ struct FunctionPack {
 
 struct CacheSession {
     FunctionPack pack;
-    Ftl::Hash128 key;
+    Ftl::Hash128 key, program;
     Ftl::Track::Recorder rec;
     Ftl::BuildCache::Result result;
-    bool storable = true;
+    bool storable = true, has_program = false;
     void inputs_done() { Ftl::Track::recorder = nullptr; }
     void wrote(char kind, const String& path, String&& bytes) {
         if (kind == 'x') {
@@ -3801,7 +3827,6 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         return 0;
     }
     if (object && !opt.separate) {
-        if (cache_session) cache_session->inputs_done();
         Unit& u = (*units)[0];
         UnorderedSet<StringView> seen;
         char hex[24];
@@ -3812,6 +3837,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                     std::snprintf(hex, sizeof hex, "%016llx ", static_cast<unsigned long long>(Ftl::fnv1a(read_file(h.c_str()))));
                     u.headers.push_back(hex + canonical_path(h));
                 }
+        if (cache_session) cache_session->inputs_done();
         link_summary(prog, cxx, u);
         String obj = Ftl::Backend::object_file(serialize_unit(u));
         write_whole(object, obj);
@@ -3972,7 +3998,25 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         exe.memo_all = !memo.disk.empty() || pack;
     }
     if (facts) IR::Facts::on = true, IR::Facts::begin(mod);
-    IR::optimize(mod, opt.opt_level, opt.emit_ir ? nullptr : &exe);
+    String kept;
+    bool same_program = false;
+    if (cache_session && cache_session->pack.config && !opt.emit_ir && undefined_uses.empty() && !co.debug && !inline_notes
+        && IR::module_key(mod, cache_session->program)) {
+        Hasher h;
+        h.field("ftlc program 1").field(cache_session->pack.funcs.salt);
+        // The Mach-O signature includes the output basename.
+        if constexpr (target_os_macos) h.field(StringView(opt.output).substr(opt.output.rfind('/') + 1));
+        for (Hash128 k : {cache_session->pack.key, cache_session->program}) h.add_u64(k.lo).add_u64(k.hi);
+        for (const LinkFlagField& f : link_flag_fields) h.add_u64(opt.link.*f.flag);
+        h.add_u64(u64(opt.opt_level)).add_u64(opt.isa).add_u64(u64(opt.zmm) | u64(cxx) << 1 | u64(x87_long_double) << 2);
+        h.add_u64(u64(Ftl::sanitize.checks) | u64(Ftl::sanitize.abort) << 32);
+        h.add_u64(u64(Ftl::sanitize.trap) | u64(Ftl::sanitize.cxx20_shift) << 1);
+        h.add_u64(u64(Ftl::stack_protector)).add_u64(u64(co.frame_pointer) | u64(co.pie) << 1);
+        cache_session->program = h.finish(), cache_session->has_program = true;
+        same_program = BuildCache::lookup_program(*cache_session->pack.config, cache_session->program, kept);
+    }
+    bool reuse_program = same_program && !cache_session->pack.funcs.verify;
+    if (!reuse_program) IR::optimize(mod, opt.opt_level, opt.emit_ir ? nullptr : &exe);
     if (exe.memo_on && memo.verify)
         std::fprintf(stderr, "triac: runtime memo: %zu functions verified\n", memo.hits.load());
     if (facts) IR::Facts::write(opt.facts, mod, opt.opt_level);
@@ -4040,21 +4084,29 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
     if (cache_session) cache_session->inputs_done();
     String exe_bytes;
-    if (cache_session) Ftl::output_copy = &exe_bytes;
+    if (reuse_program) {
+        Ftl::write_output_file(opt.output.c_str(), {StringView(kept)}, true);
+        exe_bytes = std::move(kept);
+    } else {
+        if (cache_session) Ftl::output_copy = &exe_bytes;
 #if defined(FTL_NATIVE_LINK)
-    // The ordinary source-object workflow can keep its single combined
-    // parse. Feed its final image to the same binder as --separate.
-    String native_bytes;
-    if (native_link) mod.object_bytes = &native_bytes;
+        String native_bytes;
+        if (native_link) mod.object_bytes = &native_bytes;
 #endif
-    exe.write(object ? object : opt.output.c_str());
+        exe.write(object ? object : opt.output.c_str());
 #if defined(FTL_NATIVE_LINK)
-    if (native_link) Backend::NativeLink{}.write(opt.output.c_str(), {native_bytes}, opt.native_options());
+        if (native_link) Backend::NativeLink{}.write(opt.output.c_str(), {native_bytes}, opt.native_options());
 #endif
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
-    if (Edit::active() && !Edit::finish(opt.output.c_str())) Edit::refresh("new call target");
+        if (Edit::active() && !Edit::finish(opt.output.c_str())) Edit::refresh("new call target");
 #endif
-    Ftl::output_copy = nullptr;
+        Ftl::output_copy = nullptr;
+        if (same_program && exe_bytes != kept) {
+            BuildCache::discard_program(*cache_session->pack.config, cache_session->program);
+            fatal("FTLC_CACHE_VERIFY: the executable kept for an equal program differs from a new one");
+        }
+        if (same_program) std::fprintf(stderr, "program cache: the same program (verified)\n");
+    }
     if (cache_session) cache_session->wrote(object ? 'f' : 'x', object ? String(object) : opt.output, std::move(exe_bytes));
     if (object) {
         if (opt.deps) object_deps();
@@ -4199,8 +4251,23 @@ StringView uncached_variable() {
     return {};
 }
 
+// Directory aliases can change which search paths survive deduplication
+// without changing either the arguments or the previously read files.
+void cache_inputs(Ftl::Hasher& h, const Options& opt) {
+#if defined(FTL_OS_MACOS)
+    h.field(opt.headers.sdk);
+#endif
+    h.add_u64(opt.quote_count).add_u64(opt.system_from).add_u64(opt.builtin_from).add_u64(opt.include_dirs.size());
+    for (const String& d : opt.include_dirs) h.field(d);
+    h.add_u64(opt.embed_dirs.size());
+    for (const String& d : opt.embed_dirs) h.field(d);
+    const char* sde = std::getenv("SOURCE_DATE_EPOCH");
+    h.add_u64(sde != nullptr);
+    if (sde) h.field(sde);
+}
+
 bool cache_key(const Options& opt, int argc, char** argv, const Ftl::BuildCache::Config& cfg, Ftl::Hash128& key,
-               Ftl::Hash128& pack) {
+               Ftl::Hash128& pack, Ftl::Hash128 (*related)[2] = nullptr) {
     if (opt.emit_cpp || opt.emit_ir || opt.syntax_only || opt.preprocess || opt.assembly || opt.time_phases
         || opt.time_json || opt.plugin_trace || !opt.facts.empty()
         || opt.pgo != Options::Pgo::None || !opt.pgo_train.empty()
@@ -4219,15 +4286,24 @@ bool cache_key(const Options& opt, int argc, char** argv, const Ftl::BuildCache:
     if (cwd.empty()) return false;
     Ftl::Hasher h;
     h.field("ftlc build cache 1").field(id).field(Ftl::target_name()).field(cwd);
-#if defined(FTL_OS_MACOS)
-    h.field(opt.headers.sdk);
-#endif
     h.add_u64(Ftl::diag_color());
+    cache_inputs(h, opt);
     for (const Ftl::Plugin::Plugin* p : Ftl::Plugin::all()) h.field(p->name);
     Ftl::Hasher p;
     p.field("ftlc function code pack 1").field(id).field(Ftl::target_name()).field(cwd);
+    Ftl::Hasher flags;
+    flags.field("ftlc related packs 1").field(id).field(Ftl::target_name());
+    auto front_end_only = [](StringView a) {
+        return !a.starts_with('-') || a.starts_with("-D") || a.starts_with("-U") || a.starts_with("-I") || a.starts_with("-M")
+            || (a.starts_with("-W") && !a.starts_with("-Wl,")) || a == "-c" || a == "-include" || a == "-isystem"
+            || a == "-iquote" || a == "-idirafter" || a.starts_with("-l") || a.starts_with("-L");
+    };
     for (int i = 1; i < argc; ++i) {
         StringView a(argv[i]);
+        if (a == "--") {
+            for (; i < argc; ++i) h.field(argv[i]), p.field(argv[i]);
+            break;
+        }
         if (a.starts_with("--cache")) continue;
         if (a == "-j" && i + 1 < argc) {
             ++i;
@@ -4236,12 +4312,21 @@ bool cache_key(const Options& opt, int argc, char** argv, const Ftl::BuildCache:
         if (a.starts_with("-j") && a.size() > 2) continue;
         h.field(a);
         if (a == "-o" && i + 1 < argc) h.field(argv[++i]);
-        else if (!a.starts_with("-o") && !a.starts_with(link_want_flag)) p.field(a);
-        if (a.starts_with("-m") && a.ends_with("=native")) h.add_u64(isa_native()), p.add_u64(isa_native());
+        else if (!a.starts_with("-o") && !a.starts_with(link_want_flag)) {
+            bool flag = !front_end_only(a);
+            p.field(a);
+            if (flag) flags.field(a);
+            if (takes_value(a) && i + 1 < argc) {
+                h.field(argv[++i]), p.field(argv[i]);
+                if (flag) flags.field(argv[i]);
+            }
+        }
+        if (a.starts_with("-m") && a.ends_with("=native"))
+            h.add_u64(isa_native()), p.add_u64(isa_native()), flags.add_u64(isa_native());
     }
-    if (const char* sde = std::getenv("SOURCE_DATE_EPOCH")) h.field("SOURCE_DATE_EPOCH"), h.field(sde);
     key = h.finish();
     pack = p.finish();
+    if (related) (*related)[1] = flags.finish(), (*related)[0] = flags.field(cwd).finish();
     return true;
 }
 
@@ -4302,6 +4387,7 @@ int main_on_large_stack(int argc, char** argv) {
     int cache_flag = -1;
     for (int i = 1; i < argc; ++i) {
         StringView a(argv[i]);
+        if (a == "--") break;
         if (a == "--cache" || a == "--cache=on") cache_flag = 1;
         else if (a == "--cache=off") cache_flag = 0;
         else if (a == "--cache=stats" || a == "--cache=clear")
@@ -4336,25 +4422,38 @@ int main_on_large_stack(int argc, char** argv) {
 #endif
     }
     BuildCache::Config cache_cfg = BuildCache::config(cache_flag);
-    Hash128 key, pack_key;
-    if (cache_cfg.enabled && cache_key(opt, argc, argv, cache_cfg, key, pack_key)) {
+    Hash128 key, pack_key, related[2];
+    if (cache_cfg.enabled && cache_key(opt, argc, argv, cache_cfg, key, pack_key, &related)) {
         static CacheSession session;
         session.key = key;
         BuildCache::Result hit;
-        if (BuildCache::lookup(cache_cfg, session.key, hit)) {
+        const char* verify = std::getenv("FTLC_CACHE_VERIFY");
+        bool found = BuildCache::lookup(cache_cfg, session.key, hit);
+        bool audit = found && verify && std::strcmp(verify, "full") == 0;
+        if (found && !audit) {
             BuildCache::count_outcome(cache_cfg, 0);
             return replay(hit);
         }
         cache_session = &session;
-        if (!opt.separate) session.pack.load(cache_cfg, pack_key, BuildCache::build_id(cache_cfg));
+        if (!opt.separate) session.pack.load(cache_cfg, pack_key, BuildCache::build_id(cache_cfg), related);
         Track::recorder = &session.rec;
         diag_capture(&session.result.err);
         int status = compile_main(opt, separate_key);
         diag_capture(nullptr);
         Track::recorder = nullptr;
-        if (!opt.separate) session.pack.finish(status == 0);
+        if (!opt.separate) session.pack.finish(status == 0 && !audit);
+        if (audit) {
+            if (status || !session.storable || session.rec.uncacheable || !(session.result == hit)) {
+                BuildCache::discard_results(cache_cfg, session.key);
+                fatal("FTLC_CACHE_VERIFY: cached result differs from the current build");
+            }
+            std::fprintf(stderr, "build cache: complete result verified\n");
+            BuildCache::count_outcome(cache_cfg, 0);
+            return 0;
+        }
         if (status == 0 && session.storable && !session.rec.uncacheable) {
-            BuildCache::store(cache_cfg, session.key, std::move(session.rec.entries), session.result);
+            BuildCache::store(cache_cfg, session.key, std::move(session.rec.entries), session.result,
+                              session.has_program ? &session.program : nullptr);
             BuildCache::count_outcome(cache_cfg, 1);
         } else {
             BuildCache::count_outcome(cache_cfg, 2);

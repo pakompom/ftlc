@@ -172,6 +172,10 @@ triac --facts=facts.json main.c   # what the optimizer did, as JSON
 reuse. It defaults to `$XDG_CACHE_HOME/ftlc` or `~/.cache/ftlc`. The per-output
 `.ftlc/` directory stays beside the executable.
 
+Set `FTLC_CACHE_VERIFY=full` to recompile cache hits and stop on a mismatch.
+This checks complete `--cache` results, `triac run` scripts and reused function
+code. It leaves unchanged `--separate` units alone.
+
 On Linux, `FTLC_UNIT_JOBS=4 triac -j8 -c a.c b.c c.c d.c` splits eight threads
 across four concurrent compiles, largest first. This also works with
 `-fsyntax-only`. Each compile needs its own memory. Diagnostics follow input

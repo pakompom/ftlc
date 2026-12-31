@@ -17,12 +17,13 @@ struct FunctionSink {
         const Function* helpers[5] = {};
     } memo_inputs;
     virtual bool memo(Function&, int ) { return false; }
-    bool copies = false;
+    bool copies = false, bottom_up = false;
     virtual bool take_copy(Function& , const Function& ) { return false; }
     virtual bool same_code(const Function& , const Function& ) { return true; }
 };
 
 void optimize(Module& m, int level, FunctionSink* sink = nullptr);
+bool module_key(Module& m, Hash128& key);
 
 void instrument_profile(Module& m, const String& path);
 struct ProfileUse {
@@ -82,6 +83,7 @@ bool fold_exception_flag(const Module& m, Function& f);
 bool thread_decided_branches(Function& f, bool copy_joins = false);
 bool decision_op(Op op);
 bool if_convert(Function& f, bool wide, bool floats = false, bool extremes = false);
+bool clamp_conversions(Function& f);
 bool blend_condition(const Inst* c, Ty ty);
 bool extreme_update(const Block* s);
 [[nodiscard]] int select_minmax(const Inst* i);
@@ -103,13 +105,16 @@ bool widen_counted_extensions(Function& f);
     if constexpr (target_vector_bits < 128) return false;
     if (op == Op::VConst) return vt == Ty::V2F64 || vt == Ty::V128;
     return (vt == Ty::V2F64 || (vt == Ty::V128 && lane == Ty::F32))
-        && (op == Op::Load || op == Op::Store || op == Op::Splat || op == Op::FAdd || op == Op::FSub || op == Op::FMul
-            || op == Op::FDiv || op == Op::FSqrt
-            || (target_has_neon && (op == Op::FNeg || op == Op::FAbs || op == Op::FMin || op == Op::FMax || op == Op::FFma)));
+        && (op == Op::Load || op == Op::Store || op == Op::Splat || op == Op::FAdd || op == Op::FSub || op == Op::FMul || op == Op::FDiv
+            || op == Op::FSqrt
+            || (target_has_neon
+                && (op == Op::FNeg || op == Op::FAbs || op == Op::FMin || op == Op::FMax || op == Op::FMinNum || op == Op::FMaxNum || op == Op::FRound
+                    || op == Op::FFma)));
 }
 bool vectorize_loops(Function& f, bool avx2, bool zmm = false, bool fma = false, bool size = false, const Module* m = nullptr);
 bool vectorize_permutations(Function& f);
 bool vectorize_byte_row(Function& f, Block* b);
+bool vectorize_records(Function& f);
 int lane_candidates(const Function& f);
 bool vectorize_lanes(Function& f, const Module* m, bool narrow);
 bool vectorize_lanes(Function& f, const Module* m, Block* b);
@@ -170,6 +175,9 @@ bool fold_ranged_checks(Function& f);
 void expand_ovf(Function& f);
 bool fold_packed_bytes(Function& f);
 bool carry_loop_values(Function& f);
+bool drop_shift_masks(Function& f);
+bool compare_tested_bits(Function& f);
+bool merge_equal_addresses(Function& f);
 bool lower_target_ops(Function& f, bool optimized = true);
 inline constexpr i64 fp_to_u64 = 1, fp_to_u64_saturated = 2, fp_to_i64_saturated = 3;
 bool fold_load_extensions(Function& f, bool& exts, bool& low_half_roots);
@@ -180,6 +188,7 @@ bool zero_extend_unread_signs(Function& f);
 bool drop_undemanded_extensions(Function& f);
 bool split_chain_sign_loads(Function& f);
 bool merge_select_diamonds(Function& f);
+bool fold_nested_minimums(Function& f);
 bool branch_loaded_steps(Function& f);
 bool branch_recurrent_selects(Function& f);
 bool recurrent_select(const Inst* s);
@@ -235,6 +244,7 @@ struct Sroa {
     bool vectors = true, scalars = true, small = false, fields = false, promote = false;
 };
 bool sroa(Function& f, Sroa how = {});
+bool widen_local_fields(Function& f);
 bool vector_lane_accesses(const Module& m, Function& f);
 bool vector_from_lane_loads(Function& f);
 bool fold_constant_branches(Function& f);
@@ -246,7 +256,9 @@ void count_from_start(Function& f);
 void disjoint_ors_as_adds(Function& f);
 void xors_of_ands_as_andn(Function& f);
 void widen_scaled_int_indexes(Function& f);
+void scale_fields_in_place(Function& f);
 void pair_divisions(Function& f);
+void form_carries(Function& f);
 
 u64 function_size(const Function& f);
 Vec<u32> function_order(Module& m, const Vec<Function*>& funcs, FunctionSizes*& last, u64& work);

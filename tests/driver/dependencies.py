@@ -1,6 +1,56 @@
+import os
 import subprocess
 
-from separate_support import check, macos, only
+from separate_support import check, launch, macos, only
+
+
+def cached_builds(compiler, work, args, expected):
+    for mode, output in (("--cache", "whole"), ("--separate", "parts")):
+        cmd = [compiler, mode, *args, "main.c", "-o", output]
+        subprocess.run(cmd, check=True, cwd=work)
+        launch(work, output, (expected, "", ""))
+
+
+def test_include_alias(compiler, work):
+    # Initially the alias duplicates an earlier -I, so the first build never
+    # probes it. Retargeting it changes the search order without editing a file.
+    for folder in ("empty", "config", "defaults"):
+        (work / folder).mkdir()
+    (work / "defaults/value.h").write_text("#define N 10\n")
+    (work / "config/value.h").write_text("#define N 20\n")
+    (work / "main.c").write_text("#include <value.h>\nint main(void) { return N; }\n")
+    alias = work / "alias"
+    for folder, expected in (("empty", 10), ("config", 20)):
+        alias.symlink_to(folder)
+        cached_builds(compiler, work, ["-Iempty", "-Ialias", "-Idefaults"], expected)
+        alias.unlink()
+
+
+def test_include_argument(compiler, work):
+    # The value of -include can itself look like an ignored option.
+    (work / "main.c").write_text("int main(void) { return N; }\n")
+    for value in (1, 2):
+        name = f"-j{value}.h"
+        (work / name).write_text(f"#define N {value}\n")
+        cached_builds(compiler, work, ["-include", name], value)
+
+
+def test_cache_verification(compiler, work):
+    source = work / "main.c"
+    source.write_text("int main(void) { return 17; }\n")
+    cmd = [compiler, "--cache", "-O3", "-w", "main.c", "-o", "app"]
+    subprocess.run(cmd, check=True, cwd=work)
+    env = dict(os.environ, FTLC_CACHE_VERIFY="full")
+    for edit, message in (("", "complete result verified"), ("// comment\n", "same program (verified)")):
+        if edit:
+            source.write_text(source.read_text() + edit)
+        run = subprocess.run(cmd, check=True, cwd=work, env=env, text=True, capture_output=True)
+        assert message in run.stderr, run
+        launch(work, "app", (17, "", ""))
+    if macos:
+        cmd[-1] = "renamed"
+        subprocess.run(cmd, check=True, cwd=work, env=env)
+        launch(work, "renamed", (17, "", ""))
 
 
 def test_dependency_stdout(compiler, work):

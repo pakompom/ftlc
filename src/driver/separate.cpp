@@ -169,10 +169,7 @@ static Hash128 command_key(const Options& opt, int argc, char** argv, bool share
     if (compiler.empty() || !uncached_variable().empty()) return {};
     flags.field(current_dir()).field(compiler);
     if (opt.pascal_program) flags.field("pascal").field(opt.input);
-#if defined(FTL_OS_MACOS)
-    flags.field(opt.headers.sdk);
-#endif
-    if (const char* stamp = std::getenv("SOURCE_DATE_EPOCH")) flags.field(stamp);
+    cache_inputs(flags, opt);
     // parse_args retains the argv pointers. Do not let adding a translation
     // unit, reordering the link or changing -j invalidate every other object.
     UnorderedSet<const char*> files(opt.inputs.begin(), opt.inputs.end());
@@ -180,7 +177,10 @@ static Hash128 command_key(const Options& opt, int argc, char** argv, bool share
         StringView a(argv[k]);
         if (files.contains(argv[k]) || a.starts_with("--time") || a.starts_with("--cache")) continue;
         if (a == "-j") ++k;
-        else if (!a.starts_with("-j")) flags.field(a);
+        else if (!a.starts_with("-j")) {
+            flags.field(a);
+            if (takes_value(a) && k + 1 < argc) flags.field(argv[++k]);
+        }
     }
     return flags.add_u64(shared).add_u64(standalone).finish();
 }
@@ -200,7 +200,7 @@ static int compile_unit(Options& o, Vec<Unit>* units, const char* object, const 
         pack.load(cfg, file, key.hex());
     }
     int rc = compile(o, units, object);
-    pack.finish(!rc && (!Track::recorder || !Track::recorder->uncacheable), &cfg, quiet);
+    pack.finish(!rc && (!Track::recorder || !Track::recorder->uncacheable), quiet);
     return rc;
 }
 
@@ -366,7 +366,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
             else {
                 Vec<Candidate> out;
                 out.push_back({std::move(rec.entries), key});
-                write_whole(p + ".d", encode(out));
+                write_whole(p + ".d", encode(out, key));
             }
         }
         return rc;
@@ -428,7 +428,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
             String file = paths[k] + ".d", bytes;
             Vec<Candidate> cs;
             if (opt.pascal_program) pascal.name(names, dir, k, reuse);
-            if (read_regular_file(file, bytes) && decode(bytes, cs) && cs.size() == 1 && cs[0].result == key)
+            if (read_regular_file(file, bytes) && decode(bytes, cs, key) && cs.size() == 1 && cs[0].result == key)
                 inputs.replace(names[k], cs[0].deps);
             else inputs.uses.erase(names[k]);
             unlink(file.c_str());

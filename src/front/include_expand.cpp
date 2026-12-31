@@ -49,6 +49,7 @@ String read_file(const char* path, StringView head = {}) {
     struct stat st;
     bool stat_ok = fstat(fd, &st) == 0;
     if (!std_in && stat_ok && S_ISDIR(st.st_mode)) Ftl::fatal("'%s' is a directory", path);
+    String stamp = !std_in && stat_ok ? Ftl::Track::read_stamp(st) : String();
     String s;
     long start = std_in ? lseek(fd, 0, SEEK_CUR) : 0;
     long size = stat_ok && S_ISREG(st.st_mode) && start >= 0 ? st.st_size - start : -1;
@@ -73,7 +74,7 @@ String read_file(const char* path, StringView head = {}) {
     if (size <= 0 || n < usize(size)) read_rest(fd, s, size > 0 ? size + long(head.size()) : size, path);
     if (!std_in) close(fd);
     if (std_in) Ftl::Track::uncacheable("the input is standard input");
-    else Ftl::Track::read(path, StringView(s).substr(head.size()));
+    else Ftl::Track::read(path, StringView(s).substr(head.size()), stamp);
     return s;
 }
 
@@ -104,17 +105,22 @@ bool read_small_file(const char* path, F&& space) {
     }
     usize want = known && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < (1 << 20) ? usize(st.st_size) : 0, n = 0;
     if (want) {
+        String stamp = Ftl::Track::read_stamp(st);
         char* buf = space(want);
         for (long k; n < want && (k = read(fd, buf + n, want - n)) > 0;) n += usize(k);
-        if (n == want) Ftl::Track::read(path, StringView(buf, n));
+        if (n == want) Ftl::Track::read(path, StringView(buf, n), stamp);
     }
     close(fd);
     return want && n == want;
 }
 
-bool read_whole(const char* path, char* to, usize n) {
+bool read_whole(const char* path, char* to, usize n, String& stamp) {
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return false;
+    if (struct stat st; Ftl::Track::on()) {
+        if (fstat(fd, &st) != 0 || usize(st.st_size) != n) return close(fd), false;
+        stamp = Ftl::Track::read_stamp(st);
+    }
     usize got = n >= usize{4} << 20 && Ftl::jobs() > 1 && read_blocks(fd, to, n) ? n : 0;
     for (long k; got < n && (k = read(fd, to + got, n - got)) > 0;) got += usize(k);
     close(fd);
@@ -1432,8 +1438,9 @@ struct IncludePlan : Ftl::ProgramFiles {
                 std::memcpy(to, cached->bytes.data(), size);
                 seen[k] = cached->stamp;
             } else {
-                if (!size || !read_whole(paths[f].c_str(), to, size)) return;
-                if (!seen.empty()) seen[k] = Ftl::Track::read_value(paths[f], StringView(to, size));
+                String stamp;
+                if (!size || !read_whole(paths[f].c_str(), to, size, stamp)) return;
+                if (!seen.empty()) seen[k] = Ftl::Track::read_value(StringView(to, size), stamp);
             }
             if (size >= large && to[0] == '#' && to[1] == '!') return;
             got[k] = size;

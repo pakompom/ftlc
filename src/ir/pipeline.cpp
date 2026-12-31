@@ -30,6 +30,62 @@ Vec<u32> function_order(Module& m, const Vec<Function*>& funcs, FunctionSizes*& 
     );
 }
 
+template <class F>
+static void callees_first(Module& m, InitList<Function*> helpers, F&& fn) {
+    usize n = m.funcs.size();
+    UnorderedMap<const Function*, u32> index;
+    index.reserve(n);
+    for (usize k = 0; k < n; ++k) index[m.funcs[k]] = u32(k);
+    Vec<Vec<u32>> callees(n), before(n);
+    Vec<u64> size(n), done(n, 0), rank(n, 0);
+    for_each_function(m, m.funcs, [&](Function& f, usize k) {
+        size[k] = function_size(f) + 8;
+        for (const Function* h : helpers)
+            if (h && h != &f)
+                if (auto it = index.find(h); it != index.end()) callees[k].push_back(it->second);
+        for (const Inst* i : insts_of(f))
+            if (i->op == Op::Call && i->callee && i->callee != &f)
+                if (auto it = index.find(i->callee); it != index.end()) callees[k].push_back(it->second);
+        sort_unique(callees[k]);
+    }, false);
+    u64 work = 0;
+    for (u64 s : size) work += s;
+    u64 early = max<u64>(work / 48, 4096), latest = max<u64>(work / 12, 4096);
+    Vec<u8> state(n, 0);
+    Vec<u32> order;
+    order.reserve(n);
+    Vec<Pair<u32, u32>> stack;
+    for (u32 root = 0; root < n; ++root) {
+        if (state[root]) continue;
+        stack.push_back({root, 0}), state[root] = 1;
+        while (!stack.empty()) {
+            auto& [k, at] = stack.back();
+            if (at < callees[k].size()) {
+                u32 g = callees[k][at];
+                if (!state[g]) {
+                    stack.push_back({g, 0}), state[g] = 1;
+                    continue;
+                }
+                ++at;
+                if (state[g] == 2 && (done[g] <= early || done[g] + size[k] <= latest)) before[k].push_back(g);
+                continue;
+            }
+            u32 v = k;
+            stack.pop_back();
+            for (u32 g : before[v]) done[v] = max(done[v], done[g]), m.funcs[v]->codegen_after.push_back(m.funcs[g]);
+            sort(m.funcs[v]->codegen_after, std::less<const Function*>{});
+            done[v] += size[v], state[v] = 2;
+            order.push_back(v);
+        }
+    }
+    for (usize q = n; q-- > 0;) {
+        u32 v = order[q];
+        rank[v] += size[v];
+        for (u32 g : before[v]) rank[g] = max(rank[g], rank[v]);
+    }
+    parallel_graph(order, before, rank, work * work_ns, [&](u32 k) { fn(*m.funcs[k]); });
+}
+
 static bool has_small_allocas(const Function& f) {
     for (const Inst* i : f.blocks[0]->insts) {
         if (i->op == Op::Alloca ? i->imm > 4 && i->imm <= split_local_max : !i->is_const() && i->op != Op::Arg)
@@ -310,6 +366,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             eliminate_dead_code(f);
             thread_constant_branches(f);
         }
+        if (widen_local_fields(f)) eliminate_dead_code(f);
         if (target_has_x86_vector_ops && lanes && vector_from_lane_loads(f)) eliminate_dead_code(f);
         if (float_phi_webs(f)) simplify(f), eliminate_dead_code(f);
         if ((tables = constant_local_tables(m, f))) fold_unwritten_loads(m, f), eliminate_dead_code(f);
@@ -388,6 +445,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             simplify_cfg(f);
             eliminate_dead_code(f);
         }
+        for (int round = 0; target_has_neon && round < 2 && clamp_conversions(f); ++round) clean();
         if_convert_rounds(3);
         if (GATED(has_choice_loads(f), load_through_alloca_phis(f))) {
             eliminate_dead_code(f);
@@ -450,10 +508,11 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             simplify(g);
             fold_constant_branches(g);
         };
+        bool full = false;
         if (int unrolled = level < 3 || (loops && (f.attrs & FnAttr::Cold)) ? 0
                 : loops ? unroll_loops(f, fold_copies) : GATED(false, unroll_loops(f, fold_copies))) {
             checked_dominance(f, "unroll");
-            bool full = unrolled == 2;
+            full = unrolled == 2;
             simplify(f);
             if (full && fold_unwritten_loads(m, f)) simplify(f);
             fold_constant_branches(f);
@@ -500,13 +559,16 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         GATED(loops, reassociate_loop_chains(f));
         reassociate_by_height(f);
         if (target_has_vec128_int && slp_vectorize(m, f)) {
-            if (target_has_neon) local_value_numbering(m, f);
+            local_value_numbering(m, f);
             eliminate_dead_code(f), checked_dominance(f, "slp");
         }
         bool floats = has_floats(f);
         if (target_has_vec128_int && GATED(floats, slp_vectorize_f32x4(m, f)))
-            eliminate_dead_code(f), checked_dominance(f, "slp f32x4");
-        if (target_has_vec128_int && slp_vectorize_int(m, f)) eliminate_dead_code(f), checked_dominance(f, "slp int");
+            local_value_numbering(m, f), eliminate_dead_code(f), checked_dominance(f, "slp f32x4");
+        if (target_has_vec128_int && slp_vectorize_int(m, f))
+            local_value_numbering(m, f), eliminate_dead_code(f), checked_dominance(f, "slp int");
+        if constexpr (target_has_neon)
+            if (full && !small && vectorize_records(f)) simplify(f), eliminate_dead_code(f), checked_dominance(f, "records");
         if (split_combined_stores(f)) eliminate_dead_code(f);
         if (split_reloaded_copies(f)) eliminate_dead_code(f);
         if (GATED(loops, reduce_counter_products(f))) eliminate_dead_code(f);
@@ -518,7 +580,8 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         bool sx = has_sign_extended(f);
         GATED(sx, zero_extend_unread_signs(f));
         bool zx = any_inst(f, [](const Inst* i) { return i->op == Op::ZExt8 || i->op == Op::ZExt16; });
-        GATED(zx, drop_undemanded_extensions(f));
+        bool narrow = zx || (target_has_neon && any_inst(f, [](const Inst* i) { return i->op == Op::SExt8 || i->op == Op::SExt16; }));
+        if (GATED(narrow, drop_undemanded_extensions(f)) && target_has_neon) simplify(f);
         if (zx && !sx) sx = has_sign_extended(f);
         GATED(sx, split_chain_sign_loads(f));
         if (GATED(any_inst(f, is_three_way), fold_three_way_compares(f))) eliminate_dead_code(f);
@@ -543,6 +606,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (form_value_tables(m, f)) simplify(f), eliminate_dead_code(f);
         if (duplicate_small_joins(f)) fold_constant_branches(f);
         merge_select_diamonds(f);
+        if (fold_nested_minimums(f)) eliminate_dead_code(f);
         branch_loaded_steps(f);
         branch_recurrent_selects(f);
         if (target_has_x86_vector_ops) {
@@ -576,15 +640,21 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (tables && fold_unwritten_loads(m, f)) simplify(f), eliminate_dead_code(f);
         if constexpr (target_carries_loop_values)
             if (carry_loop_values(f)) simplify(f), eliminate_dead_code(f);
+        if constexpr (arch_info.arch == Arch::A64)
+            if (drop_shift_masks(f)) simplify(f), eliminate_dead_code(f);
         if constexpr (lowers_target_ops)
             if (lower_target_ops(f)) simplify(f), eliminate_dead_code(f);
         canonicalize_constants(f);
         if (reload_constant_loads(m, f)) eliminate_dead_code(f);
+        if constexpr (arch_info.arch == Arch::A64)
+            if (merge_equal_addresses(f)) eliminate_dead_code(f);
         sink_into_arms(f);
         if (drop_stores_of_loaded_values(f)) drop_dead(f), eliminate_dead_code(f);
         if constexpr (arch_info.arch == Arch::A64)
             if (fold_packed_bytes(f)) eliminate_dead_code(f);
         sink_single_uses(f);
+        if constexpr (arch_info.arch == Arch::A64)
+            if (compare_tested_bits(f)) eliminate_dead_code(f);
     } else if constexpr (lowers_target_ops) {
         lower_target_ops(f);
     }
@@ -844,7 +914,7 @@ static u64 facts_key(const Function& f) {
                   | u64(f.native_abi->forwards_varargs) << 8);
         bytes(f.native_abi->args);
     }
-    h.add_u64(f.written_params).add_u64(f.asm_impossible_at).add_u64(u64(f.next_id));
+    h.add_u64(f.written_params).add_u64(f.asm_impossible_at).add_u64(u64(f.next_id) | u64(f.may_hang) << 63);
     h.add_u64(u64(f.ret_ty) | u64(f.attrs) << 8 | u64(f.sret_size) << 24 | u64(f.ret_align) << 56);
     h.add_u64(u64(f.writes_other) | u64(f.reachable) << 1 | u64(f.avx512_target) << 2 | u64(f.is_runtime) << 3
               | u64(f.fnptr_thunk) << 4 | u64(f.fnptr_unchecked) << 5 | u64(f.undefined) << 6 | u64(f.may_rem) << 7
@@ -957,6 +1027,85 @@ static Vec<i32> identical_functions(const Module& m) {
         if (rep_of[k] < 0) rs.push_back(i32(k));
     }
     return rep_of;
+}
+
+bool module_key(Module& m, Hash128& key) {
+    if (m.native_object || !m.host_imports.empty() || !m.host_exports.empty()
+        || (m.asm_fixes && !m.asm_fixes->empty()) || musttail_marked || m.profiled) return false;
+    UnorderedMap<const Function*, u32> at;
+    for (const Function* f : m.funcs) at.emplace(f, u32(at.size()));
+    Atomic<bool> closed{true};
+    auto reference = [&](Hasher& h, const Function* f) {
+        if (!f) h.add_u64(~u64{0});
+        else if (auto it = at.find(f); it != at.end()) h.add_u64(it->second);
+        // Runtime calls to the host have a name and a signature but no body in m.funcs.
+        else if (f->undefined && target_host_function(f->name))
+            h.add_u64(~u64{1}).field(f->name).add_u64(facts_key(*f));
+        else closed = false;
+    };
+    Vec<Hash128> parts(m.funcs.size());
+    auto bytes = [](Hasher& h, const auto& v) {
+        h.field({reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0])});
+    };
+    for_each_function(m, m.funcs, [&](Function& f, usize k) {
+        if (f.profiled || f.code || f.memo) closed = false;
+        Hasher h;
+        h.field(f.name).add_u64(facts_key(f)).add_u64(f.target_isa).add_u64(f.low_isa);
+        h.add_u64(u64(f.c_runtime) | u64(f.naked_asm) << 1 | u64(f.raises_isa) << 2 | u64(f.byte_loop) << 3
+                  | u64(f.float_selects) << 4 | u64(f.undefined_called) << 5 | u64(f.lowered_scan) << 8
+                  | u64(f.late_size) << 16);
+        h.add_u64(f.fnptr_table.size());
+        for (const Function* t : f.fnptr_table) reference(h, t);
+        h.add_u64(f.local_consts.size());
+        for (const Vec<u8>& c : f.local_consts) bytes(h, c);
+        h.add_u64(f.blocks.size());
+        for (const Block* b : f.blocks) {
+            h.add_u64(u64(b->cold) | u64(b->dispatch) << 1 | u64(b->hint_cold) << 2 | u64(b->in_handler) << 3
+                      | u64(b->vector_loop) << 4 | u64(b->lane_rest) << 5 | u64(b->likely_case) << 6
+                      | u64(b->insts.size()) << 8);
+            h.add_u64(b->count).add_u64(u64(b->id) << 32 | u32(b->loop_depth));
+            h.add_u64(b->succs.size() << 32 | b->preds.size());
+            for (const Block* x : b->succs) h.add_u64(u64(x->id));
+            for (const Block* x : b->preds) h.add_u64(u64(x->id));
+            for (const Inst* i : b->insts) {
+                h.add_u64(inst_word(i, 0)).add_u64(inst_word(i, 1));
+                if (i->op == Op::Call) reference(h, i->callee);
+                else h.add_u64(u64(i->imm));
+                h.add_u64(i->ops.size());
+                for (const Inst* o : i->ops) h.add_u64(u64(o->id));
+            }
+        }
+        parts[k] = h.finish();
+    });
+    Hasher h;
+    h.add_u64(parts.size());
+    for (const Hash128& p : parts) h.add_u64(p.lo).add_u64(p.hi);
+    h.add_u64(m.globals.size());
+    for (const Global& g : m.globals) {
+        h.field(g.name), bytes(h, g.data);
+        h.add_u64(u64(g.size) << 32 | g.align);
+        reference(h, g.function);
+        h.add_u64(u64(g.zero) | u64(g.tls) << 1 | u64(g.lazy_guard) << 2 | u64(g.readonly) << 3 | g.relocs.size() << 8);
+        for (const Global::Reloc& r : g.relocs)
+            h.add_u64(r.offset).add_u64(u64(u32(r.string_index)) << 32 | u32(r.global_index)).add_u64(u64(r.addend));
+    }
+    h.add_u64(m.strings.size());
+    for (const String& s : m.strings) h.field(s);
+    h.add_u64(m.string_used.size());
+    for (usize k = 0; k < m.string_used.size(); ++k) h.add_u64(m.string_used[k]);
+    bytes(h, m.written_globals), bytes(h, m.address_taken_globals), bytes(h, m.const_pool);
+    reference(h, m.main);
+    h.add_u64(u64(m.exc_flag)).add_u64(m.isa).add_u64(m.max_memory).add_u64(u64(m.fn_ids));
+    h.add_u64(u64(m.lazy_guards) | u64(m.global_uses_ready) << 1 | u64(m.avx2) << 2 | u64(m.zmm) << 3
+              | u64(m.popcnt) << 4 | u64(m.fma) << 5 | u64(m.avx512) << 6 | u64(m.null_checks) << 7
+              | u64(m.optimize_size) << 8 | u64(m.coroutines) << 9 | u64(m.gnu_vectors) << 10 | u64(m.reactor) << 11
+              | u64(m.switch_hints) << 12 | u64(m.strip) << 13 | u64(m.fp_contract) << 14);
+    h.add_u64(m.startup.size());
+    for (const auto& [priority, f] : m.startup) reference(h.add_u64(priority), f);
+    h.add_u64(m.callbacks.size());
+    for (const auto& [address, f] : m.callbacks) reference(h, address), reference(h, f);
+    key = h.finish();
+    return closed;
 }
 
 static void memo_lookup(Module& m, FunctionSink* sink, int level) {
@@ -1155,17 +1304,22 @@ void optimize(Module& m, int level, FunctionSink* sink) {
         sink->begin(m);
     }
     memo_lookup(m, sink, level);
-    Vec<i32> rep_of = sink && sink->copies && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
-    bool verify = verify_memos();
     auto phase = [&](Function& f) {
+        if (f.code) return;
         optimize_function(m, f, level, sincos, memset_fn, memmove_fn, new_noreturn);
         note_undefined_calls(f);
         if (Facts::on) [[unlikely]] Facts::optimized(m, f);
         if (sink) sink->take(f), release_body(f);
     };
+    if (sink && sink->bottom_up) {
+        callees_first(m, {memset_fn, memmove_fn, sincos[0], sincos[1]}, phase);
+        resolve_local_constants(m);
+        return;
+    }
+    Vec<i32> rep_of = sink && sink->copies && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
+    bool verify = verify_memos();
     for_each_function(m, m.funcs, [&](Function& f, usize k) {
-        if (f.code || (rep_of[k] >= 0 && !verify)) return;
-        phase(f);
+        if (rep_of[k] < 0 || verify) phase(f);
     }, false);
     for (usize k = 0; k < m.funcs.size(); ++k)
         if (rep_of[k] >= 0) {
