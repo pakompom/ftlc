@@ -143,6 +143,61 @@ end.
 """, "42\n")
 
 
+def test_generic_class_ancestors(compiler, work):
+    source = """
+program Fieldless;
+{$mode delphi}
+type
+  TCache = class
+    ID: Integer;
+  end;
+  TCache<T,U> = class(TCache)
+    Key: T;
+    Data: U;
+    function AsBase: TCache;
+    function GetKey: T; virtual;
+  end;
+  TCache<T> = class(TCache<T,Integer>);
+  TNameCache = class(TCache<String>);
+function TCache<T,U>.AsBase: TCache;
+begin Result := Self end;
+function TCache<T,U>.GetKey: T;
+begin Result := Key end;
+var C: TNameCache;
+begin
+  C := TNameCache.Create;
+  C.Key := 'ready';
+  C.Data := 40;
+  C.ID := 2;
+  WriteLn(C.GetKey, ' ', C.AsBase.ID + C.Data);
+  C.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "ready 42\n", flags=flags)
+    check(compiler, work, """
+program ForwardClass;
+{$mode delphi}
+type
+  TNode<T> = class;
+  TNumberNode = TNode<Integer>;
+  TNode<T> = class
+    Value: T;
+    Next: TNumberNode;
+  end;
+var A: TNode<String>; B: TNumberNode;
+begin
+  A := TNode<String>.Create;
+  B := TNumberNode.Create;
+  A.Next := B;
+  B.Value := 42;
+  WriteLn(A.Next.Value);
+  B.Free;
+  A.Free
+end.
+""", "42\n")
+
+
 def test_late_generic_class_numbering(compiler, work):
     # A late subclass extends one class ID range and shifts the next after both tests bind.
     source = """

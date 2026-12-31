@@ -114,11 +114,16 @@ Symbol* Scope::type(At id, usize arity, u32 limit, bool qualified) const {
     auto visit = [&](Symbol* sym) -> Symbol* {
         if (!sym || sym->role != Role::Type) return nullptr;
         if (!nearest) nearest = sym;
+        // In TCache<T> = class(TCache), the base is the non-generic sibling.
+        auto* instance = sym->type->instance;
+        if (!arity && instance && instance->self == sym) {
+            Symbol* plain = instance->declaration->binding->type_variant(false);
+            if (plain->type->kind != Kind::Generic) return plain;
+        }
         for (auto* s = sym; s; s = s->overload)
             if ((s->type->kind == Kind::Generic ? s->type->generic->parameters.size() : 0) == arity) return s;
         // The unqualified name inside a specialization also denotes the generic.
-        return sym->type->instance && sym->type->instance->self == sym &&
-               sym->type->instance->arguments.size() == arity ? sym : nullptr;
+        return instance && instance->self == sym && instance->arguments.size() == arity ? sym : nullptr;
     };
     for (auto* s = this; s; s = s->parent) {
         // Resolve aliases at the System boundary so imported types and local names keep their declarations.

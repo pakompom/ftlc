@@ -307,7 +307,6 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
     }
     type->members = p.c.scope(p.scope);
     type->members->owner = type;
-    type->defining = true;
     if (k == Kind::Helper) {
         p.expect("helper");
         if (p.take("(")) {
@@ -353,16 +352,14 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             type->objc_name = p.next()->text();
             if (type->objc_name.empty()) error(*id, "empty Objective-C class name");
         }
-        if (p.is(";")) {
-            type->defining = false;
-            return type;
-        }
+        if (p.is(";")) return type;
     }
     type->object_type = keyword->text() == "object";
     if (k == Kind::Class || k == Kind::Interface || type->object_type) {
         if (k != Kind::Interface && p.take("sealed")) type->sealed = true;
         else p.take("abstract");
-        if (p.take("(")) {
+        bool has_ancestors = p.take("(");
+        if (has_ancestors) {
             auto ancestor = [&]() {
                 At name = p.pos;
                 Type* t = lookup_type(p);
@@ -388,9 +385,9 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             }
             while (p.take(",")) type->interfaces.push_back(ancestor());
             p.expect(")");
-            // "class(TBase);" defines a fieldless subclass. "class;" is a forward declaration.
-            if (p.is(";")) return type;
         }
+        if (k == Kind::Class) type->publishes = keyword->mode.published || (type->base && type->base->publishes);
+        if (has_ancestors && p.is(";")) return type;
         if (k == Kind::Interface && p.take("[")) {
             type->guid = interface_guid(p, type->raw_interface);
             p.expect("]");
@@ -398,10 +395,8 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
     }
     Scope* enclosing = p.scope;
     p.scope = type->members;
-    if (k == Kind::Class) {
-        type->publishes = keyword->mode.published || (type->base && type->base->publishes);
-        if (type->publishes) p.scope->visibility = Visibility::Published;
-    }
+    type->defining = true;
+    if (k == Kind::Class && type->publishes) p.scope->visibility = Visibility::Published;
     usize known_fields = type->fields.size(), known_methods = type->methods.size();
     auto publish = [&] {
         for (; known_fields < type->fields.size(); ++known_fields) {

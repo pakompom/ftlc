@@ -285,6 +285,8 @@ void type_section(Parser& p, bool member) {
             if (!p.take(">=")) p.expect("=");
             At start = p.pos;
             skip_type(p);
+            // Specializations need the semicolon in "class;" and "class(TBase);".
+            Range body{start, p.pos + p.is(";")};
             Generic* g = nullptr;
             for (auto* s = p.scope->local(id->text()); s; s = s->overload)
                 if (s->role == Role::Type && s->type->kind == Kind::Generic && s->type->generic->forward &&
@@ -303,12 +305,12 @@ void type_section(Parser& p, bool member) {
                 g->at = g->binding->at = id;
                 g->limit = ++p.c.declaration_order;
                 g->parameters = std::move(parameters);
-                g->body = {start, p.pos};
+                g->body = body;
                 g->forward = false;
                 p.c.complete_forward(g);
             } else {
                 g = new_generic(p, id, std::move(parameters));
-                g->body = {start, p.pos};
+                g->body = body;
                 g->forward = p.pos == start + 1 && (start->text() == "class" || start->text() == "interface");
             }
             end_type(p, g->binding);
