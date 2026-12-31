@@ -489,3 +489,34 @@ end.
 """, "42\n")
     reject(compiler, work, "program Empty; type T = class const end; begin end.",
            "expected constant declaration")
+
+
+def test_local_routine_hides_inherited_member(compiler, work):
+    source = """
+program LocalRoutine;
+{$mode objfpc}
+type
+  TBase = class
+    function ReadValue: Integer;
+  end;
+  TChild = class(TBase)
+    procedure Show;
+  end;
+function TBase.ReadValue: Integer;
+begin Result := 40 end;
+procedure TChild.Show;
+  function ReadValue(N: Integer = 2): Integer;
+  begin Result := N end;
+begin WriteLn(Self.ReadValue() + ReadValue()) end;
+var X: TChild;
+begin
+  X := TChild.Create;
+  X.Show;
+  X.Free
+end.
+"""
+    check(compiler, work, source, "42\n")
+    reject(compiler, work, source.replace("procedure Show;", "procedure Show; function ReadValue: Integer;"),
+           "duplicate identifier 'ReadValue'")
+    reject(compiler, work, source.replace("procedure Show;", "procedure Show(ReadValue: Integer);"),
+           "duplicate identifier 'ReadValue'")
