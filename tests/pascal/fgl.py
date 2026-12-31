@@ -309,3 +309,43 @@ end.
 """
     for flags in ((), ("--separate",)):
         check(compiler, work, source, "TRUE 3 4\n5n5 2n2 3n3 4n4 1n1 \nempty\n1234\n", flags=flags)
+
+
+def test_fgl_method_storage(compiler, work):
+    source = """
+program MethodList;
+{$mode objfpc}{$H+}
+uses FGL;
+type
+  TEvent = procedure of object;
+  TEvents = class(specialize TFPGList<TEvent>)
+    type PEvent = ^TEvent;
+    function Find(const Handler: TEvent): Integer;
+    procedure Handle;
+  end;
+function TEvents.Find(const Handler: TEvent): Integer;
+begin
+  Result := 0;
+  while (Result < FCount) and
+    ((TMethod(PEvent(FList)[Result]).Code <> TMethod(Handler).Code) or
+     (TMethod(PEvent(FList)[Result]).Data <> TMethod(Handler).Data)) do Inc(Result);
+  if Result = FCount then Result := -1
+end;
+procedure TEvents.Handle;
+begin end;
+var A, B: TEvents;
+begin
+  A := TEvents.Create;
+  B := TEvents.Create;
+  WriteLn(A.Find(@A.Handle));
+  A.Add(@A.Handle);
+  A.Capacity := 100;
+  A.Add(@B.Handle);
+  WriteLn(A.Find(@A.Handle), A.Find(@B.Handle));
+  A.Delete(0);
+  WriteLn(A.Find(@A.Handle), A.Find(@B.Handle));
+  A.Free; B.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "-1\n01\n-10\n", flags=flags)

@@ -15,7 +15,9 @@ type
     procedure Deref(Item: Pointer); virtual; overload;
     procedure Deref(First, Last: Integer); virtual; overload;
     procedure CheckIndex(Index: Integer);
-    function AddressOf(Index: Integer): Pointer; virtual;
+    function GetListData: PByte; virtual;
+    function AddressOf(Index: Integer): Pointer; inline;
+    property FList: PByte read GetListData;
     function GetItem(Index: Integer): Pointer;
     function GetCapacity: Integer; virtual;
     procedure SetCapacity(Value: Integer); virtual;
@@ -69,7 +71,7 @@ type
     { Ownership hooks for insertion and removal. }
     procedure Taken(const Item: T); virtual;
     procedure Dropped(const Item: T); virtual;
-    function AddressOf(Index: Integer): Pointer; override;
+    function GetListData: PByte; override;
     function GetCapacity: Integer; override;
     procedure SetCapacity(Value: Integer); override;
     function AddItem(Item: Pointer): Integer; override;
@@ -201,8 +203,10 @@ begin
   if AItemSize < 1 then Error('Invalid item size %d', AItemSize);
   FItemSize := AItemSize
 end;
+function TFPSList.GetListData: PByte;
+begin Result := PByte(FBytes) end;
 function TFPSList.AddressOf(Index: Integer): Pointer;
-begin Result := @FBytes[SizeInt(Index) * FItemSize] end;
+begin Result := FList + SizeInt(Index) * FItemSize end;
 function TFPSList.GetCapacity: Integer;
 begin Result := Length(FBytes) div FItemSize end;
 procedure TFPSList.SetCapacity(Value: Integer);
@@ -306,8 +310,8 @@ procedure TFPGCustomList.Taken(const Item: T);
 begin end;
 procedure TFPGCustomList.Dropped(const Item: T);
 begin end;
-function TFPGCustomList.AddressOf(Index: Integer): Pointer;
-begin Result := @FItems[Index] end;
+function TFPGCustomList.GetListData: PByte;
+begin Result := PByte(FItems) end;
 function TFPGCustomList.GetCapacity: Integer;
 begin Result := Length(FItems) end;
 procedure TFPGCustomList.SetCapacity(Value: Integer);
