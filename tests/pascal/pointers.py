@@ -425,3 +425,23 @@ begin
   A.Free
 end.
 """, "42\n")
+
+
+def test_pointer_as_string(compiler, work):
+    check(compiler, work, """
+program PStringHandle;
+{$mode objfpc}{$H+}
+var S,T: AnsiString; P: Pointer;
+procedure Grow(var A:Pointer);
+begin SetLength(AnsiString(A),7); UniqueString(AnsiString(A)) end;
+begin
+  S := 'ab'#0'X';
+  P := Pointer(S);
+  T := AnsiString(P);
+  WriteLn(Length(T));
+  Pointer(S) := nil;
+  Grow(P);
+  Pointer(S) := P;
+  WriteLn(Length(S),' ',Length(T));
+end.
+""", "4\n7 4\n")

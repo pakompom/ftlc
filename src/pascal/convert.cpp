@@ -457,7 +457,16 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             r.text = e.text;
             return r;
         }
-        if (cast && from == b.ptr) return result(cpp::make(t, {cpp::cast(t->wide ? b.pwide : b.pchar, e.code)}));
+        if (cast && from == b.ptr) {
+            Type* chars = t->wide ? b.pwide : b.pchar;
+            if (t->kind == Kind::String) {
+                // A Pointer holds the string handle. Reading it retains the
+                // original length, including any embedded zeroes.
+                Code data = cpp::cast(chars, cpp::call("ps_retain", {e.code}));
+                return hard_cast(cpp::make(t, {cpp::name("nullptr"), data}));
+            }
+            return result(cpp::make(t, {cpp::cast(chars, e.code)}));
+        }
         invalid();
     }
     if (t->kind == Kind::Char && from->str() && e.literal) {
