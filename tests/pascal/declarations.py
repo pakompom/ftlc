@@ -823,6 +823,61 @@ end.
 """, "5 6\n")
 
 
+def test_helper_receiver_storage(compiler, work):
+    source = """
+program WriteHelper;
+{$mode objfpc}{$modeswitch typehelpers}
+type H = type helper for LongInt
+  procedure Add(Arg: LongInt);
+end;
+procedure H.Add(Arg: LongInt);
+begin Inc(Self, Arg) end;
+type HChar = type helper for AnsiChar
+  procedure Put;
+end;
+procedure HChar.Put;
+begin Self := 'X' end;
+var A: AnsiString;
+    N: LongWord; B: Byte; Calls: Integer;
+function AddrN: PLongWord;
+begin Inc(Calls); Result := @N end;
+begin
+  A := StringOfChar('a', 3);
+  A[2].Put;
+  WriteLn(A);
+  N := 5; B := 5;
+  LongInt(N).Add(2);
+  LongInt(AddrN^).Add(3);
+  LongInt(B).Add(4);
+  WriteLn(N, ' ', B, ' ', Calls)
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "aXa\n10 5 1\n", flags=flags)
+
+
+def test_literal_helper_modes(compiler, work):
+    source = """
+program TextModes;
+{$mode objfpc}%s{$modeswitch typehelpers}
+type
+  HShort = type helper for ShortString function Kind: Integer; end;
+  HAnsi = type helper for AnsiString function Kind: Integer; end;
+  HWide = type helper for UnicodeString function Kind: Integer; end;
+function HShort.Kind: Integer; begin Result := 100+Length(Self) end;
+function HAnsi.Kind: Integer; begin Result := 200+Length(Self) end;
+function HWide.Kind: Integer; begin Result := 300+Length(Self) end;
+const Name = 'abc';
+begin
+  WriteLn('def'.Kind,' ',Name.Kind,' ',AnsiString('def').Kind)
+end.
+"""
+    for mode, value in (("", 103), ("{$H+}", 203), ("{$H+}{$modeswitch unicodestrings}", 303)):
+        check(compiler, work, source % mode, f"{value} {value} 203\n")
+    check(compiler, work, (source % "").replace("for ShortString", "for String"), "103 103 203\n")
+    reject(compiler, work, (source % "").replace("abc", "x" * 256), "exceeds the ShortString limit")
+
+
 def test_helper_scope(compiler, work):
     files = {}
     for unit, value in (("First", 1), ("Second", 2)):

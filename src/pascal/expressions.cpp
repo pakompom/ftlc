@@ -235,7 +235,10 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
         error(*at, "select helper members through '" + display_type(owner->base) + "'");
     if (base.is_type && owner->kind == Kind::Class) owner = p.c.meta(owner);
     Expr e = symbol(p, sym, at);
-    if (sym->role != Role::Field || e.type->kind == Kind::Proc) e.rest.edit().receiver = base.code;
+    if (sym->role != Role::Field || e.type->kind == Kind::Proc) {
+        // A helper can modify Self through a writable cast or string element.
+        e.rest.edit().receiver = base.lvalue && owner->by_address() ? base.target() : base.code;
+    }
     e.receiver_value = owner->by_address() && !base.lvalue && !base.is_type && !base.is_constant();
     e.owner = owner;
     e.type_receiver = base.is_type;
@@ -751,6 +754,13 @@ Expr Parser::field(Expr base, At name, bool type_query) {
             expect(")");
         }
         return convert(std::move(elements), base.type);
+    }
+    // Untyped text takes its helper from the String mode at the use site.
+    if (base.type == b.str && base.literal && !base.typed_text) {
+        if (!name->mode.long_strings) {
+            if (base.text.size() > 255) error(*name, "string constant exceeds the ShortString limit");
+            base = convert(std::move(base), b.shortstr);
+        } else if (name->mode.unicode_strings) base = convert(std::move(base), b.wide);
     }
     if (base.type->kind == Kind::Pointer && name->mode.auto_deref && !base.untyped_address)
         base = expr::dereference(*this, base);
