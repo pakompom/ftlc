@@ -509,6 +509,32 @@ end.
 """)
 
 
+def test_coordinate_math(compiler, work):
+    check(compiler, work, """
+program CoordinateMath;
+{$mode objfpc}{$H+}
+uses Types;
+var A, B, C: TPointF; R, S: TRect; P: TPoint; F: TRectF; D: TSize;
+begin
+  A := PointF(2, 3); B := PointF(4, 5);
+  C := 2 * (A * B) * 0.5;
+  WriteLn(Round(C.X), ' ', Round(C.Y), ' ', Round(A ** B));
+  P := TPoint.Create(4, 6) - Point(2, 3);
+  R := TRect.Create(P + Point(10, 10), P, True);
+  R.Offset(1, 2);
+  R.Inflate(2, 1);
+  WriteLn(R.Left, ' ', R.Top, ' ', R.Right, ' ', R.Bottom);
+  S := TRect.Intersect(R, TRect.Create(0, 0, 10, 10));
+  S.Union(Rect(2, 7, 11, 12));
+  WriteLn(S.Left, ' ', S.Top, ' ', S.Right, ' ', S.Bottom);
+  F := S;
+  F.Width := 6;
+  D := Size(Round(F.Width), Round(F.Height));
+  WriteLn(D.cx, ' ', D.cy)
+end.
+""", "8 15 23\n1 4 15 16\n1 4 11 12\n6 8\n")
+
+
 def test_range_checks(compiler, work):
     check(compiler, work, """
 program checked;

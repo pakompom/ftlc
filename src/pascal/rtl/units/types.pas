@@ -8,22 +8,39 @@ type
   {$pop}
   TPoint = record
     X, Y: Integer;
+    constructor Create(AX,AY: Integer); inline;
+    class operator Add(const A,B: TPoint): TPoint; inline;
+    class operator Subtract(const A,B: TPoint): TPoint; inline;
     class operator Equal(const A,B: TPoint): Boolean; inline;
-    class operator NotEqual(const A,B: TPoint): Boolean; inline;
   end;
   PPoint = ^TPoint;
-  TPointF = record X, Y: Single end;
+  TPointF = record
+    X, Y: Single;
+    class operator Multiply(const A,B: TPointF): TPointF; inline;
+    class operator Multiply(const A: TPointF; K: Single): TPointF; inline;
+    class operator Multiply(K: Single; const A: TPointF): TPointF; inline;
+    class operator ** (const A,B: TPointF): Single; inline;
+  end;
   PPointF = ^TPointF;
   TSize = record
     cx, cy: Integer;
+    property Width: Integer read cx write cx;
+    property Height: Integer read cy write cy;
     class operator Equal(const A,B: TSize): Boolean; inline;
-    class operator NotEqual(const A,B: TSize): Boolean; inline;
   end;
   PSize = ^TSize;
   TRect = record
+    constructor Create(ALeft,ATop,ARight,ABottom: Integer); overload;
+    constructor Create(P1,P2: TPoint; Normalize: Boolean = False); overload;
     function IsEmpty: Boolean;
     function CenterPoint: TPoint;
-    procedure Intersect(const R: TRect);
+    procedure NormalizeRect;
+    procedure Intersect(const R: TRect); overload;
+    class function Intersect(const A,B: TRect): TRect; overload; static;
+    procedure Union(const R: TRect); overload;
+    class function Union(const A,B: TRect): TRect; overload; static;
+    procedure Inflate(DX,DY: Integer);
+    procedure Offset(DX,DY: Integer);
     function GetWidth: Integer;
     function GetHeight: Integer;
     procedure SetWidth(V: Integer);
@@ -31,13 +48,19 @@ type
     property Width: Integer read GetWidth write SetWidth;
     property Height: Integer read GetHeight write SetHeight;
     class operator Equal(const A,B: TRect): Boolean; inline;
-    class operator NotEqual(const A,B: TRect): Boolean; inline;
     case Integer of
       0: (Left, Top, Right, Bottom: Integer);
       1: (TopLeft, BottomRight: TPoint);
   end;
   PRect = ^TRect;
   TRectF = record
+    class operator Implicit(const R: TRect): TRectF; inline;
+    function GetWidth: Single;
+    function GetHeight: Single;
+    procedure SetWidth(V: Single);
+    procedure SetHeight(V: Single);
+    property Width: Single read GetWidth write SetWidth;
+    property Height: Single read GetHeight write SetHeight;
     case Integer of
       0: (Left, Top, Right, Bottom: Single);
       1: (TopLeft, BottomRight: TPointF);
@@ -48,6 +71,7 @@ type
   TStringDynArray = array of string;
   TRTLStringDynArray = TStringDynArray;
   TObjectDynArray = array of TObject;
+function Size(W,H: Integer): TSize;
 function Point(X,Y: Integer): TPoint;
 function PointF(X,Y: Single): TPointF;
 function Rect(L,T,R,B: Integer): TRect;
@@ -65,20 +89,56 @@ function UnionRect(var R: TRect; const A,B: TRect): Boolean;
 function InflateRect(var R: TRect; DX,DY: Integer): Boolean;
 function OffsetRect(var R: TRect; DX,DY: Integer): Boolean;
 implementation
+function Size(W,H: Integer): TSize;
+begin Result.cx := W; Result.cy := H end;
+class operator TRectF.Implicit(const R: TRect): TRectF;
+begin Result := RectF(R.Left,R.Top,R.Right,R.Bottom) end;
+constructor TPoint.Create(AX,AY: Integer);
+begin X := AX; Y := AY end;
+constructor TRect.Create(ALeft,ATop,ARight,ABottom: Integer);
+begin Self := Rect(ALeft,ATop,ARight,ABottom) end;
+constructor TRect.Create(P1,P2: TPoint; Normalize: Boolean);
+begin
+  TopLeft := P1;
+  BottomRight := P2;
+  if Normalize then NormalizeRect
+end;
+class operator TPoint.Add(const A,B: TPoint): TPoint;
+begin Result := Point(A.X + B.X,A.Y + B.Y) end;
+class operator TPoint.Subtract(const A,B: TPoint): TPoint;
+begin Result := Point(A.X - B.X,A.Y - B.Y) end;
+class operator TPointF.Multiply(const A,B: TPointF): TPointF;
+begin Result := PointF(A.X * B.X,A.Y * B.Y) end;
+class operator TPointF.Multiply(const A: TPointF; K: Single): TPointF;
+begin Result := PointF(A.X * K,A.Y * K) end;
+class operator TPointF.Multiply(K: Single; const A: TPointF): TPointF;
+begin Result := A * K end;
+class operator TPointF.** (const A,B: TPointF): Single;
+begin Result := A.X * B.X + A.Y * B.Y end;
 class operator TPoint.Equal(const A,B: TPoint): Boolean;
 begin Result := (A.X = B.X) and (A.Y = B.Y) end;
-class operator TPoint.NotEqual(const A,B: TPoint): Boolean;
-begin Result := not (A = B) end;
 class operator TSize.Equal(const A,B: TSize): Boolean;
 begin Result := (A.cx = B.cx) and (A.cy = B.cy) end;
-class operator TSize.NotEqual(const A,B: TSize): Boolean;
-begin Result := not (A = B) end;
 class operator TRect.Equal(const A,B: TRect): Boolean;
 begin Result := (A.TopLeft = B.TopLeft) and (A.BottomRight = B.BottomRight) end;
-class operator TRect.NotEqual(const A,B: TRect): Boolean;
-begin Result := not (A = B) end;
 function TRect.IsEmpty: Boolean;
 begin Result := (Right<=Left) or (Bottom<=Top) end;
+procedure TRect.NormalizeRect;
+var V: Integer;
+begin
+  if Left > Right then begin V := Left; Left := Right; Right := V end;
+  if Top > Bottom then begin V := Top; Top := Bottom; Bottom := V end
+end;
+procedure TRect.Offset(DX,DY: Integer);
+begin OffsetRect(Self,DX,DY) end;
+procedure TRect.Inflate(DX,DY: Integer);
+begin InflateRect(Self,DX,DY) end;
+class function TRect.Union(const A,B: TRect): TRect;
+begin UnionRect(Result,A,B) end;
+procedure TRect.Union(const R: TRect);
+begin UnionRect(Self,Self,R) end;
+class function TRect.Intersect(const A,B: TRect): TRect;
+begin IntersectRect(Result,A,B) end;
 procedure TRect.Intersect(const R: TRect);
 begin IntersectRect(Self,Self,R) end;
 function TRect.CenterPoint: TPoint;
@@ -88,6 +148,14 @@ begin
 end;
 function Bounds(X,Y,W,H: Integer): TRect;
 begin Result := Rect(X,Y,X+W,Y+H) end;
+function TRectF.GetWidth: Single;
+begin Result := Right - Left end;
+function TRectF.GetHeight: Single;
+begin Result := Bottom - Top end;
+procedure TRectF.SetWidth(V: Single);
+begin Right := Left + V end;
+procedure TRectF.SetHeight(V: Single);
+begin Bottom := Top + V end;
 function TRect.GetWidth: Integer;
 begin Result := Right - Left end;
 function TRect.GetHeight: Integer;
