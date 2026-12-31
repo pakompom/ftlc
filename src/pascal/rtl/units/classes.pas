@@ -505,10 +505,10 @@ type
     procedure AddDelimitedText(const Value: string; Sep: Char; Strict: Boolean); overload;
     procedure LoadFromStream(Stream: TStream); overload; virtual;
     procedure LoadFromStream(Stream: TStream; AEncoding: TEncoding); overload; virtual;
-    procedure SaveToStream(Stream: TStream);
+    procedure SaveToStream(Stream: TStream); overload; virtual;
     procedure LoadFromFile(const FileName: string); overload; virtual;
     procedure LoadFromFile(const FileName: string; AEncoding: TEncoding); overload; virtual;
-    procedure SaveToFile(const FileName: string);
+    procedure SaveToFile(const FileName: string); overload; virtual;
     property Capacity: Integer read GetCapacity write SetCapacity;
     property Count: Integer read GetCount;
     property Objects[Index: Integer]: TObject read GetObject write PutObject;

@@ -281,3 +281,30 @@ begin
   S.Free; M.Free
 end.
 """, "6 239\nabc\n2 ab\n2 ab\n", flags=flags)
+
+
+def test_strings_virtual_save(compiler, work):
+    check(compiler, work, """
+program SaveHooks;
+{$mode objfpc}{$H+}
+uses Classes;
+type
+  TListWriter = class(TStringList)
+    procedure SaveToFile(const FileName: string); override;
+    procedure SaveToStream(Stream: TStream); override;
+  end;
+procedure TListWriter.SaveToFile(const FileName: string);
+begin WriteLn(FileName) end;
+procedure TListWriter.SaveToStream(Stream: TStream);
+begin WriteLn(Stream.Size) end;
+var S: TStrings; Stream: TMemoryStream;
+begin
+  S := TListWriter.Create;
+  Stream := TMemoryStream.Create;
+  Stream.Size := 5;
+  S.SaveToFile('virtual');
+  S.SaveToStream(Stream);
+  Stream.Free;
+  S.Free
+end.
+""", "virtual\n5\n")
