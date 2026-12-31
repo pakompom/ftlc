@@ -449,7 +449,7 @@ inline bool object_upcast(Type* source, Type* target) {
     if (source->kind == Kind::Pointer && target->kind == Kind::Pointer) source = source->base, target = target->base;
     return source && target && source->object_type && target->object_type && inherits(source, target);
 }
-Routine* callback_target(const Expr& arg, Type* t);
+Routine* callback_target(const Expr& arg, Type* t, bool cast = false);
 // Without CLASSICPROCVARS a routine variable can supply a Pointer directly.
 inline bool passes_address(const Expr& e, Type* pointer, Type* t, const Mode& mode) {
     return t == pointer && !mode.classic_procvars && e.type->kind == Kind::Proc && e.type->plain_code() && !e.bare_routine();

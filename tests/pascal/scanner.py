@@ -396,3 +396,21 @@ end.
     check(compiler, work, source, "-2\nTRUE 42\n7\n")
     for option in ("classicprocvars", "pointertoprocvar"):
         reject(compiler, work, source.replace(option + "+", option + "-"), "incompatible signature")
+
+
+def test_explicit_callback_cast(compiler, work):
+    source = """
+{$mode objfpc}{$modeswitch pointertoprocvar-}
+type TUpdate = procedure(P: PInteger);
+procedure Update(var Value: Integer);
+begin Inc(Value) end;
+var X: Integer; Fn: TUpdate;
+begin
+  X := 41;
+  Fn := TUpdate(@Update);
+  Fn(@X);
+  WriteLn(X)
+end.
+"""
+    check(compiler, work, source, "42\n")
+    reject(compiler, work, source.replace("TUpdate(@Update)", "@Update"), "incompatible signature")

@@ -36,7 +36,7 @@ Vec<u16> utf16_literal(StringView s) {
     return units;
 }
 
-Routine* callback_target(const Expr& arg, Type* t) {
+Routine* callback_target(const Expr& arg, Type* t, bool cast) {
     // Limit routine address lookup to the named overload group.
     const Scope* scope = arg.sym->scope;
     const Scope* api = scope->module && scope->module->impl == scope ? scope->module->exports : nullptr;
@@ -51,8 +51,8 @@ Routine* callback_target(const Expr& arg, Type* t) {
         if (method && mode.classic_procvars == arg.untyped_address) return nullptr;
         if (t->plain_code()) {
             if (!mode.classic_procvars && !arg.untyped_address) return nullptr;
-            raw_address = mode.classic_procvars && arg.untyped_address;
-            if (raw_address && !mode.pointer_to_procvar) return nullptr;
+            raw_address = arg.untyped_address && (cast || mode.classic_procvars);
+            if (raw_address && !cast && !mode.pointer_to_procvar) return nullptr;
         }
     }
     if (method) choices.head = scope->local(arg.sym->name);
@@ -75,7 +75,7 @@ Routine* callback_target(const Expr& arg, Type* t) {
         }
         return nullptr;
     }
-    // Only CLASSICPROCVARS treats @Routine as an untyped code pointer.
+    // A raw code pointer cannot disambiguate a set of overloads.
     if (raw_address && !multiple) {
         Routine* r = arg.sym->routine;
         if (!r->owner || r->is_static) return r;
@@ -297,7 +297,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return result(cpp::cast(t, c.closure(e.closure, t, true)));
     }
     if (t->kind == Kind::Proc && e.sym && e.sym->routine) {
-        Routine* r = callback_target(e, t);
+        Routine* r = callback_target(e, t, cast);
         // A parameterless function may return the callback.
         if (!r && e.bare_routine() && e.sym->routine->result->kind == Kind::Proc) {
             e.address = false;
