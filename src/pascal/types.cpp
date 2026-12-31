@@ -264,22 +264,24 @@ static String emit_struct(Type* t) {
     for (auto* f : t->fields) {
         if (!f->type->managed) continue;
         bool lives = f->type->custom_lifetime;
-        start += lives ? f->cpp + ".ps_start();" : "::new((void*)&" + f->cpp + ")" + f->type->cpp + "();";
         finish += f->cpp + (lives ? ".ps_finish();" : ".ps_clear();");
+        if (t->kind == Kind::Class) continue;
+        start += lives ? f->cpp + ".ps_start();" : "::new((void*)&" + f->cpp + ")" + f->type->cpp + "();";
         // The C++ destructor already finalizes fields with custom lifetime operators.
         if (lives) continue;
         clear += f->cpp + ".ps_clear();";
         order.add(f->type);
     }
-    if (custom && t->kind == Kind::Record) {
+    if (t->kind == Kind::Class) {
+        // A pool may inspect ordinary fields after CleanupInstance. Finalize
+        // managed fields from derived to base without ending the object's lifetime.
+        if (!finish.empty()) out += "void ps_cleanup(){" + finish + t->base->tag + "::ps_cleanup();}\n";
+    } else if (custom) {
         out += "void ps_start(){" + start + "}\nvoid ps_finish(){" + finish + "}\nvoid ps_clear(){ps_finish();ps_start();}\n";
         if (order.required()) out += "~" + t->tag + (operators ? "_data" : "") + "(){" + clear + "}\n";
-        clear.clear();
-    }
-    if (!clear.empty()) {
-        if (t->kind == Kind::Record) out += "void ps_clear(){" + clear + (t->base && t->base->managed ? t->base->tag + "::ps_clear();" : "") + "}\n";
-        // Release derived fields before base fields, in declaration order within each class.
-        if (order.required()) out += "~" + t->tag + "(){" + (t->kind == Kind::Record ? "ps_clear();" : clear) + "}\n";
+    } else if (!clear.empty()) {
+        out += "void ps_clear(){" + clear + (t->base && t->base->managed ? t->base->tag + "::ps_clear();" : "") + "}\n";
+        if (order.required()) out += "~" + t->tag + "(){ps_clear();}\n";
     }
     if (t->kind == Kind::Class || t->object_type) {
         // C++ may store the first derived field in a base object's tail padding.
@@ -481,7 +483,7 @@ String Compiler::emit_vtables(usize begin, usize end) {
         auto* field = sym ? sym->type->member("message") : nullptr;
         if (field && field->role == Role::Field && field->type == b.str) {
             Type* t = sym->type;
-            out += "auto* ex = ps_initialize<" + t->tag + ">(" + t->vmt() + ");\n"
+            out += "auto* ex = ps_new_instance(" + t->vmt() + ");\n"
                 "((" + t->cpp + ")ex)->" + field->cpp + " = " + text + ";\n";
             if (!status)
                 if (auto* code = t->member("errorcode"); code && code->role == Role::Field)

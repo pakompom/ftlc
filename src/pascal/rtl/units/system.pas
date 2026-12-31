@@ -45,6 +45,8 @@ type
     function Equals(Obj: TObject): Boolean; virtual;
     function GetHashCode: PtrInt; virtual;
     function ToString: AnsiString; virtual;
+    class function InitInstance(Instance: Pointer): TObject; external name 'ps_init_instance';
+    procedure CleanupInstance; external name 'ps_cleanup_instance';
     constructor Create; external name 'ps_object_create';
     procedure Free; external name 'ps_free';
     class function ClassName: AnsiString; external name 'ps_class_name';

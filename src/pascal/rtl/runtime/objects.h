@@ -20,7 +20,7 @@ struct PsVmt {
     PsVmt* parent;
     const char* name;
     long long size;
-    PsObject* (*initialize)(PsVmt*);
+    PsObject* (*initialize)(PsVmt*, void*);
     void (*finalize)(PsObject*);
     const PsInterfaceTable* interfaces;
     // Custom QueryInterface, _AddRef and _Release slots.
@@ -31,7 +31,7 @@ struct PsVmt {
     PsCode* slots() { return (PsCode*)(this + 1); }
 };
 template<int N> struct PsClass : PsVmt { PsCode methods[N]; };
-struct PsObject { PsVmt* vmt; };
+struct PsObject { PsVmt* vmt; void ps_cleanup() {} };
 
 // Bind by const reference to accept temporary record receivers for the duration of a call.
 template<class T> T* ps_record_self(const T& value) { return const_cast<T*>(&value); }
@@ -64,21 +64,29 @@ inline bool ps_is(PsObject* obj, unsigned first, unsigned count) {
     return c && c->id - first < count;
 }
 
-template<class T> PsObject* ps_initialize(PsVmt* c) {
-    // Pascal instance memory is cleared in its entirety, including padding.
-    void* memory = ps_calloc(1, sizeof(T));
-    if (!memory) throw std::bad_alloc();
+template<class T> PsObject* ps_initialize(PsVmt* c, void* memory) {
     auto* p = ::new(memory) T;
     p->vmt = c;
     return p;
 }
-template<class T> void ps_finalize(PsObject* p) {
-    ((T*)p)->~T();
+template<class T> void ps_finalize(PsObject* p) { ((T*)p)->ps_cleanup(); }
+
+// InitInstance and CleanupInstance also operate on storage owned by a pool.
+inline PsObject* ps_init_instance(PsVmt* c, void* memory) {
+    memset(memory, 0, c->size);
+    return c->initialize(c, memory);
+}
+inline void ps_cleanup_instance(PsObject* p) { p->vmt->finalize(p); }
+inline PsObject* ps_new_instance(PsVmt* c) {
+    void* memory = ps_calloc(1, c->size);
+    if (!memory) throw std::bad_alloc();
+    try { return c->initialize(c, memory); }
+    catch (...) { ps_dealloc(memory); throw; }
+}
+inline void ps_free_instance(PsObject* p) {
+    ps_cleanup_instance(p);
     ps_dealloc(p);
 }
-
-inline PsObject* ps_new_instance(PsVmt* c) { return c->initialize(c); }
-inline void ps_free_instance(PsObject* p) { p->vmt->finalize(p); }
 inline void ps_object_create(PsObject*) {}
 inline void ps_object_destroy(PsObject*) {}
 inline void ps_after_construction(PsObject*) {}

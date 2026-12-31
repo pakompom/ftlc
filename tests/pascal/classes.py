@@ -127,6 +127,50 @@ end.
 """, "NABF\n")
 
 
+def test_pooled_instances(compiler, work):
+    source = """
+program Pooled;
+{$mode objfpc}{$H+}
+type
+  TGuard = class(TInterfacedObject)
+    destructor Destroy; override;
+  end;
+  TBase = class
+    S: AnsiString;
+    Tag: Integer;
+  end;
+  TEntry = class(TBase)
+    Guard: IInterface;
+    procedure FreeInstance; override;
+  end;
+var Released: Integer;
+destructor TGuard.Destroy;
+begin Inc(Released); inherited Destroy end;
+procedure TEntry.FreeInstance;
+begin
+  CleanupInstance;
+  WriteLn(Tag, ' ', Length(S), ' ', Guard = nil, ' ', Released)
+end;
+var Storage: Pointer; C: TClass; E: TEntry; I: Integer;
+begin
+  C := TEntry;
+  GetMem(Storage, C.InstanceSize);
+  FillChar(Storage^, C.InstanceSize, 255);
+  for I := 1 to 2 do begin
+    E := TEntry(C.InitInstance(Storage));
+    if (Pointer(E) <> Storage) or (E.ClassType <> C) or (E.Tag <> 0) or (E.S <> '') then Halt(1);
+    E.S := StringOfChar('x', 500);
+    E.Guard := TGuard.Create;
+    E.Tag := I;
+    E.Free
+  end;
+  FreeMem(Storage)
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "1 0 TRUE 1\n2 0 TRUE 2\n", flags=flags)
+
+
 def test_failing_lifetime_hooks(compiler, work):
     check(compiler, work, """
 program FailingHooks;
