@@ -438,13 +438,19 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     }
     if (owner && !owner->objc_name.empty() && r->external_name.empty())
         error(*r->at, "Objective-C methods require a message selector");
-    if (owner && owner->kind == Kind::Helper && !r->class_init) {
+    if (owner && owner->kind == Kind::Helper) {
+        if (r->class_init) error(*r->at, "a helper cannot have a class constructor or destructor");
+        if (header && owner->record_receiver()) {
+            if (r->class_method && !r->is_static) error(*r->at, "a class method on a value helper must be static");
+            if (r->constructor && (r->params.empty() || r->params.front().def))
+                error(*r->at, "a value helper constructor requires a non-default parameter");
+        }
         // Delphi accepts virtual here, but the call always binds statically.
         if ((r->is_virtual && !r->at->mode.delphi) || r->abstract || r->destructor)
             error(*r->at, "a helper method cannot be virtual, abstract or a destructor");
         r->is_virtual = r->is_override = false;
     }
-    if (owner && header && (owner->kind == Kind::Helper ? owner->base : owner)->kind == Kind::Record && !owner->object_type && r->constructor && !r->class_init && r->params.empty())
+    if (owner && header && owner->kind == Kind::Record && !owner->object_type && r->constructor && !r->class_init && r->params.empty())
         error(*r->at, "a record constructor requires a parameter");
     if (abstract_at && owner && owner->sealed) error(*abstract_at, "a sealed type cannot have abstract methods");
     if (abstract_at && !(owner && r->is_virtual && header))

@@ -313,7 +313,7 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         p.expect("for");
         type->base = lookup_type(p);
         Kind target = type->base->kind;
-        if (target == Kind::Helper || target == Kind::ClassRef || target == Kind::Forward)
+        if (target == Kind::Helper || target == Kind::ClassRef || target == Kind::Forward || target == Kind::Proc)
             error(*id, "type '" + display_type(type->base) + "' cannot be extended by a helper");
         bool object = target == Kind::Class || target == Kind::Interface;
         if (keyword->text() == "record" ? object : keyword->text() == "class" && target != Kind::Class)

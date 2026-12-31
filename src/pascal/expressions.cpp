@@ -758,7 +758,8 @@ Expr Parser::lookup(At at, Designator context) {
 }
 
 Expr Parser::field(Expr base, At name, bool type_query) {
-    if (base.is_type && base.type->kind == Kind::Dynamic && name->text() == "create") {
+    if (base.is_type && base.type->kind == Kind::Dynamic && name->text() == "create" &&
+        !scope->member(base.type, name, binding_limit)) {
         Expr elements(b.set, Code());
         elements.array_constructor = true;
         elements.origin = name;
@@ -775,7 +776,10 @@ Expr Parser::field(Expr base, At name, bool type_query) {
             base = convert(std::move(base), b.shortstr);
         } else if (name->mode.unicode_strings) base = convert(std::move(base), b.wide);
     }
-    if (base.type->kind == Kind::Pointer && name->mode.auto_deref && !base.untyped_address)
+    // Delphi automatically selects record members through a pointer. A
+    // pointer to a scalar has its own helpers, distinct from the scalar's.
+    if (base.type->kind == Kind::Pointer && name->mode.auto_deref && !base.untyped_address &&
+        base.type->base && base.type->base->members)
         base = expr::dereference(*this, base);
     if (name->word->folded->generic_routine) {
         auto* found = find_generic(name, base.type);

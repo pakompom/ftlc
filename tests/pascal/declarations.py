@@ -843,6 +843,70 @@ end.
 """, "5 6\n")
 
 
+def test_value_helper_constructor(compiler, work):
+    source = """
+program Ctor;
+{$mode objfpc}{$H+}{$modeswitch typehelpers}
+type
+  TData = array of Integer;
+  TMake = type helper for TData
+    constructor Create(Count: Integer);
+  end;
+  TLabel = type helper for AnsiString
+    constructor Create(N: Integer);
+  end;
+constructor TMake.Create(Count: Integer);
+begin SetLength(Self, Count) end;
+constructor TLabel.Create(N: Integer);
+begin Self := StringOfChar('x', N) end;
+var A: TData; S: AnsiString;
+begin
+  A := TData.Create(7);
+  S := AnsiString.Create(4);
+  WriteLn(Length(A),' ',S)
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "7 xxxx\n", flags=flags)
+    for params in ("", "(Count: Integer = 0)"):
+        reject(compiler, work, source.replace("(Count: Integer);", params + ";", 1),
+               "requires a non-default parameter")
+    reject(compiler, work, source.replace("constructor Create(Count: Integer);", "class constructor Create;", 1),
+           "cannot have a class constructor")
+
+
+def test_pointer_helper(compiler, work):
+    source = """
+program PtrScalar;
+{$mode delphi}
+type
+  HData = record helper for LongInt
+    function Read: Integer;
+  end;
+  HPtr = record helper for PLongInt
+    procedure Advance;
+    function Slice: Integer;
+  end;
+function HData.Read: Integer; begin Result := Self end;
+function HPtr.Slice: Integer; begin Result := Self^ + 10 end;
+procedure HPtr.Advance; begin Inc(Self) end;
+var A: array[0..1] of LongInt; P: PLongInt;
+begin
+  A[0] := 2; A[1] := 5; P := @A[0];
+  WriteLn(P.Slice,' ',P^.Read);
+  P.Advance;
+  WriteLn(P.Slice)
+end.
+"""
+    check(compiler, work, source, "12 2\n15\n")
+    reject(compiler, work, source.replace("P^.Read", "P.Read"), "unknown member 'Read'")
+    reject(compiler, work, source.replace("procedure Advance;", "class procedure Advance;"),
+           "must be static")
+    reject(compiler, work, source.replace("HPtr = record helper for PLongInt",
+                                          "TProc = procedure; HPtr = record helper for TProc"),
+           "cannot be extended by a helper")
+
+
 def test_helper_receiver_storage(compiler, work):
     source = """
 program WriteHelper;

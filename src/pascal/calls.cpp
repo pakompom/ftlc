@@ -857,7 +857,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     if (r && r->owner) {
         if (r->constructor && callee.owner && callee.owner->kind == Kind::ClassRef && !callee.inherited)
             ret = callee.owner->base;
-        else if (r->constructor && !callee.inherited && !r->owner->object_type && callee.owner->kind == Kind::Record &&
+        else if (r->constructor && !callee.inherited && !r->owner->object_type && r->owner->record_receiver() &&
                  !cpp::own_record(callee.rest->receiver)) ret = callee.owner;
         code = emit_call(r, callee, actuals);
     } else {

@@ -382,9 +382,9 @@ struct Type {
     bool operator_operand() const { return kind == Kind::Record || kind == Kind::Array; }
     // Whether releasing a value can run Pascal code.
     bool observable() const { return custom_lifetime || releases_interfaces; }
-    bool record_receiver() const { return kind == Kind::Record || (kind == Kind::Helper && !base->pointer() && base->kind != Kind::Interface); }
-    // Methods and helpers take the receiver by address.
-    bool by_address() const { return !pointer() && !handle(); }
+    bool record_receiver() const { return kind == Kind::Record || (kind == Kind::Helper && base->by_address()); }
+    // Only object and interface methods take a handle instead of the address of Self.
+    bool by_address() const { return !handle(); }
     bool handle() const { return kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Interface; }
     // Next type in member lookup order.
     Type* ancestor() const {

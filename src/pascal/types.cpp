@@ -555,8 +555,8 @@ Code Parser::emit_call(Routine* r, Expr callee, const Vec<Code>& args) {
     }
     if (r->is_static) return direct(nullptr);
     bool own = cpp::is(self, "ps_self"), own_record = cpp::own_record(self);
-    if (r->constructor && callee.type_receiver && callee.owner->kind == Kind::Record) {
-        // An advanced record's constructor names the value it initializes.
+    if (r->constructor && callee.type_receiver && r->owner->record_receiver()) {
+        // A record or value helper constructor initializes a new value.
         Code cell = fresh("record");
         return cpp::sequence({cpp::splice(Level::Loose, {callee.owner->cpp + " ", cell, "{};"}), cpp::run(direct(cpp::address(cell)))}, cell, !proc);
     }
@@ -568,7 +568,7 @@ Code Parser::emit_call(Routine* r, Expr callee, const Vec<Code>& args) {
         return cpp::cast(callee.owner->base, cpp::call("ps_construct<" + call_types(r, true) + ">",
             list({cpp::assigned(self), fn, std::to_string(r->slot)})));
     }
-    if (r->constructor && !callee.inherited && !r->owner->object_type && callee.owner->kind == Kind::Record && !own && !own_record) {
+    if (r->constructor && !callee.inherited && !r->owner->object_type && r->owner->record_receiver() && !own && !own_record) {
         Code cell = fresh("record");
         return cpp::sequence({cpp::bind(Node::Reference, cell, self), cpp::run(direct(cpp::address(cell)))}, cell, !proc);
     }
