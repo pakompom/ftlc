@@ -618,7 +618,7 @@ Expr Parser::generic_member(const Expr* base, Symbol* found, At at) {
         e.origin = at;
     }
     Expr self;
-    if (!base && found->scope->owner) {
+    if (!base && found->scope->members()) {
         Scope* frame = scope;
         while (frame && !frame->owner) frame = frame->parent;
         if (!frame) error(*at, "member requires an object");
@@ -696,13 +696,13 @@ Expr Parser::lookup(At at, Designator context) {
         Independent report(c, withs.empty());
         where->unknown(at, nullptr, qualified, binding_limit);
     }
-    if (sym->scope->owner && (sym->role == Role::Field || sym->role == Role::Property || sym->role == Role::Routine)) {
+    if (sym->scope->members() && (sym->role == Role::Field || sym->role == Role::Property || sym->role == Role::Routine)) {
         Scope* frame = scope;
         while (frame && !frame->owner) frame = frame->parent;
         if (!frame) error(*at, "member requires an object");
         Expr self = frame->local("self") ? expr::symbol(*this, frame->local("self"), at) : Expr(frame->owner, expr::type_code(frame->owner));
-        // A static method only has its class. Its nested routines need no object.
-        self.is_type |= !self.sym && frame->routine && sym->scope->members();
+        // A static method only has its class.
+        self.is_type |= !self.sym && frame->routine;
         return expr::member(*this, self, sym, at);
     }
     if (sym->role == Role::Type) sym = where->type(id, generic_arity(true), binding_limit, qualified);

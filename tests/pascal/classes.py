@@ -646,6 +646,22 @@ begin Run end.
         check(compiler, work, source, "init\n7\nfinish\n5\n5\n7\nfinish\nfinish\n", flags=flags)
 
 
+def test_nested_function_in_class_method(compiler, work):
+    check(compiler, work, """
+program Nested;
+{$mode objfpc}{$H+}
+type
+  TThing = class
+    class function F(const Prefix: string): string;
+  end;
+class function TThing.F(const Prefix: string): string;
+  function G: string;
+  begin Result := Prefix + ClassName end;
+begin Result := G end;
+begin WriteLn(TThing.F('type=')) end.
+""", "type=TThing\n")
+
+
 def test_class_method_from_static(compiler, work):
     # A static method has no Self, but its class can still receive a call.
     check(compiler, work, """
