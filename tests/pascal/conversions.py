@@ -90,6 +90,23 @@ begin %s end.
         reject(compiler, work, source % ("if " + expr + " then Halt(1)"), "incompatible operands")
 
 
+def test_untyped_constref(compiler, work):
+    check(compiler, work, """
+program ReadOnly;
+{$mode objfpc}
+type TReader = function(constref Data): Byte;
+function First(constref Data): Byte;
+begin Result := PByte(@Data)^ end;
+function ForwardData(constref Data; Read: TReader): Byte;
+begin Result := Read(Data) end;
+var B: Byte;
+begin
+  B := 47;
+  WriteLn(First(B), ' ', ForwardData(B, @First))
+end.
+""", "47 47\n")
+
+
 def test_pointer_conversion_boundaries(compiler, work):
     source = """program Pointers;
 var P: PChar; S: String; Bytes: array of Byte; Raw: Pointer;

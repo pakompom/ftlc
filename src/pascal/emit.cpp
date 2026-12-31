@@ -12,7 +12,8 @@ bool Param::cpp_reference() const {
 }
 
 String param_type(const Param& p) {
-    if (p.type->kind == Kind::Untyped) return p.pass == Pass::Const ? "const void*" : "void*";
+    if (p.type->kind == Kind::Untyped)
+        return p.pass == Pass::Var || p.pass == Pass::Out ? "void*" : "const void*";
     String cpp = p.type->cpp;
     if (p.cpp_reference()) cpp += p.pass == Pass::Var || p.pass == Pass::Out ? "&" : " const&";
     return cpp;
