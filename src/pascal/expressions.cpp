@@ -972,8 +972,8 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             }
             if (is(":=")) return e;
             e = expr::property(*this, e, e.sym->reader, false);
-            // A property cannot be a var argument even when backed by a field.
-            e.lvalue = false;
+            // Only a field-backed getter can supply an address. Properties still cannot be var arguments.
+            if (!address) e.lvalue = false;
             continue;
         }
         // In "type of x(y)", a non-callable x means a cast of y to the type of x.

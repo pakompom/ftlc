@@ -351,3 +351,32 @@ begin
   WriteLn(Text, ' ', P^[1])
 end.
 """, "abc b\n")
+
+
+def test_property_address(compiler, work):
+    source = """
+program PropertyAddr;
+{$mode objfpc}{$H+}
+type
+ TCell = class
+ private
+   FValue: Integer;
+   function GetValue: Integer;
+ public
+   property Value: Integer read FValue;
+   property Other: Integer read GetValue;
+ end;
+function TCell.GetValue: Integer;
+begin Result := FValue end;
+var A: array[0..1] of TCell; P: PInteger;
+begin
+  A[1] := TCell.Create;
+  P := @A[1].Value;
+  P^ := 42;
+  WriteLn(A[1].Value);
+  A[1].Free
+end.
+"""
+    check(compiler, work, source, "42\n")
+    reject(compiler, work, source.replace("@A[1].Value", "@A[1].Other"),
+           "expected addressable expression")
