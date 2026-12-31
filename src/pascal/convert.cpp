@@ -381,7 +381,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     // Constant expressions cannot reinterpret bits between integer and real types.
     if (constant_context && cast && ((from->real() && t->ordinal()) || (from->ordinal() && t->real())))
         error(*(e.origin ? e.origin : pos), "integer/real typecast is not a constant expression");
-    if (from == t || t == b.untyped) {
+    if (cast && t->str() && renamed(from, t)) e.type = t;
+    if (e.type == t || t == b.untyped) {
         if (cast && e.address) {
             // An explicit pointer cast resolves the routine address.
             e.address = false;

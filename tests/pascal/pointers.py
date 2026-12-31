@@ -447,6 +447,25 @@ end.
 """, "4\n7 4\n")
 
 
+def test_string_alias_storage(compiler, work):
+    check(compiler, work, """
+program TextAliases;
+{$mode objfpc}{$H+}
+type TLabel = type ShortString;
+     TText = type UnicodeString;
+var LabelValue: ShortString; S, CopyOfS: UnicodeString;
+begin
+  LabelValue := 'one';
+  TLabel(LabelValue)[1] := 'O';
+  S := 'input';
+  CopyOfS := S;
+  TText(S)[1] := 'I';
+  SetLength(TText(S), 2);
+  WriteLn(LabelValue, ' ', S, ' ', CopyOfS)
+end.
+""", "One In input\n")
+
+
 def test_string_handle_index(compiler, work):
     source = """
 program IndexHandle;
