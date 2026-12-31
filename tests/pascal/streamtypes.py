@@ -285,7 +285,10 @@ begin
   F.Free;
   F:=TBufferedFileStream.Create('bf.dat',fmOpenRead);
   WriteLn(F.Size,' ',F.Position);
+  F.Position:=-1;
+  WriteLn(F.Position,' ',F.Seek(-102,soEnd));
   F.Position:=95;
+  WriteLn(F.Seek(-96,soCurrent),' ',F.Position);
   WriteLn(F.Read(B,16),' ',B[0],' ',B[2],' ',B[5]);
   WriteLn(F.Read(B,16),' ',F.Position);
   F.Free
@@ -293,7 +296,7 @@ end.
 """
     for flags in ((), ("--separate",)):
         check(compiler, work, source, "100 100\n84 255 255 87 96\n96 100\n101 0\n"
-              "6 95 97 64\n0 101\n", flags=flags)
+              "0 -1\n-1 95\n6 95 97 64\n0 101\n", flags=flags)
 
 
 def test_stream_position_hooks(compiler, work):

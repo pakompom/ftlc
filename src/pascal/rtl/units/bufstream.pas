@@ -206,7 +206,7 @@ begin
     soCurrent: Inc(Result,FPosition);
     soEnd: Inc(Result,FSize)
   end;
-  if Result < 0 then raise EStreamError.Create('Invalid file seek');
+  if Result < 0 then Exit(-1);
   FPosition := Result
 end;
 
