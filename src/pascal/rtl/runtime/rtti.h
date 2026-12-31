@@ -96,7 +96,14 @@ template<int N> struct PsProperty {
     int16_t number;
     uint8_t procs, length;
     char name[N];
+    uint8_t by_reference;
 };
+// The private calling convention byte follows the terminated property
+// name. N includes the terminator, so the public fields keep their offsets.
+inline bool ps_setter_by_reference(const void* property) {
+    auto* bytes = (const uint8_t*)property;
+    return bytes[offsetof(PsProperty<1>, by_reference) + bytes[offsetof(PsProperty<1>, length)]];
+}
 // FPC exposes a count followed by name and code pointers. The x86-64
 // table is packed, while AArch64 aligns pointers after the count.
 #if defined(__x86_64__)

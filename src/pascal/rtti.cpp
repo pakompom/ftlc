@@ -294,6 +294,8 @@ static MemberTables members(Compiler& c, Type* t, const String& tag, const Strin
             auto get = access(c, spec.reader), set = access(c, spec.writer), stored = access(c, streaming.stored);
             if (streaming.stored.empty()) stored.value = streaming.always ? "1" : "0";
             int procs = get.kind | set.kind << 2 | stored.kind << 4 | (spec.fixed_index ? 64 : 0);
+            auto* writer = spec.writer.empty() ? nullptr : spec.writer.path.back()->routine;
+            bool by_reference = writer && !writer->params.empty() && writer->params.back().cpp_reference();
             String index = spec.fixed_index ? std::to_string(i32(spec.fixed_index->value)) : "0";
             i32 none = s->type->str() || (s->type->real() && !s->type->currency) ? 0 : INT32_MIN;
             int id = -1;
@@ -304,7 +306,8 @@ static MemberTables members(Compiler& c, Type* t, const String& tag, const Strin
             }
             out += linkage + "PsProperty<" + std::to_string(name.size() + 1) + "> " + item + "={" + type + "," + get.value + "," +
                    set.value + "," + stored.value + "," + index + "," + std::to_string(streaming.initial.value_or(none)) + "LL," + std::to_string(id) +
-                   "," + std::to_string(procs) + "," + std::to_string(name.size()) + "," + quoted(name) + "};\n";
+                   "," + std::to_string(procs) + "," + std::to_string(name.size()) + "," + quoted(name) +
+                   (by_reference ? ",1};\n" : ",0};\n");
             if (!extended) continue;
             get_value = adapter(c, s, false, item, linkage, out);
             set_value = adapter(c, s, true, item, linkage, out);

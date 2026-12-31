@@ -1,6 +1,55 @@
 from pascal.support import check, reject
 
 
+def test_managed_setter_values(compiler, work):
+    source = """
+program ManagedProp;
+{$mode objfpc}{$H+}{$M+}
+uses SysUtils, TypInfo, Rtti;
+type
+  TNames = array of String;
+  TOwner = class
+  private
+    FTitle: String;
+    FNames: TNames;
+    procedure WriteTitle(S: String); virtual;
+    procedure WriteNames(I: Integer; V: TNames);
+  published
+    property Title: String read FTitle write WriteTitle;
+    property Names: TNames index 3 read FNames write WriteNames;
+  end;
+procedure TOwner.WriteTitle(S: String);
+begin
+  FTitle := S;
+  S := ''
+end;
+procedure TOwner.WriteNames(I: Integer; V: TNames);
+begin
+  if I=3 then FNames := V;
+  V := nil
+end;
+var O: TOwner; N: TNames; S: String; C: TRttiContext; V: TValue;
+begin
+  O := TOwner.Create;
+  S := 'input';
+  SetLength(N,1); N[0] := S;
+  SetStrProp(O,'Title',S);
+  SetDynArrayProp(O,'Names',Pointer(N));
+  WriteLn(S,' ',O.Title,' ',DynArrayRefCount(Pointer(N)),' ',O.Names[0]);
+  C := TRttiContext.Create;
+  S := 'second';
+  TValue.Make(@S,TypeInfo(String),V);
+  C.GetType(TOwner).GetProperty('Title').SetValue(O,V);
+  WriteLn(V.AsString,' ',GetStrProp(O,'Title'));
+  O.Free;
+  C.Free;
+  WriteLn(N[0])
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "input input 2 input\nsecond second\ninput\n", flags=flags)
+
+
 def test_dynarray_properties(compiler, work):
     check(compiler, work, """
 program DynProp;

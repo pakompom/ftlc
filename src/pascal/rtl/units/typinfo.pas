@@ -546,21 +546,16 @@ type
   type
     TGetter = function: T of object;
     TIndexGetter = function(Index: LongInt): T of object;
-    TSetter = procedure(const Value: T) of object;
-    TIndexSetter = procedure(Index: LongInt; const Value: T) of object;
+    TSetter = procedure(Value: T) of object;
+    TIndexSetter = procedure(Index: LongInt; Value: T) of object;
+    TRefSetter = procedure(constref Value: T) of object;
+    TIndexRefSetter = procedure(Index: LongInt; constref Value: T) of object;
     PValue = ^T;
     class function Get(Instance: TObject; Info: PPropInfo): T; static;
     class procedure Put(Instance: TObject; Info: PPropInfo; const Value: T); static;
   end;
-  { Match the floating-point register width to the declared type. }
-  generic TRealAccess<T> = record
-  type
-    TSetter = procedure(Value: T) of object;
-    TIndexSetter = procedure(Index: LongInt; Value: T) of object;
-    PValue = ^T;
-    class procedure Put(Instance: TObject; Info: PPropInfo; Value: T); static;
-  end;
 
+function SetterByReference(Info: PPropInfo): Boolean; external name 'ps_setter_by_reference';
 function Indexed(Info: PPropInfo): Boolean;
 begin Result := Info^.PropProcs and 64 <> 0 end;
 { For non-method accessors, Place is a field address or nil. }
@@ -599,14 +594,10 @@ class procedure TAccess.Put(Instance: TObject; Info: PPropInfo; const Value: T);
 var Method: TMethod; Place: Pointer;
 begin
   if not Setter(Instance,Info,Method,Place) then PValue(Place)^ := Value
-  else if Indexed(Info) then TIndexSetter(Method)(Info^.Index,Value)
-  else TSetter(Method)(Value)
-end;
-class procedure TRealAccess.Put(Instance: TObject; Info: PPropInfo; Value: T);
-var Method: TMethod; Place: Pointer;
-begin
-  if not Setter(Instance,Info,Method,Place) then PValue(Place)^ := Value
-  else if Indexed(Info) then TIndexSetter(Method)(Info^.Index,Value)
+  else if SetterByReference(Info) then begin
+    if Indexed(Info) then TIndexRefSetter(Method)(Info^.Index,Value)
+    else TRefSetter(Method)(Value)
+  end else if Indexed(Info) then TIndexSetter(Method)(Info^.Index,Value)
   else TSetter(Method)(Value)
 end;
 
@@ -746,9 +737,9 @@ begin Result := GetFloatProp(Instance,FindPropInfo(Instance,PropName)) end;
 procedure SetFloatProp(Instance: TObject; PropInfo: PPropInfo; Value: Extended);
 begin
   case GetTypeData(PropInfo^.PropType)^.FloatType of
-    ftSingle: specialize TRealAccess<Single>.Put(Instance,PropInfo,Value);
-    ftCurr: specialize TRealAccess<Currency>.Put(Instance,PropInfo,Value);
-    else specialize TRealAccess<Double>.Put(Instance,PropInfo,Value)
+    ftSingle: specialize TAccess<Single>.Put(Instance,PropInfo,Value);
+    ftCurr: specialize TAccess<Currency>.Put(Instance,PropInfo,Value);
+    else specialize TAccess<Double>.Put(Instance,PropInfo,Value)
   end
 end;
 procedure SetFloatProp(Instance: TObject; const PropName: string; Value: Extended);
@@ -822,12 +813,26 @@ end;
 function GetDynArrayProp(Instance: TObject; const PropName: string): Pointer;
 begin Result := GetDynArrayProp(Instance,FindPropInfo(Instance,PropName)) end;
 procedure SetDynArrayProp(Instance: TObject; PropInfo: PPropInfo; const Value: Pointer);
-var Method: TMethod; Place: Pointer;
+var Method: TMethod; Place, Slot: Pointer; OwnsSlot: Boolean;
 begin
   if PropInfo^.PropType^.Kind <> tkDynArray then Exit;
-  if not Setter(Instance,PropInfo,Method,Place) then DynArrayAssign(PPointer(Place)^,Value,PropInfo^.PropType)
-  else if Indexed(PropInfo) then TDynAccess.TIndexSetter(Method)(PropInfo^.Index,TBytes(Value))
-  else TDynAccess.TSetter(Method)(TBytes(Value))
+  if not Setter(Instance,PropInfo,Method,Place) then begin
+    DynArrayAssign(PPointer(Place)^,Value,PropInfo^.PropType);
+    Exit
+  end;
+  { A value parameter owns its handle. The method can replace it with a
+    different array, so clean up using the actual element type. }
+  OwnsSlot := not SetterByReference(PropInfo);
+  if OwnsSlot then begin
+    Slot := nil;
+    DynArrayAssign(Slot,Value,PropInfo^.PropType)
+  end else Slot := Value;
+  try
+    if Indexed(PropInfo) then TDynAccess.TIndexRefSetter(Method)(PropInfo^.Index,TBytes(Slot))
+    else TDynAccess.TRefSetter(Method)(TBytes(Slot))
+  finally
+    if OwnsSlot then DynArrayClear(Slot,PropInfo^.PropType)
+  end
 end;
 procedure SetDynArrayProp(Instance: TObject; const PropName: string; const Value: Pointer);
 begin SetDynArrayProp(Instance,FindPropInfo(Instance,PropName),Value) end;
@@ -857,7 +862,7 @@ function GetMethodProp(Instance: TObject; const PropName: string): TMethod;
 begin Result := GetMethodProp(Instance,FindPropInfo(Instance,PropName)) end;
 procedure SetMethodProp(Instance: TObject; PropInfo: PPropInfo; const Value: TMethod);
 type TEvent = procedure of object;
-begin specialize TRealAccess<TEvent>.Put(Instance,PropInfo,TEvent(Value)) end;
+begin specialize TAccess<TEvent>.Put(Instance,PropInfo,TEvent(Value)) end;
 procedure SetMethodProp(Instance: TObject; const PropName: string; const Value: TMethod);
 begin SetMethodProp(Instance,FindPropInfo(Instance,PropName),Value) end;
 
