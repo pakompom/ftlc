@@ -99,3 +99,24 @@ end.
     data = b"a\x1b[A\x1b[3~\x7f\x1b"
     output = subprocess.check_output([work / "keys"], cwd=work, input=data, timeout=5)
     assert output == b"a 0 8 27 x 0\n", output
+
+
+def test_crt_window(compiler, work):
+    check(compiler, work, """
+program Viewport;
+uses Crt;
+begin
+  Window(5, 2, 12, 4);
+  if (WindMin <> 260) or (WindMax <> 779) then Halt(1);
+  Write('123456789');
+  if (WhereX <> 2) or (WhereY <> 2) then Halt(2);
+  GotoXY(2, 3);
+  WriteLn('a');
+  if (WhereX <> 1) or (WhereY <> 3) then Halt(3);
+  ClrScr;
+  Write('xyz');
+  ClrEol;
+  Window(4, 3, 1, 1);
+  if (WhereX <> 4) or (WhereY <> 1) then Halt(4)
+end.
+""", "123456789a\nxyz")

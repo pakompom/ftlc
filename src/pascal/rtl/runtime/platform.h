@@ -1,5 +1,6 @@
 #include <sys/time.h>
 #include <sys/utsname.h>
+#include <sys/ioctl.h>
 #include <poll.h>
 #include <termios.h>
 #if defined(__APPLE__)
@@ -11,6 +12,14 @@ PS_RTL int ps_fp_sysctl(const char* name, void* old, void* size, void* value, si
 
 PS_RTL int ps_fp_gettimeofday(void* tv, void* tz) {
     return gettimeofday((struct timeval*)tv, (struct timezone*)tz);
+}
+
+PS_RTL void ps_tty_size(int32_t& width, int32_t& height) {
+    winsize size{};
+    if (!ioctl(1, TIOCGWINSZ, &size) && size.ws_col && size.ws_row) {
+        width = size.ws_col;
+        height = size.ws_row;
+    }
 }
 
 PS_RTL void* ps_tty_input() {
