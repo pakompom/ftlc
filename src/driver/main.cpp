@@ -531,7 +531,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "program.pas\tcompile one Pascal program, optionally with C and C++ files\n"
      "\t(.pas, .pp, .p, .dpr or .lpr)\n"
      "-x pascal\tread Pascal explicitly, restore detection with -x none\n"
-     "-Mdelphi\tDelphi mode (default), also -Mobjfpc (-S2) and -Mfpc\n"
+     "-Mdelphi\tDelphi mode (default), also -Mdelphiunicode, -Mobjfpc (-S2) and -Mfpc\n"
      "-Sh, -Sh-\tdefault string to AnsiString or ShortString\n"
      "-Fu<dir>\tsearch for units in <dir>\n"
      "-Fi<dir>\tsearch for includes in <dir>\n"
@@ -971,8 +971,8 @@ bool pascal_option(Options& o, const String& a, int& i, int argc, char** argv) {
         p.long_strings = a != "-Sh-";
     } else if (a.starts_with("-M") || a == "-S2") {
         String mode = a == "-S2" ? "objfpc" : Ftl::Pascal::fold(a.substr(2));
-        if (mode != "delphi" && mode != "objfpc" && mode != "fpc") return false;
-        p.long_strings = mode == "delphi";
+        if (mode != "delphi" && mode != "delphiunicode" && mode != "objfpc" && mode != "fpc") return false;
+        p.long_strings = mode == "delphi" || mode == "delphiunicode";
         p.mode = std::move(mode);
     } else if (a.starts_with("-d") && !a.starts_with("-dump") && a != "-dynamiclib") {
         String d = value(2);

@@ -713,7 +713,7 @@ Expr Parser::lookup(At at, Designator context) {
         self.is_type |= !self.sym && frame->routine;
         return expr::member(*this, self, sym, at);
     }
-    if (sym->role == Role::Type) sym = where->type(id, generic_arity(true), binding_limit, qualified);
+    if (sym->role == Role::Type) sym = where->type(at, generic_arity(true), binding_limit, qualified);
     Expr e = expr::symbol(*this, sym, at);
     if (candidates.size() > 1) {
         c.overload_sets.emplace_back(new Vec<Symbol*>(std::move(candidates)));

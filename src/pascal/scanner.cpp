@@ -718,6 +718,7 @@ struct Condition {
     }
 
     i64 size_of(const String& name) {
+        if (name == "char" && at.mode.unicode_strings) return 2;
         if (name == "byte" || name == "shortint" || name == "char" || name == "ansichar" ||
             name == "boolean" || name == "int8" || name == "uint8" || name == "bytebool") return 1;
         if (name == "word" || name == "smallint" || name == "widechar" || name == "unicodechar" ||
@@ -984,10 +985,17 @@ struct State {
     Vec<Branch> branches;
     bool active = true;
 
+    void unicode_strings(bool enabled) {
+        if (enabled) defines.try_emplace("unicode");
+        else if (mode.unicode_strings) defines.erase("unicode");
+        mode.unicode_strings = enabled;
+    }
+
     void dialect(const Token& at, const String& name) {
-        if (name != "delphi" && name != "objfpc" && name != "fpc")
+        if (name != "delphi" && name != "delphiunicode" && name != "objfpc" && name != "fpc")
             error(at, "unsupported Pascal mode '" + name + "'");
-        mode.delphi = name == "delphi";
+        unicode_strings(name == "delphiunicode");
+        mode.delphi = name == "delphi" || mode.unicode_strings;
         mode.statement_expressions = mode.delphi;
         mode.type_inquiry = name == "objfpc";
         mode.implicit_result = name != "fpc";
@@ -1006,7 +1014,7 @@ struct State {
         defines.erase("fpc_delphi");
         defines.erase("fpc_objfpc");
         defines.erase("fpc_fpc");
-        defines.try_emplace("fpc_" + name);
+        defines.try_emplace(mode.delphi ? "fpc_delphi" : "fpc_" + name);
     }
 
     State(Scanner& s, const Token& at, StringView initial_mode) : scanner(s), unit(*at.file) {
@@ -1465,6 +1473,8 @@ struct State {
         } else if (cmd == "push") saved.push_back(mode);
         else if (cmd == "pop") {
             if (saved.empty()) error(at, "$POP without $PUSH");
+            // UnicodeStrings applies to the whole module, including after $POP.
+            saved.back().unicode_strings = mode.unicode_strings;
             mode = take_back(saved);
         } else if (cmd == "interfaces") {
             if (arg != "com" && arg != "corba" && arg != "default") error(at, "expected COM, CORBA or DEFAULT interfaces");
@@ -1530,7 +1540,11 @@ struct State {
                      arg == "allowinline" || arg == "class" ||
                      arg == "defaultparameters" || arg == "hintdirective" || arg == "initfinal" ||
                      arg == "objpas" || arg == "pchartostring" || arg == "properties")) return;
-            else if (!enabled && (arg == "macprocvars" || arg == "unicodestrings")) return;
+            else if (arg == "unicodestrings") {
+                if (module_header()) unicode_strings(enabled);
+                else warn_at(Warn::Cpp, at, "the UnicodeStrings mode switch must precede declarations");
+            }
+            else if (!enabled && arg == "macprocvars") return;
             else if (arg != "advancedrecords")
                 error(at, "unsupported mode switch '" + arg + "'");
         } else if (cmd == "l" && arg != "+" && arg != "-") error(at, "cannot link the object file '" + String(value) + "'");

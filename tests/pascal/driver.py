@@ -1772,3 +1772,45 @@ begin WriteLn(SizeOf(string), ' ', Other.Size, ' ', SizeOf(TStringList)) end.
     check(compiler, work, source, "256 256 8\n", flags=("-Sh", "-Mobjfpc"), files=files)
     check(compiler, work, source, "256 256 8\n", flags=("-Sh-",), files=files)
     check(compiler, work, "{$mode objfpc}\n" + source, "256 8 8\n", flags=("-Sh",), files=files)
+
+
+def test_unicode_modes(compiler, work):
+    wide_api = """
+unit WideApi;
+{$mode delphiunicode}
+interface
+{$ifndef UNICODE}{$fatal Missing Unicode define}{$endif}
+{$ifndef FPC_DELPHI}{$fatal Missing Delphi define}{$endif}
+type TLetter = Char;
+function First(P: PChar): TLetter;
+function Twice(const S: string): string;
+implementation
+function First(P: PChar): TLetter;
+begin Result := P^ end;
+function Twice(const S: string): string;
+begin Result := S+S end;
+end.
+"""
+    check(compiler, work, """
+program MixedMode;
+{$mode objfpc}{$H+}{$codepage utf8}
+uses CWString, WideApi;
+{$ifdef UNICODE}{$fatal Leaked Unicode dialect}{$endif}
+var S: string; U: UnicodeString;
+begin
+  S := 'α';
+  U := Twice(UTF8Decode(S));
+  WriteLn(SizeOf(Char),' ',SizeOf(TLetter),' ',Length(S),' ',Length(U),' ',Ord(First(PWideChar(U))));
+  WriteLn(UTF8Encode(U))
+end.
+""", "1 2 2 2 945\nαα\n", flags=("--separate",), files={"wideapi.pas": wide_api})
+
+    source = """
+var S: string; P: PChar; Q: PPChar; A: string[6];
+begin
+  WriteLn(SizeOf(S[1]),' ',SizeOf(Char),' ',SizeOf(P^),' ',SizeOf(Q^^),' ',SizeOf(A))
+end.
+"""
+    check(compiler, work, source, "2 2 2 2 7\n", flags=("-Mdelphiunicode",))
+    check(compiler, work, "{$mode objfpc}{$modeswitch unicodestrings}" + source, "1 2 2 2 7\n")
+    check(compiler, work, "{$mode delphiunicode}{$modeswitch unicodestrings-}" + source, "1 1 1 1 7\n")

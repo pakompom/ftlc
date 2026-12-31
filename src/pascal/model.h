@@ -593,7 +593,7 @@ struct Scope {
     Vec<Helper> helpers;
     Visibility visibility = Visibility::Public;
     Symbol* local(const String& name, u32 limit = UINT32_MAX) const;
-    Symbol* type(const String& name, usize arity, u32 limit, bool qualified = false) const;
+    Symbol* type(At id, usize arity, u32 limit, bool qualified = false) const;
     Scope* unit(const String& name) const;
     Symbol* qualified(const String& name, u32 limit = UINT32_MAX) const;
     Symbol* lookup(const String& name, u32 limit = UINT32_MAX,

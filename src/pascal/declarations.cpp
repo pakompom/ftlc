@@ -34,7 +34,7 @@ static Type* visible_type(Scope* scope, At id, u32 limit, usize arguments = 0, b
         if (sym->role == Role::Var && sym->type->kind == Kind::Forward)
             error(*id, "variable '" + id->spelling() + "' is not a type", sym->at, "variable declared here");
         if (sym->role == Role::Type) {
-            sym = s->type(id->text(), arguments, limit);
+            sym = s->type(id, arguments, limit);
             scope->require_access(sym, id);
             if (warn && sym->type->kind != Kind::Generic) sym->warn_deprecated(id);
             return sym->type;
@@ -50,7 +50,7 @@ Type* lookup_type(Parser& p) {
     if (Scope* members = p.unit_qualifier(id)) {
         if (p.pos[1].kind == TK::Id) explicit_specialize |= p.take("specialize");
         id = p.ident();
-        Symbol* sym = members->type(id->text(), p.generic_arity(), p.binding_limit, true);
+        Symbol* sym = members->type(id, p.generic_arity(), p.binding_limit, true);
         if (sym) {
             if (sym->type->kind != Kind::Generic) sym->warn_deprecated(id);
             t = sym->type;

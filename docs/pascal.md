@@ -25,10 +25,12 @@ triac -Mobjfpc --separate --time main.lpr -o app
 triac -Wall -Werror -fsyntax-only main.pas
 ```
 
-- `-Mdelphi` is the default. Use `-Mobjfpc` (`-S2`), `-Mfpc` or a unit's
-  `{$mode ...}` directive to select dialect features. After selecting a mode,
-  use `-Sh` or `-Sh-` to make `string` mean `AnsiString` or `ShortString`.
-  Source files use UTF-8 (`-FcUTF8`).
+- `-Mdelphi` is the default. Select `-Mdelphiunicode`, `-Mobjfpc` (`-S2`),
+  `-Mfpc` or a unit's `{$mode ...}` directive for another dialect.
+  `-Sh` selects long strings and `-Sh-` selects `ShortString`. Long strings
+  use `AnsiString` by default. DelphiUnicode and `{$modeswitch unicodestrings}`
+  select `UnicodeString`, `WideChar` and `PWideChar` for long strings, `Char`
+  and `PChar`. Source files use UTF-8 (`-FcUTF8`).
 - `-Fu` adds a unit directory, `-Fi` an include directory and `-I` both.
   Supply package sources with `-Fu` and their include files with `-Fi`.
   Triac reads Pascal sources directly. It cannot load FPC's compiled `.ppu` files.

@@ -27,12 +27,13 @@ struct Mode {
     bool pointer_to_procvar : 1 = true, duplicate_locals : 1 = true, repeat_forward : 1 = false;
     bool nested_comments : 1 = false, classic_procvars : 1 = true, objective_c : 1 = false, var_string_checks : 1 = true;
     u8 alignment = 8;
-    u8 enum_size : 4 = 1, pack_set : 4 = 1;
+    u8 enum_size : 3 = 1, pack_set : 4 = 1;
+    bool unicode_strings : 1 = false;
 
     u64 key() const {
         u64 bits = 0;
         for (bool b : {objective_c, pc24, compact, delphi_order, integer32, bool_complete, range_check, overflow_check, pointer_math,
-                       auto_deref, long_strings, typed_address, delphi, writable_const, io_check, extended_syntax,
+                       auto_deref, long_strings, unicode_strings, typed_address, delphi, writable_const, io_check, extended_syntax,
                        assertions, scoped_enums, statement_expressions, type_inquiry, record_composition, type_helpers,
                        implicit_generics, anonymous, references, nested_procvars, array_operators,
                        inlining, stack_frames, published, c_operators, excess_precision, raw_interfaces,

@@ -108,7 +108,8 @@ static Type* enclosing_type(const Type* t) {
 }
 
 // A type with a different generic arity does not hide an outer declaration.
-Symbol* Scope::type(const String& name, usize arity, u32 limit, bool qualified) const {
+Symbol* Scope::type(At id, usize arity, u32 limit, bool qualified) const {
+    const String& name = id->text();
     Symbol* nearest = nullptr;
     auto visit = [&](Symbol* sym) -> Symbol* {
         if (!sym || sym->role != Role::Type) return nullptr;
@@ -120,6 +121,13 @@ Symbol* Scope::type(const String& name, usize arity, u32 limit, bool qualified) 
                sym->type->instance->arguments.size() == arity ? sym : nullptr;
     };
     for (auto* s = this; s; s = s->parent) {
+        // Resolve aliases at the System boundary so imported types and local names keep their declarations.
+        if (!s->parent && id->mode.unicode_strings) {
+            if (name == "char") return s->local("widechar");
+            if (name == "string" && id->mode.long_strings) return s->local("unicodestring");
+            if (!qualified && name == "pchar") return s->local("pwidechar");
+            if (!qualified && name == "ppchar") return s->local("ppwidechar");
+        }
         if (auto* found = visit(s->local(name, limit))) return found;
         if (!qualified)
             for (Type* t = s->owner; t; t = enclosing_type(t))
