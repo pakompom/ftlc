@@ -127,7 +127,7 @@ begin
   R := -1; W := -1; E := -1;
   try
     if poUsePipes in FOptions then begin
-      R := ChildReader(FInput);
+      if not (poPassInput in FOptions) then R := ChildReader(FInput);
       W := ChildWriter(FOutput);
       if not (poStderrToOutput in FOptions) then E := ChildWriter(FError)
     end;

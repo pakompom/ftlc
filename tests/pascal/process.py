@@ -98,3 +98,36 @@ end.
     for flags in BOTH:
         check(compiler, work, source, "1 input a b\nFALSE 7 1792\nTRUE $HOME\nliteral *\n"
               "FALSE\nTRUE\n262144 xx\n", flags=flags)
+
+
+def test_process_pass_input(compiler, work):
+    (work / "main.pas").write_text("""
+program PassInput;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes, Process;
+var P: TProcess; S: string;
+begin
+  if ParamCount > 0 then begin
+    ReadLn(S);
+    WriteLn(S);
+    Halt
+  end;
+  P := TProcess.Create(nil);
+  P.Executable := ParamStr(0);
+  P.Parameters.Add('child');
+  P.Options := [poUsePipes,poPassInput];
+  P.Execute;
+  WriteLn(P.Input = nil);
+  P.CloseInput;
+  P.WaitOnExit;
+  SetLength(S,P.Output.NumBytesAvailable);
+  if S <> '' then P.Output.ReadBuffer(S[1],Length(S));
+  Write(S);
+  P.Free
+end.
+""")
+    for flags in BOTH:
+        subprocess.run([compiler, "-O3", *flags, "main.pas", "-o", "app"], cwd=work, check=True)
+        output = subprocess.check_output([work / "app"], cwd=work, input="parent input\n",
+                                         text=True, timeout=10)
+        assert output == "TRUE\nparent input\n", output
