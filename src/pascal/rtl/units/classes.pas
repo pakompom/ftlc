@@ -223,7 +223,7 @@ type
   EComponentError = class(Exception) end;
   TComponentName = type string;
   TComponentEnumerator = class;
-  TComponent = class(TPersistent)
+  TComponent = class(TPersistent, IUnknown)
   private
     FOwner: TComponent;
     FChildren, FFreeNotifies: TList;
@@ -237,6 +237,9 @@ type
     procedure Detach(Child: TComponent);
   protected
     FComponentStyle: TComponentStyle;
+    function QueryInterface(constref IID: TGUID; out Obj): HRESULT; virtual; cdecl;
+    function _AddRef: LongInt; cdecl;
+    function _Release: LongInt; cdecl;
     function GetOwner: TPersistent; override;
     procedure ChangeName(const NewName: TComponentName);
     procedure SetName(const NewName: TComponentName); virtual;
@@ -1193,6 +1196,15 @@ begin
   FReference := nil;
   FreeAndNil(FStorage)
 end;
+function TComponent.QueryInterface(constref IID: TGUID; out Obj): HRESULT; cdecl;
+begin if GetInterface(IID, Obj) then Result := S_OK else Result := E_NOINTERFACE end;
+
+{ Components use owner-managed lifetimes even when accessed through an interface. }
+function TComponent._AddRef: LongInt; cdecl;
+begin Result := -1 end;
+function TComponent._Release: LongInt; cdecl;
+begin Result := -1 end;
+
 constructor TComponent.Create(AOwner: TComponent);
 begin
   inherited Create;

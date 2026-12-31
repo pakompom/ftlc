@@ -178,6 +178,41 @@ end.
      "!owner11!second11!watcher11\n", flags=("--separate",))
 
 
+def test_component_interfaces(compiler, work):
+    source = """
+program ComponentInterfaces;
+{$mode objfpc}{$H+}
+uses Classes, SysUtils;
+type
+  IListener = interface
+    ['{78B4C06D-E424-4826-9CC9-04199B9F52FD}']
+    function Value: Integer;
+  end;
+  TListener = class(TComponent, IListener)
+  public
+    function Value: Integer;
+    destructor Destroy; override;
+  end;
+function TListener.Value: Integer;
+begin Result := 42 end;
+destructor TListener.Destroy;
+begin WriteLn('destroy'); inherited Destroy end;
+var Owner: TComponent; L: TListener; I: IListener; U: IUnknown;
+begin
+  Owner := TComponent.Create(nil);
+  L := TListener.Create(Owner);
+  U := L;
+  if not Supports(U,IListener,I) then Halt(1);
+  WriteLn(I.Value,' ',U._AddRef,' ',U._Release);
+  U := nil; I := nil;
+  WriteLn(Owner.ComponentCount);
+  Owner.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "42 -1 -1\n1\ndestroy\n", flags=flags)
+
+
 def test_classes_event_types(compiler, work):
     check(compiler, work, """
 program InputTypes;
