@@ -101,6 +101,15 @@ begin %s end.
     reject(compiler, work, source % "Use(42)", "expected a variable for untyped parameter")
     for expr in ["Bytes < nil", "Bytes = Raw"]:
         reject(compiler, work, source % ("if " + expr + " then Halt(1)"), "incompatible operands")
+    # Nothing would keep the array behind this constant alive.
+    reject(compiler, work, """program Borrowed;
+type TInts = array of Integer;
+const P = PInteger(TInts([10, 20]));
+begin end.
+""", "expected a constant expression")
+    for name in ("New", "Dispose"):
+        reject(compiler, work, "program Bad; var P: ^Integer; begin %s(P, 1) end." % name,
+               "expected a constructor or destructor call")
 
 
 def test_fixed_character_arrays(compiler, work):
@@ -167,3 +176,24 @@ TRUE FALSE or
 eq
 FALSETRUE1
 """)
+
+
+def test_wide_text_from_integers(compiler, work):
+    # Numbers and ASCII literals are written as UTF-16 directly.
+    source = """
+program WideNumbers;
+{$mode delphi}
+{$codepage utf8}
+uses SysUtils;
+var W: UnicodeString; I: Integer; Calls: Integer;
+function Next: Integer; begin Inc(Calls); Result := Calls end;
+begin
+  W := IntToStr(Low(Int64)); WriteLn(W, ' ', Length(W));
+  W := IntToStr(High(UInt64)); WriteLn(W);
+  I := -5; W := 'a' + IntToStr(I) + 'b' + IntToStr(0); WriteLn(W, ' ', Length(W));
+  W := 'n'; W := W + (AnsiString('<') + IntToStr(Next) + ',' + IntToStr(Next) + '>'); WriteLn(W);
+  W := 'x' + IntToStr(7) + 'é'; WriteLn(Length(W), ' ', Ord(W[3]));
+  W := W + ('' + IntToStr(I)); WriteLn(Length(W), ' ', W[5])
+end.
+"""
+    check(compiler, work, source, "-9223372036854775808 20\n18446744073709551615\na-5b0 5\nn<1,2>\n3 233\n5 5\n")

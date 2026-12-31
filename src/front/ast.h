@@ -563,15 +563,13 @@ struct Expr {
     bool xvalue = false;
     bool lv_comma = false;
     u8 bit_width = 0, bit_offset = 0;
-    union {
-        bool in_union = false;
-        bool op_by_name;
-    };
+    bool in_union = false;
     bool moved = false;
     bool vec_elem : 1 = false;
     FpBuiltin builtin_fp : 3 = FpBuiltin::None;
     MemBuiltin builtin_mem : 2 = MemBuiltin::None;
     bool eager_select : 1 = false;
+    bool right_first : 1 = false; // a call that evaluates its last argument before the others
     SrcLoc loc;
     Type* ty;
     union {

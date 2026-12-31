@@ -118,6 +118,17 @@ bool source_line(u32 line, StringView* out) {
     DiagState& d = diag_state();
     if (line == 0) return false;
     if (auto it = d.line_text.find(line); it != d.line_text.end()) return *out = it->second, true;
+    for (usize i = d.added_src.size(); i; --i) {
+        const auto& [first, text] = d.added_src[i - 1];
+        if (line < first) continue;
+        StringView rest = text;
+        for (u32 n = line - first; n; --n) {
+            usize end = rest.find('\n');
+            if (end == StringView::npos) return false;
+            rest.remove_prefix(end + 1);
+        }
+        return *out = rest.substr(0, rest.find('\n')), true;
+    }
     if (!d.src) return false;
     line = diag_text_line(line);
     if (d.end_lines && std::binary_search(d.end_lines->begin(), d.end_lines->end(), line)) return false;

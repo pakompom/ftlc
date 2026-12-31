@@ -17,6 +17,7 @@ struct Groups {
     usize count() const { return members.size(); }
     usize weight(usize group) const;
     Program::Group translate(usize group);
+    void write_program(const Program::Sink& sink, bool trees);
     String key(usize group, const String& imports);
 
 private:
@@ -25,6 +26,7 @@ private:
         Lines lines; // position at its end
         Vec<Routine*> calls;
     };
+    struct Pieces;
     // Class tables and global variables of the whole program.
     struct Root {
         String metadata, storage;

@@ -144,6 +144,8 @@
 #include "pascal/scanner.cpp"
 #include "pascal/rtl/library.cpp"
 #include "pascal/code.cpp"
+#include "pascal/schedule.cpp"
+#include "pascal/tree.cpp"
 #include "pascal/convert.cpp"
 #include "pascal/arguments.cpp"
 #include "pascal/calls.cpp"

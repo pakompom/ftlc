@@ -38,6 +38,7 @@ struct DiagState {
     usize src_len = 0;
     Vec<u32> line_starts;
     UnorderedMap<u32, String> line_text;
+    Vec<Pair<u32, StringView>> added_src; // by first line
     const Vec<u32>* end_lines = nullptr;
     const Vec<Pair<u32, u32>>* line_alias = nullptr;
     const Vec<Pair<u32, u32>>* line_order = nullptr;

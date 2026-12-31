@@ -982,7 +982,7 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
         if (pp.exc_coro_body)
             out.exc_coro_words = pp.exc_lib_body || out.exc_coro_words % 2 == 0 ? 2 : 3;
         if (lazy_bodies) out.lazy_macros = pp.table;
-        if (out.preprocessed) out.final_macros = pp.table;
+        if (out.preprocessed || out.more) out.final_macros = pp.table;
     } else {
         out.tokens.insert(out.tokens.end(), in.p, in.p + in.size());
     }
@@ -1120,6 +1120,18 @@ void lex_lazy_body(LexResult& lx, u32 idx, Vec<Token>& dst) {
     } else {
         out = std::move(raw);
     }
+    append_finished(out, lx, dst);
+}
+
+void lex_more(StringView text, u32 line, LexResult& lx, Vec<Token>& dst) {
+    Vec<Token> raw, out;
+    raw.reserve(text.size() / 4 + 16);
+    RawLexer rl(text, lx, raw);
+    rl.line = line;
+    rl.run();
+    out.reserve(raw.size());
+    Preprocessor pp(raw, out, lx, std::static_pointer_cast<MacroTable>(lx.final_macros));
+    pp.run();
     append_finished(out, lx, dst);
 }
 

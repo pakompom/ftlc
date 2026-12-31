@@ -223,3 +223,65 @@ begin
   WriteLn(UpperCase('aZ[z{1'), LowerCase('Az[Z@1'), Trim('  '), '|')
 end.
 """, "5003\nab2\nabzab\nTRUE\nTRUE\n0d4\nlow er|Low er\nlow er|Tow er\nAZ[Z{1az[z@1|\n")
+
+
+def test_short_string_stores(compiler, work):
+    # A ShortString behind a pointer can have less memory than its type. Only
+    # its length and characters may be written.
+    source = """
+program ShortStores;
+{$mode objfpc}{$H+}
+uses SysUtils;
+type TRec = record N: Integer; S: ShortString end; PRec = ^TRec;
+var Buf: array[0..299] of Byte; P, Q: PShortString; R: PRec; A: array[0..1] of ShortString; I: Integer;
+procedure Guard; begin WriteLn(Buf[3], ' ', Buf[4], ' ', Buf[20], ' ', Buf[255]); FillChar(Buf, SizeOf(Buf), 7) end;
+function Swap: ShortString; begin P := Q; Result := 'new' end;
+procedure Change(var S: ShortString); begin S := 'var' end;
+begin
+  FillChar(Buf, SizeOf(Buf), 7); P := @Buf; Q := @A[0]; R := @Buf;
+  P^ := 'abc'; Guard; Change(P^); Guard;
+  R^.S := 'field'; WriteLn(Buf[9], ' ', Buf[10], ' ', R^.S); FillChar(Buf, SizeOf(Buf), 7);
+  P^ := Swap; WriteLn(A[0], ' ', Buf[0]);
+  I := 0; A[I + 1] := A[I] + '!'; WriteLn(Format('%s %s', [A[1], P^]))
+end.
+"""
+    check(compiler, work, source, "99 7 7 7\n114 7 7 7\n100 7 field\nnew 7\nnew! new\n")
+
+
+def test_short_string_places(compiler, work):
+    # The same holds for every way to reach and change such a string.
+    source = """
+program ShortPlaces;
+{$mode delphi}{$H+}{$pointermath on}
+type TRec = record N: Integer; S: ShortString end; PRec = ^TRec; TBuf = array[0..599] of Byte;
+var Buf: TBuf; P: PShortString; R: PRec; D: array of ShortString; I: Integer;
+procedure Guard(const W: ShortString); begin WriteLn(W, ' ', Buf[3], ' ', Buf[4], ' ', Buf[20], ' ', Buf[255], ' ', Buf[270]); FillChar(Buf, SizeOf(Buf), 7) end;
+procedure Local; var L: PShortString; begin L := @Buf; L[0] := 'abc'; Guard('local'); (L + 0)^ := 'abc'; Guard('sum') end;
+procedure Param(Q: PShortString); begin Q[0] := 'abc'; Guard('param') end;
+begin
+  FillChar(Buf, SizeOf(Buf), 7); P := @Buf; R := @Buf;
+  P[0] := 'abc'; Guard('index'); I := 0; P[I] := 'abc'; Guard('var index');
+  R[0].S := 'x'; Guard('field'); Local; Param(P);
+  with R^ do S := 'y'; Guard('with');
+  SetLength(D, 2); D[1] := 'dyn'; WriteLn(D[1]);
+  P^ := 'ab'; P^ := P^ + 'c'; Guard('append'); P^ := 'abc'; SetLength(P^, 2); WriteLn(P^); P^[1] := 'z'; Guard('char');
+  P^ := ''; Insert('ab', P^, 1); Guard('insert'); P^ := 'abcd'; Delete(P^, 1, 1); Guard('delete'); Str(42, P^); Guard('str'); Str(4.5:0:1, P^); WriteLn(P^); SetString(P^, PAnsiChar('xyz'), 3); Guard('setstring')
+end.
+"""
+    check(compiler, work, source, """index 99 7 7 7 7
+var index 99 7 7 7 7
+field 7 1 7 7 7
+local 99 7 7 7 7
+sum 99 7 7 7 7
+param 99 7 7 7 7
+with 7 1 7 7 7
+dyn
+append 99 7 7 7 7
+ab
+char 99 7 7 7 7
+insert 7 7 7 7 7
+delete 100 100 7 7 7
+str 7 7 7 7 7
+4.5
+setstring 122 7 7 7 7
+""")

@@ -393,6 +393,21 @@ begin
 end;
 begin Print end.
 """, "3 ok\n")
+    # Every nil default is the same value, whatever compatible type names it.
+    check(compiler, work, """
+program NilDefaults;
+{$mode delphi}
+type
+  TInts = array of Integer;
+  TSame = array of Integer;
+  IBase = interface end;
+  INext = interface(IBase) end;
+procedure List(X: TInts = TInts(nil)); forward;
+procedure List(X: TInts = TSame(nil)); begin Write(Length(X), ' ') end;
+procedure Item(X: IBase = IBase(nil)); forward;
+procedure Item(X: IBase = INext(nil)); begin WriteLn(Assigned(X)) end;
+begin List; Item end.
+""", "0 FALSE\n")
 
 
 def test_ordinal_constant_width(compiler, work):

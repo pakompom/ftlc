@@ -120,8 +120,8 @@ inline PsVariant ps_variant_text(PsStr v) { return ps_variant_owner(256, (PsStr&
 inline PsVariant ps_variant_wide(PsWide v) { return ps_variant_owner(8, (PsWide&&)v); }
 inline PsVariant ps_variant_interface(PsInterface v) { return ps_variant_owner(13, (PsInterface&&)v); }
 // Callers must check the type tag before accessing the payload.
-inline const PsStr& ps_text_of(const PsVariant& v) { return *(const PsStr*)&v.pointer; }
-inline const PsWide& ps_wide_of(const PsVariant& v) { return *(const PsWide*)&v.pointer; }
+inline PsStr ps_text_of(const PsVariant& v) { return *(const PsStr*)&v.pointer; }
+inline PsWide ps_wide_of(const PsVariant& v) { return *(const PsWide*)&v.pointer; }
 inline PsInterface ps_interface_of(const PsVariant& v) { return *(const PsInterface*)&v.pointer; }
 inline double ps_real_of(const PsVariant& v) { return v.type == 4 ? v.single : v.real; }
 inline PsCurrency ps_currency_of(const PsVariant& v) { return __builtin_bit_cast(PsCurrency, v.integer); }

@@ -2200,7 +2200,7 @@ class Lowerer {
         for (; x != y; x = x->a, y = y->a) {
             if (!x || !y || x->kind != y->kind || x->ty != y->ty || x->ival != y->ival || x->var != y->var
                 || x->xvalue != y->xvalue || x->lv_comma != y->lv_comma || x->bit_width != y->bit_width
-                || x->bit_offset != y->bit_offset || x->op_by_name != y->op_by_name || x->moved != y->moved
+                || x->bit_offset != y->bit_offset || x->in_union != y->in_union || x->right_first != y->right_first || x->moved != y->moved
                 || x->vec_elem != y->vec_elem || x->builtin_fp != y->builtin_fp || x->builtin_mem != y->builtin_mem
                 || !same_step(x->b, y->b)) return false;
             if (Expr::has_args(x->kind)) {
@@ -3643,14 +3643,7 @@ class Lowerer {
                     }
                     early[id] = value(args[id]);
                 } else if (src_->runtime) {
-                } else if (((e->fn->hidden && args.size() == e->fn->hidden + 1u && e->fn->method && !e->op_by_name
-                                && is_assign_op(interner().name(e->fn->method)))
-                               || (!e->fn->method && args.size() == e->fn->hidden + 2u
-                                   && is_assign_op(operator_name(interner().name(e->fn->name)))))
-                           && (!builds_from_object(args.back())
-                               || (!builds_from_object(args.back(), true)
-                                   && std::any_of(args.begin(), args.end() - 1,
-                                                   [](const Expr* a) { return has_side_effects(a); })))) {
+                } else if (e->right_first) {
                     early.assign(args.size(), nullptr);
                     early.back() = value(args.back());
                     for (usize i = 0; i + 1 < args.size(); ++i) early[i] = value(args[i]);
@@ -3820,28 +3813,6 @@ class Lowerer {
         if (!n.starts_with("operator")) return false;
         StringView op = n.substr(8);
         return op == "<<" || op == ">>" || op == "," || op == "&&" || op == "||" || op == "->*";
-    }
-    static bool is_assign_op(StringView n) {
-        if (!n.starts_with("operator") || n.size() < 9 || n.back() != '=') return false;
-        StringView op = n.substr(8);
-        return op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" || op == "&="
-            || op == "|=" || op == "^=" || op == "<<=" || op == ">>=";
-    }
-    static bool builds_from_object(const Expr* e, bool moving = false) {
-        if (!e) return false;
-        if (e->kind == ExprKind::Call && e->fn && e->fn->is_ctor)
-            for (usize i = e->fn->hidden; i < e->cargs().size(); ++i) {
-                const Type* t = e->cargs()[i]->ty;
-                const auto& ps = e->fn->ty->params;
-                if (t && (t->kind == TypeKind::Ptr || t->kind == TypeKind::Ref) && t->base
-                    && t->base->is_aggregate()
-                    && (!moving || (i < ps.size() && ps[i]->kind == TypeKind::Ref && ps[i]->rref)))
-                    return true;
-            }
-        for (const Expr* x : e->cargs())
-            if (builds_from_object(x, moving)) return true;
-        return builds_from_object(e->a, moving) || (e->kind != ExprKind::Call && builds_from_object(e->b, moving))
-            || builds_from_object(e->third(), moving);
     }
     static bool loads_memory(const Expr* e) {
         if (!e) return false;

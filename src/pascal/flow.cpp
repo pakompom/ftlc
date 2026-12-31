@@ -235,7 +235,7 @@ struct Initialization {
             break;
         }
         if (target.handler != none && !s.protected_block() &&
-            (s.op == Op::Call || s.store || any_of(s.args, [](const Expr& e) { return e.effect; })))
+            (s.op == Op::Call || s.store || any_of(s.args, [](const Expr& e) { return e.acts(); })))
             edge(i, target.handler);
         return i;
     }
@@ -279,7 +279,7 @@ struct Initialization {
         u64 warned = 0;
         // Use token order for diagnostics. Block numbering may differ from source order.
         At first_read[64]{};
-        if (warn_on(Warn::Uninitialized)) for (auto& b : blocks) {
+        if (warns(Warn::Uninitialized)) for (auto& b : blocks) {
             if (!b.reached || !b.statement) continue;
             u64 available = b.in;
             for (auto& use : b.statement->uses) {
@@ -308,8 +308,8 @@ struct Initialization {
 
     void run(const Statement& root, Routine* proc) {
         if (!proc || proc->main || !proc->at->file || proc->at->file->starts_with('<')) return;
-        bool reads = warn_on(Warn::Uninitialized);
-        if (!reads && !warn_on(Warn::ReturnType)) return;
+        bool reads = warns(Warn::Uninitialized);
+        if (!reads && !warns(Warn::ReturnType)) return;
         auto add = [&](Symbol* sym) {
             if (!sym || !sym->init.empty() || sym->absolute) return;
             Type* t = sym->type;
@@ -365,7 +365,7 @@ bool accessor(const Statement& root, Routine* proc) {
     if ((s->op != Op::Store && s->op != Op::Exit) || !s->store ||
         s->store->place.sym != proc->scope->local("result")) return false;
     const auto& value = s->store->value;
-    return !value.effect && !value.is_constant() && value.scalar_cost() <= 6 &&
+    return !value.acts() && !value.is_constant() && value.scalar_cost() <= 6 &&
         (proc->params.empty() || value.accessor_projection);
 }
 

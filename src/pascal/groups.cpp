@@ -67,7 +67,6 @@ Groups::Groups(Compiler& compiler, bool separate) : c(compiler), whole(!separate
     known_types = c.types.size();
     known_functions = c.functions.size();
     known_generics = c.generics.size();
-    for (u32 i = 0; i < known_functions; ++i) c.functions[i]->order = i;
     for (const auto& g : c.generics) {
         generic_units.insert(g->module);
         for (const auto& instance : g->instances) known_instances.insert(instance->names.prefix);
@@ -115,8 +114,9 @@ void Groups::bind(Routine* r, Body& out) {
     c.temporary = 0;
     c.active_module = module_of(r);
     c.method_depth = r->specialization_depth;
-    c.current_order = r->order;
+    c.current_body = r->body.begin;
     LocalNames names(c, r->cpp + "_b");
+    NodeScope nodes;
     // Buffer the body until we know its cost.
     Body body;
     c.inline_uses = &body.calls;
@@ -150,7 +150,7 @@ void Groups::check_unused_generics(usize group) {
         if (!c.try_generic(g)) continue;
         for (usize k = first; k < c.functions.size(); ++k) examine(c.functions[k]);
     }
-    if (diag_errors()) diag_finish();
+    if (failed()) throw Error{};
 }
 
 void Groups::prepare(Routine* r) {
@@ -189,13 +189,13 @@ struct Types {
     }
 };
 
-static String literals(const StringMap<String>& known, InitList<StringView> texts) {
+static String literals(const StringMap<String>& known, UnorderedSet<String>& defined, InitList<StringView> texts) {
     OrderedMap<StringView, const String*> used;
     for (StringView text : texts)
         for (usize i = 0; (i = text.find("LITERAL(ps_", i)) != StringView::npos;) {
             i += 8;
             auto it = known.find(String(text.substr(i, text.find("_p)", i) - i)));
-            if (it != known.end()) used.emplace(it->first, &it->second);
+            if (it != known.end() && defined.insert(it->first).second) used.emplace(it->first, &it->second);
         }
     String out;
     for (auto& [name, definition] : used) out += *definition;
@@ -211,10 +211,11 @@ static String unit_block(Compiler& compiler, Module* m, Range range, const Strin
     main.cpp = name;
     p.proc = &main;
     LocalNames names(compiler, name + "_");
+    NodeScope nodes;
     String body = p.statement_list();
     if (!p.done()) p.fail("unexpected input in unit or program body");
     String held;
-    for (const String& slot : main.held) held += "PsHeld " + slot + ";\n";
+    for (const auto& slot : main.held) held += slot.type + " " + slot.name + "{};\n";
     return "\nvoid " + name + "(){\n" + compiler.boxes(&main) + held + body + "}\n";
 }
 
@@ -234,7 +235,7 @@ String Groups::startup(usize group, Body& out) {
             Scoped restore(c);
             c.active_module = m;
             c.temporary = 0;
-            c.current_order = UINT32_MAX;
+            c.current_body = nullptr;
             out.lines = {};
             try { out.text += groups::unit_block(c, m, range, name); }
             catch (const Error&) {}
@@ -291,26 +292,20 @@ UnorderedSet<Module*> Groups::sources(usize group, const Vec<Routine*>& uses) co
 String Groups::declarations(usize group, const Vec<Routine*>& uses, const UnorderedSet<Module*>& from, Mentions& used) {
     String out = "\n#line 1 \"<Pascal declarations>\"\n";
     groups::Types selected;
-    if (!whole) {
-        selected.include(&c.system);
-        for (auto* m : c.order) selected.include(m->exports);
-        for (auto* m : from)
-            for (auto* t : m->type_uses) selected.add(t);
-        for (usize i = 0; i < c.types.size(); ++i) {
-            Type* t = c.types[i].get();
-            if (i >= known_types || !t->module || from.contains(t->module)) selected.add(t);
-        }
+    selected.include(&c.system);
+    for (auto* m : c.order) selected.include(m->exports);
+    for (auto* m : from)
+        for (auto* t : m->type_uses) selected.add(t);
+    for (usize i = 0; i < c.types.size(); ++i) {
+        Type* t = c.types[i].get();
+        if (i >= known_types || !t->module || from.contains(t->module)) selected.add(t);
     }
-    String types = c.emit_types(whole ? nullptr : &selected.seen, whole ? c.types.size() : known_types);
-    if (!whole) used.scan(types);
+    Compiler::WrittenTypes written;
+    String types = c.emit_types(&selected.seen, known_types, written);
+    used.scan(types);
     out += types;
 
     for (auto* r : c.functions) {
-        if (whole) {
-            // Unused library routines have no body.
-            if (r->external || bound.contains(r)) out += c.prototype(r);
-            continue;
-        }
         if (local_prototype(r) || !used.contains(r->cpp)) continue;
         // Use the declaring symbol because external routines have no body scope.
         auto* m = r->sym ? r->sym->scope->module : nullptr;
@@ -318,7 +313,7 @@ String Groups::declarations(usize group, const Vec<Routine*>& uses, const Unorde
         if (visible) out += c.prototype(r);
     }
     for (auto* r : uses)
-        if (!whole && local_prototype(r)) out += c.prototype(r);
+        if (local_prototype(r)) out += c.prototype(r);
 
     if (group)
         for (auto* m : c.order) {
@@ -341,10 +336,128 @@ const Groups::Root& Groups::root() {
     {
         Scoped restore(c);
         c.inline_uses = &root_->calls;
+        NodeScope nodes;
         root_->metadata = c.emit_vtables(0, known_types);
     }
     for (auto* m : c.order) root_->storage += c.emit_scope(m->exports, true) + c.emit_scope(m->impl, true);
     return *root_;
+}
+
+// Declarations that the pieces of a whole program have already received.
+struct Groups::Pieces {
+    Groups& g;
+    Compiler& c;
+    const Program::Sink& sink;
+    Shared<Trees> trees;
+    Compiler::WrittenTypes types;
+    Compiler::UsedTypeInfos infos;
+    UnorderedSet<const Routine*> prototypes;
+    UnorderedSet<const Type*> tests;
+    UnorderedSet<String> literals;
+    usize functions = 0, calls = 0, variables = 0;
+
+    // Declare what this text needs in addition to earlier pieces.
+    String declarations(StringView text, const Vec<Routine*>& used) {
+        String out = c.emit_types(nullptr, SIZE_MAX, types);
+        auto declare = [&](Routine* r) {
+            if (!r->nested && prototypes.insert(r).second) out += c.prototype(r);
+        };
+        for (; functions < c.functions.size(); ++functions)
+            if (auto* r = c.functions[functions]; r->external || !g.on_demand(r)) declare(r);
+        for (; calls < used.size(); ++calls) declare(used[calls]);
+        for (auto* m : c.order)
+            for (auto* t : m->class_tests)
+                if (tests.insert(t).second) out += "inline bool " + t->tag + "_is(PsObject*);\n";
+        String storage = c.emit_late_storage(variables);
+        variables = c.late_variables.size();
+        for (StringView part : {StringView(storage), text}) out += c.declare_type_infos(part, infos);
+        return groups::literals(c.literals, literals, {storage, text, trees ? StringView(trees->names) : StringView()}) + out + storage;
+    }
+
+    void write(Body& body) {
+        String piece = declarations(body.text, body.calls);
+        if (!piece.empty()) piece.insert(0, "\n#line 1 \"<Pascal declarations>\"\n");
+        piece += body.text;
+        body.text.clear();
+        body.lines = {};
+        send(std::move(piece));
+    }
+
+    void send(String text) {
+        sink({std::move(text), trees});
+        if (!trees) return;
+        auto next = std::make_shared<Trees>();
+        next->base = trees->base + u32(trees->list.size());
+        trees = std::move(next);
+        c.trees = trees.get();
+    }
+};
+
+void Groups::write_program(const Program::Sink& sink, bool trees) {
+    Body body;
+    Pieces pieces{*this, c, sink, trees ? std::make_shared<Trees>() : nullptr};
+    c.trees = pieces.trees.get();
+    current = 0;
+    output = &body;
+    {
+        String head, storage;
+        if (reads_heap_status()) head += "#define PS_TRACK_HEAP 1\n";
+        head += runtime();
+        // The C++ frontend loads only the library declarations that the first
+        // piece names, even if a condition skips the text.
+        head += "\n#if 0\nstd::atan std::bit_cast std::cos std::current_exception std::exception_ptr std::exp std::log std::move "
+                "std::rethrow_exception std::sin std::sqrt std::trunc exit fprintf getpid pthread_self stderr strcmp\n#endif\n";
+        if (c.units.contains("fpwritejpeg")) head += image_runtime();
+        if (c.uses_variants()) head += variant_runtime();
+        for (auto* m : c.order) storage += c.emit_scope(m->exports, true) + c.emit_scope(m->impl, true);
+        if (!c.resources.empty() || c.units.contains("classes")) head += "static void* ps_resource_data(const PsStr&,const PsStr&,int64_t&);\n";
+        head += "\n#line 1 \"<Pascal declarations>\"\n" + pieces.declarations(storage, {}) + storage;
+        pieces.send(std::move(head));
+    }
+    // After a binding error, resume at the next routine boundary.
+    auto add = [&](Routine* r) {
+        if (quiet.erase(r)) {
+            bound.erase(r);
+            inlines.erase(r);
+        }
+        try { bind(r, body); }
+        catch (const Error&) {}
+        constexpr usize piece = 128 << 10;
+        if (body.text.size() >= piece && !failed()) pieces.write(body);
+    };
+    for (auto* r : members[0]) if (!on_demand(r)) add(r);
+    String run = startup(0, body), tables;
+    for (usize next = 0;;) {
+        // Binding can add specialized methods and calls to library routines.
+        while (known_functions < c.functions.size() || next < body.calls.size()) {
+            bool added = known_functions < c.functions.size();
+            auto* r = added ? c.functions[known_functions++] : body.calls[next++];
+            if (added != on_demand(r)) add(r);
+        }
+        // Interface tables can reference additional library routines.
+        c.number_classes();
+        Scoped restore(c);
+        Vec<Routine*> methods;
+        c.inline_uses = &methods;
+        NodeScope nodes;
+        tables = c.emit_vtables(0, c.types.size());
+        body.calls.insert(body.calls.end(), methods.begin(), methods.end());
+        if (std::none_of(body.calls.begin() + next, body.calls.end(), [&](Routine* r) { return on_demand(r); })) break;
+    }
+    output = nullptr;
+    if (failed()) throw Error{};
+    body.lines = {};
+    UnorderedSet<const Type*> tests;
+    for (auto* m : c.order)
+        for (auto* t : m->class_tests)
+            if (tests.insert(t).second) tables += c.class_test(t);
+    body.text += "\n#line 1 \"<Pascal tables>\"\n" + tables + c.emit_late_class_inits() + c.emit_resources();
+    c.emit_startup(body.text, run);
+    String declarations = pieces.declarations(body.text, body.calls);
+    declarations += c.define_type_infos(pieces.infos);
+    check_unused_generics(0);
+    pieces.send("\n#line 1 \"<Pascal declarations>\"\n" + declarations + body.text);
+    c.trees = nullptr;
 }
 
 Program::Group Groups::translate(usize group) {
@@ -364,24 +477,7 @@ Program::Group Groups::translate(usize group) {
     String run = startup(group, body);
     String metadata;
     if (!group) {
-        usize next = 0;
-        do {
-            if (!whole) break;
-            // Binding can add specialized methods and calls to library routines.
-            while (known_functions < c.functions.size() || next < body.calls.size()) {
-                bool added = known_functions < c.functions.size();
-                auto* r = added ? c.functions[known_functions++] : body.calls[next++];
-                if (added == on_demand(r)) continue;
-                try { bind(r, body); }
-                catch (const Error&) {}
-            }
-            known_types = c.types.size();
-            c.number_classes();
-            // Interface tables can reference additional library routines.
-            root_.reset();
-            body.calls.insert(body.calls.end(), root().calls.begin(), root().calls.end());
-        } while (std::any_of(body.calls.begin() + next, body.calls.end(), [&](Routine* r) { return on_demand(r); }));
-        if (!whole) body.calls.insert(body.calls.end(), root().calls.begin(), root().calls.end());
+        body.calls.insert(body.calls.end(), root().calls.begin(), root().calls.end());
         metadata = root().metadata;
     }
     // Follow transitive calls from inline bodies and late specializations.
@@ -392,7 +488,7 @@ Program::Group Groups::translate(usize group) {
     String late_tables; // a vtable may be the only reference to a method
     for (usize k = 0;;) {
         if (late == c.functions.size() && k == body.calls.size()) {
-            if (whole || tables == c.types.size()) break;
+            if (tables == c.types.size()) break;
             usize end = c.types.size();
             Scoped restore(c);
             c.inline_uses = &body.calls;
@@ -408,7 +504,7 @@ Program::Group Groups::translate(usize group) {
             continue;
         }
         auto* r = body.calls[k++];
-        if (whole || !seen.insert(r).second) continue;
+        if (!seen.insert(r).second) continue;
         auto* m = module_of(r);
         if (importable(r) && !r->late && m && m->group != group) {
             foreign.push_back(r);
@@ -421,7 +517,7 @@ Program::Group Groups::translate(usize group) {
         body.calls.insert(body.calls.end(), it->second.calls.begin(), it->second.calls.end());
     }
     output = nullptr;
-    if (diag_errors()) diag_finish();
+    if (failed()) throw Error{};
 
     Program::Group result;
     auto from = sources(group, uses);
@@ -432,17 +528,18 @@ Program::Group Groups::translate(usize group) {
                 if (tested.insert(t).second) late_tables += c.class_test(t);
     String storage;
     if (!group) storage = root().storage;
-    storage += c.emit_late_storage();
+    storage += c.emit_late_storage() + c.emit_late_class_inits();
     if (!group) {
         c.emit_startup(body.text, run);
         metadata += c.emit_resources();
     }
-    String infos = c.emit_type_infos({late_tables, metadata, storage, body.text});
+    Compiler::UsedTypeInfos described;
+    String infos;
+    for (const String* text : {&late_tables, &metadata, &storage, &body.text}) infos += c.declare_type_infos(*text, described);
+    infos += c.define_type_infos(described);
     Mentions used;
-    if (!whole)
-        for (StringView text : {StringView(infos), StringView(late_tables), StringView(metadata), StringView(storage), StringView(body.text)})
-            used.scan(text);
-    String specialized = whole ? String() : instances(used);
+    for (const String* text : {&infos, &late_tables, &metadata, &storage, &body.text}) used.scan(*text);
+    String specialized = instances(used);
     String types = declarations(group, uses, from, used) + infos + late_tables;
     String& out = result.source;
     StringView prelude = runtime();
@@ -453,14 +550,13 @@ Program::Group Groups::translate(usize group) {
     out += prelude;
     if (c.units.contains("fpwritejpeg")) out += image_runtime();
     if (c.uses_variants()) out += variant_runtime();
-    out += groups::literals(c.literals, {metadata, storage, body.text});
+    UnorderedSet<String> literals;
+    out += groups::literals(c.literals, literals, {metadata, storage, body.text});
     out += types;
     out += metadata;
     out += storage;
     out += body.text;
-    if (!whole) {
-        result.imports = imported(foreign) + specialized;
-    }
+    result.imports = imported(foreign) + specialized;
     check_unused_generics(group);
     if (c.options.verbose)
         std::fprintf(stderr, "Pascal: group %zu, %zu modules, %zu routines, %zu bytes\n", group, c.order.size(),

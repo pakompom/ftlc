@@ -351,7 +351,7 @@ static Type* enumeration(Parser& p, At id) {
         // after determining the full range.
         Symbol* sym = p.c.define(p.scope, item, Role::Const, p.b.i64);
         if (p.scope != members) members->names[item->text()] = sym;
-        sym->value = std::make_unique<Expr>(ordinal_value(p.b.i64, value, false));
+        sym->value = std::make_unique<Stored>(ordinal_value(p.b.i64, value, false));
         entries.push_back(sym);
         lo = min(lo, value);
         hi = max(hi, value);
@@ -542,6 +542,11 @@ static bool more_members(Parser& p, bool member) {
     return !member || !(visibility(p) || p.is("property") || p.is("case"));
 }
 
+static String initializer(Parser& p, Type* t) {
+    NodeScope nodes; // large tables have a node for every element
+    return cpp::text(p.scheduled(cpp::assigned(p.initialize(t).code)));
+}
+
 void constants(Parser& p, bool member) {
     if (!more_members(p, member)) p.fail("expected constant declaration");
     while (more_members(p, member)) {
@@ -555,14 +560,14 @@ void constants(Parser& p, bool member) {
             sym->typed_const = true;
             sym->readonly = !id->mode.writable_const;
             if (p.is(";")) p.fail("expected constant initializer");
-            sym->init = p.initialize(t).code.assigned();
+            sym->init = initializer(p, t);
             if (member) static_storage(p, sym);
         } else {
             Expr value = p.constant_value();
             if (value.type == p.b.set && value.set_base(p.b.set) == p.b.untyped)
                 error(*value.origin, "set constant requires compatible ordinal elements");
             Symbol* sym = p.c.define(p.scope, id, Role::Const, value.type);
-            sym->value = std::make_unique<Expr>(std::move(value));
+            sym->value = std::make_unique<Stored>(std::move(value));
         }
         while (hint(p)) {}
         p.expect(";");
@@ -594,19 +599,20 @@ void variables(Parser& p, bool threadvar, bool member) {
         if (p.take("=")) {
             if (threadvar) error(*ids.front(), "cannot initialize a thread variable");
             if (ids.size() != 1) error(*ids[1], "only one variable can have an initializer");
-            sym->init = p.initialize(t).code.assigned();
+            sym->init = initializer(p, t);
         } else if (!member && p.take("absolute")) {
             if (ids.size() != 1) error(*ids[1], "absolute requires a single variable");
             At target = p.pos;
             Expr e = p.expression();
             if (e.storage == sym) error(*target, "absolute variable cannot refer to itself");
-            Code address;
+            Code address = nullptr;
             if (e.lvalue && e.storage) address = cpp::address(e.code);
             else if (e.constant && e.type->kind == Kind::Int) address = cpp::cast("uintptr_t", e.code);
             else error(*target, "expected a fixed storage location for absolute");
             sym->absolute = true;
             sym->absolute_target = e.storage;
-            sym->cpp = cpp::prefix('*', cpp::cast(t->cpp + "*", address)).primary();
+            if (e.storage) e.storage->exposed = true;
+            sym->cpp = cpp::text(p.scheduled(cpp::at(cpp::prefix('*', cpp::pointer_cast(t, address)), Level::Primary)));
         }
         while (hint(p)) {}
         p.expect(";");

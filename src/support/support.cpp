@@ -602,6 +602,26 @@ int run_with_large_stack(usize bytes, int (*fn)(void*), void* arg) {
     return c.result;
 }
 
+bool start_thread(Function<void()> job) {
+    constexpr usize stack = usize{256} << 20;
+    auto* started = new Function<void()>(std::move(job));
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, stack);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    bool made = pthread_create(&t, &attr, [](void* p) -> void* {
+        set_stack_floor(stack);
+        alternate_signal_stack();
+        Unique<Function<void()>> job(static_cast<Function<void()>*>(p));
+        (*job)();
+        return nullptr;
+    }, started) == 0;
+    pthread_attr_destroy(&attr);
+    if (!made) delete started;
+    return made;
+}
+
 Interner global_interner;
 thread_local jmp_buf* trial_jmp = nullptr;
 thread_local TrialNames* trial_names = nullptr;

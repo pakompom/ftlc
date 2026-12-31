@@ -21,7 +21,7 @@ static void field_group(Parser& p, Type* t, int arm, StringView terminator) {
                 p.expect(":");
             }
             Type* nested = p.parse_type();
-            child = p.c.define(t->members, id, Role::Field, nested, id ? String() : p.fresh("$"));
+            child = p.c.define(t->members, id, Role::Field, nested, id ? String() : p.fresh_name("$"));
             child->variant = arm;
             t->fields.push_back(child);
         }
@@ -154,7 +154,7 @@ static void property(Parser& p, Type* t, bool class_member) {
         if (index.def) error(*index.at, "property index cannot have a default value");
     Symbol* inherited = nullptr;
     Type* type;
-    Unique<Expr> fixed;
+    Unique<Stored> fixed;
     if (indices.empty() && !p.is(":") && t->kind == Kind::Class && t->base) {
         inherited = p.scope->visible_member(t->base, id->text());
         if (!inherited) {
@@ -164,7 +164,7 @@ static void property(Parser& p, Type* t, bool class_member) {
             error(*id, "no inherited property '" + id->spelling() + "'");
         type = inherited->type;
         indices = inherited->indices;
-        if (inherited->fixed_index) fixed = std::make_unique<Expr>(*inherited->fixed_index);
+        if (inherited->fixed_index) fixed = std::make_unique<Stored>(*inherited->fixed_index);
     } else {
         p.expect(":");
         type = p.parse_type();
@@ -179,7 +179,7 @@ static void property(Parser& p, Type* t, bool class_member) {
             error(*at, "property index must be an ordinal constant of at most 32 bits");
         if (value.type->kind == Kind::Int) value = ordinal_value(p.b.i32, i32(value.value), false);
         value.origin = at;
-        fixed = std::make_unique<Expr>(std::move(value));
+        fixed = std::make_unique<Stored>(std::move(value));
     }
     Symbol* prop = p.c.define(t->members, id, Role::Property, type);
     prop->class_member = class_member;

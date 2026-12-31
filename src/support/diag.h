@@ -289,6 +289,9 @@ FTL_DIAG_FORMATTED(warning, (Warn w, SrcLoc loc,), (w, loc,))
 [[nodiscard]] bool diag_error_limit_reached();
 [[noreturn]] void diag_finish();
 void diag_set_line_text(u32 line, const String& text);
+// Source that follows the main text, from the given line. It has to outlive
+// its use here. An empty text drops all of it.
+void diag_add_source(u32 line, StringView text);
 void diag_set_line_alias(const Vec<Pair<u32, u32>>* alias);
 u32 diag_text_line(u32 line);
 void diag_set_end_lines(const Vec<u32>* lines);

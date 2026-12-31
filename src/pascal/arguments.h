@@ -25,14 +25,15 @@ struct Actual {
         return (form == Array || form == Dynamic) && operand.invoked && !operand.lvalue;
     }
     bool split_bound() const {
-        return (form == Dynamic && operand.lvalue && !operand.effect) ||
+        return (form == Dynamic && operand.lvalue && !operand.acts()) ||
                (form == Slice && !operand.rest->items[1].constant);
     }
     Demand bound_demand() const;
-    String bound_value() const;
+    Code bound_value() const;
 
-    // Supply storage to retain temporaries until the call.
-    String lower(Parser& p, String* storage = nullptr, const String& length = {}) const;
+    // Given steps, list the operands there in evaluation order. A bound with
+    // its own place in that order is passed in.
+    Code lower(Parser& p, Steps* steps = nullptr, u32 flags = 0, Code length = nullptr) const;
 };
 
 // Retain a const string or dynamic array if a var argument may alias it.

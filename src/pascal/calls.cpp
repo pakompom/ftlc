@@ -265,7 +265,7 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
         Overloads choices(arg);
         while (auto* s = choices.next())
             if (auto& params = s->routine->params; params.empty() || params[0].def)
-                return fit(p, Expr(s->routine->result, {}), t, ref);
+                return fit(p, Expr(s->routine->result, Code()), t, ref);
         return {};
     }
     if (t->kind == Kind::Proc && a->kind == Kind::Proc && (arg.closure || t->reference)) {
@@ -278,7 +278,7 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
     if (renamed(a, t)) return Conversion{None, 1};
     if (a->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped && (t != c.b.ptr || delphi)) {
         if (!a->params.empty() && !a->params[0].def) return {};
-        Fit value = fit(p, Expr(a->result, {}), t, ref);
+        Fit value = fit(p, Expr(a->result, Code()), t, ref);
         if (value && value->loss == None) value->loss = Widened;
         return value;
     }
@@ -447,6 +447,24 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
     return found;
 }
 
+// Whether the routine receives a reference to the caller's variable. It could
+// keep its address, unlike that of a string or interface, whose handle is copied.
+static bool shares(const Param& p) {
+    Kind k = p.type->kind;
+    return p.pass != Pass::Value && (p.pass != Pass::Const || k == Kind::Record || k == Kind::Array ||
+        k == Kind::Open || k == Kind::ShortString || k == Kind::Set || k == Kind::Variant || k == Kind::Untyped);
+}
+
+// Keep a temporary that the result of a call can point into.
+static void keep(Parser& p, Expr& e, At at) {
+    if (e.array_constructor) for (Expr& item : e.rest.edit().items) keep(p, item, at);
+    Kind k = e.type->kind;
+    if (!e.code || e.lvalue || e.kept || e.is_type || e.is_constant() ||
+        !(e.type->str() || k == Kind::Record || k == Kind::Array || k == Kind::Dynamic || k == Kind::Variant)) return;
+    e.code = p.keep(e.code, e.type, at);
+    e.kept = true;
+}
+
 static Actual bind(Parser& p, Expr& e, const Param* param) {
     if (!param) return {e, e.type, Pass::Value, Actual::Value};
     Type* t = param->type;
@@ -457,6 +475,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
         error(*at, "expected a writable variable for '" + param->name + "'", param->at, "parameter declared here");
     if (pass == Pass::Var) p.access(e, Access::Address);
     if (pass == Pass::Out) p.access(e, Access::Write);
+    if (e.code && e.code->facts & Fact::Stored && shares(*param)) cpp::expose(e.code);
     if (t->kind == Kind::Untyped) {
         if (!e.lvalue && !e.is_type) {
             // Pass literal bytes directly. Function results require storage,
@@ -474,13 +493,12 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
             for (auto& item : e.rest.edit().items) {
                 item = p.convert(std::move(item), t->base);
                 e.demand.score |= item.demand.score;
-                e.effect |= item.effect;
             }
             return {e, t, pass, Actual::Elements};
         }
         if (e.literal && e.type->str() && t->base->kind == Kind::Char && utf16_literal(e.text).size() != 1) {
             Expr text = std::move(e);
-            e = Expr(t, {});
+            e = Expr(t, Code());
             e.origin = at;
             auto add = [&](i64 ch) { e.rest.edit().items.push_back(ordinal_value(t->base, ch, false)); };
             if (t->base->wide) for (char16_t ch : utf16_literal(text.text)) add(ch);
@@ -491,8 +509,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
             if (e.lvalue) return {e, t, pass, Actual::Element};
             // A computed value needs backing storage for a one-element open array.
             Expr item = p.convert(std::move(e), t->base);
-            e = Expr(t, {});
-            e.effect = item.effect;
+            e = Expr(t, Code());
             e.demand = item.demand;
             e.origin = at;
             e.rest.edit().items.push_back(std::move(item));
@@ -553,7 +570,7 @@ static Routine* find_operator(Parser& p, At at, StringView operation, const Vec<
         if (hidden && !probe) p.scope->require_access(hidden, at);
         return {};
     }
-    Expr callee(candidates.front()->type, Code(candidates.front()->cpp));
+    Expr callee(candidates.front()->type, cpp::name(candidates.front()));
     callee.origin = at;
     callee.sym = candidates.front();
     callee.candidates = &candidates;
@@ -565,103 +582,21 @@ static Routine* find_operator(Parser& p, At at, StringView operation, const Vec<
 Optional<Expr> Parser::operator_call(At at, StringView operation, Vec<Expr> args, Type* target) {
     auto* r = calls::find_operator(*this, at, operation, args, target, false);
     if (!r) return {};
-    Expr callee(r->result, Code(r->cpp));
+    Expr callee(r->result, cpp::name(r));
     callee.origin = at;
     callee.sym = r->sym;
     callee.bound_routine = true;
     return call(std::move(callee), std::move(args));
 }
 
-Shared<const Projection> Projection::offset(Type* ptr, String index, bool subtract, bool index_first) const {
-    auto plan = std::make_shared<Projection>(*this);
-    plan->offsets.push_back({ptr, std::move(index), subtract, index_first});
-    return plan;
+bool Expr::acts() const {
+    return cpp::acts(code) || cpp::acts(rest->receiver) ||
+        std::ranges::any_of(rest->items, [](const Expr& item) { return item.acts(); });
 }
 
-String Projection::capture(Parser& p, String& prefix, const String& held) const {
-    auto save = [&](const String& value) {
-        String name = p.fresh();
-        prefix += "auto " + name + "=" + value + ";";
-        return name;
-    };
-    // Save indices scheduled before their base from outermost to innermost.
-    // Then apply offsets starting at the base.
-    Vec<String> early(offsets.size());
-    for (usize i = offsets.size(); i; --i)
-        if (offsets[i - 1].index_first) early[i - 1] = save(offsets[i - 1].index);
-    prefix += "auto " + held + "=" + initializer + ";";
-    String value = held + (access == Access::Raw ? ".raw()" : ".data()");
-    for (usize i = 0; i < offsets.size(); ++i) {
-        const auto& step = offsets[i];
-        const String& index = step.index_first ? early[i] : step.index;
-        String type = step.pointer == p.b.ptr ? "unsigned char*" : step.pointer->cpp;
-        value = save("(" + type + ")" + value + (step.subtract ? "-" : "+") + Code(index).primary());
-    }
-    return value;
-}
-
-Code Projection::project(Parser& p, Type* pointer) const {
-    // Return the owner with the pointer so it outlives the statement expression.
-    String prefix, held = p.fresh();
-    String ptr = capture(p, prefix, held);
-    String pair = "PsProjected<" + owner->cpp + ">{std::move(" + held + ")," + ptr + "}";
-    return cpp::cast(pointer->cpp, cpp::call(p.sequenced(prefix, cpp::call(pair)).text + ".address"));
-}
-
-Expr Parser::project(Expr e, Vec<Expr> operands, Vec<String> names) {
-    auto plan = std::make_shared<Projection>();
-    plan->operands = std::move(operands);
-    plan->names = std::move(names);
-    plan->code = e.code;
-    plan->write = e.rest->write;
-    auto inline_view = [&](Code code, bool write) {
-        if (code.empty()) return code;
-        String values, bindings;
-        for (usize i = 0; i < plan->operands.size(); ++i) {
-            const Expr& operand = plan->operands[i];
-            const Code& value = write ? operand.target() : operand.code;
-            if (i) values += ",";
-            // Braces preserve operand order. Deduce cv-qualifiers from each operand once.
-            values += "ps_operand<" + String(operand.lvalue ? "true" : "false") + ">(" + value.text + ")";
-            bindings += "auto&& " + plan->names[i] + "=ps_view." + (i ? "second" : "first") + ".value;";
-        }
-        // The parentheses make decltype(auto) return a reference to an lvalue.
-        return cpp::call("ps_project(PsOperands{" + values + "},[](auto& ps_view)->decltype(auto){" + bindings +
-            "return (" + code.text + ");}).get()");
-    };
-    e.code = inline_view(e.code, false);
-    e.rest.edit().write = inline_view(e.rest->write, true);
-    e.rest.edit().borrow = std::move(plan);
-    return e;
-}
-
-Code Parser::capture(String& prefix, const Expr& e, Type* t, const Code& value, bool ref) {
-    String temp = fresh();
-    if (e.rest->borrow && e.rest->borrow->access == Projection::Access::Expression) {
-        const auto& plan = *e.rest->borrow;
-        bool write = !e.rest->write.empty() && value == e.rest->write.text;
-        const Code& code = write ? plan.write : plan.code;
-        for (usize i = 0; i < plan.operands.size(); ++i) {
-            const Expr& base = plan.operands[i];
-            Code held = capture(prefix, base, base.type, write ? base.target() : base.code, base.lvalue);
-            prefix += "auto&& " + plan.names[i] + "=" + held.text + ";";
-        }
-        prefix += String(ref ? "auto&& " : "auto ") + temp + "=" + code.text + ";";
-        return cpp::call(temp);
-    }
-    // Keep the temporary string or array alive while the pointer is in use.
-    if (e.rest->borrow) {
-        if (e.lvalue && ref) return cpp::prefix('*', cpp::cast(t->cpp + "*", e.rest->borrow->capture(*this, prefix, temp)));
-        if (!e.lvalue && t->kind == Kind::Pointer)
-            return cpp::cast(t->cpp, e.rest->borrow->capture(*this, prefix, temp));
-    }
-    prefix += String(ref ? "auto&& " : "auto ") + temp + "=" + value.text + ";";
-    return cpp::call(temp);
-}
-
-Code Parser::sequenced(const String& prefix, const Code& code) const {
-    // Inside functions, use a statement expression to avoid generating a lambda.
-    return proc ? cpp::sequence(prefix, code) : cpp::call("[&](){" + prefix + "return " + code.text + ";}()");
+Code Parser::operand(const Expr& e, Code value, u32 flags, const char* name) const {
+    if (e.is_constant() || e.literal || e.is_type) flags |= SlotFlag::Constant;
+    return cpp::slot(value, flags, name, e.type);
 }
 
 String nested_frame(Routine* caller, Routine* target, At at) {
@@ -686,6 +621,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         if (uses_in_statement) intrinsic_access(s->name, args);
         if (args.size() == 1 && args[0].prepared_call && builtin_facts(s->name)->unary)
             return prepared_unary(std::move(args[0]), [&](Expr v) { return intrinsic(s->name, {v}, call_at); });
+        for (Expr& arg : args) arg = hold(std::move(arg));
         Expr value = intrinsic(s->name, std::move(args), call_at);
         value.terminates = s->name == "halt";
         return value;
@@ -720,10 +656,11 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     bool pascal = cc == Convention::Pascal;
     bool cdecl = !pascal && cc != Convention::Default && cc != Convention::Register;
     Module* unit = r && r->sym ? r->sym->scope->module : nullptr;
-    // Only earlier routines are eligible for inline expansion here.
-    if (delphi && r && !r->nested && r->body && r->saves_selector() && r->order < c.current_order)
-        c.groups->prepare(r);
-    bool selector = r && (r->saved_selector ||
+    // An inline routine is expanded only after its body. Decide from the source,
+    // not from what happens to be bound, so that every build agrees.
+    bool expands = delphi && r && !r->nested && r->body && r->saves_selector() && c.follows(r);
+    if (expands) c.groups->prepare(r);
+    bool selector = r && ((expands && r->saved_selector) ||
         (unit && unit->builtin && unit->name == "math" && (r->name == "min" || r->name == "max")));
     unsigned reserved = r && r->owner && !r->is_static ? (r->constructor ? 2 : 1) : 0;
     bool bound = !r && (callee.type->of_object || callee.type->nested);
@@ -732,8 +669,16 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     Vec<calls::Actual> actual;
     actual.reserve(args.size());
     info.reserve(args.size());
-    Vec<String> actuals(args.size());
-    bool effects = callee.effect;
+    Vec<Code> actuals(args.size());
+    // An address can come back as the result or through a parameter.
+    const bool points = (r ? r->result : callee.type->result)->points() ||
+        std::ranges::any_of(params, [](const Param& x) { return (x.pass == Pass::Var || x.pass == Pass::Out) && x.type->points(); });
+    if (points && callee.receiver_value && !callee.kept && !(r && r->constructor)) {
+        Code& self = callee.rest.edit().receiver;
+        self = keep(self, callee.owner, call_at);
+        callee.kept = true;
+    }
+    bool effects = callee.acts();
     usize prepared = 0;
     for (usize i = 0; i < args.size(); ++i) {
         Expr& e = args[i];
@@ -743,7 +688,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         if (delphi && e.prepared_call) {
             prepared = i + 1;
             auto& plan = prepared_calls[e.prepared_call - 1];
-            e.code = std::move(plan.value);
+            e.code = plan.value;
             e.demand = plan.demand;
         }
         auto pass = i < params.size() ? params[i].pass : Pass::Value;
@@ -768,11 +713,12 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
                 if (t->bytes == 8 || e.type->bytes == 8) demand.score |= 0xc00;
             }
         }
-        effects |= e.effect;
         actual.push_back(calls::bind(*this, e, i < params.size() ? &params[i] : nullptr));
+        if (points) calls::keep(*this, e, call_at);
+        effects |= actual.back().writable() && cpp::detaches(e.code);
         if (actual.back().open()) demand = e.slice ? e.rest->items[0].demand : e.demand;
         info.push_back({demand, reg, real});
-        effects |= e.effect;
+        effects |= e.acts();
     }
 
     // Prepare inline results in declaration order. For nested calls, hoist
@@ -781,20 +727,23 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         return i < prepared && ((args[i].prepared_call && info[i].demand.selector) ||
             (i + 1 < prepared && info[i].demand.calllike));
     };
-    String before;
+    auto append = [](Steps& to, const Steps& from) { to.insert(to.end(), from.begin(), from.end()); };
+    Steps before;
     for (usize i = 0; i < prepared; ++i) {
         if (actual[i].managed_out()) continue;
-        if (args[i].prepared_call) before += prepared_calls[args[i].prepared_call - 1].prefix;
+        if (args[i].prepared_call) append(before, prepared_calls[args[i].prepared_call - 1].steps);
         if (!early(i) || (args[i].prepared_call && info[i].demand.selector)) continue;
-        actuals[i] = actual[i].lower(*this, &before);
+        actuals[i] = actual[i].lower(*this, &before, SlotFlag::Always);
         info[i].demand.score = 0;
     }
 
-    // Preserve argument order and keep references bound to the original storage.
-    String prefix, finalize;
-    Vec<String> saved, output_locations;
-    bool receiver = delphi && r && reserved && !callee.rest->receiver.empty() &&
-        !(callee.rest->receiver == "ps_self") && !r->constructor;
+    // List the operands in evaluation order. References stay bound to the
+    // original storage.
+    Steps steps, clears;
+    Vec<Steps> declared_order;
+    Vec<Code> outputs(args.size());
+    bool own = cpp::is(callee.rest->receiver, "ps_self");
+    bool receiver = delphi && r && reserved && callee.rest->receiver && !own && !r->constructor;
     bool sequence = effects && (args.size() > 1 ||
         (!args.empty() && (!r || receiver || (delphi && actual[0].split_bound()))));
     // Normally, clear managed out arguments first. In Delphi order,
@@ -802,153 +751,141 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     // them in declaration order before this call.
     for (usize i = 0; i < args.size(); ++i) {
         if (!actual[i].managed_out()) continue;
-        Type* t = params[i].type;
-        bool untyped = t->kind == Kind::Untyped;
-        String temp = fresh("ps_out");
-        String bind;
-        String place = untyped ? capture(bind, args[i], args[i].type, args[i].target(), true).text
-                               : actual[i].lower(*this, &bind);
-        bind += String(actual[i].open() ? "auto " : "auto& ") + temp + "=" + place + ";";
+        bool untyped = params[i].type->kind == Kind::Untyped;
+        Code temp = operand(args[i], untyped ? args[i].target() : actual[i].lower(*this),
+                            SlotFlag::Always | (actual[i].open() ? 0 : SlotFlag::Reference), "ps_out");
+        Code clear = cpp::run(cpp::method(temp, "ps_clear"));
         if (sequence && delphi) {
-            if (output_locations.empty()) output_locations.resize(args.size());
-            output_locations[i] = std::move(bind);
-            finalize += temp + ".ps_clear();";
-        } else prefix += bind + temp + ".ps_clear();";
-        actuals[i] = untyped ? "(void*)&" + temp : temp;
-    }
-    if (sequence) {
-        const bool scheduled = delphi && !pascal;
-        if (selector && delphi) saved.resize(args.size());
-        Vec<String> lengths(args.size());
-        auto steps = calls::schedule(actual, info, callee, reserved, receiver, !r, scheduled, cdecl);
-        if (scheduled) {
-            for (usize i = 0; i < actual.size(); ++i) {
-                if (actual[i].split_bound()) lengths[i] = fresh("len");
-                // Evaluate an array result once before scheduling its address and bound.
-                if (actual[i].array_result() && actuals[i].empty() && !early(i)) {
-                    usize start = prefix.size();
-                    actuals[i] = actual[i].lower(*this, &prefix);
-                    if (!saved.empty()) saved[i] += prefix.substr(start);
-                }
-            }
-        }
-        // Leave the last operand inline only for a known callee. C++ reads
-        // a procedure variable before its arguments, which can reassign it.
-        bool settled = r && saved.empty() && finalize.empty() && output_locations.empty() &&
-            (receiver || callee.rest->receiver.empty() || callee.rest->receiver == "ps_self" || callee.type_receiver);
-        for (usize n = 0; n < steps.size(); ++n) {
-            auto step = steps[n];
-            usize i = step.index;
-            if (step.part == calls::Step::Receiver) {
-                if (n + 1 != steps.size()) {
-                    String temp = fresh("self");
-                    if (callee.rest->receiver_value) {
-                        const Expr& base = *callee.rest->receiver_value;
-                        callee.rest.edit().receiver = capture(prefix, base, base.type, base.code, base.lvalue);
-                    } else {
-                        prefix += String(r->owner->record_receiver() ? "auto&& " : "auto ") + temp +
-                            "=" + callee.rest->receiver.text + ";";
-                        callee.rest.edit().receiver = cpp::call(temp);
-                    }
-                }
-                continue;
-            }
-            if (step.part == calls::Step::Target) {
-                // Read the field at call time. Capture indexed targets by value.
-                bool field = callee.sym && callee.sym->role == Role::Field;
-                callee.code = capture(prefix, callee, callee.type, callee.code, field);
-                continue;
-            }
-            if (actual[i].managed_out()) {
-                if (!output_locations.empty()) {
-                    if (!saved.empty()) saved[i] += output_locations[i];
-                    prefix += output_locations[i];
-                    output_locations[i].clear(); // the hidden array bound shares this view
-                }
-                continue;
-            }
-            if (early(i) || args[i].is_constant() || args[i].is_type) continue;
-            if (settled && step.part == calls::Step::Operand && lengths[i].empty()) {
-                auto rest = steps.begin() + n + 1;
-                if (std::all_of(rest, steps.end(), [&](const calls::Step& s) {
-                        return s.part == calls::Step::Operand && (args[s.index].is_constant() || args[s.index].is_type);
-                    })) break;
-            }
-            usize start = prefix.size();
-            if (step.part == calls::Step::Bound) {
-                if (lengths[i].empty()) continue;
-                prefix += "auto " + lengths[i] + "=" + actual[i].bound_value() + ";";
-            } else if (actuals[i].empty()) actuals[i] = actual[i].lower(*this, &prefix, lengths[i]);
-            if (!saved.empty()) saved[i] += prefix.substr(start);
-        }
+            outputs[i] = temp;
+            clears.push_back(clear);
+        } else append(steps, {temp, clear});
+        actuals[i] = untyped ? cpp::cast("void*", cpp::address(temp)) : temp;
     }
     // Only a declared parameter supplies the destination conversion. Keep
     // casts for C varargs and for runtime helpers that deduce argument types.
     bool declared = r && (!r->external || !unit || !unit->builtin);
+    auto conversion = [&](usize i) {
+        u32 flags = declared && i < params.size() && actual[i].form == calls::Actual::Value ? SlotFlag::Assigned : 0;
+        return flags | (calls::overwritten(actual, i) ? SlotFlag::Copied : 0);
+    };
+    if (sequence) {
+        const bool scheduled = delphi && !pascal;
+        if (selector && delphi) declared_order.resize(args.size() + 1);
+        Vec<Code> lengths(args.size());
+        auto schedule = calls::schedule(actual, info, callee, reserved, receiver, !r, scheduled, cdecl);
+        auto add = [&](usize i, const Steps& more) {
+            append(steps, more);
+            if (!declared_order.empty()) append(declared_order[i], more);
+        };
+        if (scheduled) {
+            for (usize i = 0; i < actual.size(); ++i) {
+                if (actual[i].split_bound())
+                    lengths[i] = actual[i].form == calls::Actual::Slice
+                        ? operand(args[i].rest->items[1], actual[i].bound_value(), 0, "len")
+                        : cpp::slot(actual[i].bound_value(), 0, "len");
+                // Evaluate an array result once before scheduling its address and bound.
+                if (actual[i].array_result() && !actuals[i] && !early(i)) {
+                    Steps result;
+                    actuals[i] = actual[i].lower(*this, &result, SlotFlag::Always);
+                    add(i, result);
+                }
+            }
+        }
+        for (auto step : schedule) {
+            usize i = step.index;
+            if (step.part == calls::Step::Receiver) {
+                Code& self = callee.rest.edit().receiver;
+                bool ref = callee.receiver_value ? false : r->owner->record_receiver();
+                add(args.size(), {self = operand(callee, self, ref ? SlotFlag::Reference : 0, "self")});
+            } else if (step.part == calls::Step::Target) {
+                // Read the field at call time. Capture indexed targets by value.
+                bool field = callee.sym && callee.sym->role == Role::Field;
+                add(args.size(), {callee.code = operand(callee, field ? SlotFlag::Reference : 0)});
+            } else if (outputs[i]) {
+                add(i, {outputs[i]});
+                outputs[i] = nullptr; // the hidden array bound shares this view
+            } else if (actual[i].managed_out() || early(i) || args[i].is_constant() || args[i].is_type) {
+                continue;
+            } else if (step.part == calls::Step::Bound) {
+                if (lengths[i]) add(i, {lengths[i]});
+            } else if (!actuals[i]) {
+                Steps operands;
+                actuals[i] = actual[i].lower(*this, &operands, conversion(i), lengths[i]);
+                add(i, operands);
+            }
+        }
+    }
     for (usize i = 0; i < actual.size(); ++i) {
-        if (!actuals[i].empty()) continue;
-        actuals[i] = declared && i < params.size() && actual[i].form == calls::Actual::Value
-            ? args[i].code.assigned() : actual[i].lower(*this);
-        if (calls::overwritten(actual, i)) actuals[i] = actual[i].formal->cpp + "(" + actuals[i] + ")";
+        if (actuals[i]) continue;
+        u32 flags = conversion(i);
+        actuals[i] = actual[i].lower(*this);
+        if (flags & SlotFlag::Assigned) actuals[i] = cpp::assigned(actuals[i]);
+        if (flags & SlotFlag::Copied) actuals[i] = cpp::make(actual[i].formal, {actuals[i]});
+    }
+    if (sequence) {
+        append(steps, clears);
+        // The call itself evaluates what has no step above. C++ reads a
+        // procedure variable before its arguments, which can reassign it.
+        Code* late = nullptr;
+        if (!r) late = &callee.code;
+        else if (!receiver && callee.rest->receiver && !own && !callee.type_receiver) late = &callee.rest.edit().receiver;
+        if (late) steps.push_back(*late = operand(callee, *late, SlotFlag::Inline));
     }
     Type* ret = r ? r->result : callee.type->result;
     c.reference(r);
-    Code code;
+    Code code = nullptr;
     if (r && r->owner) {
         if (r->constructor && callee.owner && callee.owner->kind == Kind::ClassRef && !callee.inherited)
             ret = callee.owner->base;
         else if (r->constructor && !callee.inherited && !r->owner->object_type && callee.owner->kind == Kind::Record &&
-                 !(callee.rest->receiver == "(*ps_self)")) ret = callee.owner;
+                 !cpp::own_record(callee.rest->receiver)) ret = callee.owner;
         code = emit_call(r, callee, actuals);
     } else {
-        String name = r ? r->cpp : callee.code.primary();
-        if (r && r->nested && !r->external) name = nested_frame(proc, r, call_at) + "." + name;
+        Code function = r ? cpp::name(r) : callee.code;
+        StringView name = r ? StringView(r->cpp) : StringView();
+        if (r && r->nested && !r->external) function = cpp::text(nested_frame(proc, r, call_at) + "." + r->cpp, Level::Primary);
         if (name == "ps_power" || name == "ps_intpower" || name == "ps_acos" || name == "ps_asin" ||
             name == "ps_acos_single" || name == "ps_asin_single") {
             bool pc24_math = call_at->mode.pc24;
             for (auto& s : c.options.defines) if (fold(s) == "fpc_use_pc24_math") pc24_math = true;
             for (auto& s : c.options.undefines) if (fold(s) == "fpc_use_pc24_math") pc24_math = false;
-            if (pc24_math) name.insert(3, "pc_");
+            if (pc24_math) function = cpp::name("ps_pc_" + String(name.substr(3)));
         }
-        name += "(";
-        for (usize i = 0; i < args.size(); ++i) {
-            if (i) name += ",";
-            name += actuals[i];
-        }
-        code = cpp::call(name + ")");
+        code = cpp::call(function, actuals);
     }
-    if (r && r->io_check && call_at->mode.io_check) code = cpp::call("(" + code.text + ",ps_io_check())");
-    prefix += finalize;
+    if (r && r->io_check && call_at->mode.io_check) code = cpp::splice(Level::Primary, {"(", code, ",ps_io_check())"});
     u32 plan = 0;
     if (delphi && selector) {
-        String preparation = before;
-        for (auto& s : saved) preparation += s;
-        preparation += saved.empty() ? prefix : finalize;
-        String temp = fresh();
-        preparation += "auto " + temp + "=" + code.text + ";";
+        Steps preparation = before;
+        for (auto& s : declared_order) append(preparation, s);
+        append(preparation, declared_order.empty() ? steps : clears);
+        Code temp = cpp::slot(code, SlotFlag::Always);
+        preparation.push_back(temp);
         Demand stored;
         stored.selector = true;
-        prepared_calls.push_back({std::move(preparation), cpp::call(std::move(temp)), stored});
+        prepared_calls.push_back({std::move(preparation), temp, stored});
         plan = prepared_calls.size();
     }
-    if (!prefix.empty()) code = sequenced(prefix, code);
+    // C++ destroys value parameters at the end of the whole statement. Take
+    // the result first if that can run user code, which could change its target.
+    if (ret != b.nothing && !ret->observable() &&
+        std::ranges::any_of(params, [](const Param& p) { return p.pass == Pass::Value && p.type->observable(); })) {
+        Code result = cpp::slot(code, SlotFlag::Always);
+        code = cpp::order({result}, result);
+    }
+    code = cpp::order(steps, code);
     if (!before.empty()) {
         if (!selector && ret != b.nothing) {
             prepared_calls.push_back({before, code, {}});
             plan = prepared_calls.size();
         }
-        code = sequenced(before, code);
+        code = cpp::order(before, code);
     }
-    Expr e(ret, std::move(code));
+    Expr e(ret, code);
     e.prepared_call = plan;
     e.terminates = r && r->no_return;
-    e.effect = true;
     e.invoked = true;
-    e.interface_result = ret->kind == Kind::Interface && !ret->raw_interface;
-    e.runtime_call = r && r->external && !effects && unit && unit->builtin && r->cpp.starts_with("ps_") &&
-        std::ranges::none_of(params, [](const Param& p) {
-            return p.pass == Pass::Var || p.pass == Pass::Out || p.type->kind == Kind::Pointer || p.type->kind == Kind::Proc;
-        });
+    e.releases = ret->observable();
     // Include hidden open array bounds in the register demand of nested calls.
     if (delphi) for (const auto& a : actual) if (a.open()) info.push_back({a.bound_demand()});
     e.demand = call_demand(info, reserved, cdecl || pascal, r ? 0 : callee.demand.score, bound);

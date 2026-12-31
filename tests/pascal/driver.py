@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 
 from pascal.support import check
@@ -287,6 +288,54 @@ procedure Add(I: Integer);
     build("39\n42\n", 3)
     build("39\n42\n", 0)
     build("39\n42\n", 3, "--cache=off")
+
+
+def test_inline_order_rebuild(compiler, work):
+    # In Delphi order, an argument that calls an inline routine is evaluated
+    # early only if the routine's body comes first. Moving a body or a unit
+    # changes that for callers whose own source stays the same.
+    header = "{$mode delphi}{$delphiorder on}{$inline on}\n"
+    smaller = """function Smaller(X, Y: Integer): Integer; inline;
+begin if X < Y then Result := X else Result := Y end;
+"""
+    count = """var Steps, Count: Integer;
+function Next(N: Integer): Integer; begin Steps := 10 * Steps + N; Inc(Count); Result := Count end;
+function Show(X, Y: Integer): Integer; cdecl; begin Result := Steps * 100 + 10 * X + Y end;
+"""
+    outer = "begin Result := Show(Next(1), Smaller(Next(2), Next(3))) end;\n"
+
+    def build(**units):
+        for name, text in units.items():
+            (work / f"{name}.pas").write_text(text)
+        outputs = []
+        for extra in ([], ["--cache=off", "-o", "clean"]):
+            subprocess.run([compiler, "--separate", "-O1", "main.pas", "-o", "app", *extra], cwd=work, check=True)
+            outputs.append(subprocess.check_output([work / (extra or ["app"])[-1]], text=True))
+        assert outputs[0] == outputs[1], outputs
+        return outputs[0]
+
+    unit = "unit U;\n" + header + """interface
+function Smaller(X, Y: Integer): Integer; inline;
+function Outer: Integer; inline;
+implementation
+""" + count
+    outer_inline = "function Outer: Integer; inline;\n" + outer
+    main = "program Main;\n" + header + "uses U;\nbegin WriteLn(Outer) end.\n"
+    first = build(main=main, U=unit + smaller + outer_inline + "end.\n")
+    assert build(U=unit + outer_inline + smaller + "end.\n") != first
+
+    # Two units that use each other follow the order in the program.
+    a = "unit A;\n" + header + """interface
+function Smaller(X, Y: Integer): Integer; inline;
+procedure Touch;
+implementation
+uses B;
+""" + smaller + "procedure Touch; begin Outer end;\nend.\n"
+    b = "unit B;\n" + header + "interface\nfunction Outer: Integer;\nimplementation\nuses A;\n" + count + \
+        "function Outer: Integer;\n" + outer + "end.\n"
+    main = "program Main;\nuses %s;\nbegin WriteLn(Outer) end.\n"
+    first = build(main=main % "A, B", A=a, B=b)
+    assert build(main=main % "B, A") != first
 
 
 def test_separate_object(compiler, work):
@@ -1290,3 +1339,97 @@ var O: TReader<TArray<T>>;
 begin O := TReader<TArray<T>>.Create; O.Fill(3); Result := O end;
 end.
 """})
+
+
+def test_program_in_pieces(compiler, work):
+    # Large programs are compiled while later routines are still being bound,
+    # with expressions passed as trees. Declarations, specializations and
+    # literals first used late must still precede their uses.
+    count = 1200
+    routine = """
+function F%(i)d(N: Integer): Int64;
+var R: TRec; S: string; W: UnicodeString; A: array of Integer; O: TBase; P: PInteger; D: Double; Kinds: TKinds;
+begin
+  R.X := N * %(i)d + Table[N and 3]; R.Next := @R;
+  Inc(R.Next^.X, Ord(N > 2) - Ord(not Odd(%(i)d)));
+  S := 'routine%(i)d'; S[1] := Chr(Ord('A') + %(i)d mod 26); W := UnicodeString(S) + '-%(i)d';
+  SetLength(A, N + 2); A[N] := Length(S) shl 2; P := @A[N]; P^ := P^ xor -%(i)d;
+  if Odd(N + %(i)d) then O := TLeft.Create(N) else O := TRight.Create(-N);
+  try
+    if (O is TLeft) and ((N > 0) or (A[0] <> 0)) then R.X := R.X + TLeft(O).Extra * 3
+    else if O is TRight then Dec(R.X, (O as TRight).Value(%(i)d));
+    Kinds := [kOne, TKind((N + %(i)d) mod 3)];
+    if (kTwo in Kinds) <> (N = 1) then R.X := -R.X;
+    D := ArcTan(1.0) * 4.0e-3 / -2.5e-3 + %(i)d;
+    Result := Int64(R.X) * $100000001 + A[N] + Ord(S[1]) + Length(W) + Round(D * 1000) + Cardinal(-N) div 7;
+  finally O.Free end;
+  %(late)s
+end;
+"""
+    late = "try if N = 3 then raise Exception.Create('late%(i)d') except on E: Exception do Inc(Result, Length(E.Message)) end;\n" \
+           "  Inc(Result, TBox<TArr%(i)d>.Size + Trunc(Exp(Ln(8.0)) + 0.5));"
+
+    def expected(i, n):
+        wrap = lambda v, bits: (v + (1 << bits - 1)) % (1 << bits) - (1 << bits - 1)
+        x = n * i + [5, -6, 7, 1 << 20][n & 3] + (n > 2) - (i % 2 == 0)
+        name = len(f"routine{i}")
+        a = (name << 2) ^ -i
+        # A[0] is only the changed element when N is zero.
+        left = (n + i) % 2 == 1
+        if left and (n > 0 or a != 0): x += (n + 10) * 3
+        elif not left: x -= -n * 2 + i
+        if ((n + i) % 3 == 2) != (n == 1): x = -x
+        d = 3.141592653589793 / 4 * 4.0e-3 / -2.5e-3 + i
+        result = x * 0x100000001 + a + 65 + i % 26 + name + 1 + len(str(i)) + round(d * 1000) + (-n) % (1 << 32) // 7
+        if i % 400 == 399: result += (len(f"late{i}") if n == 3 else 0) + 4 * i + 8
+        return wrap(result, 64)
+
+    types = "".join(f"  TArr{i} = array[1..{i}] of Integer;\n" for i in range(count) if i % 400 == 399)
+    bodies = "".join(routine % {"i": i, "late": late % {"i": i} if i % 400 == 399 else ""} for i in range(count))
+    calls = "".join(f"  Add(F{i}({i % 5}));\n" for i in range(count))
+    source = f"""
+program Pieces;
+{{$mode delphi}}
+uses SysUtils;
+type
+  TKind = (kZero, kOne, kTwo);
+  TKinds = set of TKind;
+  PRec = ^TRec;
+  TRec = record X: Integer; Next: PRec end;
+  TBase = class
+    N: Integer;
+    constructor Create(V: Integer);
+    function Value(I: Integer): Integer; virtual; abstract;
+  end;
+  TLeft = class(TBase) function Extra: Integer; function Value(I: Integer): Integer; override; end;
+  TRight = class(TBase) function Value(I: Integer): Integer; override; end;
+  TBox<T> = class class function Size: Integer; static; end;
+{types}
+const Table: array[0..3] of Integer = (5, -6, 7, 1 shl 20);
+var Total: Int64; Lines: Integer;
+constructor TBase.Create(V: Integer); begin N := V end;
+function TLeft.Extra: Integer; begin Result := N + 10 end;
+function TLeft.Value(I: Integer): Integer; begin Result := I end;
+function TRight.Value(I: Integer): Integer; begin Result := N * 2 + I end;
+class function TBox<T>.Size: Integer; begin Result := SizeOf(T) end;
+{bodies}
+procedure Add(V: Int64);
+begin
+  Total := Total xor V + 1; Inc(Lines);
+  if Lines mod 100 = 0 then WriteLn(Total)
+end;
+begin
+{calls}end.
+"""
+    total, lines = 0, ""
+    for i in range(count):
+        total = (total ^ expected(i, i % 5)) + 1
+        total = (total + (1 << 63)) % (1 << 64) - (1 << 63)
+        if i % 100 == 99: lines += f"{total}\n"
+    check(compiler, work, source, lines)
+    # Trees must mean the same as the C++ they replace, with any number of threads.
+    for folder, flags, env in (("text", "-j4", {"FTLC_PASCAL_TEXT": "1"}), ("serial", "-j1", {})):
+        (work / folder).mkdir()
+        subprocess.run([compiler, "-O3", flags, "main.pas", "-o", folder + "/app"], cwd=work, check=True,
+                       env={**os.environ, **env})
+        assert (work / folder / "app").read_bytes() == (work / "app").read_bytes(), folder

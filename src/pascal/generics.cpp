@@ -20,10 +20,19 @@ struct Replay : Scoped {
     ~Replay() { --c.specialization_depth; }
 };
 
+// The value of a constant argument, however it was written. Specializations
+// are the same if these are, in one object as well as across several.
+static String constant_key(const Argument& a) {
+    const Expr& e = a.value;
+    String key = std::to_string(int(a.type->kind)) + ":" + std::to_string(e.value) + ":" + e.text;
+    if (!e.real) return key;
+    X87Bits v = e.real->zero() ? X87Bits{} : *e.real;
+    return key + ":" + std::to_string(v.m) + "^" + std::to_string(v.se);
+}
+
 static bool same_argument(const Argument& a, const Argument& b) {
     if (a.constant != b.constant) return false;
-    if (a.constant) return a.type->kind == b.type->kind && a.value.value == b.value.value && a.value.text == b.value.text &&
-        (!a.value.real || !b.value.real ? !a.value.real == !b.value.real : x87_cmp(*a.value.real, *b.value.real) == 0);
+    if (a.constant) return constant_key(a) == constant_key(b);
     return a.type == b.type || (a.type->name.empty() && b.type->name.empty() && same_storage(a.type, b.type));
 }
 
@@ -115,7 +124,7 @@ generic::Instance* Compiler::instantiate(Generic* declaration, Vec<generic::Argu
     instance->declaration = declaration;
     instance->arguments = std::move(arguments);
     String key;
-    for (const auto& argument : instance->arguments) key += type_key(argument.type) + "=" + argument.value.code.text + ";";
+    for (const auto& argument : instance->arguments) key += type_key(argument.type) + "=" + (argument.constant ? generic::constant_key(argument) : String()) + ";";
     char suffix[24];
     std::snprintf(suffix, sizeof suffix, "_%016llx_", (unsigned long long)Words::hash(key));
     instance->names.prefix = declaration->binding->type->tag + suffix;
@@ -126,7 +135,7 @@ generic::Instance* Compiler::instantiate(Generic* declaration, Vec<generic::Argu
             const auto& parameter = declaration->parameters[i];
             const auto& argument = instance->arguments[i];
             auto* name = define(instance->scope, parameter.at, argument.constant ? Role::Const : Role::Type, argument.type);
-            if (argument.constant) name->value = std::make_unique<Expr>(argument.value);
+            if (argument.constant) name->value = std::make_unique<Stored>(argument.value);
             else if (parameter.constraint) generic::check_constraint(*this, *instance, i, at);
         }
         Parser p(*this, instance->scope, declaration->body);
@@ -363,7 +372,7 @@ Expr Parser::specialized_routine(Symbol* first, At at) {
 }
 
 Expr Parser::overload_set(Vec<Symbol*> found, At at) {
-    Expr e(found[0]->type, Code(found[0]->cpp));
+    Expr e(found[0]->type, cpp::name(found[0]));
     e.sym = found[0];
     e.origin = at;
     if (found.size() > 1) {

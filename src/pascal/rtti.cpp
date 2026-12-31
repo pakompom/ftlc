@@ -278,30 +278,39 @@ String Compiler::type_cell(Type* t) {
 
 // Return nullopt for types without RTTI.
 Optional<Expr> Compiler::type_info(Type* t) {
-    if (t->kind == Kind::Class) return Expr(b.ptr, "ps_class_info(" + t->vmt() + ")");
+    if (t->kind == Kind::Class) return Expr(b.ptr, cpp::call("ps_class_info", {t->vmt()}));
     String cell = type_cell(t);
     if (cell == "nullptr") return {};
-    Expr e(b.ptr, "((void*)" + cell.substr(0, cell.size() - 5) + ".info)");
+    Expr e(b.ptr, cpp::cast("void*", cpp::text(cell.substr(0, cell.size() - 5) + ".info", Level::Unary)));
     e.static_value = true;
     return e;
 }
 
-// Emit the transitive closure of RTTI references in generated code.
-String Compiler::emit_type_infos(InitList<StringView> texts) const {
+String Compiler::declare_type_infos(StringView text, UsedTypeInfos& used) const {
     constexpr usize length = 8 + 16;
-    OrderedMap<String, const TypeInfo*> used;
-    Vec<const TypeInfo*> pending;
-    auto scan = [&](StringView text) {
-        for (usize i = 0; (i = text.find("ps_type_", i)) != StringView::npos; i += length) {
-            auto it = type_infos.find(String(text.substr(i, length)));
-            if (it != type_infos.end() && used.emplace(it->first, &it->second).second) pending.push_back(&it->second);
-        }
-    };
-    if (type_infos.empty()) return {};
-    for (StringView text : texts) scan(text);
-    for (usize i = 0; i < pending.size(); ++i) scan(pending[i]->definition);
+    String out;
+    if (type_infos.empty()) return out;
+    for (usize i = 0; (i = text.find("ps_type_", i)) != StringView::npos; i += length) {
+        auto it = type_infos.find(String(text.substr(i, length)));
+        if (it != type_infos.end() && used.emplace(it->first, &it->second).second) out += it->second.declaration;
+    }
+    return out;
+}
+
+String Compiler::define_type_infos(UsedTypeInfos& used) const {
     String declarations, definitions;
-    for (auto& [name, info] : used) declarations += info->declaration, definitions += info->definition;
+    UnorderedSet<const TypeInfo*> done;
+    for (bool more = true; more;) {
+        more = false;
+        Vec<const TypeInfo*> pending;
+        for (auto& [name, info] : used)
+            if (done.insert(info).second) pending.push_back(info);
+        for (auto* info : pending) {
+            declarations += declare_type_infos(info->definition, used);
+            definitions += info->definition;
+            more = true;
+        }
+    }
     return declarations + definitions;
 }
 

@@ -2592,7 +2592,14 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
         r = cast(r, l->ty);
     if (cxx() && l->kind != ExprKind::Var)
         if (Expr* x = assign_value_first(l, r)) return x;
-    if (l->kind == ExprKind::Comma) return comma(l->a, assign(l->b, r, user));
+    if (l->kind == ExprKind::Comma) {
+        // The operator's right operand comes before all of the left one.
+        if (!cxx() || in_runtime() || !l->ty->is_class() || !l->ty->sd->user_class || !has_effects(r))
+            return comma(l->a, assign(l->b, r, user));
+        bool rvalue = is_rvalue(l);
+        l = un(ExprKind::Deref, l->ty, addr_of(l));
+        l->xvalue = rvalue;
+    }
     if ((l->ty->atomic || r->ty->atomic) && l->ty->is_struct() && !cxx()) [[unlikely]]
         if (Expr* x = atomic_struct_copy(l, r)) return x;
     if (cxx() && l->kind == ExprKind::Assign && (l->ty->is_scalar() || l->ty->is_class()) && is_simple_lvalue(l->a)) {

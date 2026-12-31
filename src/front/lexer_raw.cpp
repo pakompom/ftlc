@@ -2364,6 +2364,10 @@ struct RawLexer {
                        && (k = ext_start(t)) != ExtStart::BackslashNoUcn) {
                 if (k == ExtStart::Ident) ident(t, 0);
                 else continue;
+            } else if (c == '\x01' && !out.trees.empty()) {
+                t.kind = Tok::Tree;
+                t.ival = 0;
+                while (++p < end && *p >= '0' && *p <= '9') t.ival = t.ival * 10 + (*p - '0');
             } else {
                 t.kind = punct();
                 mark_digraph(t, c);

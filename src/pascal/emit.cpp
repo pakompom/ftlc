@@ -132,10 +132,15 @@ String unit_id(const Module* m) { return std::to_string(Words::hash(m->name)) + 
 
 // Emit inline definitions so the linker can merge specializations
 // instantiated independently in multiple routine bodies.
-String Compiler::emit_late_storage() {
+String Compiler::emit_late_storage(usize first) {
     String out;
-    for (auto* v : late_variables)
-        if (!v->absolute) out += "inline " + storage(v) + global_value(v);
+    for (usize i = first; i < late_variables.size(); ++i)
+        if (const Symbol* v = late_variables[i]; !v->absolute) out += "inline " + storage(v) + global_value(v);
+    return out;
+}
+
+String Compiler::emit_late_class_inits() {
+    String out;
     for (auto* r : late_class_inits)
         out += "inline PsLateClass " + r->cpp + "_late{&" + r->cpp + "," +
                unit_id(r->scope->module) + "," + (r->destructor ? "true" : "false") + "};\n";
@@ -253,11 +258,11 @@ Code Compiler::closure(Routine* r, Type* t, bool plain) {
         // A captureless closure can use a plain function pointer.
         out += "static " + r->result->cpp + " plain(" + (args.empty() ? args : args.substr(1)) + "){" + name +
                " self{};return self." + r->cpp + "(" + names + ");}\n";
-        return cpp::call(out + "};return &" + name + "::plain;}()");
+        return cpp::text(out + "};return &" + name + "::plain;}()", Level::Primary);
     }
     out += "static " + r->result->cpp + " enter(" + base + "* self" + args + "){return ((" + name + "*)self)->" + r->cpp + "(" + names + ");}\n";
     out += "static void destroy(" + base + "* self){delete (" + name + "*)self;}\n";
-    return cpp::call(out + "};return " + t->cpp + "(new " + name + "{{&" + name + "::enter,&" + name + "::destroy}" + init + "});}()");
+    return cpp::text(out + "};return " + t->cpp + "(new " + name + "{{&" + name + "::enter,&" + name + "::destroy}" + init + "});}()", Level::Primary);
 }
 
 String Compiler::emit_routine(Routine* r, Lines& lines) {
@@ -334,7 +339,7 @@ String Compiler::emit_routine(Routine* r, Lines& lines) {
         for (auto* owner : boxes) field("PsBox<" + owner->cpp + "_boxed>& " + owner->cpp + "_box", owner->cpp + "_box");
         out += methods + "} " + r->cpp + "_env{" + init + "};\n";
     }
-    for (const String& slot : r->held) out += "PsHeld " + slot + ";";
+    for (const auto& slot : r->held) out += slot.type + " " + slot.name + "{};";
     String text = signature(r) + "{" + out;
     if (r->at->file) {
         Lines start{r->at->file, u32(r->at->line)};

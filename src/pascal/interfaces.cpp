@@ -108,25 +108,39 @@ Expr Compiler::interface_value(Type* iface, At at) {
 }
 
 Expr Compiler::guid_value(const String& guid) {
-    Expr e(b.guid, cpp::call("std::bit_cast<" + b.guid->cpp + ">(PsGuid{" + guid_bytes(guid) + "})"));
+    Expr e(b.guid, cpp::call("std::bit_cast<" + b.guid->cpp + ">", {"PsGuid{" + guid_bytes(guid) + "}"}));
     e.static_value = true;
     return e;
 }
 
-// Retain temporary interface results until routine exit. Borrowed references
-// depend on this lifetime, and destructors can observe release order.
-Expr Parser::hold(Expr e) {
-    if (!e.interface_result) return e;
-    e.interface_result = false;
-    if (!proc) return e;
-    // Release in reverse statement order, with each result released before
+Code Parser::keep(Code value, const Type* t, At at) {
+    if (constant_context) error(*at, "expected a constant expression");
+    if (!proc) return value;
+    // Release in reverse statement order, with each value released before
     // its operands.
     auto& held = proc->held;
-    auto at = held.end();
-    while (at != held.begin() && e.code.text.find("(" + at[-1] + ",") != String::npos) --at;
-    String name = fresh("held");
-    e.code = cpp::call("ps_hold(" + name + "," + e.code.text + ")");
-    held.insert(at, name);
+    auto slot = held.end();
+    while (slot != held.begin() && cpp::any_part(value, [&](Code part) { return cpp::is(part, slot[-1].name); })) --slot;
+    Code name = fresh("held");
+    auto declare = [&](String type) { held.insert(slot, {std::move(type), String(cpp::leaf(name))}); };
+    if (t->kind == Kind::Interface && !t->raw_interface) {
+        declare("PsHeld");
+        return cpp::kept(cpp::call("ps_hold", {name, value}));
+    }
+    if (t->observable()) {
+        declare("PsKept<" + t->cpp + ">");
+        // In a loop, this releases the previous value first.
+        return cpp::kept(cpp::acting(cpp::splice(Level::Primary, {name, ".fill(new(", name, ".clear())" + t->cpp + "(", value, "))"})));
+    }
+    declare(t->cpp);
+    return cpp::kept(cpp::call("ps_keep", {name, value}));
+}
+
+Expr Parser::hold(Expr e) {
+    if (!e.releases) return e;
+    e.releases = false;
+    e.kept = true;
+    e.code = keep(e.code, e.type, e.origin ? e.origin : pos);
     return e;
 }
 
@@ -200,7 +214,7 @@ String interface_tables(Compiler& c, Type* t, const String& linkage) {
         }
         String name = t->tag + "_gives_" + iface->tag;
         tables += linkage + "void " + name + "(PsObject* self,void* out){*(" + iface->cpp + "*)out=" +
-                  c.read_property(t, "(" + t->cpp + ")self", d->property, iface).text + ";}\n";
+                  cpp::text(Scheduler(c.temporary, false).lower(c.read_property(t, cpp::cast(t, cpp::name("self")), d->property, iface))) + ";}\n";
         add(iface, "nullptr", name, true);
     }
     for (auto* iface : t->interfaces) {

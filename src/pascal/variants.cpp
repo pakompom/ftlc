@@ -26,7 +26,7 @@ static Expr call(Parser& p, At at, StringView name, Vec<Expr> args) {
     auto unit = p.c.units.find("variants");
     if (unit == p.c.units.end()) error(*at, "operations with a Variant need the unit Variants");
     Symbol* s = unit->second->exports->local(String(name));
-    Expr callee(s->type, Code(s->cpp));
+    Expr callee(s->type, cpp::name(s));
     callee.sym = s;
     callee.origin = at;
     callee.bound_routine = true;
@@ -62,7 +62,7 @@ static int integer_type(const Expr& e) {
 // Empty marks unsupported array element types.
 static int element_type(const Type* t) {
     switch (t->kind) {
-        case Kind::Int: return integer_type(Expr(const_cast<Type*>(t), {}));
+        case Kind::Int: return integer_type(Expr(const_cast<Type*>(t), Code()));
         case Kind::Bool: return t->bytes <= 2 ? holds::Boolean : holds::Empty;
         case Kind::Float: return t->currency ? holds::Currency : t->bytes == 4 ? holds::Single : date(t) ? holds::Date : holds::Double;
         case Kind::String: return t->wide ? holds::OleStr : holds::String;
@@ -73,32 +73,30 @@ static int element_type(const Type* t) {
 
 Optional<Expr> from_value(Parser& p, Expr e) {
     const Type* t = e.type;
-    auto make = [&](StringView kind, const String& arguments) {
-        Expr r(p.b.variant, "ps_variant_" + String(kind) + "(" + arguments + ")");
-        r.effect = e.effect;
+    auto make = [&](const char* kind, const Vec<Code>& arguments) {
+        Expr r(p.b.variant, cpp::call("ps_variant_" + String(kind), arguments));
         r.demand = e.demand;
         r.static_value = e.is_constant();
         return r;
     };
     if (e.is_type) return {};
-    if (t->kind == Kind::Int || t->kind == Kind::Enum) return make("integer", std::to_string(integer_type(e)) + "," + cpp::cast("int64_t", e.code).text);
-    if (t->kind == Kind::Bool) return make("boolean", p.convert(std::move(e), p.b.boolean).code.text);
+    if (t->kind == Kind::Int || t->kind == Kind::Enum) return make("integer", {cpp::number(cpp::literal_int, integer_type(e)), cpp::cast("int64_t", e.code)});
+    if (t->kind == Kind::Bool) return make("boolean", {p.convert(e, p.b.boolean).code});
     if (t->real()) {
-        if (t->currency) return make("currency", e.code.text);
-        return make("real", std::to_string(date(t) ? holds::Date : holds::Double) + "," + e.code.text);
+        if (t->currency) return make("currency", {e.code});
+        return make("real", {cpp::number(cpp::literal_int, date(t) ? holds::Date : holds::Double), e.code});
     }
     if (t->text()) {
         bool wide = t->wide || (t->base && t->base->wide);
-        return make(wide ? "wide" : "text", p.convert(std::move(e), wide ? p.b.wide : p.b.str).code.text);
+        return make(wide ? "wide" : "text", {p.convert(e, wide ? p.b.wide : p.b.str).code});
     }
-    if (t == p.b.nil) return make("wide", "PsWide()");
-    if (t->kind == Kind::Interface && !t->raw_interface) return make("interface", p.convert(std::move(e), p.b.iinterface).code.text);
+    if (t == p.b.nil) return make("wide", {cpp::call("PsWide")});
+    if (t->kind == Kind::Interface && !t->raw_interface) return make("interface", {p.convert(e, p.b.iinterface).code});
     if (t->kind == Kind::Dynamic && element_type(t->base)) {
-        bool effect = e.effect;
-        Expr items(p.b.ptr, "(void*)ps_items.raw()"), count(p.b.i64, "ps_items.size()");
+        Code array = cpp::name("ps_items");
+        Expr items(p.b.ptr, cpp::cast("void*", cpp::method(array, "raw"))), count(p.b.i64, cpp::method(array, "size"));
         Expr r = call(p, where(p, e), "sysvarofitems", {items, count, number(p, element_type(t->base)), number(p, type_bytes(t->base))});
-        r.code = cpp::call("[&](const " + t->cpp + "& ps_items){return " + r.code.text + ";}(" + e.code.text + ")");
-        r.effect = effect;
+        r.code = cpp::splice(Level::Primary, {"[&](const " + t->cpp + "& ps_items){return ", r.code, ";}(", e.code, ")"});
         return r;
     }
     return {};
@@ -125,19 +123,18 @@ Optional<Expr> to_value(Parser& p, Expr e, Type* t) {
             Expr r = by("sysvartointerface");
             if (t == p.b.iinterface) return r;
             r = p.hold(std::move(r));
-            Expr out(t, cpp::call("ps_other_interface<" + t->cpp + ">(" + cpp::cast("PsObject*", r.code).text + "," + t->interface_id() + ")"));
-            out.effect = out.interface_result = true;
+            Expr out(t, cpp::call("ps_other_interface<" + t->cpp + ">", {cpp::cast("PsObject*", r.code), t->interface_id()}));
+            out.releases = true;
             return out;
         }
         case Kind::Dynamic: {
             int kind = element_type(t->base);
             if (!kind) return {};
-            Expr value(p.b.variant, "ps_from", true), items(p.b.ptr, "(void*)ps_items.raw()");
+            Expr value(p.b.variant, "ps_from", true), items(p.b.ptr, cpp::cast("void*", cpp::method(cpp::name("ps_items"), "raw")));
             Expr r = call(p, at, "sysvarcopyitems", {value, items, number(p, kind), number(p, type_bytes(t->base))});
             Expr count = call(p, at, "sysvaritemcount", {value});
-            Expr out(t, cpp::call("[&](const PsVariant& ps_from){" + t->cpp + " ps_items;ps_items.resize(" + count.code.text + ");" + r.code.text +
-                        ";return ps_items;}(" + e.code.text + ")"));
-            out.effect = true;
+            Expr out(t, cpp::splice(Level::Primary, {"[&](const PsVariant& ps_from){" + t->cpp + " ps_items;ps_items.resize(", count.code, ");", r.code,
+                                                     ";return ps_items;}(", e.code, ")"}));
             return out;
         }
         default: return {};
@@ -168,22 +165,17 @@ Expr unary(Parser& p, At at, Expr e) {
 }
 
 Expr element(Parser& p, Expr array, Vec<Expr> indices, At at) {
-    bool effect = array.effect;
-    Expr open(p.b.set, {});
+    Expr open(p.b.set, Code());
     open.array_constructor = true;
     open.origin = at;
-    for (Expr& index : indices) {
-        effect |= index.effect;
-        open.rest.edit().items.push_back(p.convert(std::move(index), p.b.i64));
-    }
-    open.effect = effect;
+    for (Expr& index : indices) open.rest.edit().items.push_back(p.convert(std::move(index), p.b.i64));
     Expr source = array;
     Expr value = call(p, at, "sysvarelement", {std::move(array), open});
     if (!p.is(":=")) return value;
     if (!source.writable()) error(*at, "cannot modify an element of a read-only value");
     // Defer the setter call until the right-hand side is available.
     Expr store = call(p, at, "sysvarsetelement", {std::move(source), Expr(p.b.variant, "ps_value", true), std::move(open)});
-    value.rest.edit().write = cpp::call("PsElementSetter{[&](const PsVariant& ps_value){" + store.code.text + ";}}");
+    value.code = cpp::place(value.code, cpp::splice(Level::Primary, {"PsElementSetter{[&](const PsVariant& ps_value){", store.code, ";}}"}));
     value.lvalue = true;
     return value;
 }

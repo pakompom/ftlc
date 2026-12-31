@@ -644,3 +644,33 @@ begin Run end.
 """
     for flags in ((), ("--separate",)):
         check(compiler, work, source, "init\n7\nfinish\n5\n5\n7\nfinish\nfinish\n", flags=flags)
+
+
+def test_class_method_from_static(compiler, work):
+    # A static method has no Self, but its class can still receive a call.
+    check(compiler, work, """
+program StaticClass;
+{$mode delphi}
+type
+  TBase = class
+    class procedure Show(I: Integer); virtual;
+    class procedure Run; static;
+  end;
+class procedure TBase.Show(I: Integer); begin WriteLn(ClassName, I) end;
+class procedure TBase.Run; begin Show(7) end;
+begin TBase.Run end.
+""", "TBase7\n")
+
+
+def test_const_record_method_pointer(compiler, work):
+    check(compiler, work, """
+program ConstReceiver;
+{$mode delphi}
+type
+  TRow = record X: Integer; function Twice: Integer; end;
+  TGet = function: Integer of object;
+function TRow.Twice: Integer; begin Result := X * 2 end;
+function Call(const R: TRow; Get: TGet): Integer; begin Get := R.Twice; Result := Get() + R.Twice end;
+var R: TRow; Get: TGet;
+begin R.X := 4; WriteLn(Call(R, Get)) end.
+""", "16\n")

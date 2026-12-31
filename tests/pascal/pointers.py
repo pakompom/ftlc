@@ -258,3 +258,15 @@ begin
   P := PAnsiChar(S)
 end.
 """, "expected 'pchar' but got 'shortstring'")
+
+
+def test_library_routine_address(compiler, work):
+    # Library routines can be C++ templates, which only a target type selects.
+    check(compiler, work, """
+program LibraryAddress;
+{$mode delphi}
+uses SysUtils;
+type TParse = function(const S: AnsiString; out I: LongInt): Boolean;
+var F: TParse; I: LongInt;
+begin F := @TryStrToInt; if F('42', I) then WriteLn(I) end.
+""", "42\n")

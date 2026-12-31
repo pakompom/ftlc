@@ -688,9 +688,12 @@ procedure SetFloatProp(Instance: TObject; const PropName: string; Value: Extende
 begin SetFloatProp(Instance,FindPropInfo(Instance,PropName),Value) end;
 
 function GetStrProp(Instance: TObject; PropInfo: PPropInfo): AnsiString;
+var Method: TMethod; Place: Pointer;
 begin
   case PropInfo^.PropType^.Kind of
-    tkSString: Result := specialize TAccess<ShortString>.Get(Instance,PropInfo);
+    { A field can be smaller than a ShortString. }
+    tkSString: if Getter(Instance,PropInfo,Method,Place) then Result := specialize TAccess<ShortString>.Get(Instance,PropInfo)
+      else SetString(Result,PAnsiChar(Place)+1,PByte(Place)^);
     tkAString: Result := specialize TAccess<AnsiString>.Get(Instance,PropInfo);
     tkUString, tkWString: Result := AnsiString(specialize TAccess<UnicodeString>.Get(Instance,PropInfo));
     else Result := ''

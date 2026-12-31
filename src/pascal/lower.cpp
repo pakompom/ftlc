@@ -31,35 +31,45 @@ void Lines::skip(StringView text) {
 
 namespace Ftl::Pascal::body {
 
-// Lower bound statements without further parsing or name lookup.
+void schedule(Statement& s, Scheduler& order) {
+    auto lower = [&](Expr& e, Code code) { if (code) e.code = order.lower(code); };
+    const bool target = s.op == Op::Counted || s.op == Op::Update;
+    for (Expr& e : s.args) lower(e, target && &e == &s.args[0] ? e.target() : e.code);
+    if (s.store) {
+        Expr &place = s.store->place, &value = s.store->value;
+        // A setter's value is the whole assignment.
+        if (s.store->kind == Assignment::AddressFirst) lower(place, cpp::address(place.target()));
+        else if (s.store->kind == Assignment::ValueFirst) lower(place, place.target());
+        lower(value, value.code);
+    }
+    for (Statement& part : s.parts) schedule(part, order);
+}
+
+// Write scheduled statements without further decisions.
 struct Writer {
+    Trees* trees;
     String out;
     Lines lines;
     bool direct_exit;
     bool label = false;
 
-    void add(StringView text) {
-        out += text;
-        lines.skip(text);
+    // Write text and expressions in order.
+    template<class... Parts> void add(const Parts&... parts) {
+        auto one = [&](const auto& part) {
+            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(part)>, Code>) {
+                usize start = out.size();
+                cpp::write(out, part, trees);
+                lines.skip(StringView(out).substr(start));
+            } else out += part;
+        };
+        (one(parts), ...);
     }
-
-    const String& preparation(const Statement& s, usize i = 0) {
-        static const String empty;
-        return i < s.preparations.size() ? s.preparations[i] : empty;
-    }
-
-    // Unlike a statement expression, a block needs no result value.
-    void evaluate(const Code& code) {
-        if (code.sequence) add(StringView(code.text).substr(1, code.text.size() - 2));
-        else add(code.text + ";");
-    }
-
     void store(const Assignment& a) {
-        const Code& value = a.value.code;
-        if (a.kind == Assignment::Setter) evaluate(value);
-        else if (a.kind == Assignment::AddressFirst)
-            add("{" + a.prefix + "auto* ps_dst=" + cpp::address(a.place.target()).text + ";*ps_dst=" + value.assigned() + ";}");
-        else add(a.place.target().text + " = " + value.assigned() + ";");
+        Code value = a.value.code;
+        if (a.kind == Assignment::Setter) add(cpp::run(value));
+        else if (a.kind == Assignment::AddressFirst) {
+            add("{auto* ps_dst=", a.place.code, ";*ps_dst=", cpp::assigned(value), ";}");
+        } else add(a.place.code, " = ", cpp::assigned(value), ";");
     }
 
     void transfer(const Statement& from, Op op) {
@@ -151,11 +161,12 @@ struct Writer {
         const Expr &var = s.args[0], &first = s.args[1], &last = s.args[2];
         auto* t = var.type;
         const bool narrow = t->kind == Kind::Char && !t->wide, wide = t->bytes > 4;
-        const String type = narrow ? "unsigned char" : t->cpp, &place = var.target().text;
+        const String type = narrow ? "unsigned char" : t->cpp;
+        const Code place = var.code;
         const String one = String(s.down ? "-1" : "+1") + (wide ? "ULL" : "u");
         auto bits = [&](i64 n) { return wide ? std::to_string(u64(n)) + "ULL" : std::to_string(u32(n)) + "u"; };
         auto bound = [&](const Expr& e, const char* name) {
-            if (e.constant) return promoted_number(t, narrow ? i64(u8(e.value)) : e.value).text;
+            if (e.constant) return cpp::text(promoted_number(t, narrow ? i64(u8(e.value)) : e.value));
             return String(name);
         };
         bool runs = first.constant && last.constant &&
@@ -164,15 +175,15 @@ struct Writer {
         out += "{";
         if (!first.constant || !last.constant) {
             out += type;
-            if (!first.constant) add(" ps_lo=" + first.code.assigned());
-            if (!last.constant) add((first.constant ? " ps_hi=" : ",ps_hi=") + last.code.assigned());
+            if (!first.constant) add(" ps_lo=", cpp::assigned(first.code));
+            if (!last.constant) add(first.constant ? " ps_hi=" : ",ps_hi=", cpp::assigned(last.code));
             out += ";";
         }
         if (!runs) out += "if(" + bound(first, "ps_lo") + (s.down ? ">=" : "<=") + bound(last, "ps_hi") + "){";
-        out += String(wide ? "uint64_t" : "uint32_t") + " ps_next=" + (first.constant ? bits(first.value) : "ps_lo") + ";do{" + place + "=ps_next;";
+        add(wide ? "uint64_t" : "uint32_t", " ps_next=", first.constant ? bits(first.value) : "ps_lo", ";do{", place, "=ps_next;");
         inside(s.parts[0]);
-        out += "}while((ps_next=" + String(narrow ? "(unsigned char)" : "") + place + one + ")!=" +
-               (last.constant ? bits(i64(u64(last.value) + (s.down ? -1 : 1))) : "ps_hi" + one) + ");";
+        add("}while((ps_next=", narrow ? "(unsigned char)" : "", place, one, ")!=",
+            last.constant ? bits(i64(u64(last.value) + (s.down ? -1 : 1))) : "ps_hi" + one, ");");
         out += runs ? "}" : "}}";
     }
 
@@ -180,15 +191,15 @@ struct Writer {
         const Expr& values = s.args[0];
         auto* t = values.type;
         const String& seq = s.temp;
-        add("{" + preparation(s));
+        out += "{";
         out += values.lvalue && (t->kind == Kind::Array || t->kind == Kind::Record) ? "auto& " : "auto ";
-        add(seq + "=" + values.code.text + ";");
+        add(seq, "=", values.code, ";");
         if (s.op == Op::Enumerator) {
             String iter = seq + "_iter";
-            add("auto " + iter + "=" + s.args[1].code.text + ";");
+            add("auto ", iter, "=", s.args[1].code, ";");
             if (s.args[1].type->kind == Kind::Class)
                 out += "struct ps_guard{PsObject* p;~ps_guard(){ps_free(p);}} ps_owner{" + iter + "};";
-            add("while(" + s.args[2].code.text + "){");
+            add("while(", s.args[2].code, "){");
         } else {
             String i = seq + "_i";
             if (t->kind == Kind::Set)
@@ -205,19 +216,18 @@ struct Writer {
     void choice(const Statement& s) {
         // A C++ switch would intercept Break intended for the enclosing loop.
         const Expr& selector = s.args[0];
-        const String& code = selector.code.text;
         bool narrow = selector.type->kind == Kind::Char && !selector.type->wide;
         // No arm runs until all tests are done, so a variable needs no copy.
-        bool named = selector.sym && !narrow && selector.code == selector.sym->cpp;
-        const String& value = named ? code : s.temp;
+        bool named = selector.sym && !narrow && cpp::is(selector.code, selector.sym->cpp);
+        Code value = named ? selector.code : cpp::name(s.temp);
         if (!named) {
             out += "{";
-            add(CaseLabels::capture(s.temp, selector));
+            add(CaseLabels::capture(value, selector));
         }
         for (auto& arm : s.parts) {
             bool tested = arm.op == Op::Arm;
             if (&arm != &s.parts[0]) out += "else";
-            if (tested) add((&arm != &s.parts[0] ? " if(" : "if(") + CaseLabels::test(value, arm.args) + ")");
+            if (tested) add(&arm != &s.parts[0] ? " if(" : "if(", CaseLabels::test(value, arm.args), ")");
             out += "{";
             emit(arm);
             out += "}";
@@ -239,14 +249,15 @@ struct Writer {
             else for (auto& child : s.parts) emit(child);
             break;
         case Op::Store: store(*s.store); break;
-        case Op::Update:
-            add("{" + preparation(s) + "auto& " + s.temp + "=" + s.args[0].target().text + ";");
+        case Op::Update: {
+            add("{auto& ", s.temp, "=", s.args[0].code, ";");
             store(*s.store);
             out += "}";
             break;
-        case Op::Call: evaluate(s.args[0].code); break;
+        }
+        case Op::Call: add(cpp::run(s.args[0].code)); break;
         case Op::If:
-            add("if(" + s.args[0].code.text + ")");
+            add("if(", s.args[0].code, ")");
             nested(s.parts[0]);
             if (s.parts.size() > 1) {
                 out += "else ";
@@ -254,13 +265,13 @@ struct Writer {
             }
             break;
         case Op::While:
-            add("while(" + s.args[0].code.text + ")");
+            add("while(", s.args[0].code, ")");
             nested(s.parts[0]);
             break;
         case Op::Repeat:
             out += "do{";
             inside(s.parts[0]);
-            add("}while(" + cpp::prefix('!', s.args[0].code).text + ");");
+            add("}while(", cpp::prefix('!', s.args[0].code), ");");
             break;
         case Op::Counted: counted(s); break;
         case Op::Elements: case Op::Enumerator: elements(s); break;
@@ -268,10 +279,9 @@ struct Writer {
             out += "{";
             for (usize i = 0; i < s.args.size(); ++i) {
                 const auto& arg = s.args[i];
-                add(preparation(s, i));
                 // Bind record variables by reference and copy class pointers on entry.
                 out += arg.lvalue && arg.type->kind == Kind::Record ? "auto& " : "auto ";
-                add(s.temp + "_" + std::to_string(i) + "=" + arg.code.text + ";");
+                add(s.temp, "_", std::to_string(i), "=", arg.code, ";");
             }
             inside(s.parts[0]);
             out += "}";
@@ -291,7 +301,7 @@ struct Writer {
             }
             if (s.store) store(*s.store);
             break;
-        case Op::Raise: add("throw PsException(" + object(s.args[0]) + ");"); break;
+        case Op::Raise: add("throw PsException(", object(s.args[0]), ");"); break;
         case Op::Reraise: out += "throw;"; break;
         case Op::Goto: out += "goto " + s.target->symbol->cpp + ";"; break;
         case Op::Label:
@@ -306,8 +316,8 @@ struct Writer {
     }
 };
 
-String lower(const Statement& root, Routine* proc, Lines& lines) {
-    Writer writer{{}, lines, !proc || (proc->result->kind == Kind::Void && !never_returns(proc))};
+String write(const Statement& root, Routine* proc, Lines& lines, Trees* trees) {
+    Writer writer{trees, {}, lines, !proc || (proc->result->kind == Kind::Void && !never_returns(proc))};
     // A forward goto cannot cross declarations in its own scope.
     if (none_of(root.parts, [](const Statement& s) { return s.op == Op::Declare; })) writer.inside(root);
     else {

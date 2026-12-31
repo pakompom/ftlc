@@ -524,3 +524,264 @@ begin
   WriteLn(Length(Concat(P^)), ' ', Concat(P^)[1])
 end.
 """, "5\n5\n5\n5\n4\n2 4\n")
+
+
+def test_element_store_operands(compiler, work):
+    # Storing through an element only reads its index, which can be a const
+    # parameter or share its buffer with another string.
+    source = """
+program ElementStore;
+{$mode delphi}
+type TNames = array of AnsiString;
+var A: TNames; Key, Alias: AnsiString;
+function Names: TNames; begin Result := A end;
+function Next: Integer; begin Result := 1 end;
+procedure Mutate(var C: AnsiChar; N: Integer); begin C := 'y' end;
+procedure Plain(const Key: AnsiString);
+begin Names()[0][Ord(Byte(Key[1]))] := 'x' end;
+{$R+}
+procedure Checked(const Key: AnsiString);
+begin Mutate(Names()[0][Ord(Byte(Key[1]))], Next) end;
+{$R-}
+begin
+  SetLength(A, 1); A[0] := 'abc'; UniqueString(A[0]);
+  Plain(#1); Write(A[0], ' '); Checked(#2); Write(A[0], ' ');
+  Key := #3; Alias := Key; Names()[0][+Byte(Key[1])] := 'z';
+  WriteLn(A[0], ' ', Pointer(Key) = Pointer(Alias));
+end.
+"""
+    check(compiler, work, source, "xbc xyc xyz TRUE\n")
+
+
+def test_method_reference_owner(compiler, work):
+    # Results of a statement are released in reverse, each before its operands.
+    source = """
+program MethodOwner;
+{$mode delphi}
+{$modeswitch functionreferences}
+type
+  TProc = reference to procedure;
+  IItem = interface procedure Show; end;
+  TItem = class(TInterfacedObject, IItem)
+    N: Integer;
+    destructor Destroy; override;
+    procedure Show;
+  end;
+destructor TItem.Destroy; begin WriteLn('gone ', N); inherited end;
+procedure TItem.Show; begin WriteLn('show ', N) end;
+function Make(N: Integer): IItem;
+var O: TItem;
+begin O := TItem.Create; O.N := N; Result := O end;
+function Apply(P: TProc): IItem; begin P(); Result := Make(2) end;
+procedure Test; begin if Apply(Make(1).Show) <> nil then WriteLn('kept') end;
+begin Test end.
+"""
+    check(compiler, work, source, "show 1\nkept\ngone 1\ngone 2\n")
+
+
+def test_string_element_access(compiler, work):
+    # A var element gives the string its own buffer. Its address alone doesn't.
+    source = """
+program ElementAccess;
+{$mode delphi}
+{$delphiorder on}
+var S, T: AnsiString; P: PAnsiChar;
+function Same(A: Pointer; var C: AnsiChar): Boolean; begin Result := A = @C end;
+begin
+  S := 'abc'; UniqueString(S); T := S; WriteLn(Same(Pointer(S), S[1]), ' ', Pointer(S) = Pointer(T));
+  S := 'abc'; UniqueString(S); T := S; P := @S[1]; P^ := 'x';
+  WriteLn(S, ' ', T, ' ', Pointer(S) = Pointer(@S[1]))
+end.
+"""
+    check(compiler, work, source, "TRUE FALSE\nxbc xbc TRUE\n")
+
+
+def test_operands_changed_indirectly(compiler, work):
+    # A local needs no temporary unless a later operand can change it.
+    source = """
+program Indirect;
+{$mode delphi}
+type TPoint = record X, Y: Integer end;
+var Trace: AnsiString;
+function Bump(var N: Integer): Integer; begin Inc(N); Result := N end;
+function Three(A, B, C: Integer): Integer; begin Result := A * 10000 + B * 100 + C end;
+function Tail: AnsiString; begin Trace := Trace + '?'; Result := 'z' end;
+procedure Work;
+var A, B, C, D: Integer; P: PInteger; R: TPoint; S: AnsiString; E: Integer absolute D;
+  function Nested: Integer; begin Inc(B); Result := B end;
+begin
+  A := 1; WriteLn(Three(A, Bump(A), A));
+  B := 5; WriteLn(Three(B, Nested, B));
+  C := 3; P := @C; WriteLn(Three(C, Bump(P^), C));
+  D := 6; WriteLn(Three(D, Bump(E), D));
+  R.X := 7; R.Y := 8; with R do WriteLn(Three(R.X, Bump(X), R.Y));
+  S := 'v'; WriteLn(S + Tail + S, Trace)
+end;
+begin Work end.
+"""
+    check(compiler, work, source, "10202\n50606\n30404\n60707\n70808\nvzv?\n")
+
+
+def test_concatenation_order(compiler, work):
+    # Two operands: a variable on the left is read last. Otherwise in order.
+    for order in ("off", "on"):
+        source = """
+program JoinOrder;
+{$mode delphi}
+{$delphiorder %s}
+type TRow = record S: AnsiString end;
+var G, Trace: AnsiString; R: TRow;
+function Add(var S: AnsiString): AnsiString; begin S := S + '+'; Result := 'a' end;
+function F(N: AnsiChar): AnsiString; begin Trace := Trace + N; G := G + N; Result := '<' + N + '>' end;
+function Row: TRow; begin Result.S := 'r' end;
+procedure Show(const S: AnsiString); begin WriteLn(S, ' ', Trace); Trace := ''; G := 'g' end;
+begin
+  G := 'g';
+  Show(G + F('1')); Show(F('1') + G); Show(G + F('1') + G); Show('x' + G + F('1'));
+  Show(F('1') + F('2') + F('3')); G := G + F('1') + 'x'; Show(G); G := F('1') + G; Show(G);
+  G := G + F('1') + G; Show(G);
+  R.S := 'r'; R.S := R.S + Add(R.S) + 'x' + R.S; Show(R.S);
+  Show(F('1') + 'x' + Row.S); Show(Row.S + F('1') + Row.S)
+end.
+""" % order
+        check(compiler, work, source, "g1<1> 1\n<1>g1 1\ng<1>g1 1\nxg<1> 1\n<1><2><3> 123\ng<1>x 1\n<1>g1 1\n"
+              "g<1>g1 1\nraxr+ \n<1>xr 1\nr<1>r 1\n")
+
+
+def test_references_that_outlive_calls(compiler, work):
+    # A method pointer, a const record and an overridden AfterConstruction can
+    # all change a variable while other arguments are evaluated.
+    source = """
+program Reached;
+{$mode delphi}
+{$delphiorder on}
+type
+  TRow = record X: Integer; Padding: array[0..31] of LongInt; function Bump: Integer; end;
+  TBound = function: Integer of object;
+  TNode = class procedure AfterConstruction; override; end;
+var P: ^TRow; G: Integer;
+function TRow.Bump: Integer; begin Inc(X); Result := X end;
+procedure TNode.AfterConstruction; begin G := 9 end;
+procedure Remember(const R: TRow); begin P := @R end;
+function BumpSaved: Integer; begin Inc(P^.X); Result := P^.X end;
+procedure See(X, Y, Z: Integer); begin WriteLn(X, ' ', Y, ' ', Z) end;
+procedure Built(N: TNode; V: Integer); cdecl; begin WriteLn(V, ' ', G); N.Free end;
+procedure Work;
+var R, Q: TRow; F: TBound;
+begin
+  R.X := 1; F := R.Bump; See(R.X, F(), R.X); WriteLn(R.X + F());
+  Q.X := 1; Remember(Q); See(Q.X, BumpSaved, Q.X); WriteLn(Q.X + BumpSaved)
+end;
+begin Work; G := 1; Built(TNode.Create, G) end.
+"""
+    check(compiler, work, source, "2 2 2\n6\n2 2 2\n6\n1 9\n")
+
+
+def test_checked_element_in_join(compiler, work):
+    # The checked access is a variable too, so its text has to be saved.
+    source = """
+program Joined;
+{$mode delphi}
+var A: array[0..1] of AnsiString; B: array[Boolean] of AnsiString; I: Integer;
+function Mutate: AnsiString; begin A[0] := 'xyz'; Result := '!' end;
+begin
+  A[0] := 'abc'; UniqueString(A[0]); {$R-} WriteLn(A[0] + Mutate + '?');
+  A[0] := 'abc'; UniqueString(A[0]); {$R+} WriteLn(A[0] + Mutate + '?');
+  I := 3;
+  B[I in [1, 3]] := B[I in [1, 3]] + 'x';
+  B[I in [1, 3]] := B[I in [1, 3]] + 'y' + B[True];
+  WriteLn(B[True], Length(B[False]))
+end.
+"""
+    check(compiler, work, source, "abc!?\nabc!?\nxyx0\n")
+
+
+def test_deep_expressions(compiler, work):
+    # Visiting an operand twice at every level would never finish.
+    depth = 60
+    index = "K[Byte(" * depth + "K[1]" + ")]" * depth
+    source = f"""
+program Deep;
+{{$mode delphi}}
+type THop = class N: Integer; function Hop(A, B: Integer): THop; end;
+var K: AnsiString; A: array[0..255] of AnsiString;
+function THop.Hop(A, B: Integer): THop; begin N := N * 3 mod 1001 + A - B; Result := Self end;
+function Make(O: THop): IInterface; begin WriteLn(O.N); Result := nil end;
+procedure Work;
+var I: IInterface; O: THop; S: AnsiString;
+begin
+  O := THop.Create; O.N := 1;
+  I := Make(O{".Hop(2, 1)" * depth});
+  S := {"'(' + " * depth}S; WriteLn(Length(S));
+  O.Free
+end;
+begin
+  K := #1; Work;
+  A[Byte({index})] := A[Byte({index})] + '!';
+  WriteLn(A[1])
+end.
+"""
+    n = 1
+    for _ in range(depth): n = n * 3 % 1001 + 1
+    check(compiler, work, source, f"{n}\n{depth}\n!\n")
+
+
+def test_inline_order_across_builds(compiler, work):
+    # A saved inline result changes Delphi order. That can depend on where its
+    # body is, but not on declarations or on what was compiled before.
+    header = "unit U;\n{$mode delphi}{$delphiorder on}{$inline on}\ninterface\n"
+    smaller, outer = "function Smaller(X, Y: Integer): Integer; inline;\n", "function Outer: Integer;\n"
+    helpers = """implementation
+var Steps, Count: Integer;
+function ReadNext(Id: Integer): Integer;
+begin Steps := 10 * Steps + Id; Inc(Count); Result := Count end;
+function Show(X, Y: Integer): Integer; cdecl;
+begin Result := Steps * 100 + 10 * X + Y end;
+"""
+    bodies = {
+        smaller: smaller + "begin if X < Y then Result := X else Result := Y end;\n",
+        outer: outer + "begin Result := Show(ReadNext(1), Smaller(ReadNext(2), ReadNext(3))) end;\n",
+    }
+    for declared in ((smaller, outer), (outer, smaller)):
+        for defined, expected in (((smaller, outer), "12312"), ((outer, smaller), "32131")):
+            unit = header + "".join(declared) + helpers + "".join(bodies[x] for x in defined) + "end.\n"
+            for before in ("", "WriteLn(Smaller(2, 1)); "):
+                for flags in ((), ("--separate",)):
+                    check(compiler, work, "program Main;\n{$mode delphi}{$delphiorder on}{$inline on}\nuses U;\n"
+                          "begin " + before + "WriteLn(Outer) end.\n", ("1\n" if before else "") + expected + "\n",
+                          files={"U.pas": unit}, flags=flags)
+
+
+def test_conversion_effects(compiler, work):
+    # Converting an object to a delegated interface calls the property's getter.
+    # A failed check only raises, which still has a place in the order.
+    source = """
+program Effects;
+{$mode delphi}{$delphiorder on}{$Q+}{$R+}
+uses SysUtils;
+type
+  ITalk = interface ['{0B0A3A38-7A52-4B0F-9C57-3E8C1D1B7A01}'] procedure Talk; end;
+  TVoice = class(TInterfacedObject, ITalk)
+    function Voice: ITalk;
+    property AsTalk: ITalk read Voice implements ITalk;
+  end;
+var G: Integer; O: TVoice; S: AnsiString;
+function TVoice.Voice: ITalk; begin S := 'changed'; G := 9; Result := nil end;
+procedure See(V: Integer; const T: ITalk); cdecl; begin WriteLn(V, ' ', G) end;
+procedure Two(X, Y: Int64); cdecl; begin WriteLn(X, ' ', Y) end;
+procedure Raise2(I: Int64; N: Integer);
+var A: array[0..1] of Byte;
+begin
+  A[1] := 1;
+  try Two(Abs(I), A[N]) except on E: Exception do WriteLn(E.ClassName) end;
+  try Two(A[N], Abs(I)) except on E: Exception do WriteLn(E.ClassName) end
+end;
+begin
+  O := TVoice.Create; G := 1; See(G, O);
+  S := 'abc'; UniqueString(S);
+  WriteLn(S + AnsiChar(33 + Ord(ITalk(O) <> nil)) + '?');
+  Raise2(Low(Int64), 3); Raise2(-5, 1);
+  O.Free
+end.
+"""
+    check(compiler, work, source, "9 9\nabc!?\nERangeError\nEIntOverflow\n5 1\n1 5\n")

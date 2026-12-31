@@ -18,7 +18,6 @@ struct Statement {
     Symbol* symbol = nullptr; // handler variable, label or inline variable
     Type* match = nullptr; // typed exception handler
     Vec<Expr> args;
-    Vec<String> preparations; // temporaries that keep referenced storage alive
     Vec<Statement> parts;
     Unique<Assignment> store;
     Vec<StorageUse> uses;
@@ -46,7 +45,10 @@ inline u8 transfer_bit(Op op) {
 
 void analyze(Statement& root, Routine* proc);
 bool accessor(const Statement& root, Routine* proc);
+// Decide the temporaries of a bound and analyzed routine. From then on every
+// expression is C++ whose evaluation order is explicit.
+void schedule(Statement& root, Scheduler& order);
 // Start at the given source position and leave it at the end of the text.
-String lower(const Statement& root, Routine* proc, Lines& lines);
+String write(const Statement& root, Routine* proc, Lines& lines, Trees* trees);
 
 } // namespace Ftl::Pascal::body

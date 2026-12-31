@@ -11,9 +11,8 @@ Demand Actual::bound_demand() const {
     return bound;
 }
 
-String Actual::bound_value() const {
-    if (form == Slice) return operand.rest->items[1].code.text;
-    return operand.code.primary() + ".size()";
+Code Actual::bound_value() const {
+    return form == Slice ? operand.rest->items[1].code : cpp::method(operand.code, "size");
 }
 
 bool overwritten(const Vec<Actual>& args, usize index) {
@@ -63,65 +62,50 @@ Vec<Step> schedule(const Vec<Actual>& args, const Vec<Argument>& demands, const 
     return result;
 }
 
-String Actual::lower(Parser& p, String* storage, const String& length) const {
+Code Actual::lower(Parser& p, Steps* steps, u32 flags, Code length) const {
     const Expr& e = operand;
-    auto save = [&](const Expr& value, Type* type, const Code& code, bool ref) {
-        return storage ? p.capture(*storage, value, type, code, ref) : code;
+    auto slot = [&](const Expr& value, Code code, u32 more = 0, const char* name = "p") {
+        if (!steps) return code;
+        steps->push_back(p.operand(value, code, flags | more, name));
+        return steps->back();
     };
-    auto hold = [&](String code) {
-        if (!storage) return code;
-        String temp = p.fresh("arg");
-        *storage += "auto " + temp + "=" + code + ";";
-        return temp;
-    };
-    auto target = [&] {
-        return save(e, e.type, writable() ? e.target() : e.code, true);
-    };
+    auto target = [&] { return slot(e, writable() ? e.target() : e.code, SlotFlag::Reference); };
     switch (form) {
     case Value: {
         bool ref = pass == Pass::ConstRef || (pass == Pass::Const &&
             (formal->kind == Kind::Record || formal->kind == Kind::Array || formal->kind == Kind::ShortString ||
              formal->kind == Kind::Variant));
-        String value = save(e, formal, e.code, ref).text;
-        return storage && pass == Pass::Value && formal->managed ? "std::move(" + value + ")" : value;
+        return slot(e, e.code, ref ? SlotFlag::Reference : pass == Pass::Value && formal->managed ? SlotFlag::Move : 0);
     }
-    case Variable: return target().text;
-    case Reinterpret: return cpp::prefix('*', cpp::cast(formal->cpp + "*", cpp::address(target()))).text;
-    case Address: return cpp::cast(writable() ? "void*" : "const void*", cpp::address(target())).text;
-    case Temporary: return "ps_const_address(" + hold(e.code.text) + ")";
-    case TextData: return hold(e.code.primary()) + ".data()";
-    case Element: return formal->cpp + "(" + cpp::cast(formal->base->cpp + "*", cpp::address(target())).text + ",1)";
+    case Variable: return target();
+    case Reinterpret: return cpp::prefix('*', cpp::pointer_cast(formal, cpp::address(target())));
+    case Address: return cpp::cast(writable() ? StringView("void*") : StringView("const void*"), cpp::address(target()));
+    case Temporary: return cpp::call("ps_const_address", {slot(e, e.code, 0, "arg")});
+    case TextData: return cpp::method(slot(e, e.code, 0, "arg"), "data");
+    case Element: return cpp::make(formal, {cpp::pointer_cast(formal->base, cpp::address(target())), "1"});
     case Elements: {
-        if (e.rest->items.empty()) return formal->cpp + "{}";
-        // PsOpen borrows the backing array, so keep it alive through the call.
-        String list;
-        bool capture_list = false;
-        if (storage) for (auto& item : e.rest->items) capture_list |= bool(item.rest->borrow);
-        for (auto& item : e.rest->items) {
-            if (capture_list && !item.constant && !item.literal) list += save(item, item.type, item.code, false).text;
-            else list += item.code.text;
-            list += ",";
-        }
-        String data = hold("PsArray<" + formal->base->cpp + "," + std::to_string(e.rest->items.size()) + ">{{" + list + "}}");
-        return formal->cpp + "(" + data + ")";
+        if (e.rest->items.empty()) return cpp::braces(formal);
+        // PsOpen refers to the array, so both must last through the call.
+        // The array's initializer already evaluates its items in order.
+        const auto& list = e.rest->items;
+        Vec<Code> items;
+        for (const Expr& item : list) items.push_back(item.code);
+        String type = "PsArray<" + formal->base->cpp + "," + std::to_string(list.size()) + ">{";
+        return cpp::make(formal, {slot(e, cpp::splice(Level::Primary, {type, cpp::list(items), "}"}), 0, "arg")});
     }
     case Dynamic: {
-        String data = hold(e.code.text);
-        if (length.empty()) return formal->cpp + "(" + data + ")";
-        return formal->cpp + "(" + Code(data).primary() + ".data()," + length + ")";
+        Code data = slot(e, e.code, 0, "arg");
+        return length ? cpp::make(formal, {cpp::method(data, "data"), length}) : cpp::make(formal, {data});
     }
-    case Array: {
-        String data = save(e, e.type, e.code, e.lvalue).text;
-        return formal->cpp + "(" + data + ")";
-    }
+    case Array: return cpp::make(formal, {slot(e, e.code, e.lvalue ? SlotFlag::Reference : 0)});
     case Slice: {
-        if (!storage) return e.code.text;
-        auto& array = e.rest->items[0];
-        String data = save(array, array.type, array.code, array.lvalue && array.type->kind == Kind::Array).text;
-        String view = "ps_slice(" + formal->cpp + "(" + data + ")," +
-            (length.empty() ? bound_value() : length) + "," + (e.origin->mode.range_check ? "true" : "false") + ")";
+        if (!steps) return e.code;
+        const Expr& array = e.rest->items[0];
+        Code data = slot(array, array.code, array.lvalue && array.type->kind == Kind::Array ? SlotFlag::Reference : 0);
+        Code view = cpp::call("ps_slice", {cpp::make(formal, {data}), length ? length : bound_value(),
+                                           cpp::flag(e.origin->mode.range_check)});
         // A separately scheduled length may be evaluated after the address.
-        return length.empty() ? hold(std::move(view)) : view;
+        return length ? view : slot(e.rest->items[1], view, 0, "arg");
     }
     }
     __builtin_unreachable();

@@ -551,7 +551,7 @@ program CharacterPointers;
 {$codepage utf8}
 uses SysUtils;
 var p: PWideChar; buf: array[0..3] of WideChar = 'A🌍';
-    narrow: array[0..2] of Char = 'abc';
+    narrow: array[0..3] of Char = 'abc';
     w: WideString; s: AnsiString; i: Integer;
 begin
   p := PWideChar('A🌍'#0'z');

@@ -24,10 +24,10 @@ CaseLabels::CaseLabels(Parser& parser) : p(parser), value(p.fresh()) {
     if (finished() || p.is(";")) p.fail("expected case label");
 }
 
-String CaseLabels::capture(const String& value, const Expr& selector) {
+Code CaseLabels::capture(Code value, const Expr& selector) {
     Type* t = selector.type;
     bool narrow = t->kind == Kind::Char && !t->wide;
-    return "auto " + value + "=" + (narrow ? cpp::cast("unsigned char", selector.code) : selector.code).text + ";";
+    return cpp::bind(Node::Copy, value, narrow ? cpp::cast("unsigned char", selector.code) : selector.code);
 }
 
 bool CaseLabels::finished() const {
@@ -82,14 +82,14 @@ Vec<Expr> CaseLabels::patterns(bool* matches) {
     return patterns;
 }
 
-String CaseLabels::test(const String& value, const Vec<Expr>& patterns) {
-    String condition;
+Code CaseLabels::test(Code value, const Vec<Expr>& patterns) {
+    Code condition = nullptr;
     for (usize i = 0; i < patterns.size(); i += 2) {
         const auto& lo = patterns[i];
         const auto& hi = patterns[i + 1];
-        if (i) condition += "||";
-        if (hi.type) condition += value + ">=" + lo.code.at(Level::Shift) + "&&" + value + "<=" + hi.code.at(Level::Shift);
-        else condition += value + "==" + lo.code.at(Level::Relation);
+        Code match = hi.type ? cpp::infix(cpp::infix(value, ">=", lo.code), "&&", cpp::infix(value, "<=", hi.code))
+                             : cpp::infix(value, "==", lo.code);
+        condition = condition ? cpp::infix(condition, "||", match) : match;
     }
     return condition;
 }
@@ -125,6 +125,7 @@ static void capture_storage(Routine* proc, Symbol* s, At at) {
     // Resolve absolute aliases before capturing storage.
     while (s && s->absolute) s = s->absolute_target;
     if (!s || !s->frame()) return;
+    if (proc != s->frame()) s->exposed = true;
     for (auto* r = proc; r != s->frame(); r = r->parent) {
         if (!r->parent) error(*at, "variable belongs to an unrelated routine");
         auto& captures = r->parent->captures;
@@ -136,7 +137,7 @@ static void capture_storage(Routine* proc, Symbol* s, At at) {
 // In value context, class names denote metaclass values.
 static Code type_code(const Type* t) {
     const Type* cls = t->kind == Kind::ClassRef ? t->base : t;
-    return cls->kind == Kind::Class ? cls->class_table() : Code(t->cpp);
+    return cls->kind == Kind::Class ? cls->class_table() : cpp::name(t->cpp);
 }
 
 static Expr symbol(Parser& p, Symbol* s, At at) {
@@ -151,7 +152,7 @@ static Expr symbol(Parser& p, Symbol* s, At at) {
         e.invoked = false;
         return e;
     }
-    Expr e = s->value ? *s->value : Expr(s->type, Code(s->cpp));
+    Expr e = s->value ? *s->value : Expr(s->type, cpp::name(s));
     if (p.proc && p.proc->nested && (s->role == Role::Var || s->role == Role::Result || s->typed_const))
         capture_storage(p.proc, s, at);
     if (s->routine && s->routine->nested) e.origin = at;
@@ -175,6 +176,10 @@ static Expr symbol(Parser& p, Symbol* s, At at) {
     return e;
 }
 
+// Whether a field can point into memory that its record owns. Strings and
+// other counted references keep their own data alive.
+static bool holds_address(const Type* t) { return t->points() || (t->kind == Kind::Int && t->bytes == 8); }
+
 static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nullptr) {
     p.scope->require_access(sym, at, accessor, base.type);
     base = p.hold(std::move(base));
@@ -188,12 +193,11 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
     if (base.is_type && owner->kind == Kind::Class) owner = p.c.meta(owner);
     Expr e = symbol(p, sym, at);
     if (sym->role != Role::Field || e.type->kind == Kind::Proc) e.rest.edit().receiver = base.code;
-    if (owner->kind == Kind::Record && sym->role != Role::Field && (!base.lvalue || base.rest->borrow))
-        e.rest.edit().receiver_value = std::make_shared<Expr>(base);
+    e.receiver_value = owner->by_address() && !base.lvalue && !base.is_type && !base.is_constant();
+    e.kept = base.kept;
     e.owner = owner;
     e.type_receiver = base.is_type;
     if (owner->kind == Kind::Record) e.storage = base.storage;
-    e.effect = base.effect;
     e.demand = base.demand;
     if (owner->kind == Kind::Record && base.readonly) e.readonly = true;
     if (base.is_type || owner->kind == Kind::ClassRef) {
@@ -201,19 +205,14 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
         if (sym->role == Role::Property && !sym->class_member) error(*at, "instance property requires an object");
     }
     if (sym->role == Role::Field) {
-        bool retained = owner->kind == Kind::Record && (!base.lvalue || base.rest->borrow);
-        Expr source;
-        String name;
-        if (retained) {
-            source = base;
-            name = p.fresh("view");
-            base.code = cpp::call(name);
+        if (e.receiver_value && !base.kept && (owner->observable() || (owner->managed && holds_address(e.type)))) {
+            base.code = p.keep(base.code, owner, at);
+            e.kept = true;
         }
-        e.code = cpp::call(cpp::field(base.code, owner->kind != Kind::Record) + sym->cpp);
+        e.code = cpp::field(base.code, owner->kind != Kind::Record, sym);
         e.lvalue = owner->kind != Kind::Record || base.lvalue;
         e.demand.score |= 0x40;
         e.demand.extended = e.type->extended;
-        if (retained) e = p.project(std::move(e), {std::move(source)}, {name});
         e.accessor_cost = min(255u, base.scalar_cost() + 1);
         e.accessor_projection = true;
     }
@@ -226,12 +225,11 @@ static Expr property(Parser& p, Expr e, const Symbol::Accessor& accessor, bool w
     if (e.rest->items.size() != e.sym->indices.size()) error(*at, "wrong number of property indices");
     // Resolve inherited accessors in the declaring type to avoid shadowing.
     Type* declaring = accessor.owner;
-    Expr dest = e.rest->receiver_value ? *e.rest->receiver_value : Expr(declaring, e.rest->receiver, true);
-    dest.type = declaring;
+    Expr dest(declaring, e.rest->receiver, !e.receiver_value);
+    dest.kept = e.kept;
     dest.readonly = e.readonly;
     dest.storage = e.storage;
     dest.demand = e.demand;
-    dest.effect = e.effect;
     for (Symbol* field : accessor.path) dest = member(p, std::move(dest), field, at, declaring);
     dest.origin = at;
     if (dest.sym && dest.sym->role == Role::Routine) {
@@ -242,13 +240,13 @@ static Expr property(Parser& p, Expr e, const Symbol::Accessor& accessor, bool w
         return p.call(std::move(dest), std::move(e.rest.edit().items));
     }
     if (!e.rest->items.empty()) p.fail("expected an indexed property accessor");
-    if (value) return Expr(p.b.nothing, Code(dest.target().unary() + "=" + p.convert(*value, dest.type).code.text, Level::Assign));
+    if (value) return Expr(p.b.nothing, cpp::splice(Level::Assign, {cpp::at(dest.target(), Level::Unary), "=", p.convert(*value, dest.type).code}));
     return dest;
 }
 
 // Type queries can select fields or elements without evaluating a base expression.
 static Expr selected_type(Type* t) {
-    Expr selected(t, {});
+    Expr selected(t, Code());
     selected.is_type = true;
     return selected;
 }
@@ -257,12 +255,6 @@ static Expr dereference(Parser& p, const Expr& e) {
     Type* t = e.type->base;
     if (e.is_type) return selected_type(t);
     Expr ref(t, t == p.b.untyped ? cpp::prefix('*', cpp::cast("unsigned char*", e.code)) : cpp::deref(e.code), true);
-    if (e.rest->borrow && e.rest->borrow->access == Projection::Access::Expression) {
-        String name = p.fresh("view");
-        ref.code = cpp::prefix('*', cpp::call(name));
-        ref = p.project(std::move(ref), {e}, {name});
-    } else if (!e.lvalue && e.rest->borrow) ref.rest.edit().borrow = e.rest->borrow;
-    ref.effect = e.effect;
     ref.accessor_cost = min(255u, e.scalar_cost() + 1);
     ref.accessor_projection = true;
     ref.demand = {u16(e.demand.score | 0x40), t->extended};
@@ -297,11 +289,13 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
     if (index.type->kind == Kind::Char && index.type->bytes == 1)
         index = p.convert(std::move(index), p.b.u8, true);
     bool fixed = t->kind == Kind::Array && e.sym && e.sym->role == Role::Var;
-    bool borrowed = e.rest->borrow && e.rest->borrow->access != Projection::Access::Expression &&
-        !e.lvalue && t->kind == Kind::Pointer;
-    bool retained = !borrowed && (e.rest->borrow || (!e.lvalue && (t->array() || t->str())));
-    bool index_first = false;
-    String before;
+    e = p.hold(std::move(e));
+    // An element of a computed dynamic array is a variable.
+    if (!e.kept && !e.lvalue && t->kind == Kind::Dynamic) {
+        e.code = p.keep(e.code, t, at);
+        e.kept = true;
+    }
+    Steps steps;
     if (p.pos->mode.delphi_order && !index.constant && t->kind != Kind::Open) {
         if (t->array()) {
             i64 scale = delphi_stride(t->base);
@@ -313,26 +307,12 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
             }
         }
         // An index evaluated first may reassign the base. Defer the address calculation.
-        if (!fixed && (e.effect || index.effect) &&
+        if (!fixed && (e.acts() || index.acts()) &&
             !left_first("[]", e.demand, index.demand)) {
-            index_first = true;
-            if (!borrowed && !retained) {
-                String temp = p.fresh();
-                before = "auto " + temp + "=" + index.code.text + ";";
-                index.code = cpp::call(temp);
-            }
+            index.code = p.operand(index);
+            e.code = p.operand(e, SlotFlag::Accessed | (e.lvalue ? SlotFlag::Reference : 0));
+            steps = {index.code, e.code};
         }
-    }
-    Expr source, selector;
-    String base_name, index_name;
-    if (retained) {
-        source = e;
-        selector = index;
-        base_name = p.fresh("view");
-        index_name = p.fresh("index");
-        e.code = cpp::call(base_name);
-        index.code = cpp::call(index_name);
-        selector.lvalue = false;
     }
     // Rebase the index. Widen it first unless promotion to int already does.
     i64 low = t->str() ? 1 : t->kind == Kind::Array ? t->low : 0;
@@ -341,26 +321,31 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         sub = promoted_number(p.b.i64, i64(u64(index.value) - u64(low)));
     else if (low) {
         u64 distance = low < 0 ? 0 - u64(low) : u64(low);
-        Code offset = cpp::call(std::to_string(distance) + (distance > u64(INT64_MAX) ? "ULL" : ""));
+        Code offset = cpp::text(std::to_string(distance) + (distance > u64(INT64_MAX) ? "ULL" : ""), Level::Primary);
         sub = cpp::infix(index.type->bytes < 4 ? sub : cpp::cast("int64_t", sub), low < 0 ? "+" : "-", offset);
     }
-    String root = e.code.primary();
     bool indirect = t->kind == Kind::Pointer || t->kind == Kind::Dynamic;
-    Expr r(elem, cpp::call(root + "[" + sub.text + "]"), e.lvalue || indirect);
-    if (borrowed) {
-        r.rest.edit().borrow = e.rest->borrow->offset(t, sub.text, false, index_first);
-        if (index_first) r.code = cpp::prefix('*', cpp::cast(elem->cpp + "*", r.rest->borrow->project(p, t)));
+    // An element of a temporary is a value of its own, not a location.
+    const bool location = e.lvalue || indirect || e.kept;
+    Expr r(elem, nullptr, e.lvalue || indirect);
+    if (p.pos->mode.range_check && t->kind != Kind::Pointer) {
+        auto checked = [&](cpp::Fragment helper) {
+            return cpp::call(helper, {e.code, index.code, t->str() ? String("1") : std::to_string(t->low)});
+        };
+        r.code = cpp::stored(checked("ps_checked_at"));
+        if (!location) r.code = cpp::make(elem, {r.code});
+        else if (t->str()) r.code = cpp::place(r.code, cpp::stored(checked("ps_checked_write")), true);
+    } else {
+        r.code = cpp::index(e.code, sub, t->kind == Kind::Pointer);
+        // Writing detaches a shared buffer.
+        if (t->str() && location) r.code = cpp::place(r.code, cpp::stored(cpp::method(e.code, "write", {sub})), true);
     }
+    if (location) r.code = cpp::stored(r.code);
+    r.kept = e.kept;
+    r.code = cpp::order(steps, r.code, location ? Node::Location : 0);
     if ((t->kind == Kind::Array || t->kind == Kind::ShortString) && index.constant) r.storage = e.storage;
     // A const dynamic array still allows element writes through its handle.
     r.readonly = e.readonly && !indirect;
-    if (p.pos->mode.range_check && t->kind != Kind::Pointer) {
-        String low = t->str() ? "1" : std::to_string(t->low);
-        String args = "(" + e.code.text + "," + index.code.text + "," + low + ")";
-        r.code = cpp::call("ps_checked_at" + args);
-        if (t->str()) r.rest.edit().write = cpp::call("ps_checked_write" + args);
-    }
-    r.effect = e.effect || index.effect;
     if (elem->ordinal() || elem->pointer() || elem->real()) {
         r.accessor_cost = min(255u, e.scalar_cost() + index.scalar_cost() + 1);
         r.accessor_projection = true;
@@ -368,17 +353,6 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
     if (fixed) r.demand.score = index.demand.score | 0x40;
     else r.demand = binary_demand("[]", e.demand, index.demand);
     r.demand.extended = elem->extended;
-    if (t->str() && r.rest->write.empty()) r.rest.edit().write = cpp::call(root + ".write(" + sub.text + ")");
-    if (!before.empty()) {
-        // Yield the address so that the element stays an lvalue.
-        auto wrap = [&](const Code& element) { return cpp::prefix('*', cpp::sequence(before, cpp::address(element))); };
-        r.code = wrap(r.code);
-        if (!r.rest->write.empty()) r.rest.edit().write = wrap(r.rest->write);
-    }
-    if (retained) {
-        if (index_first) return p.project(std::move(r), {std::move(selector), std::move(source)}, {index_name, base_name});
-        return p.project(std::move(r), {std::move(source), std::move(selector)}, {base_name, index_name});
-    }
     return r;
 }
 
@@ -502,17 +476,17 @@ static Type* choice_type(Parser& p, At at, Type* a, Type* b) {
 static Expr choice(Parser& p, Type* expected) {
     At at = p.pos;
     if (!at->mode.statement_expressions) p.fail("conditional expression requires modeswitch statementexpressions");
-    struct Branch { String test; Expr value; };
+    struct Branch { Code test; Expr value; };
     Vec<Branch> branches;
     Type* result = nullptr;
-    auto branch = [&](String test) {
+    auto branch = [&](Code test) {
         At start = p.pos;
         Expr value = p.expression(0, expected);
         if (value.is_type || value.type == p.b.nothing) error(*start, "expected a value in conditional expression");
         result = choice_type(p, start, result, value.type);
-        branches.push_back({std::move(test), std::move(value)});
+        branches.push_back({test, std::move(value)});
     };
-    String body;
+    Steps body;
     Expr selector;
     usize selected = ~usize(0);
     if (p.take("if")) {
@@ -521,13 +495,13 @@ static Expr choice(Parser& p, Type* expected) {
         if (selector.type->kind != Kind::Bool || selector.is_type) error(*at, "expected a Boolean condition");
         if (selector.constant) selected = selector.value ? 0 : 1;
         p.expect("then");
-        branch(selector.code.text);
+        branch(selector.code);
         p.expect("else");
-        branch({});
+        branch(nullptr);
     } else {
         p.expect("case");
         CaseLabels labels(p);
-        body = CaseLabels::capture(labels.value, labels.selector);
+        body.push_back(CaseLabels::capture(labels.value, labels.selector));
         while (!labels.finished()) {
             bool matches = false;
             branch(CaseLabels::test(labels.value, labels.patterns(&matches)));
@@ -537,7 +511,7 @@ static Expr choice(Parser& p, Type* expected) {
         if (p.take("else") || p.take("otherwise")) {
             if (selected == ~usize(0) && (labels.selector.constant || labels.selector.literal))
                 selected = branches.size();
-            branch({});
+            branch(nullptr);
             p.take(";");
         } else if (!labels.exhaustive()) p.fail("case expression is not exhaustive");
         p.expect("end");
@@ -551,17 +525,15 @@ static Expr choice(Parser& p, Type* expected) {
     }
     if (fold) return std::move(branches[selected].value);
     // Evaluate temporaries only in the selected branch.
-    Expr e(result, {});
-    e.effect = selector.effect;
+    Expr e(result, Code());
     e.demand = {selector.demand.score, result->extended};
     for (usize i = 0; i < branches.size(); ++i) {
         auto& arm = branches[i];
-        if (i + 1 < branches.size()) body += "if(" + arm.test + ")";
-        e.effect |= arm.value.effect;
+        if (i + 1 < branches.size()) body.push_back(cpp::splice(Level::Loose, {"if(", arm.test, ")"}));
         e.demand.score |= arm.value.demand.score;
-        body += "return " + arm.value.code.assigned() + ";";
+        body.push_back(cpp::splice(Level::Loose, {"return ", cpp::assigned(arm.value.code), ";"}));
     }
-    e.code = cpp::call("[&]()->" + result->cpp + "{" + body + "}()");
+    e.code = cpp::splice(Level::Primary, {"[&]()->" + result->cpp + "{", cpp::splice(Level::Loose, body), "}()"});
     return e;
 }
 
@@ -595,9 +567,8 @@ Expr Parser::generic_member(const Expr* base, Symbol* found, At at) {
         e.rest.edit().receiver = base->code;
         e.type_receiver = base->is_type;
         e.owner = base->is_type && base->type->kind == Kind::Class ? c.meta(base->type) : base->type;
-        e.effect = base->effect;
-        if (e.owner->kind == Kind::Record && (!base->lvalue || base->rest->borrow))
-            e.rest.edit().receiver_value = std::make_shared<Expr>(*base);
+        e.receiver_value = e.owner->by_address() && !base->lvalue && !base->is_type && !base->is_constant();
+        e.kept = base->kept;
     }
     return e;
 }
@@ -659,7 +630,9 @@ Expr Parser::lookup(At at) {
         Scope* frame = scope;
         while (frame && !frame->owner) frame = frame->parent;
         if (!frame) error(*at, "member requires an object");
-        Expr self = frame->local("self") ? expr::symbol(*this, frame->local("self"), at) : Expr(frame->owner, Code(frame->owner->tag));
+        Expr self = frame->local("self") ? expr::symbol(*this, frame->local("self"), at) : Expr(frame->owner, expr::type_code(frame->owner));
+        // A static method only has its class. Its nested routines need no object.
+        self.is_type |= !self.sym && frame->routine && sym->scope->members();
         return expr::member(*this, self, sym, at);
     }
     if (sym->role == Role::Type) sym = where->type(id, generic_arity(true), binding_limit, qualified);
@@ -688,20 +661,17 @@ Expr Parser::field(Expr base, At name, bool type_query) {
             sep = std::move(item);
         }
         if (sep.type != b.ch) error(*name, "Split requires a single AnsiChar separator");
-        Expr result(c.array(Kind::Dynamic, b.str), cpp::call("ps_split(" + base.code.text + "," + sep.code.text + ")"));
-        result.effect = result.invoked = true;
+        Expr result(c.array(Kind::Dynamic, b.str), cpp::call("ps_split", {base.code, sep.code}));
+        result.invoked = true;
         result.demand = call_demand({{base.demand}, {sep.demand}});
         return result;
     }
     if (base.is_type && base.type->kind == Kind::Dynamic && name->text() == "create") {
-        Expr elements(b.set, {});
+        Expr elements(b.set, Code());
         elements.array_constructor = true;
         elements.origin = name;
         if (take("(") && !take(")")) {
-            do {
-                elements.rest.edit().items.push_back(expression(0, base.type->base));
-                elements.effect |= elements.rest->items.back().effect;
-            } while (take(","));
+            do elements.rest.edit().items.push_back(expression(0, base.type->base)); while (take(","));
             expect(")");
         }
         return convert(std::move(elements), base.type);
@@ -747,7 +717,7 @@ Expr Parser::primary(Type* expected) {
     if (is("if") || is("case")) return expr::choice(*this, expected);
     if (is("type") && peek(1) == "of") {
         Type* t = parse_type();
-        Expr e(t, Code(t->cpp));
+        Expr e(t, t->cpp);
         e.is_type = true;
         return e;
     }
@@ -757,8 +727,8 @@ Expr Parser::primary(Type* expected) {
         return e;
     }
     if (take("[")) {
-        String list = b.set->cpp + "{}";
-        Expr e(b.set, {});
+        Code list = cpp::braces(b.set);
+        Expr e(b.set, Code());
         e.literal = true;
         bool has_range = false;
         u8 seen[32] = {};
@@ -770,39 +740,37 @@ Expr Parser::primary(Type* expected) {
                 seen[i / 8] |= bit;
             }
         };
-        auto element = [&](const Expr& v) {
+        auto element = [&](const Expr& v) -> Code {
             if (v.is_type || !v.type->ordinal() || (e.set_element && !compatible_ordinal(e.set_element, v.type)))
                 e.set_element = b.untyped;
             else if (!e.set_element) e.set_element = v.type;
-            if (v.constant) return std::to_string(u8(v.value));
-            if (v.type->kind == Kind::Char && !v.type->wide) return cpp::cast("unsigned char", v.code).text;
-            return v.code.text;
+            if (v.constant) return cpp::number(cpp::literal_int, u8(v.value));
+            if (v.type->kind == Kind::Char && !v.type->wide) return cpp::cast("unsigned char", v.code);
+            return v.code;
         };
         if (!take("]")) {
             do {
                 auto item = expression();
-                String first = element(item);
+                Code first = element(item);
                 if (take("..")) {
                     has_range = true;
                     auto last = expression();
                     if (!item.type->ordinal() || !last.type->ordinal()) fail("expected ordinal range");
                     mark(item, last);
-                    list += ".add_range(" + first + "," + element(last) + ")";
+                    list = cpp::method(list, "add_range", {first, element(last)});
                     e.literal &= last.constant;
-                    e.effect |= last.effect;
                 } else {
                     mark(item, item);
-                    if (item.type->ordinal()) list += ".add(" + first + ")";
+                    if (item.type->ordinal()) list = cpp::method(list, "add", {first});
                     e.rest.edit().items.push_back(item);
                 }
                 e.literal &= item.constant;
-                e.effect |= item.effect;
             } while (take(","));
             expect("]");
         }
         if (has_range && e.set_element == b.untyped)
             error(*at, "set range requires compatible ordinal elements");
-        e.code = cpp::call(std::move(list));
+        e.code = list;
         e.array_constructor = !has_range;
         if (e.literal) e.text.assign(reinterpret_cast<const char*>(seen), sizeof seen);
         return e;
@@ -885,7 +853,7 @@ Expr Parser::anonymous(At keyword) {
     Routine* r = c.routine(keyword);
     r->anonymous = r->nested = true;
     r->parent = proc;
-    r->name = r->cpp = c.names ? c.names->prefix + "a" + std::to_string(++c.names->routines) : fresh("ps_anon");
+    r->name = r->cpp = c.names ? c.names->prefix + "a" + std::to_string(++c.names->routines) : fresh_name("ps_anon");
     if (take("(")) r->params = parameters();
     r->result = b.nothing;
     if (function) {
@@ -905,7 +873,7 @@ Expr Parser::anonymous(At keyword) {
         r->body = body.capture_body();
         pos = body.pos;
     }
-    Expr e(c.type(Kind::Proc, keyword), {});
+    Expr e(c.type(Kind::Proc, keyword), Code());
     e.type->params = r->params;
     e.type->result = r->result;
     e.type->reference = true;
@@ -914,9 +882,8 @@ Expr Parser::anonymous(At keyword) {
     e.type->convention = r->convention;
     c.use_type(e.type);
     e.origin = keyword;
-    e.effect = true;
     e.closure = r;
-    e.code = c.closure(r, e.type, false);
+    e.code = cpp::acting(c.closure(r, e.type, false));
     return e;
 }
 
@@ -944,7 +911,7 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
         }
         // In "type of x(y)", a non-callable x means a cast of y to the type of x.
         if (context == Designator::TypeOf && is("(") && !routine && e.type->kind != Kind::Proc && !e.is_type) return e;
-        if (type_query && e.is_type && e.code.empty() && is("(")) fail("expected a type name for cast");
+        if (type_query && e.is_type && !e.code && is("(")) fail("expected a type name for cast");
         if (take("(")) {
             auto args = expr::arguments(*this, ")", e.generic ? nullptr : &e);
             if (e.generic) {
@@ -976,7 +943,7 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
                 // Keep the symbol until overload resolution determines the callback type.
                 e.untyped_address = address;
                 if (!framed) c.reference(e.sym->routine);
-                e.code = Code("(void*)&" + e.sym->routine->cpp, Level::Unary);
+                e.code = cpp::cast("void*", cpp::address(cpp::name(e.sym->routine)));
                 e.type = b.ptr;
                 e.storage = e.sym;
                 return e;
@@ -1032,8 +999,7 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             if (!e.lvalue) fail("expected addressable expression");
             if (e.type->kind == Kind::Proc && pos->mode.delphi) {
                 // In Delphi @ProcVar reads the code pointer, including nil.
-                Expr ref(b.ptr, cpp::cast("void*", e.type->of_object ? cpp::call(e.code.primary() + ".code") : e.code));
-                ref.effect = e.effect;
+                Expr ref(b.ptr, cpp::cast("void*", e.type->of_object ? cpp::field(e.code, false, "code") : e.code));
                 ref.demand = e.demand;
                 ref.untyped_address = true;
                 return ref;
@@ -1041,33 +1007,25 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             // Taking the address of a const parameter still yields a mutable pointer.
             Type* ptr = c.pointer(e.type, pos->mode.pointer_math);
             access(e, Access::Address);
-            Expr ref(ptr, cpp::cast(ptr->cpp, cpp::address(e.readonly ? e.code : e.target())));
+            // The address of a string element doesn't detach a shared buffer.
+            Expr ref(ptr, cpp::cast(ptr, cpp::address(e.readonly || cpp::detaches(e.code) ? e.code : e.target())));
             ref.storage = e.storage;
-            if (e.rest->borrow) ref.rest.edit().borrow = e.rest->borrow;
             ref.untyped_address = !pos->mode.typed_address;
-            ref.effect = e.effect;
             ref.demand.score = e.demand.score;
-            if (e.rest->borrow && e.rest->borrow->access == Projection::Access::Expression) {
-                String name = fresh("view");
-                ref.code = cpp::cast(ptr->cpp, cpp::prefix('&', cpp::call(name)));
-                Expr source = e;
-                if (!e.readonly) source.code = e.target();
-                ref = project(std::move(ref), {std::move(source)}, {name});
-            }
             return ref;
         }
         return e;
     }
 }
 
-Code Compiler::read_property(Type* owner, const Code& self, Symbol* prop, Type* as) {
+Code Compiler::read_property(Type* owner, Code self, Symbol* prop, Type* as) {
     Parser p(*this, owner->members, prop->at, prop->at + 1);
-    Expr e(prop->type, {});
+    Expr e(prop->type, Code());
     e.sym = prop;
     e.owner = owner;
     e.rest.edit().receiver = self;
     e.origin = prop->at;
-    return p.convert(expr::property(p, std::move(e), prop->reader, false), as).code;
+    return p.scheduled(p.convert(expr::property(p, std::move(e), prop->reader, false), as).code);
 }
 
 Expr Parser::expression(int min_precedence, Type* expected, Designator context) {
@@ -1096,11 +1054,23 @@ Expr Parser::expression(int min_precedence, Type* expected, Designator context) 
 // if the call does not reference the destination.
 static bool receives(const Expr& dest, const Expr& value) {
     Symbol* s = dest.sym;
-    Routine* r = s && dest.code == s->cpp ? s->frame() : nullptr;
-    if (!r || mentions(value.code.text, s->cpp)) return false;
+    Routine* r = s && cpp::is(dest.code, s->cpp) ? s->frame() : nullptr;
+    if (!r || cpp::mentions(value.code, s->cpp)) return false;
     for (const Param& p : r->params)
         if (p.name == s->name) return p.pass == Pass::Value;
     return true;
+}
+
+// Whether a location is part of a variable, and not only known by its address.
+static bool within_variable(const Expr& e) {
+    Code x = e.code;
+    while ((x->op == Op::Field || x->op == Op::Index) && !(x->detail & Node::Pointer)) x = (*x)[0];
+    if (x->op != Op::Name) return false;
+    const Symbol* s = x->symbol;
+    if (Routine* r = s->frame())
+        for (const Param& p : r->params)
+            if (p.name == s->name) return p.pass == Pass::Value;
+    return s->role == Role::Var || s->role == Role::Result;
 }
 
 Assignment Parser::assignment(Expr dest, Expr value) {
@@ -1115,28 +1085,25 @@ Assignment Parser::assignment(Expr dest, Expr value) {
     if (!dest.writable()) error(*target, "expected writable assignment target");
     if (dest.type->kind == Kind::Open)
         error(*target, "cannot assign to an open array parameter as a whole");
-    bool prepare = pos->mode.delphi_order && dest.effect && !value.demand.constant &&
+    bool prepare = pos->mode.delphi_order && dest.acts() && !value.demand.constant &&
         (dest.type->real() ? dest.demand.score >= 0x1c03 :
          (dest.type->ordinal() || dest.type->pointer()) && left_first(":=", dest.demand, value.demand));
-    if (dest.sym && dest.sym == value.sym && !dest.effect && !value.effect && dest.code == value.code.text)
+    if (dest.sym && dest.sym == value.sym && !dest.acts() && !value.acts() && cpp::same(dest.code, value.code))
         warn_at(Warn::SelfAssign, *target, "'" + dest.sym->at->spelling() + "' is assigned to itself");
     access(dest, Access::Write);
     Expr rhs = convert(std::move(value), dest.type);
-    if (rhs.interface_result && !receives(dest, rhs)) rhs = hold(std::move(rhs));
-    if (rhs.rest->concat && !dest.effect && dest.code == rhs.rest->concat->parts[0].code && dest.rest->write.empty() && !dest.rest->borrow) {
+    if (rhs.releases && rhs.type->kind == Kind::Interface && !receives(dest, rhs)) rhs = hold(std::move(rhs));
+    if (rhs.code->op == Op::Join && !dest.acts() && !(dest.code->facts & Fact::Split) && cpp::same(dest.code, cpp::first_part(rhs.code))) {
         // In-place concatenation can reuse the destination buffer.
-        String append = "ps_assign_concat<" + String(dest.type->wide ? "char16_t" : "char") + ">(" + dest.code.text + "," + rhs.rest->concat->list() + ")";
-        rhs.code = sequenced(rhs.rest->concat->prefix, cpp::call(std::move(append)));
+        rhs.code = cpp::append(dest.code, rhs.code);
         return {Assignment::Setter, std::move(dest), std::move(rhs)};
     }
-    String prefix;
-    if (prepare && dest.rest->borrow) {
-        dest.code = capture(prefix, dest, dest.type, dest.target(), true);
-        dest.rest.edit().write.clear();
-        dest.rest.edit().borrow.reset();
+    if (rhs.type->kind == Kind::ShortString && !prepare && !within_variable(dest)) {
+        Code text = operand(rhs), place = operand(dest, dest.target(), SlotFlag::Reference | SlotFlag::Inline);
+        rhs.code = cpp::order({text, place}, cpp::call("ps_store_short", {place, text}));
+        return {Assignment::Setter, std::move(dest), std::move(rhs)};
     }
-    return {prepare ? Assignment::AddressFirst : Assignment::ValueFirst,
-            std::move(dest), std::move(rhs), std::move(prefix)};
+    return {prepare ? Assignment::AddressFirst : Assignment::ValueFirst, std::move(dest), std::move(rhs)};
 }
 
 } // namespace Ftl::Pascal

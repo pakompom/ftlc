@@ -181,6 +181,18 @@ static bool names_var(const Expr* e, const Var* v) {
         || (e->kind == ExprKind::Cond && names_var(e->c, v));
 }
 
+// Evaluate the right operand of an overloaded assignment operator first. The
+// call can be surrounded by its operands' temporaries.
+static bool mark_right_first(Expr* e, StringView op) {
+    if (!e) return false;
+    if (e->kind != ExprKind::Call)
+        return mark_right_first(e->b, op) || mark_right_first(e->a, op);
+    StringView name = interner().name(e->fn->method ? e->fn->method : e->fn->name);
+    usize at = name.rfind(op);
+    if (at == StringView::npos || (at + op.size() < name.size() && name[at + op.size()] != '<')) return false;
+    return e->right_first = true;
+}
+
 Expr* Parser::assignment() {
     usize l0 = pos_, lt = temps_.size(), le = exc_calls_.size();
     Expr* l = conditional();
@@ -190,7 +202,10 @@ Expr* Parser::assignment() {
 
 [[gnu::noinline]] Expr* Parser::assignment_op(Expr* l, usize l0, usize lt, usize le) {
     SrcLoc loc = peek().loc();
-    bool rhs_before = cxx() && has_exc_ && fn_ && temps_.size() >= lt && l->is_lvalue();
+    // The right operand is evaluated first. Its temporaries therefore have to
+    // be destroyed after those of the left one, even if that is a temporary itself.
+    bool placed = l->is_lvalue() || is_class_like(l->ty);
+    bool rhs_before = cxx() && has_exc_ && fn_ && temps_.size() >= lt && placed;
     Vec<Expr*> left;
     if (rhs_before) calls_in(l, left);
     auto arm_left = [&](usize temps, usize n) {
@@ -202,9 +217,14 @@ Expr* Parser::assignment() {
             exc_calls_.push_back({left[i], fn_, temps});
         }
     };
-    auto rhs_late = [&](usize own, usize t2, usize e2) {
-        usize n = temps_.size() - t2, at = t2 - own;
+    // Conversions of the right operand also come before the left one.
+    auto rhs_late = [&](const Expr* e, usize own, usize t2, usize e2) {
         if (!rhs_before || temps_.size() <= t2 || t2 < own) return;
+        const Expr* result = e;
+        while (result->kind == ExprKind::Comma) result = result->b;
+        const bool stays = result->kind == ExprKind::Var && result->var == temps_.back();
+        usize n = temps_.size() - t2 - stays, at = t2 - own;
+        if (!n) return;
         for (usize k = le; k < exc_calls_.size(); ++k) {
             ExcCall& c = exc_calls_[k];
             if (c.fn != fn_) continue;
@@ -212,7 +232,7 @@ Expr* Parser::assignment() {
             else if (contains(left, c.call)) c.temps += n, c.outer += c.outer > at ? n : 0;
         }
         arm_left(at + n, n);
-        std::rotate(temps_.begin() + at, temps_.begin() + t2, temps_.end());
+        std::rotate(temps_.begin() + at, temps_.begin() + t2, temps_.end() - stays);
     };
     auto rhs_first = [&](usize t1, usize e1) {
         if (rhs_before) {
@@ -230,7 +250,8 @@ Expr* Parser::assignment() {
             return;
         }
         usize t0 = t1;
-        if ((exc_calls_.size() > e1 || temps_.size() > t1) && t1 && cxx() && (!l->ty->is_class() || l->is_lvalue()))
+        if (cxx() && !l->is_lvalue() && placed && temps_.size() > t1) t0 = min(lt, t1);
+        else if ((exc_calls_.size() > e1 || temps_.size() > t1) && t1 && cxx() && (!l->ty->is_class() || l->is_lvalue()))
             while (t0 > 0 && names_var(l, temps_[t0 - 1])) --t0;
         if (t1 == t0) return;
         usize n = temps_.size() - t1;
@@ -258,7 +279,8 @@ Expr* Parser::assignment() {
                 vec_reassign_ = l->ty->is_vector();
                 Expr* e = scatter ? write_swizzle(l, r, ExprKind::Assign, loc) : assign(l, r);
                 vec_reassign_ = false;
-                rhs_late(t1 - lt, t2, e2);
+                if (is_class_like(l->ty)) mark_right_first(e, "operator=");
+                rhs_late(e, t1 - lt, t2, e2);
                 return e;
             }
             {
@@ -271,7 +293,8 @@ Expr* Parser::assignment() {
                     warn_self_assign(l, r, l0, op_at);
                 usize t2 = temps_.size(), e2 = exc_calls_.size();
                 Expr* e = scatter ? write_swizzle(l, r, ExprKind::Assign, loc) : assign_expr(l, r, loc);
-                rhs_late(t1 - lt, t2, e2);
+                if (cxx() && is_class_like(l->ty)) mark_right_first(e, "operator=");
+                rhs_late(e, t1 - lt, t2, e2);
                 return e;
             }
         case Tok::PlusEq: op = ExprKind::Add; break;
@@ -314,7 +337,8 @@ Expr* Parser::assignment() {
     }
     usize t2 = temps_.size(), e2 = exc_calls_.size();
     Expr* e = scatter ? write_swizzle(l, r, op, loc) : compound_assign(op, l, r, loc);
-    rhs_late(t1 - lt, t2, e2);
+    if (cxx() && (is_class_like(l->ty) || l->ty->is_enum || is_class_like(r->ty))) mark_right_first(e, String(op_name(op)) + "=");
+    rhs_late(e, t1 - lt, t2, e2);
     return e;
 }
 
@@ -1517,6 +1541,9 @@ Expr* Parser::unary_operand() {
     const Token& t0 = peek();
     if (t0.kind == Tok::Ident && t0.sym >= S_known_end && !has_coro_) return postfix(primary());
     Tok k = t0.kind;
+#if defined(FTL_NATIVE_LINK)
+    if (k == Tok::Tree) return postfix(tree_expr(next()));
+#endif
     if (k == Tok::Ident && (peek().sym == S___real__ || peek().sym == S___imag__)) return real_imag();
     if (k == Tok::IntLit || k == Tok::FloatLit || k == Tok::CharLit || k == Tok::StrLit
         || (k == Tok::Ident
@@ -3015,12 +3042,6 @@ Expr* Parser::finish_member_call(Expr* e, u32 name, Vec<Expr*> args, const Membe
     }
     Expr* r = method_call(e, name, args, loc, true);
     qualified_call_ = false;
-    if (cxx() && nm.starts_with("operator")) {
-        Expr* c = r;
-        while ((c->kind == ExprKind::Deref || c->kind == ExprKind::Comma) && (c->kind == ExprKind::Deref ? c->a : c->b))
-            c = c->kind == ExprKind::Deref ? c->a : c->a->kind == ExprKind::Call ? c->a : c->b;
-        if (c->kind == ExprKind::Call) c->op_by_name = true;
-    }
     return r;
 }
 

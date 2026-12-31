@@ -103,6 +103,8 @@ Hash128 Groups::hash(Routine* r) const {
         auto declared = [&](const Routine* x) {
             add(hash(x->header));
             h.add_u64(x->sym->declared_at <= r->binding_limit).add_u64(hashes(m).place(begin, x->header.begin));
+            // See Compiler::follows.
+            if (x->saves_selector() && x->body && r->body) h.add_u64(x->body.begin < r->body.begin);
         };
         for (auto* x : hashes(m).operators) declared(x);
         if (auto it = contracts.find(nullptr); it != contracts.end()) add(it->second);
@@ -161,7 +163,8 @@ Hash128 Groups::visible(Module* unit) {
     Hasher h;
     for (auto* m : found) {
         const auto& hashed = hashes(m);
-        h.field(m->name).add_u64(hashed.interface.lo).add_u64(hashed.interface.hi);
+        // Units that use each other can change places when only the program does.
+        h.field(m->name).add_u64(m->place < unit->place).add_u64(hashed.interface.lo).add_u64(hashed.interface.hi);
         for (usize i = 0; i < m->exported.size(); ++i) {
             auto* name = m->exported[i].name;
             if (name && name->mentioned != query) continue;
@@ -322,7 +325,8 @@ String Groups::key(usize group, const String& imports) {
     add_specializations(h, group);
     if (!group) {
         // Hash emitted storage so unrelated private edits don't invalidate group zero.
-        String types = c.emit_types(nullptr, known_types);
+        Compiler::WrittenTypes written;
+        String types = c.emit_types(nullptr, known_types, written);
         h.field(types).field(root().metadata).field(root().storage);
         // Include prototypes referenced by generated declarations and metadata.
         Mentions used;

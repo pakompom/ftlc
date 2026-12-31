@@ -33,6 +33,7 @@ enum class Tok : u8 {
 #undef X
     EmbedLit,
     PluginLit,
+    Tree,
     Count
 };
 
@@ -319,6 +320,12 @@ struct LexResult {
     bool (*preprocessed)(void*, LexResult&, usize) = nullptr;
     void* preprocessed_arg = nullptr;
     Shared<void> final_macros;
+    // Supplies more source once the parser reaches the end. The new text
+    // sees the macros defined so far.
+    bool (*more)(void*, LexResult&, StringView&) = nullptr;
+    void* more_arg = nullptr;
+    // Expressions of another frontend. Tok::Tree holds an index.
+    Vec<const void*> trees;
     const Vec<const Plugin::Plugin*>* scoped_plugins = nullptr;
     Vec<Pair<u32, const Plugin::Plugin*>> support_given;
     struct LitMessage {
@@ -452,6 +459,7 @@ void provider_support_tokens(const Plugin::Plugin* pl, SrcLoc at, LexResult& out
 void plugin_support_tokens(const Plugin::Plugin* pl, Vec<Token>& toks, Vec<String>& strs);
 void lex_c_runtime_extras(StringView runtime, LexResult& lx, Vec<Token>& dst);
 void lex_lazy_body(LexResult& lx, u32 idx, Vec<Token>& dst);
+void lex_more(StringView text, u32 line, LexResult& lx, Vec<Token>& dst);
 void decode_lazy_tokens(LexResult& lx, const LexResult::LazySpan& sp, Vec<Token>& dst);
 LexResult::LazySpan image_lazy_span(const LexResult& lx, u32 idx);
 

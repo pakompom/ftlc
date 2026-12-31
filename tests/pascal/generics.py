@@ -589,6 +589,53 @@ closed 102log
           files={"boxes.pas": boxes, "left.pas": left, "right.pas": right}, flags=("--separate",))
 
 
+def test_constants_from_bodies(compiler, work):
+    # An inline variable specializes its type while First is being bound.
+    # Later routines read the same constants.
+    source = """
+program BodyConstants;
+{$mode delphi}
+uses SysUtils;
+type
+  TShade = (Red, Green, Blue);
+  TBuf<T; const N: Integer; const S: String> = record
+    const
+      Twice = N * 2;
+      Mask = [N, N + 3];
+      Name: String = S + '!';
+    type
+      TSize = (Small = N, Large = N + 100);
+    function Text(A: Integer = N * 10): String;
+    function Has(I: Integer): Boolean;
+  end;
+function TBuf<T, N, S>.Text(A: Integer): String;
+begin Result := Name + IntToStr(A + Twice + Ord(High(TSize))) end;
+function TBuf<T, N, S>.Has(I: Integer): Boolean;
+begin Result := I in Mask end;
+procedure First;
+begin
+  var B: TBuf<Byte, 7, 'first'>;
+  const Local = 'inline' + '-' + 'text';
+  WriteLn(B.Text, ' ', Local, ' ', B.Has(10));
+end;
+procedure Filler(A, B, C: Integer);
+begin WriteLn(((A + B) * (C - A)) div (B + 1), ' ', (A shl 3) or (B and C), ' ', IntToStr(A) + '/' + IntToStr(B)) end;
+procedure Second;
+begin
+  var B: TBuf<Byte, 7, 'first'>;
+  var C: TBuf<TShade, 9, 'second'>;
+  WriteLn(B.Text, ' ', B.Twice, ' ', Ord(B.Small), ' ', B.Has(7), B.Has(8));
+  WriteLn(C.Text(1), ' ', C.Twice, ' ', C.Has(12));
+end;
+begin First; Filler(3, 4, 11); Second end.
+"""
+    check(compiler, work, source, """first!191 inline-text TRUE
+11 24 3/4
+first!191 14 7 TRUEFALSE
+second!128 18 TRUE
+""")
+
+
 def test_interface_types_before_implementation_uses(compiler, work):
     check(compiler, work, """
 program Main;
@@ -751,3 +798,34 @@ end.
     for names in "", "TA = TBox<Byte>; TB = TBox<Integer>; TC = TBox<Int64>;\n":
         for flags in ((), ("--separate",)):
             check(compiler, work, source % names, "i1 i4 i8 run f8 f4 f1 ", flags=flags)
+
+
+def test_equal_constant_arguments(compiler, work):
+    # The same value selects the same specialization, however it is written.
+    files = {"Boxes.pas": """
+unit Boxes;
+{$mode delphi}
+interface
+type
+  TText<const S: string> = class class var X: Integer; end;
+  TReal<const R: Double> = class class var X: Integer; end;
+implementation
+end.
+""", "Setter.pas": """
+unit Setter;
+{$mode delphi}
+interface
+procedure Fill;
+implementation
+uses Boxes;
+const Name = UnicodeString('hello'); Half = 1 / 2;
+procedure Fill; begin TText<Name>.X := 42; TReal<Half>.X := 7 end;
+end.
+"""}
+    for flags in ((), ("--separate",)):
+        check(compiler, work, """
+program Main;
+{$mode delphi}
+uses Setter, Boxes;
+begin Fill; WriteLn(TText<'hello'>.X, ' ', TReal<0.5>.X, ' ', TText<'other'>.X) end.
+""", "42 7 0\n", files=files, flags=flags)

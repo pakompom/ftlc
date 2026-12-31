@@ -487,7 +487,7 @@ PS_RTL void ps_read(PsFile& file, PsStr& out, bool check) { ps_line(file, &out, 
 template<int N> void ps_read(PsFile& file, PsShort<N>& out, bool check) {
     PsStr s;
     ps_line(file, &s, check, N);
-    out = PsShort<N>(s);
+    ps_store_short(out, PsShort<N>(s));
 }
 PS_RTL void ps_read(PsFile& file, PsWide& out, bool check) {
     PsStr s;

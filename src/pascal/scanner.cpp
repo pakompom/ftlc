@@ -36,32 +36,58 @@ static SrcLoc source_location(const Token& at) {
     return {};
 }
 
+thread_local HeldReports* HeldReports::active = nullptr;
+HeldReports::HeldReports() {
+    for (usize i = 0; i < enabled.size(); ++i) enabled[i] = warn_on(Warn(i));
+}
+void HeldReports::print() {
+    // The generated C++ is compiled without warnings of its own.
+    const bool quiet = diag_no_warnings();
+    diag_set_no_warnings(false);
+    auto context = exchange(diag_ctx, {});
+    for (const auto& report : exchange(reports, {})) report();
+    diag_ctx = context;
+    diag_set_no_warnings(quiet);
+}
+bool warns(Warn kind) { return HeldReports::active ? HeldReports::active->enabled[usize(kind)] : warn_on(kind); }
+bool failed() { return HeldReports::active ? HeldReports::active->failed : diag_errors() != 0; }
+
+static void report(Function<void()> print) {
+    if (auto* held = HeldReports::active) held->reports.push_back(std::move(print));
+    else print();
+}
+
 [[noreturn]] void error(const Token& at, const String& message, const Token* related,
                         const String& note, const String& help) {
     if (Quiet::depth) throw Error{};
     Diagnostic d;
     d.message = message;
-    d.loc = source_location(at);
-    if (at.kind == TK::Id || at.kind == TK::Symbol) {
-        d.has_span = true;
-        d.span_at = d.loc;
-        d.span_len = u32(at.text().size()) + at.escaped;
-    }
-    if (related && related->file && !related->file->starts_with('<'))
-        d.notes.emplace_back(DiagNote::Plain, source_location(*related), note, String(),
-                             u32(related->text().size()));
     d.help = help;
-    diag_report(std::move(d));
+    Token other{};
+    if (related && related->file && !related->file->starts_with('<')) other = *related;
+    report([=] mutable {
+        d.loc = source_location(at);
+        if (at.kind == TK::Id || at.kind == TK::Symbol) {
+            d.has_span = true;
+            d.span_at = d.loc;
+            d.span_len = u32(at.text().size()) + at.escaped;
+        }
+        if (other.file) d.notes.emplace_back(DiagNote::Plain, source_location(other), note, String(), u32(other.text().size()));
+        diag_report(std::move(d));
+    });
+    if (HeldReports::active) HeldReports::active->failed = true;
     throw Error{};
 }
 
 void warn_at(Warn kind, const Token& at, const String& message) {
-    if (!warn_on(kind) || !at.file || at.file->starts_with('<')) return;
+    if (!warns(kind) || !at.file || at.file->starts_with('<')) return;
     if (Quiet::discard) throw Error{};
     if (Quiet::depth) return;
-    auto loc = source_location(at);
-    diag_span(loc, u32(at.text().size()) + at.escaped);
-    warning(kind, loc, "{}", message);
+    report([=] {
+        auto loc = source_location(at);
+        diag_span(loc, u32(at.text().size()) + at.escaped);
+        warning(kind, loc, "{}", message);
+    });
 }
 
 u64 Words::hash(StringView text) {

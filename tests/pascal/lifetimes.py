@@ -202,3 +202,157 @@ begin
   WriteLn(T.Odd, T.Bits, ' ', BitSizeOf(T), ' ', BitSizeOf(Word))
 end.
 """, "TRUE5 64 16\n")
+
+
+def test_kept_temporaries(compiler, work):
+    # A temporary lives at least as long as what points into it, and releasing
+    # one never changes a result that depends on it.
+    source = """
+program Kept;
+{$mode delphi}
+{$pointermath on}
+type
+  TBytes = array of Byte;
+  TText = class(TInterfacedObject) destructor Destroy; override; end;
+  THolder = record Data: TBytes; Base: PtrUInt; Anchor: IInterface end;
+  TItem = record
+    Id: Integer;
+    function Get: Integer;
+    class operator Finalize(var R: TItem);
+  end;
+var Target: PInteger;
+destructor TText.Destroy; begin WriteLn('release'); inherited end;
+class operator TItem.Finalize(var R: TItem); begin if Target <> nil then Target^ := 99 end;
+function TItem.Get: Integer; begin Result := Id end;
+function Item(N: Integer): TItem; begin Result.Id := N end;
+function Sum(A, B: Integer): Integer; begin Result := A + B end;
+function Take(R: TItem): Integer; begin Result := R.Id end;
+function Hold: THolder;
+begin
+  SetLength(Result.Data, 2); Result.Data[1] := 42;
+  Result.Base := PtrUInt(@Result.Data[0]); Result.Anchor := TText.Create
+end;
+function Next: Integer; begin WriteLn('step'); Result := 1 end;
+procedure See(P: PByte; Tag: Integer); begin WriteLn(P^, ' ', Tag) end;
+procedure Finalizers;
+var A, B: Integer; X: TItem;
+begin
+  Target := @A; B := 4; X.Id := 5;
+  A := Item(3).Id; WriteLn(A); A := Sum(Item(3).Id, B); WriteLn(A); A := Item(3).Id + B; WriteLn(A);
+  A := Item(3).Get; WriteLn(A); A := Take(X); WriteLn(A); A := Take(Item(6)) + 1; WriteLn(A);
+  Target := nil
+end;
+procedure Pointers;
+var P: PAnsiChar; S: AnsiString; I: Integer;
+begin
+  See(PByte(Hold.Base + 1), Next);
+  S := 'text';
+  for I := 1 to 2 do begin P := PAnsiChar(S + AnsiChar(Ord('0') + I)); SetLength(S, 4); WriteLn(P) end
+end;
+begin Finalizers; Pointers end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "3\n7\n7\n3\n5\n7\nstep\n42 1\ntext1\ntext2\nrelease\n", flags=flags)
+    for constant in ("const P = PInteger(TA([10, 20]))", "I := TBox<PInteger(TA([10, 20]))>.N"):
+        reject(compiler, work, """program Stored;
+{$mode delphi}
+type TA = array of Integer; TBox<const P: PInteger> = class class function N: Integer; static; end;
+class function TBox<P>.N: Integer; begin Result := P^ end;
+var I: Integer;
+begin
+  """ + constant + ";\nend.\n", "expected a constant expression")
+
+
+def test_pointer_results(compiler, work):
+    # A result can point into a temporary receiver or argument, which has to
+    # last as long as the pointer can be used.
+    source = """
+program PointerResults;
+{$mode delphi}{$H+}{$modeswitch typehelpers}
+type THolder = record S: AnsiString; function Bytes: PAnsiChar; end;
+  TTexts = array of AnsiString;
+  TTextHelper = type helper for AnsiString function Raw: PAnsiChar; end;
+  TTextsHelper = type helper for TTexts function Item(I: Integer): PAnsiChar; end;
+  TView = record P: PAnsiChar; end;
+function THolder.Bytes: PAnsiChar; begin Result := PAnsiChar(S) end;
+function TTextHelper.Raw: PAnsiChar; begin Result := PAnsiChar(Self) end;
+function TTextsHelper.Item(I: Integer): PAnsiChar; begin Result := PAnsiChar(Self[I]) end;
+function Texts(C: AnsiChar): TTexts; begin SetLength(Result, 1); Result[0] := StringOfChar(C, 5000) end;
+function Make(C: AnsiChar): THolder; begin Result.S := StringOfChar(C, 5000) end;
+function Text(C: AnsiChar): AnsiString; begin Result := StringOfChar(C, 5000) end;
+function Skip(const S: AnsiString): PAnsiChar; begin Result := PAnsiChar(S) + 1 end;
+function Whole(S: AnsiString): PAnsiChar; begin Result := PAnsiChar(S) end;
+function Field(const H: THolder): PAnsiChar; begin Result := PAnsiChar(H.S) end;
+function View(const S: AnsiString): TView; begin Result.P := PAnsiChar(S) end;
+procedure Split(const S: AnsiString; out P: PAnsiChar); begin P := PAnsiChar(S) + 1 end;
+function Next: Integer; begin Text('z'); Result := 1 end;
+procedure See(P: PAnsiChar; N: Integer); begin WriteLn(P[1], StrLen(P), ' ', N) end;
+procedure Work;
+var P: PAnsiChar; V: TView; I: Integer; F: function(const S: AnsiString): PAnsiChar;
+begin
+  See(Make('a').Bytes, Next);
+  P := Make('b').Bytes; Next; See(P, 0);
+  P := Skip(Text('c') + 'x'); Next; See(P, 0);
+  P := Whole(Text('d')); Next; See(P, 0);
+  P := Field(Make('e')); Next; See(P, 0);
+  F := @Skip; P := F(Text('f')); Next; See(P, 0);
+  V := View(Text('g')); Next; See(V.P, 0);
+  Split(Text('h'), P); Next; See(P, 0);
+  See(Text('i').Raw, Next);
+  P := Texts('j').Item(0); Next; See(P, 0);
+  for I := 1 to 3 do begin P := Skip(Text(AnsiChar(48 + I))); Next; See(P, I) end;
+end;
+begin Work end.
+"""
+    check(compiler, work, source, "a5000 1\nb5000 0\nc5000 0\nd5000 0\ne5000 0\nf4999 0\ng5000 0\nh4999 0\ni5000 1\nj5000 0\n"
+                                  "14999 1\n24999 2\n34999 3\n")
+
+
+def test_temporary_elements(compiler, work):
+    # An element of a returned array or string is a value. A reference to it
+    # must not outlive the array while later arguments are evaluated.
+    source = """
+program Elements;
+{$mode delphi}{$delphiorder on}{$R%s}
+type TR = record A, B: Integer; S: string[5]; T: AnsiString end;
+  TF = array[3..4] of Integer; TS = array[0..1] of AnsiString; TA = array[0..1] of TR; TM = array[0..1, 0..1] of Integer; TShort = string[7];
+var I: Integer;
+function Next: Integer; begin Inc(I); Result := I end;
+function F(X: Integer): TF; begin Result[3] := X; Result[4] := X + 1 end;
+function S(C: AnsiChar): TS; begin Result[0] := StringOfChar(C, 40); Result[1] := StringOfChar(C, 41) end;
+function R(X: Integer): TA; begin Result[0].A := X; Result[1].B := X + 1; Result[1].S := 'short'; Result[1].T := StringOfChar('t', 50) end;
+function M(X: Integer): TM; begin Result[1][0] := X; Result[1][1] := X + 1 end;
+function Sh: TShort; begin Result := 'abcdefg' end;
+function L(X: Integer): AnsiString; begin Result := StringOfChar('l', 60) end;
+procedure Ref(constref X: Integer; Y: Integer); begin WriteLn(X, ' ', Y) end;
+procedure Str(constref X: AnsiString; Y: Integer); begin WriteLn(X, ' ', Y) end;
+procedure Rec(const X: TR; Y: Integer); begin WriteLn(X.B, X.S, X.T, ' ', Y) end;
+procedure Raw(const X; Y: Integer); begin WriteLn(PInteger(@X)^, ' ', Y) end;
+procedure Chr1(constref C: AnsiChar; Y: Integer); begin WriteLn(C, ' ', Y) end;
+procedure Work;
+var K: Integer; V: AnsiString;
+begin
+  K := 1;
+  Ref(F(88)[4], Next); Ref(F(8)[Next + 0 * K], Next);
+end;
+begin
+  I := 0; Ref(F(88)[4], Next); I := 2; Ref(F(8)[Next], Next); Str(S('s')[1], Next); Rec(R(5)[1], Next); Ref(R(6)[1].B, Next); Str(R(7)[1].T, Next);
+  Ref(M(9)[1][1], Next); Ref(M(9)[1, 0], Next); WriteLn(Sh[3], L(1)[Next], S('q')[1][2], R(1)[1].S[2]);
+  I := 2; Work; WriteLn(S('z')[1] + S('y')[0] + L(Next));
+end.
+"""
+    expected = """89 1
+8 4
+sssssssssssssssssssssssssssssssssssssssss 5
+6shorttttttttttttttttttttttttttttttttttttttttttttttttttt 6
+7 7
+tttttttttttttttttttttttttttttttttttttttttttttttttt 8
+10 9
+9 10
+clqh
+89 3
+9 5
+zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll
+"""
+    for check_range in "+-":
+        check(compiler, work, source % check_range, expected)

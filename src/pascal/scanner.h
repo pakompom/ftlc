@@ -94,6 +94,19 @@ struct Quiet {
     Quiet(const Quiet&) = delete;
 };
 void warn_at(Warn kind, const Token& at, const String& message);
+bool warns(Warn kind);
+bool failed(); // whether this thread has reported an error
+
+// Diagnostics share state with the C++ frontend. While both run, a binding
+// thread holds its reports until the main thread can print them.
+struct HeldReports {
+    static thread_local HeldReports* active;
+    Vec<Function<void()>> reports;
+    bool failed = false;
+    Array<bool, usize(Warn::Count)> enabled{};
+    HeldReports();
+    void print();
+};
 
 // Conditional symbols with optional integer values.
 using Defines = StringMap<Optional<int>>;

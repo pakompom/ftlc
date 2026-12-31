@@ -136,28 +136,28 @@ PS_LOCAL int ps_encode(char* p, unsigned c) {
 template<class T, intptr_t N> struct PsArray;
 template<int N> struct PsShort;
 
-// Keep a string or dynamic array alive across a sequenced pointer offset.
-template<class T> struct PsProjected {
-    T owner;
-    void* address;
-};
-
-// Deduce references for aliases and values for temporaries to avoid
-// duplicating the operand in decltype.
-template<class T> struct PsOperand { T value; };
-template<bool Ref, class T> auto ps_operand(T&& value) {
-    using Saved = std::conditional_t<Ref, T&, std::remove_cvref_t<T>>;
-    return PsOperand<Saved>{std::forward<T>(value)};
+// Move a temporary to a slot of the routine, where pointers into it stay valid.
+template<class T> T& ps_keep(T& slot, std::type_identity_t<T> value) {
+    slot = std::move(value);
+    return slot;
 }
-template<class A, class B = PsOperand<int>> struct PsOperands { A first; B second{}; };
-template<class T, class F> struct PsProjection {
-    T operands;
-    F select;
-    decltype(auto) get() { return select(operands); }
+// A slot for a value that is constructed there, because the release of even an
+// empty one runs user code.
+template<class T> struct PsKept {
+    union { T value; };
+    bool full = false;
+    PsKept() {}
+    ~PsKept() { clear(); }
+    PsKept(const PsKept&) = delete;
+    void* clear() {
+        if (full) full = false, value.~T();
+        return &value;
+    }
+    T& fill(T*) {
+        full = true;
+        return value;
+    }
 };
-template<class T, class F> auto ps_project(T&& operands, F select) {
-    return PsProjection<T, F>{std::forward<T>(operands), std::move(select)};
-}
 
 // Single character strings also have static storage.
 struct PsCharacters {
@@ -397,14 +397,18 @@ template<class C, intptr_t N> void ps_assign_concat(PsText<C>& s, const PsPart<C
 template<class C> PsText<C> ps_concat(const PsText<C>& a, const PsText<C>& b) { return a + b; }
 template<class C> void ps_unique(PsText<C>& s) { s.resize(s.size()); }
 
-PS_LOCAL PsStr ps_uint_to_str(uint64_t n, bool negative = false) {
-    char digits[24];
+template<class C> __attribute__((noinline)) PsText<C> ps_format_integer(uint64_t n, bool negative) {
+    C digits[24];
     int i = 24;
-    do digits[--i] = char('0' + n % 10); while (n /= 10);
+    do digits[--i] = C('0' + n % 10); while (n /= 10);
     if (negative) digits[--i] = '-';
-    return PsStr(digits + i, 24 - i);
+    return PsText<C>(digits + i, 24 - i);
 }
-PS_LOCAL PsStr ps_int_to_str(int64_t n) { return ps_uint_to_str(n < 0 ? 0 - uint64_t(n) : uint64_t(n), n < 0); }
+inline uint64_t ps_magnitude(int64_t n) { return n < 0 ? 0 - uint64_t(n) : uint64_t(n); }
+PS_LOCAL PsStr ps_uint_to_str(uint64_t n) { return ps_format_integer<char>(n, false); }
+PS_LOCAL PsStr ps_int_to_str(int64_t n) { return ps_format_integer<char>(ps_magnitude(n), n < 0); }
+PS_LOCAL PsWide ps_uint_to_wide(uint64_t n) { return ps_format_integer<char16_t>(n, false); }
+PS_LOCAL PsWide ps_int_to_wide(int64_t n) { return ps_format_integer<char16_t>(ps_magnitude(n), n < 0); }
 
 // Substitute '?' for unrepresentable characters.
 PS_LOCAL PsStr ps_encode_text(const PsWide& text, uint16_t cp) {
@@ -542,9 +546,13 @@ template<int N> struct PsShort {
         bytes[0] = char(n);
     }
 };
+// Memory reached through a pointer can end after the last used character.
+template<int N> void ps_store_short(PsShort<N>& to, const PsShort<N>& from) {
+    memmove(to.bytes, from.bytes, size_t(from.size() + 1));
+}
 
 template<int N> void ps_setstring(PsShort<N>& dst, const void* src, intptr_t count) {
-    dst = PsShort<N>((const char*)src, count < 0 ? 0 : count);
+    ps_store_short(dst, PsShort<N>((const char*)src, count < 0 ? 0 : count));
 }
 template<int N> PsStr ps_copy(const PsShort<N>& s, intptr_t start, intptr_t count = INTPTR_MAX) {
     return ps_copy(PsStr(s), start, count);
@@ -552,12 +560,12 @@ template<int N> PsStr ps_copy(const PsShort<N>& s, intptr_t start, intptr_t coun
 template<int N> void ps_delete(PsShort<N>& s, intptr_t start, intptr_t count) {
     PsStr text(s);
     ps_delete(text, start, count);
-    s = PsShort<N>(text);
+    ps_store_short(s, PsShort<N>(text));
 }
 template<int N> void ps_insert(const PsStr& src, PsShort<N>& dst, intptr_t start) {
     PsStr text(dst);
     ps_insert(src, text, start);
-    dst = PsShort<N>(text);
+    ps_store_short(dst, PsShort<N>(text));
 }
 
 // The frontend rebases indices. Fixed arrays store only elements, even in packed records.

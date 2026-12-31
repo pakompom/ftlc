@@ -22,6 +22,7 @@ test_rewritten_equality = Program("-std=c++23", "compare.cpp")
 test_signed_record = Program("main.cpp", "compare.cpp")
 test_operator_candidates = Program("-std=c++20", "rank.cpp")
 test_wide_rows = Program("rows.cpp")
+test_assignment_order = Program("assign.cpp", expected="- row - - \n" * 2 + "- pair - - \n1 - row - - \n- - comma - \n")
 test_namespace_visibility = Program("provider.cpp", "main.cpp")
 test_using_point = Program("point.cpp")
 test_member_address = Program("main.cpp", "invoke.cpp")
@@ -99,3 +100,7 @@ def test_static_addresses(compiler, work):
                    cwd=work, check=True)
     subprocess.run([compiler, "--separate", "constant.o", "-o", "test"], cwd=work, check=True)
     subprocess.run([work / "test"], cwd=work, check=True)
+
+
+def test_assignment_cleanup(compiler, work):
+    check(compiler, work, ["main.cpp"], 1, (work / "expected.txt").read_text())

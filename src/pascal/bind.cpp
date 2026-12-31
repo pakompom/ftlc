@@ -18,7 +18,7 @@ String display_type(const Type* t) {
         for (const auto& argument : t->instance->arguments) {
             if (&argument != &t->instance->arguments[0]) name += ", ";
             if (!argument.constant) name += display_type(argument.type);
-            else name += argument.value.constant ? std::to_string(argument.value.value) : argument.value.code.text;
+            else name += argument.value.constant ? std::to_string(argument.value.value) : cpp::text(argument.value.code);
         }
         return name + ">";
     }
@@ -442,20 +442,20 @@ Native common(Native a, Native b) {
 // have the type of the 32-bit integers.
 Code number_code(const Type* t, i64 value) {
     const String& type = t->cpp;
-    if (type == "bool") return value ? "true" : "false";
+    if (type == "bool") return cpp::flag(value);
     if (t->kind == Kind::Bool && !t->wide_bool()) value = value != 0;
-    if (type == "uint32_t") return cpp::call(std::to_string(u32(value)) + "u");
+    if (type == "uint32_t") return cpp::number(cpp::literal_unsigned, value);
     if (t->kind == Kind::Char && !t->wide && value >= ' ' && value < 127 && value != '\'' && value != '\\')
-        return cpp::call("'" + String(1, char(value)) + "'");
+        return cpp::number(cpp::literal_char, value);
     bool small = fits_int(t, value);
-    Code number(small ? std::to_string(value) : std::to_string(u64(value)) + "ULL", value < 0 && small ? Level::Unary : Level::Primary);
-    return small && type == "int32_t" ? number : cpp::cast(type, number, native(t).bytes != 0);
+    Code number = cpp::number(small ? cpp::literal_int : cpp::literal_wide, value);
+    return small && type == "int32_t" ? number : cpp::cast(t, number, native(t).bytes != 0);
 }
 
 // In comparisons and subscripts no destination requires an exact storage type.
 Code promoted_number(const Type* t, i64 value) {
     if (fits_int(t, value) && t->kind != Kind::Bool)
-        return {std::to_string(value), value < 0 ? Level::Unary : Level::Primary};
+        return cpp::number(cpp::literal_int, value);
     return number_code(t, value);
 }
 
@@ -503,10 +503,15 @@ Code Compiler::literal(StringView bytes, usize length, const String& quoted, boo
         definition = "static const PsLiteral<" + unit + "," + n + "> " + name + "{{" + (wide ? "1200,2" : "65001,1") + ",-1," + n + "}," +
                      quoted + "};static const " + unit + "*const " + name + "_p=" + (length ? name + ".text" : String("nullptr")) + ";\n";
     }
-    return cpp::call((wide ? "PS_WIDE_LITERAL(" : "PS_LITERAL(") + name + "_p)");
+    name += "_p";
+    return cpp::literal(name, wide);
 }
 
-Code Compiler::literal(StringView text) { return literal(text, text.size(), quoted(text), false); }
+Code Compiler::literal(StringView text) {
+    Code x = literal(text, text.size(), quoted(text), false);
+    if (text.size() <= 64 && std::ranges::all_of(text, [](char c) { return u8(c) < 128; })) plain_text.emplace(cpp::leaf(x), text);
+    return x;
+}
 
 Code Compiler::literal(const Vec<u16>& units) {
     StringView bytes(reinterpret_cast<const char*>(units.data()), units.size() * 2);
@@ -589,7 +594,7 @@ static bool same_default(const Expr& a, const Expr& b) {
     if (a.literal && b.literal && a.type->str() && b.type->str()) return a.text == b.text;
     if (a.type->kind == Kind::Set && b.type->kind == Kind::Set && !a.text.empty() && !b.text.empty())
         return a.text == b.text;
-    return a.code == b.code.text;
+    return cpp::same(a.code, b.code);
 }
 
 // Base linkage names on declarations so unrelated edits leave them stable.
@@ -748,8 +753,9 @@ void Compiler::open_routine(Scope* s, Routine* r) {
     for (auto& p : r->params) {
         auto* param = define(body, p.at, Role::Var, p.type, p.name);
         param->readonly = p.pass == Pass::Const || p.pass == Pass::ConstRef;
+        param->exposed = param_type(p).ends_with('&');
         body->vars.pop_back(); // storage belongs to the parameter
-        if (p.type == b.untyped) param->value = std::make_unique<Expr>(b.untyped, Code("*(unsigned char*)" + param->cpp, Level::Unary), true);
+        if (p.type == b.untyped) param->value = std::make_unique<Stored>(Expr(b.untyped, cpp::prefix('*', cpp::cast("unsigned char*", cpp::name(param))), true));
     }
     if (r->result != b.nothing) {
         if (auto* param = body->local("result"))
@@ -767,6 +773,8 @@ void Compiler::open_routine(Scope* s, Routine* r) {
         auto* self = define(body, r->at, Role::Var, r->class_method ? meta(receiver) : receiver, "self");
         body->vars.pop_back();
         self->cpp = record ? "(*ps_self)" : "ps_self";
+        if (record) self->value = std::make_unique<Stored>(Expr(receiver, cpp::deref(cpp::name("ps_self")), true));
+        self->exposed = record;
     }
     // Check parameters against members visible at declaration time and
     // locals against the completed class.
@@ -886,7 +894,7 @@ void Compiler::setup() {
     for (auto* name : {"erroutput","stderr"}) var(name, b.text_file, "ps_erroutput");
     auto constant = [&](const char* name, Expr value) -> Expr& {
         auto* sym = define(&system, nullptr, Role::Const, value.type, name);
-        sym->value = std::make_unique<Expr>(std::move(value));
+        sym->value = std::make_unique<Stored>(std::move(value));
         return *sym->value;
     };
     auto number = [&](const char* name, Type* t, i64 n) {
@@ -897,7 +905,7 @@ void Compiler::setup() {
     };
     number("nilhandle", b.u64, 0);
     auto resource = [&](const char* name, int id) {
-        auto& e = constant(name, Expr(b.pchar, "(char*)(uintptr_t)" + std::to_string(id)));
+        auto& e = constant(name, Expr(b.pchar, cpp::cast("char*", cpp::cast("uintptr_t", cpp::number(cpp::literal_int, id)))));
         e.value = id;
         e.numeric_address = e.static_value = e.demand.constant = true;
     };
@@ -937,7 +945,7 @@ void Compiler::setup() {
     number("pathdelim", b.ch, '/');
     number("pathseparator", b.ch, ':');
     constant("lineending", text("\n"));
-    auto& pi = constant("pi", Expr(b.extended, "3.14159265358979323846"));
+    auto& pi = constant("pi", Expr(b.extended, cpp::text("3.14159265358979323846", Level::Primary)));
     pi.real = real_literal("3.14159265358979323846");
     pi.literal = pi.demand.constant = true;
     setup_objects();

@@ -260,7 +260,14 @@ void Compiler::visit(Module* m) {
     if (m->visited) return;
     m->visited = true;
     for (auto* dep : m->dependencies) visit(dep);
+    m->place = order.size();
     order.push_back(m);
+}
+
+bool Compiler::follows(const Routine* r) const {
+    const Module* m = r->sym->scope->module;
+    if (!m || !active_module || m != active_module) return !m || !active_module || m->place < active_module->place;
+    return !current_body || r->body.begin < current_body;
 }
 
 // Wall time of each frontend phase, printed with -v.
@@ -323,6 +330,87 @@ Program::Group Program::translate(usize group) {
     diag_summary();
     phases.next("bodies");
     return result;
+}
+
+bool Program::write(const Sink& sink, bool trees) {
+    Phases phases(options_.verbose);
+    try { groups_->write_program(sink, trees); }
+    catch (const Error&) { return false; }
+    phases.next("bodies");
+    return !failed();
+}
+
+struct Stream::State {
+    Program program;
+    HeldReports held;
+    std::mutex lock;
+    std::condition_variable added;
+    Vec<Unique<Piece>> pieces; // kept until parsing ends
+    usize next = 0;
+    bool done = false, cancelled = false;
+    std::thread::id binder;
+    static inline State* running = nullptr;
+
+    // An error in the generated C++ can end the process while routines are
+    // still being bound. Static objects must outlive that thread.
+    static void stop() {
+        State* s = running;
+        if (!s) return;
+        std::unique_lock<std::mutex> guard(s->lock);
+        if (s->binder == std::this_thread::get_id()) return;
+        s->cancelled = true;
+        s->added.wait(guard, [&] { return s->done; });
+    }
+
+    void run() {
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            binder = std::this_thread::get_id();
+        }
+        HeldReports::active = &held;
+        // Both ways build the same program, so a difference is a bug in one of them.
+        const bool trees = !std::getenv("FTLC_PASCAL_TEXT");
+        program.write([&](Piece piece) {
+            std::lock_guard<std::mutex> guard(lock);
+            if (cancelled) throw Error{};
+            pieces.push_back(std::make_unique<Piece>(std::move(piece)));
+            added.notify_one();
+        }, trees);
+        HeldReports::active = nullptr;
+        std::lock_guard<std::mutex> guard(lock);
+        done = true;
+        added.notify_one();
+    }
+};
+
+Stream::Stream(const String& path, const Options& options, bool parallel)
+    : state(new State{Program(path, options, false)}) {
+    static const bool registered = std::atexit(State::stop) == 0;
+    if (parallel && registered) State::running = state.get();
+    if (!State::running || !start_thread([] { State::running->run(); })) state->run();
+}
+Stream::~Stream() {
+    diag_add_source(0, {});
+    State::running = nullptr;
+}
+
+bool Stream::next(StringView& text, Vec<const void*>& trees) {
+    State& s = *state;
+    {
+        std::unique_lock<std::mutex> guard(s.lock);
+        s.added.wait(guard, [&] { return s.next < s.pieces.size() || s.done; });
+        if (s.next < s.pieces.size() && !(s.done && s.held.failed)) {
+            // Later pieces can still expand an inline routine from this one.
+            const Piece& piece = *s.pieces[s.next++];
+            text = piece.text;
+            if (piece.trees) trees.insert(trees.end(), piece.trees->list.begin(), piece.trees->list.end());
+            return true;
+        }
+    }
+    s.held.print();
+    if (diag_errors()) diag_finish();
+    diag_summary();
+    return false;
 }
 
 } // namespace Ftl::Pascal

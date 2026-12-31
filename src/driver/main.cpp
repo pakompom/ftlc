@@ -2365,8 +2365,9 @@ String input_source(const Options& opt, const char* path, StringView head = {}) 
 #if defined(FTL_NATIVE_LINK)
     if (opt.pascal_program) {
         // Let the OS reclaim the unit graph at process exit.
-        String src = (new Ftl::Pascal::Program(path, opt.pascal, false))->translate(0).source;
-        if (!head.empty()) src.insert(0, head);
+        String src(head);
+        if (!(new Ftl::Pascal::Program(path, opt.pascal, false))->write([&](Ftl::Pascal::Piece piece) { src += piece.text; }, false)) Ftl::diag_finish();
+        Ftl::diag_summary();
         return src;
     }
 #endif
@@ -3362,6 +3363,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Ftl::LoopStats l0 = loops();
     auto t0 = stamp();
     auto pascal_start = t0, pascal_end = t0;
+#if defined(FTL_NATIVE_LINK)
+    Unique<Ftl::Pascal::Stream> pascal;
+    Vec<const void*> pascal_trees;
+#endif
     profiling = opt.pgo != Options::Pgo::None;
     // A live parse becomes a fork checkpoint. Do not start a detached
     // arena worker while building that snapshot.
@@ -3485,9 +3490,17 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if constexpr (Ftl::target_is_x64) isa_lines = isa_predefs(head_isa), head.insert(0, isa_lines);
         if (units) src.reserve(head.size() + (*units)[0].src.size() + 16384), src += head, src += (*units)[0].src;
         else {
-            if (opt.pascal_program) pascal_start = stamp();
-            src = input_source(opt, opt.input, head);
-            if (opt.pascal_program) pascal_end = stamp();
+#if defined(FTL_NATIVE_LINK)
+            if (opt.pascal_program) {
+                pascal_start = stamp();
+                pascal = std::make_unique<Ftl::Pascal::Stream>(opt.input, opt.pascal, jobs() > 1);
+                StringView piece;
+                pascal->next(piece, pascal_trees);
+                (src = head) += piece;
+                pascal_end = stamp();
+            }
+#endif
+            if (src.empty()) src = input_source(opt, opt.input, head);
         }
         StringView body = StringView(src).substr(head.size());
         Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
@@ -3541,6 +3554,13 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
 
     LexResult lx;
     lx.edit_path = opt.live;
+#if defined(FTL_NATIVE_LINK)
+    if (pascal) {
+        lx.trees = std::move(pascal_trees);
+        lx.more = [](void* p, LexResult& lx, StringView& text) { return static_cast<Ftl::Pascal::Stream*>(p)->next(text, lx.trees); };
+        lx.more_arg = pascal.get();
+    }
+#endif
     PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed);
     sel.all |= every_header;
     auto [img, img_size] = library_image();
@@ -3739,6 +3759,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
     Vec<Token>().swap(lx.tokens);
+    Vec<const void*>().swap(lx.trees);
+#if defined(FTL_NATIVE_LINK)
+    pascal.reset(); // its memory is reused by the optimizer
+#endif
     lx.user_raw_owner.reset(), lx.user_raw = nullptr, lx.user_raw_n = 0;
     if (!object && !lx.plugins_used.empty() && !diag_errors()) [[unlikely]] {
         Vec<const Plugin::Plugin*> checks = Plugin::with_hook(lx.plugins_used, false);

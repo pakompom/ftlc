@@ -56,7 +56,7 @@ struct Binder {
         if (!value) return s;
         auto* old = p.uses_in_statement;
         p.uses_in_statement = &s.uses;
-        Expr target(type, Code(s.symbol->cpp), true);
+        Expr target(type, cpp::name(s.symbol), true);
         target.sym = target.storage = s.symbol;
         target.origin = name;
         s.assign(p.assignment(std::move(target), std::move(*value)));
@@ -81,7 +81,7 @@ struct Binder {
         if (constant && !type && value.is_constant()) {
             auto* sym = p.c.define(p.scope, names[0], Role::Const, value.type);
             sym->declared_at = 0;
-            sym->value = std::make_unique<Expr>(std::move(value));
+            sym->value = std::make_unique<Stored>(std::move(value));
             return;
         }
         if (!type) type = inferred(value, at);
@@ -127,7 +127,7 @@ struct Binder {
         Expr value = p.expression(0, t);
         p.expect(")");
         auto* result = p.proc->scope->local("result");
-        Expr cell(t, Code(result->cpp), true);
+        Expr cell(t, cpp::name(result), true);
         cell.sym = cell.storage = result;
         cell.origin = s.at;
         s.assign(p.assignment(std::move(cell), std::move(value)));
@@ -145,16 +145,6 @@ struct Binder {
         s.parts.push_back(one());
     }
 
-    String retain(Expr& value, bool ref, bool write = false) {
-        String prefix;
-        if (value.rest->borrow) {
-            value.code = p.capture(prefix, value, value.type, write ? value.target() : value.code, ref);
-            value.rest.edit().write.clear();
-            value.rest.edit().borrow.reset();
-        }
-        return prefix;
-    }
-
     // Infer the type of an inline loop variable from the element type.
     using Target = std::function<Expr(Type*)>;
 
@@ -168,15 +158,14 @@ struct Binder {
             return q.postfix(q.field(value, p.c.synthetic(name)));
         };
         s.op = Op::Enumerator;
-        s.temp = p.fresh("ps_seq");
-        Expr init = member(Expr(values.type, Code(s.temp), true), "getenumerator");
+        s.temp = p.fresh_name("ps_seq");
+        if (values.lvalue) cpp::expose(values.code);
+        Expr init = member(Expr(values.type, s.temp, true), "getenumerator");
         if (!init.type || (init.type->kind != Kind::Class && init.type->kind != Kind::Record && init.type->kind != Kind::Interface))
             error(*at, "GetEnumerator must return an object, record or interface");
         Expr cursor(init.type, s.temp + "_iter", true);
         Expr advance = member(cursor, "movenext");
         if (!advance.type || advance.type->kind != Kind::Bool) error(*at, "MoveNext must return Boolean");
-        s.preparations.push_back(retain(values, values.lvalue &&
-            (values.type->kind == Kind::Array || values.type->kind == Kind::Record)));
         s.args.push_back(std::move(values));
         s.args.push_back(std::move(init));
         s.args.push_back(std::move(advance));
@@ -216,12 +205,13 @@ struct Binder {
         if (t == p.b.set && values.set_element == p.b.untyped && !values.rest->items.empty()) {
             Type* item_type = target(p.c.value_type(values.rest->items[0])).type;
             t = p.c.array(Kind::Array, item_type, 0, i64(values.rest->items.size()) - 1);
-            String items;
-            for (auto& item : values.rest.edit().items) items += q.convert(std::move(item), item_type).code.text + ",";
-            values = Expr(t, cpp::call(t->cpp + "{{" + items + "}}"));
+            Vec<Code> items;
+            for (auto& item : values.rest.edit().items) items.push_back(q.convert(std::move(item), item_type).code);
+            values = Expr(t, cpp::braces(t, {cpp::list(items)}));
         }
         s.op = Op::Elements;
-        s.temp = p.fresh("ps_seq");
+        s.temp = p.fresh_name("ps_seq");
+        if (values.lvalue) cpp::expose(values.code);
         Expr element;
         if (t->kind == Kind::Set) {
             Type* member = values.set_base(p.b.set);
@@ -233,8 +223,6 @@ struct Binder {
         } else error(*at, "expected an enumerable value after 'in'");
         Expr var = target(element.type);
         auto* counter = var.sym;
-        s.preparations.push_back(retain(values, values.lvalue &&
-            (values.type->kind == Kind::Array || values.type->kind == Kind::Record)));
         s.args.push_back(std::move(values));
         if (element.type) s.assign(q.assignment(std::move(var), std::move(element)));
         loop_body(s, counter);
@@ -255,7 +243,7 @@ struct Binder {
                     s.parts.push_back(variable(name, type ? type : element, nullptr));
                 }
                 Symbol* sym = s.parts[0].symbol;
-                Expr var(sym->type, Code(sym->cpp), true);
+                Expr var(sym->type, cpp::name(sym), true);
                 var.sym = var.storage = sym;
                 var.origin = name;
                 return var;
@@ -329,7 +317,7 @@ struct Binder {
 
     void with(Statement& s) {
         s.op = Op::With;
-        s.temp = p.fresh("ps_with");
+        s.temp = p.fresh_name("ps_with");
         usize depth = p.withs.size();
         do {
             At at = p.pos;
@@ -339,10 +327,10 @@ struct Binder {
                            && e.type->kind != Kind::Interface))
                 error(*at, "expected a record or object after 'with'");
             String local = s.temp + "_" + std::to_string(s.args.size());
-            p.withs.push_back({p.scope, Expr(e.type, Code(local), true)});
+            p.withs.push_back({p.scope, Expr(e.type, local, true)});
             p.withs.back().value.readonly = e.readonly;
             p.withs.back().value.is_type = e.is_type;
-            s.preparations.push_back(retain(e, e.lvalue && e.type->kind == Kind::Record));
+            if (e.lvalue && e.type->kind == Kind::Record) cpp::expose(e.code);
             s.args.push_back(std::move(e));
         } while (p.take(","));
         p.expect("do");
@@ -353,7 +341,7 @@ struct Binder {
     void choice(Statement& s) {
         s.op = Op::Case;
         CaseLabels labels(p);
-        s.temp = labels.value;
+        s.temp = cpp::leaf(labels.value);
         while (!labels.finished()) {
             Statement arm(Op::Arm);
             arm.args = labels.patterns();
@@ -427,18 +415,17 @@ struct Binder {
             s.op = Op::Update;
             Token op = *p.next();
             op.word = p.c.scanner.words.literal(StringView(op.text()).substr(0, 1));
-            s.temp = p.fresh();
-            Expr target(lhs.type, Code(s.temp), true);
+            s.temp = p.fresh_name();
+            Expr target(lhs.type, s.temp, true);
             Expr value = p.binary(&op, target, p.expression());
             p.access(lhs, Access::Update);
-            s.preparations.push_back(retain(lhs, true, true));
             s.args.push_back(std::move(lhs));
             s.assign(p.assignment(std::move(target), std::move(value)));
             return;
         }
         if (!lhs.invoked && !lhs.is_type && lhs.type && lhs.type->kind == Kind::Proc)
             lhs = p.call(std::move(lhs), {});
-        if (!lhs.invoked || lhs.is_type || lhs.code.empty())
+        if (!lhs.invoked || lhs.is_type || !lhs.code)
             error(*start, "expected assignment or procedure call");
         s.op = Op::Call;
         s.args.push_back(std::move(lhs));
@@ -503,10 +490,17 @@ struct Binder {
 
 } // namespace body
 
+String Parser::lowered(body::Statement& root) {
+    Scheduler order(c.temporary, false);
+    body::schedule(root, order);
+    // FTLC can read the body of a nested routine more than once.
+    return body::write(root, proc, lines, proc && !proc->nested && !proc->anonymous ? c.trees : nullptr);
+}
+
 String Parser::statement_list() {
     auto root = body::Binder{*this}.list();
     body::analyze(root, proc);
-    return body::lower(root, proc, lines);
+    return lowered(root);
 }
 
 String Parser::routine_body() {
@@ -517,7 +511,7 @@ String Parser::routine_body() {
     if (c.import_accessors && proc && proc->held.empty() && c.inline_uses && c.inline_uses->empty())
         proc->accessor_body = body::accessor(root, proc);
     lines = {begin->file, u32(begin->line)};
-    return body::lower(root, proc, lines);
+    return lowered(root);
 }
 
 } // namespace Ftl::Pascal
