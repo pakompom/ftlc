@@ -1152,6 +1152,7 @@ Expr Parser::expression(int min_precedence, Type* expected, Designator context) 
     if (!e.origin) e.origin = start;
     // Skip implicit calls for resolved routine addresses.
     if (!e.address) e = postfix(std::move(e), expected, context);
+    LiteralRun run{e};
     while (!done() && expr::precedence(pos) >= min_precedence) {
         At op = next();
         auto* uses = uses_in_statement;
@@ -1160,10 +1161,15 @@ Expr Parser::expression(int min_precedence, Type* expected, Designator context) 
             uses_in_statement = nullptr;
         Expr rhs = expression(expr::precedence(op) + 1);
         uses_in_statement = uses;
+        // A declared operator still gets the first chance to bind.
+        if (e.literal && rhs.literal && op->text() == "+" && !overloadable(op->text(), e.type, rhs.type) &&
+            run.append(*this, rhs)) continue;
+        run.finish(*this);
         if (e.prepared_call && rhs.constant && (op->text() == "shl" || op->text() == "shr"))
             e = prepared_unary(std::move(e), [&](Expr v) { return binary(op, std::move(v), rhs); });
         else e = binary(op, std::move(e), std::move(rhs));
     }
+    run.finish(*this);
     if (!e.origin) e.origin = start;
     return e;
 }

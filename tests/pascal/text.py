@@ -415,6 +415,23 @@ end.
     assert re.search(r"ps_concat<char>\(\{+(\w+)(,\1){5},?\}+\)", cpp), re.findall("ps_concat[^;]*", cpp)[-4:]
 
 
+def test_constant_text_runs(compiler, work):
+    check(compiler, work, """
+program Runs;
+{$mode objfpc}{$H+}
+const Prefix = '' + #65#66 + 'cd' + #0#69 + 'fg';
+var S: AnsiString; W: UnicodeString;
+begin
+  S := 'xy';
+  WriteLn(Length(Prefix), ' ', Ord(Prefix[5]), ' ', Prefix[8]);
+  WriteLn('ab' + 'cd' + 'ef' = 'abcdef', ' ', 'ab' + 'cd' + S + 'ef');
+  WriteLn(Concat('ab', 'cd', 'ef', S, 'gh'));
+  W := 'ab' + #$410#$411 + 'cd' + 'ef';
+  WriteLn(Length(W), ' ', Ord(W[3]), ' ', Ord(W[8]))
+end.
+""", "8 0 g\nTRUE abcdxyef\nabcdefxygh\n8 1040 102\n")
+
+
 def test_character_tables(compiler, work):
     # Initialize a character array constant from concatenated strings.
     check(compiler, work, """

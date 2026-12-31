@@ -862,6 +862,15 @@ struct LocalNames : Names {
     ~LocalNames() { c.names = outer; }
 };
 
+// Accumulate constant text in the left operand's buffer. Only the complete
+// result needs a C++ literal definition.
+struct LiteralRun {
+    Expr& left;
+    Type* type = nullptr;
+    bool append(Parser& p, const Expr& right, Type* target = nullptr);
+    void finish(Parser& p);
+};
+
 struct Parser {
     Compiler& c;
     Builtins& b;

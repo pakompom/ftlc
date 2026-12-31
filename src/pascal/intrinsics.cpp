@@ -930,8 +930,13 @@ Expr Builtin::concat() {
     Type* s = text_type();
     if (n == 1) return pure(s, as(0, s));
     Expr sum = std::move(args[0]);
-    for (usize i = 1; i < n; ++i)
+    LiteralRun run{sum};
+    for (usize i = 1; i < n; ++i) {
+        if (run.append(p, args[i], s)) continue;
+        run.finish(p);
         sum = p.concatenate(std::move(sum), std::move(args[i]), s, mode.delphi_order);
+    }
+    run.finish(p);
     return sum;
 }
 

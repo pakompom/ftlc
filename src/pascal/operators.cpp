@@ -219,11 +219,28 @@ Expr Parser::unary(At at, Expr e) {
     return e;
 }
 
+bool LiteralRun::append(Parser& p, const Expr& right, Type* target) {
+    if (!left.literal || !right.literal || !left.type->text() || !right.type->text() ||
+        left.is_type || right.is_type) return false;
+    type = target ? target : p.b.text_type(type ? type : left.type, right.type);
+    left.typed_text = !type->wide && (left.typed_text || right.typed_text);
+    left.text += right.text;
+    return true;
+}
+
+void LiteralRun::finish(Parser& p) {
+    if (!type) return;
+    Expr out = p.c.text(left.text);
+    out.typed_text = left.typed_text;
+    left = p.convert(std::move(out), type);
+    type = nullptr;
+}
+
 Expr Parser::concatenate(Expr left, Expr right, Type* t, bool delphi) {
-    if (left.literal && right.literal && left.type->text() && right.type->text()) {
-        Expr out = c.text(left.text + right.text);
-        out.typed_text = !t->wide && (left.typed_text || right.typed_text);
-        return convert(std::move(out), t);
+    LiteralRun run{left};
+    if (run.append(*this, right, t)) {
+        run.finish(*this);
+        return left;
     }
     // FPC reads a simple left variable last. It also evaluates two calls
     // right to left. The scheduler ignores this flag in longer joins.
