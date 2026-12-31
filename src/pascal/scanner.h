@@ -161,7 +161,7 @@ struct Scanner {
     explicit Scanner(const Options& o) : options(o) {}
     String find_unit(const String& name, const String& from, const Vec<String>& unit_dirs, const String& explicit_path = {});
     Scanned scan(const String& path);
-    Scanned scan_text(const String& path, const String& source, StringView dialect);
+    Scanned scan_text(const String& path, const String& source, StringView dialect, bool long_strings = true);
 };
 
 } // namespace Ftl::Pascal

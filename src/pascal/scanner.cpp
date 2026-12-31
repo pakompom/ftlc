@@ -1628,11 +1628,12 @@ String Scanner::find_unit(const String& name, const String& from, const Vec<Stri
     return {};
 }
 
-Scanned Scanner::scan_text(const String& path, const String& source, StringView dialect) {
+Scanned Scanner::scan_text(const String& path, const String& source, StringView dialect, bool long_strings) {
     Token start;
     start.file = &path;
     start.line = start.column = 1;
     scan_impl::State state(*this, start, dialect);
+    state.mode.long_strings = long_strings;
     state.file(path, source, 0);
     return std::move(state.result);
 }
@@ -1642,7 +1643,7 @@ Scanned Scanner::scan(const String& path) {
     auto* bytes = scan_impl::source_file(path, source);
     if (!bytes && Quiet::discard) throw Error{};
     if (!bytes) fatal_printf("cannot read Pascal file '%s'", path.c_str());
-    return scan_text(path, *bytes, options.mode);
+    return scan_text(path, *bytes, options.mode, options.long_strings);
 }
 
 } // namespace Ftl::Pascal

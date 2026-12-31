@@ -529,6 +529,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "\t(.pas, .pp, .p, .dpr or .lpr)\n"
      "-x pascal\ttreat a file with another extension as Pascal\n"
      "-Mdelphi\tDelphi mode (default), also -Mobjfpc and -Mfpc\n"
+     "-Sh, -Sh-\tdefault string to AnsiString or ShortString\n"
      "-Fu<dir>\tsearch for units in <dir>\n"
      "-Fi<dir>\tsearch for includes in <dir>\n"
      "-Fl<dir>\tsearch for libraries in <dir> (same as -L)\n"
@@ -962,9 +963,12 @@ bool pascal_option(Options& o, const String& a, int& i, int argc, char** argv) {
     else if (a.starts_with("-Fc")) {
         String cp = Ftl::Pascal::fold(a.substr(3));
         if (cp != "utf8" && cp != "utf-8") option_error("'%s': expected -FcUTF8", a.c_str());
-    } else if (a.starts_with("-M")) {
-        String mode = Ftl::Pascal::fold(a.substr(2));
+    } else if (a == "-Sh" || a == "-Sh+" || a == "-Sh-") {
+        p.long_strings = a != "-Sh-";
+    } else if (a.starts_with("-M") || a == "-S2") {
+        String mode = a == "-S2" ? "objfpc" : Ftl::Pascal::fold(a.substr(2));
         if (mode != "delphi" && mode != "objfpc" && mode != "fpc") return false;
+        p.long_strings = mode == "delphi";
         p.mode = std::move(mode);
     } else if (a.starts_with("-d") && !a.starts_with("-dump") && a != "-dynamiclib") {
         String d = value(2);

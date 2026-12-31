@@ -771,7 +771,7 @@ Expr Parser::primary(Type* expected, Designator context) {
         return e;
     }
     if (is("if") || is("case")) return expr::choice(*this, expected);
-    if (is("type") && peek(1) == "of") {
+    if ((is("type") && peek(1) == "of") || (is("string") && !at->mode.long_strings)) {
         Type* t = parse_type();
         Expr e(t, t->cpp);
         e.is_type = true;

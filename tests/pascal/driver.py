@@ -1678,3 +1678,15 @@ begin WriteLn('[', {$I %Build_Label%}, ']') end.
         if mode == ["--cache"]:
             stats = subprocess.check_output([compiler, "--cache=stats"], cwd=work, text=True)
             assert "1 of 4 lookups" in stats, stats
+
+
+def test_long_string_switch(compiler, work):
+    source = """program StringMode;
+uses Classes, Other;
+begin WriteLn(SizeOf(string), ' ', Other.Size, ' ', SizeOf(TStringList)) end.
+"""
+    files = {"other.pas": "unit Other; interface const Size = SizeOf(string); implementation end."}
+    check(compiler, work, source, "8 8 8\n", flags=("-S2", "-Sh"), files=files)
+    check(compiler, work, source, "256 256 8\n", flags=("-Sh", "-Mobjfpc"), files=files)
+    check(compiler, work, source, "256 256 8\n", flags=("-Sh-",), files=files)
+    check(compiler, work, "{$mode objfpc}\n" + source, "256 8 8\n", flags=("-Sh",), files=files)

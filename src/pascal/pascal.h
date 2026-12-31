@@ -8,6 +8,7 @@ namespace Ftl::Pascal {
 struct Options {
     Vec<String> unit_dirs, include_dirs, defines, undefines;
     String mode = "delphi";
+    bool long_strings = true;
     bool verbose = false;
     bool import_accessors = false;
     bool source_lines = false; // line numbers are part of the output, e.g. with -g
