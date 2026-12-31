@@ -339,6 +339,8 @@ var
 procedure Abort;
 procedure OutOfMemoryError;
 procedure FreeAndNil(var Obj);
+function IfThen<T>(Condition: Boolean; const Yes,No: T): T; overload;
+function EnsureOrder<T>(var A,B: T): Boolean;
 function IntToStr(Value: Int64): string; overload; external name 'ps_int_to_str';
 function IntToStr(Value: QWord): string; overload; external name 'ps_uint_to_str';
 function UIntToStr(Value: QWord): string; external name 'ps_uint_to_str';
@@ -1029,6 +1031,20 @@ function IntToHex(Value: Int64): string;
 begin Result := IntToHex(Value,16) end;
 function IntToHex(Value: QWord): string;
 begin Result := IntToHex(Value,16) end;
+function IfThen<T>(Condition: Boolean; const Yes,No: T): T;
+begin
+  if Condition then Result := Yes else Result := No
+end;
+function EnsureOrder<T>(var A,B: T): Boolean;
+var Temp: T;
+begin
+  Result := A > B;
+  if Result then begin
+    Temp := A;
+    A := B;
+    B := Temp
+  end
+end;
 function IntToHex(Value: Integer; Digits: Integer): string;
 begin Result := IntToHex(Int64(Cardinal(Value)),Digits) end;
 

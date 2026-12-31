@@ -159,3 +159,16 @@ begin
   WriteLn(Length(Wide), ' ', Length(Wide[1]), ' ', Ord(Wide[1][1]))
 end.
 """, '[-u][two words][abcx y][unfinished] 0 "\n2 3 945\n')
+
+
+def test_sysutils_generic_helpers(compiler, work):
+    check(compiler, work, """
+{$mode objfpc}{$H+}
+uses SysUtils;
+var A, B: string;
+begin
+  A := 'z'; B := 'a';
+  if not specialize EnsureOrder<string>(A,B) then Halt(1);
+  WriteLn(A,B,' ',specialize IfThen<string>(specialize EnsureOrder<string>(A,B),A,B))
+end.
+""", "az z\n")
