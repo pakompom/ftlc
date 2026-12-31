@@ -367,6 +367,24 @@ inline double ps_math_power(double base, double exponent) {
     return std::pow(base, exponent);
 }
 
+inline double ps_math_roundto(double x, int digits) {
+    // Scale by a positive power to avoid rounding a decimal fraction first.
+    if (digits < -308) return x;
+    double scale = ps_math_intpower(10, digits < 0 ? -digits : digits);
+    double units = digits < 0 ? x * scale : x / scale;
+    if (!(std::fabs(units) < 0x1p52)) return x;
+    double rounded = std::nearbyint(units);
+    return digits < 0 ? rounded / scale : rounded * scale;
+}
+
+inline double ps_pc_roundto(double x, int digits) {
+    // PC24 rounds the decimal step, the quotient and the product separately.
+    double step = ps_pc_intpower(10, digits);
+    double units = ps_pc_div(x, step);
+    if (!(std::fabs(units) < 0x1p52)) return x;
+    return ps_pc_mul(std::nearbyint(units), step);
+}
+
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
 extern std::uint32_t ps_randseed;
 #else

@@ -92,6 +92,24 @@ end.
     check(compiler, work, source, "16777217 16777217\n", flags=("-UFPC_USE_PC24_MATH",))
 
 
+def test_roundto_precision(compiler, work):
+    source = """
+program RoundDigits;
+uses Math;
+var X: Double; S: Single;
+begin
+  X := 12345.678875;
+  S := X;
+  Write(RoundTo(X,-4):0:4, ' ', RoundTo(X,-28) = X, ' ', RoundTo(S,-28) = S, ' ');
+  {$legacypc24 on}
+  WriteLn(RoundTo(X,-4):0:4)
+end.
+"""
+    check(compiler, work, source, "12345.6789 TRUE TRUE 12345.6787\n")
+    check(compiler, work, source, "12345.6787 TRUE TRUE 12345.6787\n", flags=("-dFPC_USE_PC24_MATH",))
+    check(compiler, work, source, "12345.6789 TRUE TRUE 12345.6789\n", flags=("-UFPC_USE_PC24_MATH",))
+
+
 def test_pc24_single_operands(compiler, work):
     check(compiler, work, """
 program single_precision;

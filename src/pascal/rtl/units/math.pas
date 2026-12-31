@@ -88,7 +88,7 @@ function Log10(X: Double): Double; external name 'ps_log10';
 function LogN(Base,X: Double): Double;
 function LnXP1(X: Double): Double; external name 'ps_log1p';
 function ExpM1(X: Double): Double; external name 'ps_expm1';
-function RoundTo(X: Double; Digits: Integer): Double; overload;
+function RoundTo(X: Double; Digits: Integer): Double; overload; external name 'ps_math_roundto';
 function RoundTo(X: Single; Digits: Integer): Single; overload;
 function Sign(X: Double): TValueSign; overload;
 function IfThen(Condition: Boolean; Yes: Integer; No: Integer = 0): Integer; overload;
@@ -550,20 +550,13 @@ begin
 end;
 function Mean(const Data: array of Integer): Double;
 begin if Length(Data) = 0 then Result := 0 else Result := SumInt(Data)/Length(Data) end;
-function RoundTo(X: Double; Digits: Integer): Double;
-// For negative Digits, scale by a positive power of ten to avoid
-// approximating the decimal fraction before rounding to even.
-var Units: Double;
-begin
-  Units := IntPower(10,Abs(Digits));
-  if Digits < 0 then Result := Round(X*Units)/Units else Result := Round(X/Units)*Units
-end;
 function RoundTo(X: Single; Digits: Integer): Single;
 // Single-precision scaling can move a value across a rounding midpoint.
-var Multiple: Single;
+var Multiple, Units: Single;
 begin
   Multiple := IntPower(10,Digits);
-  Result := Multiple*Round(X/Multiple)
+  Units := X/Multiple;
+  if Abs(Units) < 8388608 then Result := Multiple*Round(Units) else Result := X
 end;
 function RadToCycle(V: Single): Single;
 begin Result := V*(1/(2*Pi)) end;
