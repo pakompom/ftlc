@@ -163,9 +163,15 @@ type
     {$fatal unexpected record layout}
   {$ENDIF}
   TIndex = array[0..1] of TEntry;
-begin writeln(SizeOf(TIndex) - 2 * SizeOf(Pointer)) end.
+  {$packset 8}{$packenum 4}
+  TFlag = (A, B);
+  TFlags = set of TFlag;
+begin
+  writeln(SizeOf(TIndex) - 2 * SizeOf(Pointer));
+  writeln(SizeOf(TFlag), ' ', SizeOf(TFlags))
+end.
 """
-    check(compiler, work, source, "2\n")
+    check(compiler, work, source, "2\n4 8\n")
     reject(compiler, work, source.replace("1 + SizeOf", "2 + SizeOf"), "unexpected record layout")
 
 

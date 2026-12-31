@@ -26,7 +26,8 @@ struct Mode {
     bool raw_interfaces : 1 = false; // $INTERFACES CORBA
     bool pointer_to_procvar : 1 = true, duplicate_locals : 1 = true, repeat_forward : 1 = false;
     bool nested_comments : 1 = false, classic_procvars : 1 = true, objective_c : 1 = false, var_string_checks : 1 = true;
-    u8 alignment = 8, enum_size = 1, pack_set = 1;
+    u8 alignment = 8;
+    u8 enum_size : 4 = 1, pack_set : 4 = 1;
 
     u64 key() const {
         u64 bits = 0;
@@ -79,12 +80,14 @@ struct Token {
     const String* file = nullptr;
     u32 line = 0, column = 0;
     Mode mode;
-    TK kind = TK::End;
-    bool escaped = false, wide_text = false;
+    TK kind : 4 = TK::End;
+    bool escaped : 1 = false, wide_text : 1 = false;
 
     const String& text() const { return word->text; }
     const String& spelling() const { return word->spelling; }
 };
+
+static_assert(sizeof(Token) <= 32);
 
 struct Error {};
 [[noreturn]] void error(const Token& at, const String& message, const Token* related = nullptr,
