@@ -292,11 +292,11 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
     if (t->kind == Kind::Open || (t->kind == Kind::Dynamic && arg.array_constructor)) {
         if (a == c.b.set) return arg.array_constructor ? fit_list(p, arg, t) : Fit();
         if (arg.literal && a->str() && t->base->kind == Kind::Char && utf16_literal(arg.text).size() != 1) return preferred(Adapted);
-        if (a->array() && !a->packed && same_storage(a->base, t->base)) return Conversion{a->kind == Kind::Dynamic ? Rebuilt : Widened};
-        return same_storage(a, t->base) ? Fit(Conversion{Narrowed}) : Fit();
+        if (a->array() && !a->packed && same_storage(a->base, t->base, !delphi)) return Conversion{a->kind == Kind::Dynamic ? Rebuilt : Widened};
+        return same_storage(a, t->base, !delphi) ? Fit(Conversion{Narrowed}) : Fit();
     }
     // Equivalent representations include Double and Extended.
-    if (same_storage(a, t)) return Conversion{a->real() || a->str() ? None : Widened};
+    if (same_storage(a, t, !delphi)) return Conversion{a->real() || a->str() ? None : Widened};
     if (object_upcast(a, t)) {
         u32 generations = 1;
         for (Type* parent = a->base; parent && parent != t; parent = parent->base) ++generations;
@@ -507,7 +507,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
             else for (char ch : text.text) add(u8(ch));
             return {e, t, pass, Actual::Elements};
         }
-        if (same_storage(argument_type(p.c, e), t->base)) {
+        if (same_storage(argument_type(p.c, e), t->base, !p.pos->mode.delphi)) {
             if (e.lvalue) return {e, t, pass, Actual::Element};
             // A computed value needs backing storage for a one-element open array.
             Expr item = p.convert(std::move(e), t->base);
@@ -517,13 +517,13 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
             e.rest.edit().items.push_back(std::move(item));
             return {e, t, pass, Actual::Elements};
         }
-        if (!e.type->array() || e.type->packed || !same_storage(e.type->base, t->base))
+        if (!e.type->array() || e.type->packed || !same_storage(e.type->base, t->base, !p.pos->mode.delphi))
             error(*at, "expected an open array of '" + display_type(t->base) + "'", param->at, "parameter declared here");
         if (e.slice) return {e, t, pass, Actual::Slice};
         return {e, t, pass, e.type->kind == Kind::Dynamic ? Actual::Dynamic : Actual::Array};
     }
     if (ref) {
-        if (same_storage(e.type, t) || (e.type->cpp == t->cpp && renamed(e.type, t)) || (t->object_type && object_upcast(e.type, t)) ||
+        if (same_storage(e.type, t, !p.pos->mode.delphi) || (e.type->cpp == t->cpp && renamed(e.type, t)) || (t->object_type && object_upcast(e.type, t)) ||
             (t == p.b.binary_file && e.type->kind == Kind::BinaryFile))
             return {e, t, pass, Actual::Variable};
         if (e.type->kind == Kind::Untyped || aliasable(p, e.type, t) || part_of(e.type, t) || renamed(e.type, t)) return {e, t, pass, Actual::Reinterpret};

@@ -443,7 +443,7 @@ inline bool compatible_ordinal(Type* a, Type* b) {
 
 // Var parameters alias their caller's storage. Equal byte counts alone
 // cannot establish type identity (e.g. Single, Integer and Cardinal).
-bool same_storage(Type* a, Type* b);
+bool same_storage(Type* a, Type* b, bool structural_arrays = false);
 bool inherits(Type* source, Type* target, u32 limit = UINT32_MAX);
 bool implements(Type* t, Type* iface, u32 limit = UINT32_MAX);
 bool character_array(const Type* t);

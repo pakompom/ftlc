@@ -5,7 +5,7 @@
 
 namespace Ftl::Pascal {
 
-bool same_storage(Type* a, Type* b) {
+bool same_storage(Type* a, Type* b, bool structural_arrays) {
     if (a == b) return true;
     if (a->kind != b->kind) return false;
     if (a->kind == Kind::Proc)
@@ -13,7 +13,13 @@ bool same_storage(Type* a, Type* b) {
                matching(a->params, b->params) && same_storage(a->result, b->result);
     if (a->kind == Kind::Pointer || a->kind == Kind::ClassRef ||
         a->kind == Kind::BinaryFile || a->kind == Kind::Open) return a->base == b->base;
-    if (a->kind == Kind::Dynamic) return same_storage(a->base, b->base) || renamed(a->base, b->base);
+    if (a->kind == Kind::Array) {
+        // Only FPC and ObjFPC assignments and arguments compare fixed arrays by shape.
+        if (!structural_arrays || a->low != b->low || a->high != b->high || a->cpp != b->cpp) return false;
+        if (a->index != b->index && (!a->index || !b->index || !compatible_ordinal(a->index, b->index))) return false;
+    }
+    if (a->kind == Kind::Array || a->kind == Kind::Dynamic)
+        return same_storage(a->base, b->base, structural_arrays) || renamed(a->base, b->base);
     if (a->kind == Kind::Set)
         return a->low == b->low && a->high == b->high && a->cpp == b->cpp && compatible_ordinal(a->base, b->base);
     if (a->kind == Kind::ShortString) return a->bytes == b->bytes;
@@ -429,12 +435,11 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         for (const Expr& item : e.rest->items) items.push_back(item.code);
         return result(cpp::braces(t, items));
     }
-    // Fixed arrays use nominal typing. Open array conversions occur at the call site.
-    if (!cast && t->kind == Kind::Array && from->kind == Kind::Array) invalid();
+    if (!cast && (t->kind == Kind::Array || t->kind == Kind::Dynamic) && t->kind == from->kind &&
+        !same_storage(t, from, !pos->mode.delphi)) invalid();
     // Truncate or zero-pad text to the array length.
     if (!cast && character_array(t) && (from->str() || (from->kind == Kind::Char && (e.constant || !(from->wide || t->base->wide)))))
         return result(cpp::compute("ps_char_array<" + t->cpp + ">", {convert_impl::typed_string(c, e, t->base->wide)}));
-    if (!cast && t->kind == Kind::Dynamic && from->kind == Kind::Dynamic && !same_storage(t, from)) invalid();
     if (!cast && t->kind == Kind::Array && from->kind == Kind::Pointer && from->base && same_storage(from->base, t->base))
         return result(cpp::prefix('*', cpp::pointer_cast(t, e.code)));
     if (t->kind == Kind::Set && from->kind == Kind::Set) {

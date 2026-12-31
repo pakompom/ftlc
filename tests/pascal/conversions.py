@@ -73,6 +73,35 @@ begin x := y end.
 """, "incompatible types")
 
 
+def test_fixed_array_compatibility(compiler, work):
+    check(compiler, work, """
+program Shape;
+{$mode objfpc}
+type A = array[0..3] of Boolean;
+     B = array[0..3] of Boolean;
+var X: A; Y: B; Rows: array[1..3,0..3] of Boolean;
+procedure SetBit(var V: B);
+begin V[1] := True end;
+procedure Show(const V: array of A);
+begin WriteLn(Length(V), ' ', V[0,1], ' ', V[0,2]) end;
+begin
+  SetBit(X);
+  Y := X;
+  Y[2] := True;
+  Rows[1] := Y;
+  Show(Rows);
+  Show(Y)
+end.
+""", "3 TRUE TRUE\n1 TRUE TRUE\n")
+    for other in ("array[1..4] of Boolean", "array[0..3] of Byte", "array[TIndex] of Boolean"):
+        reject(compiler, work, f"""
+{{$mode objfpc}}
+type TIndex = (First, Second, Third, Last);
+var X: array[0..3] of Boolean; Y: {other};
+begin X := Y end.
+""", "incompatible types")
+
+
 def test_dynamic_array_identity(compiler, work):
     for flags in ((), ("--separate",)):
         check(compiler, work, """
