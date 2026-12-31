@@ -341,6 +341,23 @@ end.
            "expected writable assignment target")
 
 
+def test_untyped_address_dereference(compiler, work):
+    source = """
+program Unaligned;
+{$mode objfpc}{$T+}
+var B: array[0..9] of Byte;
+begin
+  Int64(Addr(B[2])^) := $1234567876543210;
+  WriteLn(B[2], ' ', B[9], ' ', Int64(Addr(B[2])^))
+end.
+"""
+    expected = "16 18 1311768466852950544\n"
+    check(compiler, work, source, expected)
+    typed = source.replace("Addr(B[2])", "(@B[2])")
+    reject(compiler, work, typed, "expected writable assignment target")
+    check(compiler, work, typed.replace("$T+", "$T-"), expected)
+
+
 def test_pointer_to_pchar(compiler, work):
     check(compiler, work, """
 {$mode objfpc}

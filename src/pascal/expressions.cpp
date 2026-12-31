@@ -291,7 +291,7 @@ static Expr selected_type(Type* t) {
 }
 
 static Expr dereference(Parser& p, const Expr& e) {
-    Type* t = e.type->base;
+    Type* t = e.untyped_address ? p.b.untyped : e.type->base;
     if (e.is_type) return selected_type(t);
     Expr ref(t, t == p.b.untyped ? cpp::prefix('*', cpp::cast("unsigned char*", e.code)) : cpp::deref(e.code), true);
     ref.accessor_cost = min(255u, e.scalar_cost() + 1);
