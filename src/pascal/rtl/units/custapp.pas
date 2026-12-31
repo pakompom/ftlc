@@ -32,7 +32,8 @@ type
     function CheckOptions(const ShortOpts, LongOpts: string; AllErrors: Boolean = False): string; overload;
     function CheckOptions(const ShortOpts: string; const LongOpts: array of string;
                           AllErrors: Boolean = False): string; overload;
-    function GetNonOptions(const ShortOpts: string; const LongOpts: array of string): TStringArray;
+    function GetNonOptions(const ShortOpts: string; const LongOpts: array of string): TStringArray; overload;
+    procedure GetNonOptions(const ShortOpts: string; const LongOpts: array of string; NonOptions: TStrings); overload;
     property CaseSensitiveOptions: Boolean read CaseSensitiveLongOptions write SetCaseSensitiveOptions;
     property ExeName: string read GetExeName;
     property Terminated: Boolean read FTerminated;
@@ -221,6 +222,15 @@ function TCustomApplication.GetNonOptions(const ShortOpts: string; const LongOpt
 var Errors: string;
 begin
   Errors := ParseOptions(ShortOpts,LongOpts,True,Result);
+  if Errors <> '' then raise EListError.Create(Errors)
+end;
+procedure TCustomApplication.GetNonOptions(const ShortOpts: string; const LongOpts: array of string;
+                                           NonOptions: TStrings);
+var Args: TStringArray; Errors: string; I: Integer;
+begin
+  Errors := ParseOptions(ShortOpts,LongOpts,True,Args);
+  if NonOptions <> nil then
+    for I := 0 to High(Args) do NonOptions.Add(Args[I]);
   if Errors <> '' then raise EListError.Create(Errors)
 end;
 end.

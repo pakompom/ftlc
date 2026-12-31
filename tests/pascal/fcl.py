@@ -42,6 +42,28 @@ end.
     check(compiler, work, source, "Option at position 1 needs an argument : n\n", args=['-n'])
 
 
+def test_nonoption_list(compiler, work):
+    source = """
+program NonOptions;
+{$mode objfpc}{$H+}
+uses Classes, SysUtils, CustApp;
+var Files: TStringList;
+begin
+  Files := TStringList.Create;
+  Files.Add('existing');
+  with TCustomApplication.Create(nil) do
+  try
+    try GetNonOptions('qn:', ['quiet','name:'], Files)
+    except on EListError do WriteLn('error') end;
+    Write(Files.Text)
+  finally Free; Files.Free end
+end.
+"""
+    check(compiler, work, source, "existing\nfirst\nlast\n", args=['first', '-n', 'value', 'last'])
+    check(compiler, work, source, "error\nexisting\nfirst\nlast\n",
+          args=['first', '-x', 'last'], flags=['--separate'])
+
+
 def test_option_case(compiler, work):
     check(compiler, work, """
 program Options;
