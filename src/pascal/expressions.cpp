@@ -240,6 +240,7 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
         e.rest.edit().receiver = base.lvalue && owner->by_address() ? base.target() : base.code;
     }
     e.receiver_value = owner->by_address() && !base.lvalue && !base.is_type && !base.is_constant();
+    e.nil_receiver = base.numeric_address && !base.value;
     e.owner = owner;
     e.type_receiver = base.is_type;
     if (owner->kind == Kind::Record) e.storage = base.storage;

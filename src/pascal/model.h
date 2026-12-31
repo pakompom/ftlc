@@ -152,6 +152,7 @@ struct ExprInfo {
     bool is_type : 1 = false;
     bool kept : 1 = false; // part of a temporary that lives until the routine returns
     bool receiver_value : 1 = false; // the receiver is a temporary that is passed by address
+    bool nil_receiver : 1 = false;
     bool inherited : 1 = false;
     bool bound_routine : 1 = false;
     bool indexed_accessor : 1 = false;

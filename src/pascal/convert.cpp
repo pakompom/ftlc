@@ -214,8 +214,10 @@ static Code typed_string(Compiler& c, const Expr& e, Type* to) {
 
 static Code method_value(Routine* r, const Expr& e, StringView type) {
     Code self = e.rest->receiver ? e.rest->receiver : cpp::name("ps_self");
-    if (r->class_method && e.owner && e.owner->kind == Kind::Class) self = cpp::compute("ps_class", {self});
-    else if (!r->class_method && r->owner->record_receiver() && !cpp::is(self, "ps_self")) self = cpp::receiver(self);
+    if (r->class_method && e.owner && e.owner->kind == Kind::Class) {
+        // A nonvirtual class callback can carry an explicitly nil Self.
+        if (!e.nil_receiver || r->slot >= 0) self = cpp::compute("ps_class", {self});
+    } else if (!r->class_method && r->owner->record_receiver() && !cpp::is(self, "ps_self")) self = cpp::receiver(self);
     Code fn = cpp::cast("PsCode", cpp::address(cpp::name(r)));
     if (r->slot >= 0 && !e.inherited) {
         bool iface = r->owner->kind == Kind::Interface;

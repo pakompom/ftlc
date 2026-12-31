@@ -460,6 +460,8 @@ end.
     for mode in MODES:
         prefix = "@" if mode == "-Mobjfpc" else ""
         check(compiler, work, source % (prefix + "B.Get"), "42\n", flags=[mode])
+        check(compiler, work, source.replace("Self = TBox", "Self = nil") % (prefix + "TBox(nil).Get"),
+              "42\n", flags=[mode])
         reject(compiler, work, source % (prefix + "TBox.Instance"), "incompatible signature", flags=[mode])
 
 
