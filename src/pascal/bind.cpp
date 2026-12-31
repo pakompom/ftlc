@@ -883,6 +883,8 @@ void Compiler::setup() {
     bind(b.shortstr, {"shortstring"});
     bind(b.ptr, {"pointer","codepointer"});
     bind(b.pchar, {"pchar","pansichar","putf8char","makeintresource"});
+    Type* argv_type = pointer(b.pchar, true);
+    bind(argv_type, {"ppchar","ppansichar"});
     bind(b.pwide, {"pwidechar","punicodechar"});
     bind(scalar(Kind::Opaque,"PsCritical",8), {"trtlcriticalsection"});
     b.text_file = scalar(Kind::TextFile,"PsFile",920);
@@ -903,6 +905,8 @@ void Compiler::setup() {
     var("randseed", b.u32, "ps_randseed");
     var("exitcode", b.i32, "ps_exitcode");
     var("exitproc", b.ptr, "ps_exitproc");
+    var("argc", b.i32, "ps_argc");
+    var("argv", argv_type, "ps_argv");
     var("filemode", b.u8, "ps_filemode");
     var("defaultsystemcodepage", b.u16, "ps_default_codepage");
     for (auto* name : {"input","stdin"}) var(name, b.text_file, "ps_input");

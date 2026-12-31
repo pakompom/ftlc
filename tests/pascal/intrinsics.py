@@ -37,6 +37,20 @@ end.
           args=("two words",))
 
 
+def test_argument_vector(compiler, work):
+    check(compiler, work, """
+program CommandLine;
+var Args: PPAnsiChar; Temp: PChar;
+begin
+  Args := System.ArgV;
+  Temp := Args[1];
+  Args[1] := Args[2];
+  Args[2] := Temp;
+  WriteLn(ArgC, ' ', ParamStr(1), ' ', ParamStr(2), ' ', ArgV[ArgC] = nil)
+end.
+""", "3 two one TRUE\n", args=("one", "two"))
+
+
 def test_format_qualifier_order(compiler, work):
     check(compiler, work, """
 program Qualifiers;

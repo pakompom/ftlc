@@ -219,8 +219,6 @@ type
   PCodePointer = ^CodePointer;
   CodePtrInt = PtrInt;
   CodePtrUInt = PtrUInt;
-  PPChar = ^PChar;
-  PPAnsiChar = ^PAnsiChar;
   PPWideChar = ^PWideChar;
   UCS4Char = 0..$10FFFF;
   PUCS4Char = ^UCS4Char;
