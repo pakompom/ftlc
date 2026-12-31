@@ -455,6 +455,8 @@ function ChangeFilePath(const Name,Path: string): string;
 function ForceDirectories(const Path: string): Boolean;
 function GetTempDir(Global: Boolean = False): string;
 function GetUserDir: string;
+function ApplicationName: string;
+function GetAppConfigDir(Global: Boolean): string;
 function FindFirst(const Pattern: string; Attr: Integer; out Entry: TSearchRec): Integer; overload;
 function FindNext(var Entry: TSearchRec): Integer; overload;
 procedure FindClose(var Entry: TSearchRec); overload;
@@ -1504,6 +1506,17 @@ begin
 end;
 function GetUserDir: string;
 begin Result := IncludeTrailingPathDelimiter(GetEnvironmentVariable('HOME')) end;
+function ApplicationName: string;
+begin Result := ChangeFileExt(ExtractFileName(ParamStr(0)), '') end;
+function GetAppConfigDir(Global: Boolean): string;
+begin
+  if Global then Result := '/etc'
+  else begin
+    Result := GetEnvironmentVariable('XDG_CONFIG_HOME');
+    if Result = '' then Result := GetUserDir + '.config'
+  end;
+  Result := IncludeTrailingPathDelimiter(Result) + ApplicationName + '/'
+end;
 function FindFirst(const Pattern: string; Attr: Integer; out Entry: TSearchRec): Integer;
 begin
   Entry.FindHandle := OpenSearch(Pattern,Attr);
