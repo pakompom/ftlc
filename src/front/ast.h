@@ -810,6 +810,7 @@ struct Program {
         return nullptr;
     }
     Vec<Var*> global_aliases;
+    Vec<Pair<Var*, usize>> asm_offsets;
     Vec<Pair<Func*, Var*>> weak_addrs;
     Vec<Pair<Var*, u32>> section_vars;
     i64 fn_ids = 0, first_fn_id = 0;

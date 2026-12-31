@@ -521,6 +521,7 @@ class Lowerer {
         // forks. Even a redundant store would copy the surrounding page.
         for (usize k = 0; k < prog.globals.size(); ++k)
             if (prog.globals[k]->id != i32(k)) prog.globals[k]->id = i32(k);
+        for (auto [v, at] : prog.asm_offsets) sh.section_at[v] = i64(at);
         for (Var* v : prog.global_aliases) {
             Var* t = v->alias;
             while (t->alias) t = t->alias;
@@ -568,8 +569,11 @@ class Lowerer {
                     std::memcpy(gl.data.data() + r.offset, &v, target_ptr_size);
                     continue;
                 }
+                i64 addend = r.addend;
+                if (r.target && r.target->alias && !sh.section_at.empty())
+                    if (auto it = sh.section_at.find(r.target); it != sh.section_at.end()) addend += it->second;
                 gl.relocs.push_back(
-                    {r.offset, r.target ? -1 : r.string_index, r.target ? r.target->id : -1, r.addend}
+                    {r.offset, r.target ? -1 : r.string_index, r.target ? r.target->id : -1, addend}
                 );
                 if (!r.target) mod.string_used[r.string_index] = true;
             }

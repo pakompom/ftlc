@@ -5357,7 +5357,8 @@ void Parser::file_scope_asm() {
             if (d.starts_with("lea"))
                 if (usize at = st.find("(%rip)"); at != StringView::npos)
                     addressed.emplace(trim(st.substr(sp, at - sp)));
-            if (sp != StringView::npos && (d == ".globl" || d == ".global" || d == ".weak"))
+            if (sp != StringView::npos &&
+                (d == ".globl" || d == ".global" || d == ".weak" || (target_os_macos && d == ".private_extern")))
                 for (StringView n : asm_split(trim(st.substr(sp, st.find('#') - sp)), ','))
                     if (!trim(n).empty()) {
                         globals.emplace(trim(n));
@@ -5373,16 +5374,22 @@ void Parser::file_scope_asm() {
     usize refs_from = 0;
     Vec<u8> bytes;
     u32 align = 1, pending_align = 1;
-    bool blob = false;
+    bool blob = false, incbin = false;
+    auto c_name = [&](const String& label) {
+        StringView n = label;
+        if (target_os_macos && globals.contains(label) && n.starts_with('_')) n.remove_prefix(1);
+        return interner().intern(n);
+    };
     enum Sec : u8 { Unset, Text, Data, Skip } sec = Unset, prev = Unset, unset_as = Unset;
     bool tls = false;
     Vec<Sec> pushed;
     Vec<String> unset_labels;
     auto flush = [&] {
+        bool packed = exchange(incbin, false);
         if (block_labels.empty()) return name.clear(), bytes.clear(), af.data_refs.resize(refs_from);
         bool after_blob = exchange(blob, blob || !bytes.empty()) && bytes.empty();
         Var* g = nullptr;
-        u32 sym = visible(name) ? interner().intern(name) : 0;
+        u32 sym = visible(name) ? c_name(name) : 0;
         if (sym && !unit_hidden_vars_.empty() && !lookup(sym))
             if (Var* h = unhide_var(sym)) declare(sym, EntryKind::Var, h, 0, loc);
         const Entry* e = sym ? lookup(sym) : nullptr;
@@ -5416,7 +5423,9 @@ void Parser::file_scope_asm() {
         if (!g) {
             bool vis = visible(name);
             Type* ty = Types::array(char_type, i64(bytes.size()));
-            g = new_global(vis ? name : name + ".asm" + std::to_string(file), ty);
+            g = new_var(vis ? c_name(name) : interner().intern(name + ".asm" + std::to_string(file)), ty);
+            g->global = true;
+            prog_.globals.push_back(g);
             if (after_blob) asm_end_labels_.push_back(g);
             asm_blobs_.insert(g);
             g->tls = tls;
@@ -5428,10 +5437,33 @@ void Parser::file_scope_asm() {
                 et->align = align;
                 g->ty = Types::array(et, i64(g->cdata().size()));
             }
-            if (vis) declare(interner().intern(name), EntryKind::Var, g, 0, loc);
+            if (vis) declare(g->name, EntryKind::Var, g, 0, loc);
         }
         if (weaks.contains(name)) asm_weak_vars_.insert(g);
-        for (auto& [l, off] : block_labels) af.data[l] = {g, off};
+        if (parse_setup.native_object && globals.contains(name)) g->external = true, g->link_name = g->name;
+        for (auto& [l, off] : block_labels) {
+            af.data[l] = {g, off};
+            if (!packed || l == name || !visible(l)) continue;
+            // Keep each label at its byte offset, including a label immediately
+            // after the file. Separate globals can be padded, reordered or dropped.
+            u32 id = c_name(l);
+            Var* v;
+            if (const Entry* old = lookup(id); old && old->kind == EntryKind::Var) {
+                v = static_cast<Var*>(old->p);
+                if (v->has_init) fatal(loc, "file-scope asm: multiple definition of '{}'", l);
+                std::erase(prog_.globals, v);
+                v->undefined = false;
+            } else {
+                v = new_var(id, Types::array(char_type, 0));
+                v->global = true;
+                declare(id, EntryKind::Var, v, 0, loc);
+                asm_blobs_.insert(v);
+            }
+            v->has_init = true;
+            v->alias = g;
+            prog_.global_aliases.push_back(v);
+            prog_.asm_offsets.push_back({v, off});
+        }
         for (usize k = refs_from; k < af.data_refs.size(); ++k) af.data_refs[k].in = g;
         refs_from = af.data_refs.size();
         block_labels.clear();
@@ -5517,6 +5549,10 @@ void Parser::file_scope_asm() {
         code_lines.push_back(loc.line);
     };
     auto data_label = [&](const String& l) {
+        if (!name.empty() && incbin) {
+            block_labels.push_back({l, bytes.size()});
+            return;
+        }
         if (!name.empty() && bytes.empty() && visible(l)) {
             if (visible(name) && !globals.contains(l)) {
                 block_labels.push_back({l, 0});
@@ -5647,7 +5683,8 @@ void Parser::file_scope_asm() {
         if (dir == ".end") break;
         if (dir == ".intel_syntax") fatal_unsupported(loc, Unsupported::intel_syntax);
         if (dir == ".ftl_assembly_file" || dir == ".global" || dir == ".globl" || dir == ".type" || dir == ".size"
-            || dir == ".local" || dir == ".symver" || dir.starts_with(".cfi_") || dir == ".file" || dir == ".loc"
+            || (target_os_macos && dir == ".private_extern") || dir == ".local" || dir == ".symver"
+            || dir.starts_with(".cfi_") || dir == ".file" || dir == ".loc"
             || dir == ".ident" || dir == ".hidden" || dir == ".internal" || dir == ".protected" || dir == ".weak"
             || dir == ".extern" || dir == ".att_syntax" || dir == ".code64" || sec == Skip) {
             continue;
@@ -5708,6 +5745,7 @@ void Parser::file_scope_asm() {
             bytes.resize(size_arg(a[1]));
             flush();
         } else if (dir == ".incbin") {
+            incbin = true;
             String path = quoted(arg);
             int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
             struct stat st = {};

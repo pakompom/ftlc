@@ -76,3 +76,30 @@ def test_link(compiler, work):
     (work / "probe.c").write_text("int read_slot(int i) { return i+11; }")
     install(3)
     build(0, 11)
+
+
+def test_embedded_data_labels(compiler, work):
+    (work / "bytes.c").write_text(r"""
+#include <stdint.h>
+#include <stdio.h>
+#ifdef __APPLE__
+#define SECTION ".section __TEXT,__const\n"
+#define LABEL(x) ".private_extern _" #x "\n_" #x ":\n"
+#else
+#define SECTION ".section .rodata\n"
+#define LABEL(x) ".globl " #x "\n.hidden " #x "\n" #x ":\n"
+#endif
+__asm__(SECTION ".balign 16\n"
+        LABEL(begin_data) ".incbin \"data.bin\"\n"
+        LABEL(end_data) ".byte 0\n.balign 16\n.text\n");
+extern const unsigned char begin_data[], end_data[];
+static const struct { const unsigned char *first, *last; } block = {begin_data, end_data};
+void show(void) {
+    printf("%d %d %d %d\n", (int)((uintptr_t)begin_data % 16), (int)(end_data - begin_data),
+           (int)(block.last - block.first), block.last[-1]);
+}
+""")
+    (work / "main.c").write_text("void show(void); int main(void) { show(); }\n")
+    for data, compiled in ((b"abc", 2), (b"abcde", 1)):
+        (work / "data.bin").write_bytes(data)
+        check(compiler, work, ["main.c", "bytes.c"], compiled, f"0 {len(data)} {len(data)} {data[-1]}\n")
