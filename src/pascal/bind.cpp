@@ -832,8 +832,15 @@ void Compiler::setup() {
     b.dbl = scalar(Kind::Float, "double", 8);
     b.extended = scalar(Kind::Float, "double", 8);
     b.extended->extended = true;
-    b.str = type(Kind::String, nullptr, "PsStr");
-    b.str->base = b.ch;
+    auto byte_string = [&](u16 page) {
+        auto* t = type(Kind::String, nullptr, "PsStr");
+        t->base = b.ch;
+        t->code_page = page;
+        return t;
+    };
+    b.str = byte_string(0);
+    b.utf8 = byte_string(cp_utf8);
+    b.raw = byte_string(cp_none);
     b.wide = type(Kind::String, nullptr, "PsWide");
     b.wide->base = b.wch;
     b.wide->wide = true;
@@ -878,7 +885,9 @@ void Compiler::setup() {
     bind(pointer(b.variant, true), {"pvariant","polevariant"});
     // Comp is a floating-point type only on x87.
     bind(scalar(Kind::Int, "int64_t", 8), {"comp"});
-    bind(b.str, {"string","ansistring","utf8string","rawbytestring"});
+    bind(b.str, {"string","ansistring"});
+    bind(b.utf8, {"utf8string"});
+    bind(b.raw, {"rawbytestring"});
     bind(b.wide, {"widestring","unicodestring"});
     b.shortstr = scalar(Kind::ShortString, "PsShort<255>", 256);
     b.shortstr->base = b.ch;
@@ -911,6 +920,7 @@ void Compiler::setup() {
     var("argc", b.i32, "ps_argc");
     var("argv", argv_type, "ps_argv");
     var("filemode", b.u8, "ps_filemode");
+    var("defaultunicodecodepage", b.u16, "ps_unicode_codepage");
     var("defaultsystemcodepage", b.u16, "ps_default_codepage");
     for (auto* name : {"input","stdin"}) var(name, b.text_file, "ps_input");
     var("output", b.text_file, "ps_output");
@@ -956,8 +966,8 @@ void Compiler::setup() {
     number("maxint", b.i32, 2147483647);
     number("maxlongint", b.i32, 2147483647);
     number("maxword", b.u16, 65535);
-    number("cp_utf8", b.u16, 65001);
-    number("cp_none", b.u16, 65535);
+    number("cp_utf8", b.u16, cp_utf8);
+    number("cp_none", b.u16, cp_none);
     number("maxbyte", b.u8, 255);
     number("maxshortint", b.i8, 127);
     number("maxsmallint", b.i16, 32767);

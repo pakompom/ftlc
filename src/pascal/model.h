@@ -67,6 +67,7 @@ enum class Kind : u8 {
     Record, Class, ClassRef, Interface, Array, Dynamic, Open, Set, Proc, Opaque, Nil, Forward, Helper,
     Generic, Variant, TextFile, BinaryFile
 };
+constexpr u16 cp_utf8 = 65001, cp_none = 65535;
 enum class Role : u8 { Type, Var, Const, Routine, Field, Property, Result, Unit, Intrinsic, Label };
 enum class Visibility : u8 { Public, Published, Private, Protected, StrictPrivate, StrictProtected };
 enum class Convention : u8 { Default, Register, Stdcall, Pascal, Cdecl, Cppdecl, Safecall, Syscall };
@@ -289,6 +290,7 @@ struct Type {
     i64 low = 0, high = 0;
     i64 bytes = 0;
     int first_bit = 0; // lowest ordinal represented in set storage
+    u16 code_page = 0; // 0 selects the default system code page
     u8 element_bits = 0; // zero for individually addressable elements
     bool uns = false, packed = false, wide = false, extended = false;
     bool currency = false; // Float with four fixed decimals, stored as an integer
@@ -351,6 +353,7 @@ struct Type {
     bool contains_file() const;
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
     bool real() const { return kind == Kind::Float; }
+    bool byte_string() const { return kind == Kind::String && !wide; }
     bool str() const { return kind == Kind::String || kind == Kind::ShortString; }
     bool characters() const { return (kind == Kind::Pointer || kind == Kind::Array) && !element_bits && base && base->kind == Kind::Char; }
     bool text() const { return str() || kind == Kind::Char || characters(); }
@@ -632,12 +635,17 @@ struct Module : Names {
 };
 
 struct Builtins {
-    Type *nothing, *untyped, *nil, *boolean, *ch, *wch, *str, *shortstr, *wide, *ptr, *pchar, *pwide;
+    Type *nothing, *untyped, *nil, *boolean, *ch, *wch, *str, *utf8, *raw, *shortstr, *wide, *ptr, *pchar, *pwide;
     Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended, *currency;
     Type *object, *metaclass, *vararg, *set, *text_file, *binary_file, *pending_type;
     Type *variant;
     Type *guid, *iinterface; // declared in System
     Type* objc_id;
+    Type* text_type(const Type* left, const Type* right) const {
+        if (left->wide_text() || right->wide_text()) return wide;
+        if (left->code_page == cp_utf8 || right->code_page == cp_utf8) return utf8;
+        return left->code_page == cp_none ? raw : str;
+    }
     bool objc_conversion(const Type* a, const Type* b) const {
         return (a == objc_id && !b->objc_name.empty()) || (b == objc_id && !a->objc_name.empty());
     }

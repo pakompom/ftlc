@@ -186,7 +186,8 @@ static Code widened(Compiler& c, Code x) {
     return cpp::join(parts[0], parts[1], true, true);
 }
 
-static Code typed_string(Compiler& c, const Expr& e, bool wide) {
+static Code typed_string(Compiler& c, const Expr& e, Type* to) {
+    bool wide = to->wide;
     Type* from = e.type;
     if (e.literal && wide) {
         return c.literal(utf16_literal(e.text));
@@ -203,10 +204,12 @@ static Code typed_string(Compiler& c, const Expr& e, bool wide) {
             args = {cpp::query(code, "data"), cpp::name(std::to_string(from->high - from->low + 1))};
         code = input_wide ? cpp::compute("PsWide", args) : cpp::compute("PsStr", args);
     }
-    if (wide && !input_wide)
+    if (input_wide == wide) return code;
+    if (wide) {
         if (Code direct = widened(c, code)) return direct;
-    if (input_wide != wide) code = wide ? cpp::compute("PsWide", {code}) : cpp::compute("ps_narrow", {code});
-    return code;
+        return cpp::compute("PsWide", {code});
+    }
+    return to->code_page == cp_utf8 ? cpp::compute("ps_utf8_encode", {code}) : cpp::compute("ps_narrow", {code});
 }
 
 static Code method_value(Routine* r, const Expr& e, StringView type) {
@@ -442,7 +445,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         !same_storage(t, from, !pos->mode.delphi)) invalid();
     // Truncate or zero-pad text to the array length.
     if (!cast && character_array(t) && (from->str() || (from->kind == Kind::Char && (e.constant || !(from->wide || t->base->wide)))))
-        return result(cpp::compute("ps_char_array<" + t->cpp + ">", {convert_impl::typed_string(c, e, t->base->wide)}));
+        return result(cpp::compute("ps_char_array<" + t->cpp + ">", {convert_impl::typed_string(c, e, t->base)}));
     if (!cast && t->kind == Kind::Array && from->kind == Kind::Pointer && from->base && same_storage(from->base, t->base))
         return result(cpp::prefix('*', cpp::pointer_cast(t, e.code)));
     if (t->kind == Kind::Set && from->kind == Kind::Set) {
@@ -452,7 +455,16 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     }
     if (t->str()) {
         if (from->text()) {
-            Code code = convert_impl::typed_string(c, e, t->wide);
+            if (t->byte_string() && from->byte_string()) {
+                // RawByteString preserves the original handle, including the
+                // code page. A raw cast of a literal keeps its declared type.
+                if (t->code_page == cp_none || from->code_page == cp_none || t->code_page == from->code_page || e.literal) {
+                    if (!(cast && e.literal && t->code_page == cp_none)) e.type = t;
+                    return e;
+                }
+                return result(t->code_page == cp_utf8 ? cpp::compute("ps_utf8_encode", {e.code}) : cpp::compute("ps_narrow", {e.code}));
+            }
+            Code code = convert_impl::typed_string(c, e, t);
             if (t->kind == Kind::ShortString) code = cpp::make(t, {code});
             Expr r = result(code);
             r.literal = e.literal;

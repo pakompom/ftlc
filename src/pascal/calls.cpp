@@ -109,6 +109,11 @@ static Fit fit_text(const Expr& arg, Type* a, Type* t) {
             default: return {};
         }
     };
+    // An untyped literal can match any byte string. For a typed value,
+    // prefer preserving the bytes to converting the code page.
+    if (from == Text::Narrow && to == Text::Narrow && a->code_page != t->code_page &&
+        (!arg.literal || arg.typed_text))
+        return Conversion{None, t->code_page == cp_none ? 1u : 2u};
     if (arg.literal && a->str() && !a->wide) {
         // Prefer Char over WideChar for single-character literals.
         if (to == Text::Char || to == Text::WideChar) {

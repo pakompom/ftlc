@@ -44,7 +44,7 @@ static String name(const Type* t) {
     if (t->name == "string") return "AnsiString";
     if (t->name == "char") return "AnsiChar";
     for (auto name : {"ShortInt","Byte","SmallInt","Word","Int64","QWord","Boolean","ByteBool","WordBool",
-                      "LongBool","WideChar","Single","Double","Currency","AnsiString","WideString","ShortString","Pointer","Text",
+                      "LongBool","WideChar","Single","Double","Currency","AnsiString","UTF8String","RawByteString","WideString","ShortString","Pointer","Text",
                       "PChar","PWideChar","PInteger","TClass"})
         if (fold(name) == t->name) return name;
     return t->name;
@@ -154,7 +154,7 @@ struct Describer {
             }
             case Kind::Float: return {"PsSmallData", "{" + number(t->currency ? 4 : t->bytes == 4 ? 0 : 1) + "}"};
             case Kind::ShortString: return {"PsSmallData", "{" + number(t->high) + "}"};
-            case Kind::String: return {"PsSmallData", "{0}"};
+            case Kind::String: return {"PsSmallData", "{" + number(t->code_page) + "}"};
             case Kind::Set:
                 return {"PsSetData", "{" + number(t->bytes == 1 || t->bytes == 2 || t->bytes == 4 ? ordinal(t->bytes, true) : 1) + "," +
                                      number(t->bytes) + "," + (t->base ? cell(t->base) : String("nullptr")) + "}"};

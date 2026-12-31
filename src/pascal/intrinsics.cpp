@@ -246,9 +246,9 @@ struct Builtin {
             error(*(a.origin ? a.origin : pos), "expected a numeric value for '" + name + "'");
     }
     Type* text_type() const {
-        for (const Expr& e : args)
-            if (e.type->wide || e.type == b.pwide) return b.wide;
-        return b.str;
+        Type* result = t;
+        for (const Expr& e : args) result = b.text_type(result, e.type);
+        return result;
     }
 
     Expr result(Type* type, Code code) const {
@@ -841,6 +841,7 @@ Expr Builtin::set_length() {
         d = d->base;
         dims.push_back(integer(i));
     }
+    if (t->byte_string() && t->code_page != cp_utf8) dims.push_back(cpp::name("ps_default_codepage"));
     return action(cpp::method(var(0), "resize", dims));
 }
 
@@ -906,7 +907,7 @@ Expr Builtin::delete_range() {
 Expr Builtin::insert() {
     Type* dst = args[1].type;
     if (!dst->str() && dst->kind != Kind::Dynamic) error(site(1), "Insert requires a string or dynamic array");
-    Type* elem = dst->kind == Kind::Dynamic ? dst->base : dst->wide ? b.wide : b.str;
+    Type* elem = dst->kind == Kind::Dynamic ? dst->base : dst->kind == Kind::ShortString ? b.str : dst;
     return action(cpp::call("ps_insert", {as(0, elem), var(1), integer(2)}));
 }
 
@@ -949,12 +950,12 @@ Expr Builtin::utf8() {
     // UTF8Encode targets UTF-8. UTF8Decode interprets input bytes as UTF-8 regardless of their tag.
     bool encode = name == "utf8encode";
     if (a.literal && t->str()) {
-        Expr text = convert(a, encode ? b.str : b.wide);
+        Expr text = convert(a, encode ? b.raw : b.wide);
         text.typed_text = encode;
         return text;
     }
-    if (encode) return pure(b.str, cpp::compute("ps_utf8_encode", {as(0, t->wide_text() ? b.wide : b.str)}));
-    return pure(b.wide, cpp::compute("ps_utf8_decode", {as(0, b.str)}));
+    if (encode) return pure(b.raw, cpp::compute("ps_utf8_encode", {as(0, t->wide_text() ? b.wide : b.raw)}));
+    return pure(b.wide, cpp::compute("ps_utf8_decode", {as(0, b.raw)}));
 }
 
 struct BuiltinEntry {
@@ -1108,7 +1109,7 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"ismanagedtype", {1, 1, PS_VALUE(ordinal_value(f.b.boolean, intr::holds_references(f.t), false)), type_only}},
         {"gettypekind", {1, 1, PS_VALUE(ordinal_value(f.c.system.local("ttypekind")->type, rtti::kind(f.t), false)), type_only}},
         {"setmultibyteconversioncodepage", {1, 1, PS_VALUE(f.assign(cpp::name("ps_default_codepage"), f.as(0, f.b.u16)))}},
-        {"stringcodepage", {1, 1, PS_VALUE(f.pure(f.b.u16, cpp::compute("ps_string_code_page", {f.as(0, f.t->wide ? f.b.wide : f.b.str)})))}},
+        {"stringcodepage", {1, 1, PS_VALUE(f.pure(f.b.u16, cpp::compute("ps_string_code_page", {f.as(0, f.t->wide ? f.b.wide : f.b.raw)})))}},
     };
 #undef PS_CALL
 #undef PS_VALUE

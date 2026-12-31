@@ -101,6 +101,7 @@ String Compiler::type_key(const Type* t) const {
     if (t->at) return key + "@" + t->tag;
     // Double and Extended share a C++ representation but specialize separately.
     if (t->extended) key += ":extended";
+    if (t->code_page) key += ":" + std::to_string(t->code_page);
     if (t->kind == Kind::Array) key += "[" + std::to_string(t->low) + "]";
     if (t->base && (t->kind == Kind::Pointer || t->array() || t->kind == Kind::Set || t->kind == Kind::ClassRef))
         return key + "<" + type_key(t->base) + ">";

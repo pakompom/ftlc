@@ -1964,7 +1964,7 @@ begin
   if Result <> 0 then FindClose(Entry)
 end;
 function FindNext(var Entry: TUnicodeSearchRec): Integer;
-var Name: UTF8String;
+var Name: AnsiString;
 begin
   Result := NextSearch(Entry.FindHandle,Name,Entry.Attr,Entry.Size,Entry.Time);
   if Result=0 then begin

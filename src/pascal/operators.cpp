@@ -223,7 +223,7 @@ Expr Parser::concatenate(Expr left, Expr right, Type* t, bool delphi) {
     if (left.literal && right.literal && left.type->text() && right.type->text()) {
         Expr out = c.text(left.text + right.text);
         out.typed_text = !t->wide && (left.typed_text || right.typed_text);
-        return t->wide ? convert(std::move(out), t) : out;
+        return convert(std::move(out), t);
     }
     // FPC reads a simple left variable last. It also evaluates two calls
     // right to left. The scheduler ignores this flag in longer joins.
@@ -448,7 +448,7 @@ Expr Operation::text() {
         if (empty_left != empty_right && other.type->kind == Kind::String)
             return result(b.boolean, infix(cpp::query(other.code, "raw"), cpp::name("nullptr")));
     }
-    Type* t = l->wide_text() || r->wide_text() ? b.wide : b.str;
+    Type* t = b.text_type(l, r);
     Expr x = convert(left, t), y = convert(right, t);
     return result(cmp ? b.boolean : t, infix(x.code, y.code));
 }
@@ -752,7 +752,7 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         return join_arrays(parts, l->kind == Kind::Dynamic ? l : r, mode.delphi_order);
     }
     if (op == "+" && l->text() && r->text() && !left.is_type && !right.is_type) {
-        Type* t = l->wide_text() || r->wide_text() ? b.wide : b.str;
+        Type* t = b.text_type(l, r);
         return concatenate(std::move(left), std::move(right), t, mode.delphi_order);
     }
     bool cmp = relation(op);

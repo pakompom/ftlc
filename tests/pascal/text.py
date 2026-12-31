@@ -232,6 +232,54 @@ end.
 """)
 
 
+def test_byte_string_types(compiler, work):
+    check(compiler, work, """
+program ByteStrings;
+{$mode objfpc}{$H+}
+uses cwstring, TypInfo;
+procedure Pick(const S: AnsiString); overload;
+begin Write('A') end;
+procedure Pick(const S: UTF8String); overload;
+begin Write('U') end;
+procedure Pick(const S: RawByteString); overload;
+begin Write('R') end;
+var A: AnsiString; U, T: UTF8String; R: RawByteString; W: UnicodeString;
+begin
+  WriteLn(GetTypeData(TypeInfo(AnsiString))^.CodePage, ' ',
+          GetTypeData(TypeInfo(UTF8String))^.CodePage, ' ',
+          GetTypeData(TypeInfo(RawByteString))^.CodePage);
+  SetMultiByteConversionCodePage(1251);
+  SetLength(U,1); SetLength(R,1);
+  WriteLn(StringCodePage(U), ' ', StringCodePage(R));
+  W := WideChar(1040); U := W; A := U; R := U;
+  Pick(A); Pick(U); Pick(R); Pick(UTF8Encode(W)); Pick(Copy(U,1,1));
+  Pick(A + U); Pick(Concat(R,A)); Pick(AnsiString(U)); WriteLn;
+  WriteLn(StringCodePage(A), ' ', Ord(A[1]), ' ', StringCodePage(R));
+  U := A;
+  WriteLn(StringCodePage(U), ' ', Length(U), ' ', Ord(U[1]), ' ', Ord(U[2]));
+  U := WideChar(8984); T := WideChar(8985); WriteLn(U = T);
+  A := R; WriteLn(StringCodePage(A), ' ', Length(A));
+  DefaultUnicodeCodePage := 1200; W := ''; SetLength(W,2); WriteLn(StringCodePage(W))
+end.
+""", """0 65001 65535
+65001 1251
+AURRUURA
+1251 192 65001
+65001 2 208 144
+FALSE
+65001 2
+1200
+""")
+    reject(compiler, work, """
+program WrongCodePage;
+{$mode objfpc}{$H+}
+procedure Change(var S: AnsiString);
+begin end;
+var U: UTF8String;
+begin Change(U) end.
+""", "wrong variable type")
+
+
 def test_literal_lengths(compiler, work):
     check(compiler, work, """
 program Lengths;

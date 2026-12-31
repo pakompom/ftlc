@@ -38,11 +38,11 @@ PS_LOCAL __attribute__((noinline)) void ps_assign_text(void** place, void* text)
 }
 
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
-extern uint16_t ps_default_codepage;
+extern uint16_t ps_default_codepage, ps_unicode_codepage;
 #elif defined(PS_IMPORT_RUNTIME)
-uint16_t ps_default_codepage = 65001;
+uint16_t ps_default_codepage = 65001, ps_unicode_codepage = 1200;
 #else
-static uint16_t ps_default_codepage = 65001;
+static uint16_t ps_default_codepage = 65001, ps_unicode_codepage = 1200;
 #endif
 
 // Legacy single-byte text can be tagged explicitly while normal source and
@@ -180,7 +180,7 @@ template<class C> struct PsText {
     static C* allocate(intptr_t n) {
         if (n <= 0) return nullptr;
         auto h = (PsStringHeader*)ps_value_alloc(n, sizeof(C), sizeof(PsStringHeader) + sizeof(C));
-        h->codepage = sizeof(C) == 1 ? 65001 : 1200;
+        h->codepage = sizeof(C) == 1 ? 65001 : ps_unicode_codepage;
         h->width = sizeof(C);
         h->refs = 1;
         h->length = n;
@@ -248,7 +248,7 @@ template<class C> struct PsText {
         static C zero = 0;
         return ptr ? ptr : &zero;
     }
-    void resize(intptr_t n) {
+    void resize(intptr_t n, uint16_t initial_cp = 65001) {
         intptr_t len = size();
         bool own = ptr && __atomic_load_n(&header()->refs, __ATOMIC_RELAXED) == 1;
         if (len == n && (own || !ptr)) return;
@@ -262,6 +262,7 @@ template<class C> struct PsText {
         }
         C* next = allocate(n);
         if (next && ptr) ((PsStringHeader*)next)[-1].codepage = header()->codepage;
+        else if (next && sizeof(C) == 1) ((PsStringHeader*)next)[-1].codepage = initial_cp;
         intptr_t keep = len < n ? len : n;
         if (keep > 0) memcpy(next, ptr, keep * sizeof(C));
         if (n > keep) memset(next + keep, 0, (n - keep) * sizeof(C));
@@ -430,6 +431,9 @@ PS_LOCAL PsStr ps_encode_text(const PsWide& text, uint16_t cp) {
 inline PsStr ps_narrow(const PsWide& s) {
     return ps_default_codepage == 65001 ? PsStr(s) : ps_encode_text(s, ps_default_codepage);
 }
+inline PsStr ps_narrow(const PsStr& s) {
+    return !s.ptr || s.code_page() == ps_default_codepage ? s : ps_narrow(PsWide(s));
+}
 inline PsStr ps_utf8_encode(const PsWide& s) { return PsStr(s); }
 inline PsStr ps_utf8_encode(const PsStr& s) {
     return !s.ptr || s.code_page() == 65001 ? s : PsStr(PsWide(s));
@@ -444,7 +448,7 @@ inline PsWide ps_utf8_decode(PsStr s) {
 
 template<class C> uint16_t ps_string_code_page(const PsText<C>& s) {
     if (s.raw()) return s.header()->codepage;
-    return sizeof(C) == 1 ? ps_default_codepage : 1200;
+    return sizeof(C) == 1 ? ps_default_codepage : ps_unicode_codepage;
 }
 
 PS_LOCAL void ps_set_code_page(PsStr& s, uint16_t cp, bool convert) {
