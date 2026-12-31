@@ -89,6 +89,7 @@ type
     class function Unicode: TEncoding; static;
     class function BigEndianUnicode: TEncoding; static;
     class function GetEncoding(CodePage: Integer): TEncoding; static;
+    function Clone: TEncoding; virtual;
     class function IsStandardEncoding(E: TEncoding): Boolean; static;
     function GetBytes(const S: UnicodeString): TBytes;
     function GetAnsiBytes(const S: AnsiString): TBytes;
@@ -459,7 +460,7 @@ function AnsiUpperCase(const S: string): string;
 function CompareText(const A,B: string): Integer; external name 'ps_compare_text';
 function CompareStr(const A,B: string): Integer; external name 'ps_compare_str';
 function AnsiCompareStr(const A,B: string): Integer;
-function AnsiCompareText(const A,B: string): Integer;
+function AnsiCompareText(const A,B: string): Integer; external name 'ps_ansi_compare_text';
 function AnsiSameStr(const A,B: string): Boolean;
 function AnsiSameText(const A,B: string): Boolean;
 function CompareMem(P1,P2: Pointer; Length: PtrUInt): Boolean;
@@ -693,6 +694,11 @@ begin
   end;
   Result := TEncoding.Create;
   Result.FCodePage := CodePage
+end;
+function TEncoding.Clone: TEncoding;
+begin
+  Result := TEncoding.Create;
+  Result.FCodePage := FCodePage
 end;
 class function TEncoding.IsStandardEncoding(E: TEncoding): Boolean;
 begin Result := (E <> nil) and E.FStandard end;
@@ -1568,8 +1574,6 @@ function WideSameText(const A,B: WideString): Boolean;
 begin Result := WideCompareText(A,B) = 0 end;
 function WideSameStr(const A,B: WideString): Boolean;
 begin Result := WideCompareStr(A,B) = 0 end;
-function AnsiCompareText(const A,B: string): Integer;
-begin Result := WideCompareText(WideString(A),WideString(B)) end;
 function AnsiSameStr(const A,B: string): Boolean;
 begin Result := A = B end;
 function AnsiSameText(const A,B: string): Boolean;

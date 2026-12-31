@@ -224,14 +224,19 @@ PS_RTL char* ps_strplcopy(char* dest,const PsStr& s,intptr_t limit) {
     dest[bytes]=0;
     return dest;
 }
-PS_RTL int ps_compare_text(const PsStr& a, const PsStr& b) {
+template<bool ansi> int ps_compare_case(const PsStr& a, const PsStr& b) {
     intptr_t n=ps_min(a.size(),b.size());
     for (intptr_t i=0; i<n; ++i) {
+        // ASCII keys need no allocation, even for locale-aware string lists.
+        if constexpr (ansi)
+            if ((a[i] | b[i]) & 128) return ps_wide_compare_text(PsWide(a), PsWide(b));
         int diff = (unsigned char)ps_upper(a[i]) - (unsigned char)ps_upper(b[i]);
-        if (diff) return diff;
+        if (diff) return ansi ? (diff > 0 ? 1 : -1) : diff;
     }
     return (a.size()>b.size()) - (a.size()<b.size());
 }
+PS_RTL int ps_compare_text(const PsStr& a, const PsStr& b) { return ps_compare_case<false>(a,b); }
+PS_RTL int ps_ansi_compare_text(const PsStr& a, const PsStr& b) { return ps_compare_case<true>(a,b); }
 
 // Decimal uses the signed destination range. Hex, binary and octal can
 // describe an entire bit pattern, e.g. $FFFFFFFF for a 32-bit Integer.

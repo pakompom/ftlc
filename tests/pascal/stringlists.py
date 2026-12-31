@@ -308,3 +308,47 @@ begin
   S.Free
 end.
 """, "virtual\n5\n")
+
+
+def test_strings_save_encoding(compiler, work):
+    check(compiler, work, """
+program SaveEncoding;
+{$mode objfpc}{$H+}
+uses cwstring, Classes, SysUtils;
+var
+  T: TStringList; M: TMemoryStream; E: TEncoding;
+procedure Bytes;
+var I: Integer;
+begin
+  Write(M.Size, ':');
+  for I := 0 to M.Size-1 do Write(' ', PByte(M.Memory)[I]);
+  WriteLn
+end;
+begin
+  T := TStringList.Create;
+  M := TMemoryStream.Create;
+  T.Add('X');
+  E := TEncoding.GetEncoding(1200);
+  T.DefaultEncoding := E;
+  E.Free;
+  T.SaveToStream(M);
+  Bytes;
+  M.Clear;
+  T.WriteBOM := True;
+  T.SaveToStream(M,TEncoding.BigEndianUnicode);
+  Bytes;
+  T.WriteBOM := False;
+  M.Position := 0;
+  T.LoadFromStream(M);
+  WriteLn(T.Encoding.CodePage, ' ', T.DefaultEncoding.CodePage, ' ', T.WriteBOM);
+  M.Clear;
+  T.SaveToStream(M);
+  Bytes;
+  T.Options := T.Options - [soPreserveBOM,soWriteBOM,soTrailingLineBreak];
+  M.Position := 0;
+  T.LoadFromStream(M);
+  WriteLn(T.WriteBOM, ' ', T.Text);
+  T.Free;
+  M.Free
+end.
+""", "4: 88 0 10 0\n6: 254 255 0 88 0 10\n1201 1200 TRUE\n6: 254 255 0 88 0 10\nFALSE X\n")

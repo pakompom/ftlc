@@ -430,13 +430,22 @@ type
   TMissingNameValueSeparatorAction = (mnvaValue, mnvaName, mnvaEmpty, mnvaError);
   TStringsSortStyle = (sslNone, sslUser, sslAuto);
   TStringsEnumerator = class;
+  TStringsOption = (soStrictDelimiter,soWriteBOM,soTrailingLineBreak,soUseLocale,soPreserveBOM);
+  TStringsOptions = set of TStringsOption;
   TStrings = class(TPersistent)
   private
     FNameValueSeparator, FDelimiter, FQuoteChar: Char;
-    FStrictDelimiter, FAlwaysQuote, FTrailingLineBreak: Boolean;
+    FAlwaysQuote: Boolean;
+    FOptions: TStringsOptions;
     FLineBreak: string;
     FLineBreakStyle: TTextLineBreakStyle;
     FMissingSeparator: TMissingNameValueSeparatorAction;
+    FDefaultEncoding, FEncoding: TEncoding;
+    function GetOption(Option: TStringsOption): Boolean; inline;
+    procedure SetOption(Option: TStringsOption; Value: Boolean); inline;
+    function GetDefaultEncoding: TEncoding;
+    procedure SetDefaultEncoding(Value: TEncoding);
+    procedure DecodeText(var S: string; AEncoding: TEncoding);
     function GetName(Index: Integer): string;
     function GetValue(const Name: string): string;
     procedure SetValue(const Name, Value: string);
@@ -467,6 +476,7 @@ type
     function DoAddObject(const Value: string; Obj: TObject): Integer; virtual; abstract;
   public
     constructor Create;
+    destructor Destroy; override;
     procedure BeginUpdate;
     procedure EndUpdate;
     function Add(const Value: string): Integer; overload; virtual;
@@ -511,9 +521,16 @@ type
     procedure LoadFromStream(Stream: TStream); overload; virtual;
     procedure LoadFromStream(Stream: TStream; AEncoding: TEncoding); overload; virtual;
     procedure SaveToStream(Stream: TStream); overload; virtual;
+    procedure SaveToStream(Stream: TStream; AEncoding: TEncoding); overload; virtual;
     procedure LoadFromFile(const FileName: string); overload; virtual;
     procedure LoadFromFile(const FileName: string; AEncoding: TEncoding); overload; virtual;
     procedure SaveToFile(const FileName: string); overload; virtual;
+    procedure SaveToFile(const FileName: string; AEncoding: TEncoding); overload; virtual;
+    property DefaultEncoding: TEncoding read GetDefaultEncoding write SetDefaultEncoding;
+    property Encoding: TEncoding read FEncoding;
+    property WriteBOM: Boolean index soWriteBOM read GetOption write SetOption;
+    property UseLocale: Boolean index soUseLocale read GetOption write SetOption;
+    property Options: TStringsOptions read FOptions write FOptions;
     property Capacity: Integer read GetCapacity write SetCapacity;
     property Count: Integer read GetCount;
     property Objects[Index: Integer]: TObject read GetObject write PutObject;
@@ -524,11 +541,11 @@ type
     property ValueFromIndex[Index: Integer]: string read GetValueFromIndex write SetValueFromIndex;
     property LineBreak: string read FLineBreak write FLineBreak;
     property TextLineBreakStyle: TTextLineBreakStyle read FLineBreakStyle write FLineBreakStyle;
-    property TrailingLineBreak: Boolean read FTrailingLineBreak write FTrailingLineBreak;
+    property TrailingLineBreak: Boolean index soTrailingLineBreak read GetOption write SetOption;
     property SkipLastLineBreak: Boolean read GetSkipLastLineBreak write SetSkipLastLineBreak;
     property Delimiter: Char read FDelimiter write FDelimiter;
     property QuoteChar: Char read FQuoteChar write FQuoteChar;
-    property StrictDelimiter: Boolean read FStrictDelimiter write FStrictDelimiter;
+    property StrictDelimiter: Boolean index soStrictDelimiter read GetOption write SetOption;
     property AlwaysQuote: Boolean read FAlwaysQuote write FAlwaysQuote;
     property CommaText: string read GetCommaText write SetCommaText;
     property DelimitedText: string read GetDelimitedText write SetDelimitedText;
@@ -1770,8 +1787,35 @@ begin
   FQuoteChar := '"';
   FLineBreak := LineEnding;
   FLineBreakStyle := DefaultTextLineBreakStyle;
-  FTrailingLineBreak := True
+  FOptions := [soTrailingLineBreak,soUseLocale,soPreserveBOM]
 end;
+function TStrings.GetOption(Option: TStringsOption): Boolean;
+begin Result := Option in FOptions end;
+procedure TStrings.SetOption(Option: TStringsOption; Value: Boolean);
+begin
+  if Value then Include(FOptions,Option) else Exclude(FOptions,Option)
+end;
+{ Standard encodings are shared. Keep our own copy of any caller-owned
+  encoding so a string list can outlive the stream or caller. }
+procedure StoreEncoding(var Dest: TEncoding; Source: TEncoding);
+begin
+  if Dest = Source then Exit;
+  if (Source <> nil) and not TEncoding.IsStandardEncoding(Source) then Source := Source.Clone;
+  if (Dest <> nil) and not TEncoding.IsStandardEncoding(Dest) then Dest.Free;
+  Dest := Source
+end;
+destructor TStrings.Destroy;
+begin
+  StoreEncoding(FEncoding,nil);
+  StoreEncoding(FDefaultEncoding,nil);
+  inherited Destroy
+end;
+function TStrings.GetDefaultEncoding: TEncoding;
+begin
+  if FDefaultEncoding = nil then Result := TEncoding.Default else Result := FDefaultEncoding
+end;
+procedure TStrings.SetDefaultEncoding(Value: TEncoding);
+begin StoreEncoding(FDefaultEncoding,Value) end;
 function TStrings.GetEnumerator: TStringsEnumerator;
 begin
   Result := TStringsEnumerator.Create;
@@ -1846,10 +1890,10 @@ begin
     FNameValueSeparator := Items.FNameValueSeparator;
     FDelimiter := Items.FDelimiter;
     FQuoteChar := Items.FQuoteChar;
-    FStrictDelimiter := Items.FStrictDelimiter;
+    StrictDelimiter := Items.StrictDelimiter;
     FLineBreak := Items.FLineBreak;
     FLineBreakStyle := Items.FLineBreakStyle;
-    FTrailingLineBreak := Items.FTrailingLineBreak;
+    TrailingLineBreak := Items.TrailingLineBreak;
     AddStrings(Items)
   finally EndUpdate end
 end;
@@ -1894,7 +1938,9 @@ begin
   Delete(0)
 end;
 function TStrings.DoCompareText(const A,B: string): PtrInt;
-begin Result := CompareText(A,B) end;
+begin
+  if UseLocale then Result := AnsiCompareText(A,B) else Result := CompareText(A,B)
+end;
 function TStrings.IndexOf(const Value: string): Integer;
 begin Result := IndexOf(Value,0) end;
 function TStrings.IndexOf(const Value: string; Start: Integer): Integer;
@@ -2004,9 +2050,9 @@ begin
   for I := First to Last do Result[I-First] := GetObject(I)
 end;
 function TStrings.GetSkipLastLineBreak: Boolean;
-begin Result := not FTrailingLineBreak end;
+begin Result := not TrailingLineBreak end;
 procedure TStrings.SetSkipLastLineBreak(Value: Boolean);
-begin FTrailingLineBreak := not Value end;
+begin TrailingLineBreak := not Value end;
 function TStrings.Join(const Sep: string; Quote: Char; Strict,Trailing: Boolean): string;
 var I,N: Integer; S: string; J,P,Total: SizeInt; Quoted: array of Boolean; Items: TStringDynArray;
 begin
@@ -2059,7 +2105,7 @@ begin
       tlbsCRLF: Sep := #13#10;
       tlbsCR: Sep := #13
     end;
-  Result := Join(Sep,#0,True,FTrailingLineBreak)
+  Result := Join(Sep,#0,True,TrailingLineBreak)
 end;
 procedure TStrings.SetTextStr(const Value: string);
 begin ReadLines(Value,True) end;
@@ -2090,19 +2136,19 @@ begin
   finally EndUpdate end
 end;
 function TStrings.GetDelimitedText: string;
-begin Result := Join(FDelimiter,FQuoteChar,FStrictDelimiter,False) end;
+begin Result := Join(FDelimiter,FQuoteChar,StrictDelimiter,False) end;
 procedure TStrings.SetDelimitedText(const Value: string);
-begin ReadDelimited(Value,FDelimiter,FQuoteChar,FStrictDelimiter,True) end;
+begin ReadDelimited(Value,FDelimiter,FQuoteChar,StrictDelimiter,True) end;
 procedure TStrings.AddDelimitedText(const Value: string);
-begin ReadDelimited(Value,FDelimiter,FQuoteChar,FStrictDelimiter,False) end;
+begin ReadDelimited(Value,FDelimiter,FQuoteChar,StrictDelimiter,False) end;
 procedure TStrings.AddDelimitedText(const Value: string; Sep: Char; Strict: Boolean);
 begin ReadDelimited(Value,Sep,FQuoteChar,Strict,False) end;
 function TStrings.GetCommaText: string;
 begin Result := Join(',','"',False,False) end;
 procedure TStrings.SetCommaText(const Value: string);
-begin ReadDelimited(Value,',','"',FStrictDelimiter,True) end;
+begin ReadDelimited(Value,',','"',StrictDelimiter,True) end;
 procedure TStrings.AddCommaText(const Value: string);
-begin ReadDelimited(Value,',','"',FStrictDelimiter,False) end;
+begin ReadDelimited(Value,',','"',StrictDelimiter,False) end;
 procedure TStrings.ReadDelimited(const Value: string; Sep, Quote: Char; Strict, Replace: Boolean);
 var I,N,Start,J,K,Escapes: SizeInt; First: Boolean; S: string;
 begin
@@ -2279,7 +2325,7 @@ end;
 function TStringList.DoCompareText(const A,B: string): PtrInt;
 begin
   if FCaseSensitive then Result := CompareStr(A,B)
-  else Result := CompareText(A,B)
+  else Result := inherited DoCompareText(A,B)
 end;
 function TStringList.GetSorted: Boolean;
 begin Result := FSortStyle <> sslNone end;
@@ -2381,7 +2427,7 @@ procedure TStringList.CustomSort(CompareFn: TStringListSortCompare);
 begin if FSortStyle <> sslAuto then SortItems(CompareFn) end;
 procedure TStringList.Sort;
 begin CustomSort(nil) end;
-procedure DecodeText(var S: string; Encoding: TEncoding);
+procedure TStrings.DecodeText(var S: string; AEncoding: TEncoding);
 var BOM: TEncoding; Skip,N: Integer; Bytes: TBytes;
 begin
   BOM := nil;
@@ -2391,18 +2437,20 @@ begin
     if (Ord(S[1]) = $FF) and (Ord(S[2]) = $FE) then BOM := TEncoding.Unicode
     else if (Ord(S[1]) = $FE) and (Ord(S[2]) = $FF) then BOM := TEncoding.BigEndianUnicode
   end;
-  if Encoding = nil then Encoding := BOM;
-  if Encoding = nil then Exit;
+  if AEncoding = nil then AEncoding := BOM;
+  if AEncoding = nil then AEncoding := DefaultEncoding;
+  StoreEncoding(FEncoding,AEncoding);
   Skip := 0;
-  if (BOM <> nil) and (Encoding.CodePage = BOM.CodePage) then
+  if (BOM <> nil) and (FEncoding.CodePage = BOM.CodePage) then
     if BOM.CodePage = 65001 then Skip := 3 else Skip := 2;
+  if soPreserveBOM in FOptions then WriteBOM := Skip > 0;
   if (Encoding.CodePage = 0) or (Encoding.CodePage = DefaultSystemCodePage) then begin
-    if Skip > 0 then Delete(S,1,Skip);
+    if Skip > 0 then System.Delete(S,1,Skip);
     Exit
   end;
   N := Length(S)-Skip;
   SetLength(Bytes,N);
-  if N > 0 then Move(S[Skip+1],Bytes[0],N);
+  if N > 0 then System.Move(S[Skip+1],Bytes[0],N);
   S := Encoding.GetAnsiString(Bytes)
 end;
 
@@ -2435,10 +2483,23 @@ begin
   SetTextStr(S)
 end;
 procedure TStrings.SaveToStream(Stream: TStream);
-var S: string;
+begin SaveToStream(Stream,nil) end;
+procedure TStrings.SaveToStream(Stream: TStream; AEncoding: TEncoding);
+var S: string; Bytes: TBytes;
 begin
+  if AEncoding = nil then AEncoding := FEncoding;
+  if AEncoding = nil then AEncoding := DefaultEncoding;
+  if WriteBOM then begin
+    Bytes := AEncoding.GetPreamble;
+    Stream.WriteBuffer(Bytes,Length(Bytes))
+  end;
   S := GetTextStr;
-  if Length(S) > 0 then Stream.WriteBuffer(S[1],Length(S))
+  if S = '' then Exit;
+  if AEncoding.CodePage = StringCodePage(S) then Stream.WriteBuffer(S[1],Length(S))
+  else begin
+    Bytes := AEncoding.GetAnsiBytes(S);
+    Stream.WriteBuffer(Bytes,Length(Bytes))
+  end
 end;
 procedure TStrings.LoadFromFile(const FileName: string);
 begin LoadFromFile(FileName,nil) end;
@@ -2449,10 +2510,12 @@ begin
   try LoadFromStream(Stream,AEncoding) finally Stream.Free end
 end;
 procedure TStrings.SaveToFile(const FileName: string);
+begin SaveToFile(FileName,nil) end;
+procedure TStrings.SaveToFile(const FileName: string; AEncoding: TEncoding);
 var Stream: TFileStream;
 begin
   Stream := TFileStream.Create(FileName,fmCreate);
-  try SaveToStream(Stream) finally Stream.Free end
+  try SaveToStream(Stream,AEncoding) finally Stream.Free end
 end;
 initialization
   MainThreadID := GetCurrentThreadID;
