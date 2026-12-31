@@ -32,6 +32,7 @@ String display_type(const Type* t) {
     case Kind::Array:
         return "array[" + std::to_string(t->low) + ".." + std::to_string(t->high) + "] of " + display_type(t->base);
     case Kind::Dynamic: case Kind::Open: return "array of " + display_type(t->base);
+    case Kind::BinaryFile: return t->base ? "file of " + display_type(t->base) : "file";
     case Kind::Set: return t->base ? "set of " + display_type(t->base) : "set";
     case Kind::ShortString: return "string[" + std::to_string(t->high) + "]";
     case Kind::Record: return "record";
@@ -879,8 +880,8 @@ void Compiler::setup() {
     bind(b.pchar, {"pchar","pansichar","putf8char","makeintresource"});
     bind(b.pwide, {"pwidechar","punicodechar"});
     bind(scalar(Kind::Opaque,"PsCritical",8), {"trtlcriticalsection"});
-    b.text_file = scalar(Kind::Opaque,"PsFile",920);
-    b.binary_file = scalar(Kind::Opaque,"PsBinaryFile",16);
+    b.text_file = scalar(Kind::TextFile,"PsFile",920);
+    b.binary_file = scalar(Kind::BinaryFile,"PsBinaryFile",16);
     // FPC returns 1 for SizeOf before resolving the variable type.
     b.pending_type = scalar(Kind::Forward, "void", 1);
     bind(b.text_file, {"text","textfile"});

@@ -299,6 +299,7 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
     }
     if (!ref && a == c.b.variant) return fit_boxed(t);
     if (!ref && t == c.b.variant) return variant::from_value(p, arg) ? Fit(Conversion{Boxed}) : Fit();
+    if (ref && t == c.b.binary_file && a->kind == Kind::BinaryFile) return Conversion{Adapted};
     if (ref) return untyped_pointer(c, a, t) ? Fit(Conversion{Adapted}) : Fit();
     if ((a->kind == Kind::Int || a->real()) && (t->kind == Kind::Int || t->real())) return fit_number(a, t);
     if (Fit text = fit_text(arg, a, t)) return text;
@@ -517,7 +518,8 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
         return {e, t, pass, e.type->kind == Kind::Dynamic ? Actual::Dynamic : Actual::Array};
     }
     if (ref) {
-        if (same_storage(e.type, t) || (e.type->cpp == t->cpp && renamed(e.type, t)) || (t->object_type && object_upcast(e.type, t)))
+        if (same_storage(e.type, t) || (e.type->cpp == t->cpp && renamed(e.type, t)) || (t->object_type && object_upcast(e.type, t)) ||
+            (t == p.b.binary_file && e.type->kind == Kind::BinaryFile))
             return {e, t, pass, Actual::Variable};
         if (e.type->kind == Kind::Untyped || untyped_pointer(p.c, e.type, t) || part_of(e.type, t) || renamed(e.type, t)) return {e, t, pass, Actual::Reinterpret};
         error(*at, "wrong variable type for '" + param->name + "', expected '" + display_type(t) +

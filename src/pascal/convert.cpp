@@ -11,8 +11,8 @@ bool same_storage(Type* a, Type* b) {
     if (a->kind == Kind::Proc)
         return a->of_object == b->of_object && a->nested == b->nested && a->reference == b->reference && procedure_abi(a->convention) == procedure_abi(b->convention) &&
                matching(a->params, b->params) && same_storage(a->result, b->result);
-    if (a->kind == Kind::Pointer || a->kind == Kind::ClassRef) return a->base == b->base;
-    if (a->kind == Kind::Open) return a->base == b->base;
+    if (a->kind == Kind::Pointer || a->kind == Kind::ClassRef ||
+        a->kind == Kind::BinaryFile || a->kind == Kind::Open) return a->base == b->base;
     if (a->kind == Kind::Dynamic) return same_storage(a->base, b->base) || renamed(a->base, b->base);
     if (a->kind == Kind::Set)
         return a->low == b->low && a->high == b->high && a->cpp == b->cpp && compatible_ordinal(a->base, b->base);
@@ -578,6 +578,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return result(cpp::make(t, {e.code}));
     if (!cast && t->kind == Kind::Proc && !same_storage(t, from) &&
         (!pos->mode.pointer_to_procvar || !t->plain_code() || (from != b.ptr && !e.untyped_address))) invalid();
+    if (!cast && t->kind == Kind::BinaryFile && from->kind == Kind::BinaryFile &&
+        t->base && from->base && t->base != from->base) invalid();
     if (t->cpp == from->cpp) {
         e.type = t;
         if (cast) e.untyped_address = false;

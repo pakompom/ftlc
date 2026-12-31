@@ -324,8 +324,8 @@ PS_RTL int ps_file_read(int fd,void* p,int n) { return n<0 ? -1 : int(read(fd,p,
 PS_RTL int ps_file_write(int fd,const void* p,int n) { return n<0 ? -1 : int(write(fd,p,n)); }
 PS_RTL int64_t ps_file_seek(int fd,int64_t offset,int origin) { return lseek(fd,offset,origin); }
 
-// Untyped Pascal files count records rather than bytes. FileSize inspects the
-// descriptor without changing the current offset.
+// FilePos, FileSize, Seek and block I/O count records at the opened width.
+// Typed Read and Write always transfer one value of the declared element type.
 struct PsBinaryFile {
     PsStr path;
     int fd = -1;
@@ -349,12 +349,12 @@ PS_RTL void ps_close(PsBinaryFile& file, bool check) {
     file.fd = -1;
     if (failed) ps_io_fail(101, check);
 }
-PS_RTL void ps_binary_open(PsBinaryFile& file, int width, bool create, bool check) {
+PS_RTL void ps_binary_open(PsBinaryFile& file, int64_t width, bool create, bool check) {
     if (ps_io_pending(check)) return;
     if (!file.width) { ps_io_fail(102, check); return; }
     if (file.fd >= 0) ps_close(file, check);
     if (ps_ioerror) return;
-    if (width <= 0) { ps_io_fail(2, check); return; }
+    if (width <= 0 || width > INT32_MAX) { ps_io_fail(2, check); return; }
     file.width = width;
     file.fd = ps_file_open_impl(file.path, create ? 2 : ps_filemode, create, 0666);
     if (file.fd < 0) ps_io_fail(errno == ENOENT ? 2 : 5, check);
@@ -376,19 +376,29 @@ PS_RTL void ps_seek(PsBinaryFile& file, int64_t pos, bool check) {
     if (pos < 0 || pos > INT64_MAX/file.width || lseek(file.fd,pos*file.width,SEEK_SET) < 0)
         ps_io_fail(100, check);
 }
-PS_RTL int64_t ps_block(PsBinaryFile& file, const void* data, int64_t count,
-                        bool writing, bool exact, bool check) {
+PS_RTL int64_t ps_transfer(PsBinaryFile& file, const void* data, int64_t count, int64_t width,
+                           bool writing, bool exact, bool check) {
     if (ps_io_pending(check)) return 0;
     if (file.fd < 0) { ps_io_fail(103, check); return 0; }
-    if (count < 0 || count > INT64_MAX/file.width) { ps_io_fail(writing ? 101 : 100, check); return 0; }
-    size_t bytes = count * file.width;
+    if (width <= 0 || count < 0 || count > INT64_MAX/width) { ps_io_fail(writing ? 101 : 100, check); return 0; }
+    size_t bytes = count * width;
     auto done = writing ? write(file.fd,data,bytes) : read(file.fd,(void*)data,bytes);
     if (done < 0) {
         ps_io_fail(errno == EBADF ? (writing ? 105 : 104) : (writing ? 101 : 100), check);
         return 0;
     }
     if (exact && size_t(done) != bytes) ps_io_fail(writing ? 101 : 100, check);
-    return done / file.width;
+    return done / width;
+}
+PS_RTL int64_t ps_block(PsBinaryFile& file, const void* data, int64_t count,
+                        bool writing, bool exact, bool check) {
+    return ps_transfer(file, data, count, file.width, writing, exact, check);
+}
+template<class T> void ps_write_record(PsBinaryFile& file, const T& value, bool check) {
+    ps_transfer(file, &value, 1, sizeof(T), true, true, check);
+}
+template<class T> void ps_read_record(PsBinaryFile& file, T& value, bool check) {
+    ps_transfer(file, &value, 1, sizeof(T), false, true, check);
 }
 // Operations on closed files and directories only record their status.
 PS_LOCAL void ps_file_status(int failed) {

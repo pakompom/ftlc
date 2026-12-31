@@ -75,15 +75,6 @@ static bool checked_width(const Type* t, const Mode& mode) {
     return mode.overflow_check && t->kind == Kind::Int && t->bytes == 8;
 }
 
-// Default rejects files in both modes. ObjFPC also rejects nested file fields.
-static bool default_field(Type* t, UnorderedSet<Type*>& visited) {
-    if (t->kind == Kind::Array) return default_field(t->base, visited);
-    if (t->kind == Kind::Record && visited.insert(t).second)
-        for (auto* f : t->fields)
-            if (!default_field(f->type, visited)) return false;
-    return !rtti::file_type(t);
-}
-
 // A bitwise copy would bypass reference counting for these types.
 static bool holds_references(Type* t) {
     if (t->kind == Kind::Array) return holds_references(t->base);
@@ -144,7 +135,7 @@ static Code io(Parser& p, const String& name, const Vec<Expr>& args, Code ck) {
     Steps steps;
     auto run = [&](Code action) { steps.push_back(cpp::run(action)); };
     usize i = 0;
-    if (!args.empty() && args[0].type->cpp == "PsFile") {
+    if (!args.empty() && args[0].type->kind == Kind::TextFile) {
         if (!args[0].writable()) error(*(args[0].origin ? args[0].origin : p.pos), "expected a text file variable");
         file = p.fresh("pf");
         steps.push_back(cpp::bind(Node::Reference, file, args[0].code));
@@ -245,10 +236,9 @@ struct Builtin {
     }
     enum FileKind { Text, Binary, Any };
     Code file(FileKind kind) const {
-        const String& cpp = args[0].type->cpp;
-        if (kind == Text && cpp != "PsFile") error(site(0), "'" + name + "' requires a text file variable");
-        if (kind == Binary && cpp != "PsBinaryFile") error(site(0), "'" + name + "' requires a binary file variable");
-        if (!rtti::file_type(args[0].type)) error(site(0), "'" + name + "' requires a file variable");
+        if (kind == Text && t->kind != Kind::TextFile) error(site(0), "'" + name + "' requires a text file variable");
+        if (kind == Binary && t->kind != Kind::BinaryFile) error(site(0), "'" + name + "' requires a binary file variable");
+        if (!t->file()) error(site(0), "'" + name + "' requires a file variable");
         return var(0);
     }
     void numeric() const {
@@ -288,7 +278,30 @@ struct Builtin {
 };
 
 Expr Builtin::io() {
-    return action(intr::io(p, name, args, ck));
+    if (!n || t->kind != Kind::BinaryFile) return action(intr::io(p, name, args, ck));
+    if (!t->base) error(site(0), "Read and Write require a typed file or a text file");
+    if (name.ends_with("ln")) error(site(0), "'" + name + "' requires a text file");
+    if (n == 1) wrong_count();
+
+    // Evaluate the file once. Each read can affect the next destination.
+    Code source = p.fresh("pf");
+    Steps steps{cpp::bind(Node::Reference, source, var(0))};
+    Type* item = t->base;
+    Code call = nullptr;
+    for (usize i = 1; i < n; ++i) {
+        if (call) steps.push_back(cpp::run(call));
+        if (name == "write") {
+            if (args[i].rest->format) error(site(i), "cannot format a typed file element");
+            call = cpp::call("ps_write_record<" + item->cpp + ">", {source, as(i, item), ck});
+        } else {
+            Type* to = args[i].type;
+            if (!same_storage(item, to) && !renamed(item, to) &&
+                !(item->kind == Kind::Int && to->kind == Kind::Int && item->bytes == to->bytes))
+                error(site(i), "Read requires a variable of type '" + display_type(item) + "'");
+            call = cpp::call("ps_read_record", {source, var(i), ck});
+        }
+    }
+    return action(cpp::sequence(steps, call));
 }
 
 Expr Builtin::halt() {
@@ -352,8 +365,9 @@ Expr Builtin::text_buffer() {
 }
 
 Expr Builtin::open() {
-    if (t->cpp == "PsBinaryFile" && name != "append") {
-        return action(cpp::call("ps_binary_open", {var(0), n == 2 ? as(1, b.i32) : cpp::name("128"), cpp::flag(name == "rewrite"), ck}));
+    if (t->kind == Kind::BinaryFile && name != "append") {
+        Code size = n == 2 ? as(1, b.i64) : cpp::number(cpp::literal_int, t->base ? type_bytes(t->base) : 128);
+        return action(cpp::call("ps_binary_open", {var(0), size, cpp::flag(name == "rewrite"), ck}));
     }
     if (n != 1) wrong_count();
     StringView access = name == "reset" ? "ps_fm_input" : name == "rewrite" ? "ps_fm_output" : "ps_fm_append";
@@ -425,9 +439,8 @@ Expr Builtin::type_info() {
 
 Expr Builtin::default_value() {
     if (!a.is_type) error(site(0), "Default requires a type");
-    UnorderedSet<Type*> visited;
-    if (rtti::file_type(t) || t->kind == Kind::Helper ||
-        (t->kind == Kind::Record && !mode.delphi && !intr::default_field(t, visited)))
+    if (t->file() || t->kind == Kind::Helper ||
+        (t->kind == Kind::Record && !mode.delphi && t->contains_file()))
         error(site(0), "Default does not support '" + display_type(t) + "'");
     if (t->ordinal()) return ordinal_value(t, 0, false);
     if (t->real()) return convert(intr::real_constant(b.extended, x87_from_u64(0, false)), t);

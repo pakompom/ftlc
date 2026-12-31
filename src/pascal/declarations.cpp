@@ -99,7 +99,7 @@ Type* signature_type(Parser& p, bool result, Pass pass) {
     Type* t = (p.is("string") || (p.is("type") && p.peek(1) == "of")) ? p.parse_type() : lookup_type(p);
     stored(t, at);
     if (open) return p.c.array(Kind::Open, t);
-    if (t == p.b.text_file || t == p.b.binary_file) {
+    if (t->file()) {
         if (result) error(*at, "a function cannot return a file");
         if (pass != Pass::Var && pass != Pass::Out) error(*at, "a file parameter must use var or out");
     }
@@ -445,6 +445,14 @@ Type* Parser::parse_type(At named) {
             value->at = named ? named : start;
         }
         return value;
+    }
+    if (is("file") && peek(1) == "of") {
+        pos += 2;
+        Type* t = c.type(Kind::BinaryFile, named, b.binary_file->cpp);
+        if (!named) t->at = start;
+        t->bytes = b.binary_file->bytes;
+        t->base = decl::stored(parse_type(), start);
+        return t;
     }
     if (take("set")) {
         expect("of");

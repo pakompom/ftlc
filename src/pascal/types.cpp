@@ -289,6 +289,20 @@ static String emit_struct(Type* t) {
 i64 type_bytes(Type* t) { return objects::layout(t, 0, false).size; }
 i64 delphi_stride(Type* t) { return objects::layout(t, 0, true).size; }
 
+bool Type::contains_file() const {
+    UnorderedSet<const Type*> visited;
+    auto check = [&](auto& self, const Type* t) -> bool {
+        if (t->kind == Kind::Array) return self(self, t->base);
+        if (t->kind == Kind::Record && visited.insert(t).second) {
+            if (t->base && self(self, t->base)) return true;
+            for (auto* f : t->fields)
+                if (self(self, f->type)) return true;
+        }
+        return t->file();
+    };
+    return check(check, this);
+}
+
 void Compiler::prepare_types() {
     prepare_generics();
     // Only late specializations need another lifetime pass. Existing layouts are final.
@@ -331,6 +345,8 @@ void Compiler::prepare_types() {
     }
     for (usize i = prepared_types; i < types.size(); ++i) {
         Type* t = types[i].get();
+        if (t->kind == Kind::BinaryFile && t->base && (t->base->managed || t->base->contains_file()))
+            error(*t->at, "a typed file cannot contain managed values or files");
         if (t->kind == Kind::Record || t->kind == Kind::Class)
             for (auto* f : t->fields)
                 if (f->variant >= 0 && f->type->managed)

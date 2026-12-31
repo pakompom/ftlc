@@ -9,8 +9,6 @@ namespace Ftl::Pascal {
 namespace rtti {
 
 // Ordinals in System.TTypeKind, including the Unix WideString ABI.
-bool file_type(const Type* t) { return t->cpp == "PsFile" || t->cpp == "PsBinaryFile"; }
-
 int kind(const Type* t) {
     switch (t->kind) {
         case Kind::Void: return 1; // FPC represents $void as a zero-sized tkInteger.
@@ -31,7 +29,8 @@ int kind(const Type* t) {
         case Kind::Dynamic: return 21;
         case Kind::ClassRef: return 28;
         case Kind::Pointer: return 29;
-        case Kind::Opaque: return file_type(t) ? 27 : 13;
+        case Kind::Opaque: return 13;
+        case Kind::TextFile: case Kind::BinaryFile: return 27;
         default: return 0;
     }
 }

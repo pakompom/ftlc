@@ -456,7 +456,7 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
         if (p.is(":")) {
             if (!write && !(intrinsic && sym->name == "str" && args.empty()))
                 p.fail("formatting is only allowed in Write, WriteLn and the first argument of Str");
-            if (write && args.empty() && a.type->cpp == "PsFile")
+            if (write && args.empty() && a.type->file())
                 p.fail("a file argument cannot have a field width");
             auto qualifier = [&](const char* name) {
                 p.expect(":");

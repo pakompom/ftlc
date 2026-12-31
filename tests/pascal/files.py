@@ -1,4 +1,4 @@
-from pascal.support import check
+from pascal.support import check, reject
 
 
 def test_output_driver(compiler, work):
@@ -103,3 +103,87 @@ end.
 """
     for flags in ((), ("--separate",)):
         check(compiler, work, source, "17: xyz:FALSE\nz:TRUE\nwo!o!o!ocrc\n", flags=flags)
+
+
+def test_typed_files(compiler, work):
+    source = """
+program TypedFiles;
+{$mode objfpc}{$H+}
+type
+  TPair = packed record X: Word; C: Char end;
+  TPairs = file of TPair;
+var
+  G: TPairs;
+  H: file of Char;
+  R,Q: TPair;
+  C: Char;
+  Code: Word;
+procedure Test(var F: TPairs);
+begin
+  Assign(F,'pair.bin');
+  Rewrite(F);
+  R.X:=40000; R.C:='a'; Write(F,R);
+  R.X:=1200; R.C:='b'; Write(F,R);
+  WriteLn(FilePos(F),' ',FileSize(F),' ',Eof(F));
+  Seek(F,0);
+  Read(F,R,Q);
+  WriteLn(R.X,' ',R.C,' ',Q.X,' ',Q.C);
+  {$I-}Read(F,R);{$I+}
+  Code := IOResult;
+  WriteLn(Code,' ',R.X);
+  Seek(F,1); Truncate(F); WriteLn(FileSize(F));
+  Close(F);
+  Rename(F, 'pair2.bin');
+  Reset(F); Read(F,R); WriteLn(R.X,' ',Eof(F)); Close(F);
+  Erase(F)
+end;
+begin
+  Test(G);
+  Assign(H,'char.bin'); Rewrite(H); Write(H,'z',#0,#10); Close(H);
+  Reset(H); Read(H,C); WriteLn(C,' ',FileSize(H),' ',FilePos(H)); Close(H)
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "2 2 TRUE\n40000 a 1200 b\n100 40000\n1\n40000 TRUE\nz 3 1\n", flags=flags)
+        assert (work / "char.bin").read_bytes() == b"z\0\n"
+
+
+def test_typed_file_width(compiler, work):
+    check(compiler, work, """
+program Records;
+type TWords = file of Word;
+var F: array[0..1] of TWords; Values: array[0..3] of Word; Calls: Integer; N: LongInt;
+function Index: Integer;
+begin Inc(Calls); Result := 0 end;
+procedure Select(var Data: File);
+begin Seek(Data,1) end;
+begin
+  Assign(F[0],'data.bin');
+  Rewrite(F[0]);
+  Write(F[Index],2,510,2000);
+  WriteLn(Calls,' ',FileSize(F[0]),' ',FilePos(F[0]));
+  Seek(F[0],0);
+  Read(F[Index],Values[0],Values[Values[0]]);
+  WriteLn(Calls,' ',Values[0],' ',Values[2]);
+  Select(F[0]);
+  BlockRead(F[0],Values,4,N);
+  WriteLn(N,' ',Values[0],' ',Values[1],' ',Eof(F[0]));
+  Close(F[0]);
+  Reset(F[0],1);
+  Read(F[0],Values[3]);
+  WriteLn(Values[3],' ',FileSize(F[0]),' ', FilePos(F[0]));
+  Close(F[0])
+end.
+""", "1 3 3\n2 2 510\n2 510 2000 TRUE\n2 6 2\n")
+
+
+def test_typed_file_checks(compiler, work):
+    reject(compiler, work, "type R=record S:AnsiString end; var F:file of R; begin end.", "managed values")
+    prefix = "var F:file of Byte; G:file of Word; N:Word; begin "
+    for statement, error in [
+        ("F:=G", "incompatible types"),
+        ("Read(F,N)", "variable of type 'byte'"),
+        ("Write(F,N:5)", "cannot format"),
+        ("WriteLn(F,N)", "requires a text file"),
+    ]:
+        reject(compiler, work, prefix + statement + " end.", error)

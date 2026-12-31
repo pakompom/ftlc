@@ -8,7 +8,7 @@ void Parser::intrinsic_access(const String& name, const Vec<Expr>& args) {
     for (usize i = 0; i < args.size(); ++i) {
         const auto& arg = args[i];
         // Treat Size in GetMem(Size) and Read's optional file argument as inputs.
-        if (!arg.use || (name == "getmem" && args.size() == 1) || (!i && facts.writes == 0xff && arg.type->cpp == "PsFile")) continue;
+        if (!arg.use || (name == "getmem" && args.size() == 1) || (!i && facts.writes == 0xff && arg.type->file())) continue;
         if (facts.has(facts.writes, i)) access(arg, Access::Write);
         else if (facts.has(facts.updates, i)) access(arg, Access::Update);
         else if (facts.has(facts.addresses, i)) access(arg, Access::Address);

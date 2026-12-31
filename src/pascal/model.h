@@ -65,7 +65,7 @@ struct Names {
 enum class Kind : u8 {
     Void, Untyped, Int, Bool, Char, Float, Enum, String, ShortString, Pointer,
     Record, Class, ClassRef, Interface, Array, Dynamic, Open, Set, Proc, Opaque, Nil, Forward, Helper,
-    Generic, Variant
+    Generic, Variant, TextFile, BinaryFile
 };
 enum class Role : u8 { Type, Var, Const, Routine, Field, Property, Result, Unit, Intrinsic, Label };
 enum class Visibility : u8 { Public, Published, Private, Protected, StrictPrivate, StrictProtected };
@@ -335,6 +335,8 @@ struct Type {
     }
     String vmt() const { return "&" + tag + "_vmt"; }
     Code class_table() const { return cpp::cast("PsVmt*", cpp::text(vmt(), Level::Unary), true); }
+    bool file() const { return kind == Kind::TextFile || kind == Kind::BinaryFile; }
+    bool contains_file() const;
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
     bool real() const { return kind == Kind::Float; }
     bool str() const { return kind == Kind::String || kind == Kind::ShortString; }
