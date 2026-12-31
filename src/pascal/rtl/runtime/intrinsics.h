@@ -110,6 +110,14 @@ template<class T> T ps_load_word(const void* src, intptr_t i) {
     return value;
 }
 template<class T> intptr_t ps_index(const void* src, intptr_t count, T value) {
+    if constexpr (sizeof(T) == 1) {
+        if (count > 0) {
+            const void* hit = memchr(src, value, size_t(count));
+            return hit ? (const char*)hit - (const char*)src : -1;
+        }
+    }
+    // A negative count asks FPC to search up to a known sentinel.
+    if (count < 0) count = INTPTR_MAX;
     for (intptr_t i = 0; i < count; ++i)
         if (ps_load_word<T>(src, i) == value) return i;
     return -1;

@@ -344,6 +344,30 @@ end.
     reject(compiler, work, "var B: Byte; begin IndexByte(B,1,'X') end.", "incompatible types")
 
 
+def test_index_sentinel(compiler, work):
+    check(compiler, work, """
+program Search;
+var Buf: array[0..63] of Byte;
+procedure Check(N: SizeInt);
+begin
+  WriteLn(IndexByte(Buf[1],N,42),' ',IndexWord(Buf[1],N,42),' ',
+          IndexDWord(Buf[1],N,42),' ',IndexQWord(Buf[1],N,42));
+  WriteLn(IndexChar(Buf[1],N,'*'),' ',IndexChar(Buf[1],N,WideChar(42)))
+end;
+begin
+  FillChar(Buf,SizeOf(Buf),0);
+  Buf[17] := 42;
+  Check(3); Check(-1);
+  WriteLn(IndexByte(PByte(nil)^,0,42))
+end.
+""", """-1 -1 -1 2
+-1 -1
+16 8 4 2
+16 8
+-1
+""")
+
+
 def test_constructor_bounds(compiler, work):
     check(compiler, work, """
 program Bounds;
