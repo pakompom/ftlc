@@ -431,18 +431,19 @@ type TRead = function(X: Integer = 7): Integer;
 function Read(X: Integer = Answer): Integer; forward;
 function Read(X: Integer): Integer;
 begin Result := X end;
-procedure Print(A: Integer = Default(Integer); const S: string = 'ok');
-begin WriteLn(A, ' ', S) end;
+procedure Print(A: Integer = Default(Integer); const S: string = 'abcdefghijklmnopqrstuvwxyz';
+                Scale: Double = 1.5);
+begin WriteLn(A, ' ', Copy(S, 25, 2), ' ', Round(Scale * 2)) end;
 procedure Run;
 const Answer = 13;
 var Fn: TRead;
 begin
   Fn := @Read;
   WriteLn(Read, ' ', Fn());
-  Print
+  Print; Print(2)
 end;
 begin Run end.
-""", "42 7\n0 ok\n")
+""", "42 7\n0 yz 3\n2 yz 3\n")
 
 
 def test_repeated_defaults(compiler, work):

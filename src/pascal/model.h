@@ -111,55 +111,62 @@ public:
     ExprDetails& edit();
 };
 
-struct Expr {
+// Keep the trivially copyable expression data together. The parser moves
+// it as a block and transfers the two owning fields separately.
+struct ExprInfo {
     Type* type = nullptr;
     At origin = nullptr;
     Code code = nullptr; // a type or an unfinished expression can have none
-    // Only scalar loads, casts and simple scalar operations propagate cost estimates.
-    u8 accessor_cost = 255;
-    bool accessor_projection = false;
-    unsigned scalar_cost() const { return is_constant() ? 0 : accessor_cost; }
-    bool lvalue = false;
-    bool property_field = false; // @ can address a field-backed getter, including through parentheses
-    u8 packed_bits = 0; // a bit field is assignable but has no address
-    bool readonly = false;
-    bool writable_view = false; // Slice elements are writable, the descriptor is read-only
-    bool invoked = false; // top-level call expression
-    bool releases = false; // a new value whose release can run user code
-    bool static_value = false; // constant, but not necessarily folded (sets, pointers)
-    bool numeric_address = false; // value is a known address, including nil
     Routine* closure = nullptr; // anonymous routine, not yet converted to a callable value
     Symbol* sym = nullptr;
     Symbol* storage = nullptr; // fixed offset within this declaration, also retained by @
-    bool constant = false; // known integer/ordinal
-    bool unsigned_bits = false; // signedness of the full constant before narrowing its inferred type
-    bool explicit_ordinal = false; // force the full range of the cast type in Delphi integer arithmetic
     Symbol* generic = nullptr; // generic routine with inferred type arguments
     u32 prepared_call = 0; // 1-based index into the current parser's saved argument plans
     u32 use = 0; // direct storage operand in the current statement, one-based
-    bool terminates = false; // a direct call with no normal continuation
     i64 value = 0;
-    bool literal = false, nonnegative = false, typed_text = false;
     Optional<X87Bits> real;
-    String text; // literal bytes, or a full bitmap for a constant set constructor
-    bool is_type = false;
-    bool acts() const; // whether evaluating it has an effect, see Fact::Acts
-    bool kept = false; // part of a temporary that lives until the routine returns
-    bool receiver_value = false; // the receiver is a temporary that is passed by address
-    bool inherited = false;
-    bool bound_routine = false;
-    bool type_receiver = false;
-    bool array_constructor = false; // plain [a,b] can still bind as an open array
-    bool address = false, untyped_address = false;
-    Demand demand;
-    ExprRest rest;
     Type* owner = nullptr;
     const Vec<Symbol*>* candidates = nullptr; // only when overloads span lexical scopes
-    bool slice = false;
     Type* set_element = nullptr; // inferred ordinal type, untyped for mixed open-array constructors
     At duplicate_element = nullptr;
+    Demand demand;
+    u8 packed_bits = 0; // a bit field is assignable but has no address
+    // Only scalar loads, casts and simple scalar operations propagate cost estimates.
+    u8 accessor_cost = 255;
+    bool accessor_projection : 1 = false;
+    bool lvalue : 1 = false;
+    bool property_field : 1 = false; // @ can address a field-backed getter, including through parentheses
+    bool readonly : 1 = false;
+    bool writable_view : 1 = false; // Slice elements are writable, the descriptor is read-only
+    bool invoked : 1 = false; // top-level call expression
+    bool releases : 1 = false; // a new value whose release can run user code
+    bool static_value : 1 = false; // constant, but not necessarily folded (sets, pointers)
+    bool numeric_address : 1 = false; // value is a known address, including nil
+    bool constant : 1 = false; // known integer/ordinal
+    bool unsigned_bits : 1 = false; // signedness of the full constant before narrowing its inferred type
+    bool explicit_ordinal : 1 = false; // force the full range of the cast type in Delphi integer arithmetic
+    bool terminates : 1 = false; // a direct call with no normal continuation
+    bool literal : 1 = false, nonnegative : 1 = false, typed_text : 1 = false;
+    bool is_type : 1 = false;
+    bool kept : 1 = false; // part of a temporary that lives until the routine returns
+    bool receiver_value : 1 = false; // the receiver is a temporary that is passed by address
+    bool inherited : 1 = false;
+    bool bound_routine : 1 = false;
+    bool type_receiver : 1 = false;
+    bool array_constructor : 1 = false; // plain [a,b] can still bind as an open array
+    bool address : 1 = false, untyped_address : 1 = false;
+    bool slice : 1 = false;
+};
+
+static_assert(std::is_trivially_copyable_v<ExprInfo>);
+
+struct Expr : ExprInfo {
+    String text; // literal bytes, or a full bitmap for a constant set constructor
+    ExprRest rest;
     Expr() = default;
-    Expr(Type* t, cpp::Piece c, bool lv = false) : type(t), code(c.code), lvalue(lv) {}
+    Expr(Type* t, cpp::Piece c, bool lv = false) { type = t; code = c.code; lvalue = lv; }
+    unsigned scalar_cost() const { return is_constant() ? 0 : accessor_cost; }
+    bool acts() const; // whether evaluating it has an effect, see Fact::Acts
     Code target() const { return cpp::written(code); }
     bool writable() const { return lvalue && !is_type && !readonly; }
     bool writable_bits() const { return packed_bits && !is_type && !readonly; }
