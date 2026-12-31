@@ -1,4 +1,6 @@
 unit ZDeflate;
+{$mode objfpc}{$H+}
+
 interface
 uses ZBase;
 function deflateInit(var strm: z_stream; level: Integer): Integer;

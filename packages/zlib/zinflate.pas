@@ -1,4 +1,6 @@
 unit ZInflate;
+{$mode objfpc}{$H+}
+
 interface
 uses ZBase;
 function inflateInit(var strm: z_stream): Integer;

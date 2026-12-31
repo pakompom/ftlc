@@ -1,5 +1,8 @@
+from pathlib import Path
+
 from pascal.support import check
-from separate_support import macos
+
+ZLIB = Path(__file__).resolve().parents[2] / "packages/zlib"
 
 
 def test_zlib_streams(compiler, work):
@@ -35,7 +38,7 @@ begin
     if Source[I] <> Restored[I] then Halt(9);
   WriteLn(Restored[511])
 end.
-""", "15\n", flags=("-lz" if macos else "-l:libz.so.1",))
+""", "15\n", flags=("-Fu", ZLIB))
 
 
 def test_zlib_raw_streams(compiler, work):
@@ -75,7 +78,7 @@ begin
   Close(F);
   WriteLn(zError(Z_DATA_ERROR), ' ', zError(10))
 end.
-""", "123456789\ndata error Unknown zlib error 10\n", flags=("-lz" if macos else "-l:libz.so.1",))
+""", "123456789\ndata error Unknown zlib error 10\n", flags=("-Fu", ZLIB))
     assert zlib.decompress((work / "encoded").read_bytes(), -15) == b"123456789"
 
 
@@ -91,4 +94,4 @@ function NativeVersion: PAnsiChar; cdecl; external name 'native_version';
 begin
   WriteLn((zlibVersion() <> nil) and (zlibVersion() = NativeVersion()))
 end.
-""", "TRUE\n", flags=("version.cpp", "-lz" if macos else "-l:libz.so.1"), files={"version.cpp": native})
+""", "TRUE\n", flags=("version.cpp", "-Fu", ZLIB), files={"version.cpp": native})

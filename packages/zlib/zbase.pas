@@ -1,8 +1,12 @@
-// The stream is passed by reference to the native zlib linked with -lz.
-// In particular, totals and the checksum use C unsigned long, and the
-// allocator callbacks stay in the record for the entire stream lifetime.
 unit ZBase;
-{$PACKRECORDS C}
+{$mode objfpc}{$H+}
+{$packrecords c}
+{$ifdef Linux}
+  {$linklib libz.so.1}
+{$else}
+  {$linklib z}
+{$endif}
+
 interface
 uses CTypes;
 const
@@ -36,6 +40,7 @@ const
 type
   alloc_func = function(opaque: Pointer; items, size: cuint): Pointer; cdecl;
   free_func = procedure(opaque, address: Pointer); cdecl;
+  { Match zlib.h, including C unsigned long for the totals and checksum. }
   z_stream = record
     next_in: PByte;
     avail_in: cuint;
