@@ -397,9 +397,17 @@ template<class T> void ps_read_record(PsBinaryFile& file, T& value, bool check) 
 PS_LOCAL void ps_file_status(int failed) {
     if (failed) ps_io_fail(errno == ENOENT ? 2 : errno == ENOTDIR ? 3 : errno == EEXIST || errno == EACCES || errno == ENOTEMPTY ? 5 : 101, false);
 }
-template<class F> void ps_erase(F& file) { if (!ps_io_pending(false)) ps_file_status(unlink(ps_file_path(file).data())); }
+template<class F> bool ps_require_closed(const F& file) {
+    if (ps_io_pending(false)) return false;
+    if (file.mode == ps_fm_closed) return true;
+    ps_io_fail(102,false);
+    return false;
+}
+template<class F> void ps_erase(F& file) {
+    if (ps_require_closed(file)) ps_file_status(unlink(ps_file_path(file).data()));
+}
 template<class F> void ps_rename(F& file, const PsStr& name) {
-    if (ps_io_pending(false)) return;
+    if (!ps_require_closed(file)) return;
     int failed = rename(ps_file_path(file).data(), name.data());
     ps_file_status(failed);
     if (!failed) ps_set_path(file, name);

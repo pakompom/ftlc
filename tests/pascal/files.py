@@ -64,6 +64,36 @@ end.
 """, "TRUE\nTRUE\n")
 
 
+def test_closed_file_changes(compiler, work):
+    check(compiler, work, """
+program FileChanges;
+{$mode objfpc}{$H+}{$I-}
+uses SysUtils;
+var F: File; T: Text;
+begin
+  Erase(F);
+  WriteLn(IOResult);
+  Assign(F,'data.bin');
+  Rewrite(F,1);
+  Erase(F);
+  WriteLn(IOResult,' ',FileExists('data.bin'));
+  Close(F);
+  Erase(F);
+  WriteLn(IOResult,' ',FileExists('data.bin'));
+  Assign(T,'before.txt');
+  Rewrite(T);
+  Write(T,'pending');
+  Rename(T,'after.txt');
+  WriteLn(IOResult,' ',FileExists('before.txt'),' ',FileExists('after.txt'));
+  Close(T);
+  Rename(T,'after.txt');
+  WriteLn(IOResult,' ',FileExists('before.txt'),' ',FileExists('after.txt'));
+  Erase(T);
+  WriteLn(IOResult,' ',FileExists('after.txt'))
+end.
+""", "102\n102 TRUE\n0 FALSE\n102 TRUE FALSE\n0 FALSE TRUE\n0 FALSE\n")
+
+
 def test_pipe_output(compiler, work):
     # Output and StdOut have separate buffers connected to the same pipe.
     # Their writes must reach the reader in program order.
