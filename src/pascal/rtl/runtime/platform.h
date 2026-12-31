@@ -58,8 +58,9 @@ PS_RTL void* ps_tty_input() {
     termios options{};
     if (tcgetattr(0, &options)) return nullptr;
     auto* saved = new termios(options);
-    options.c_lflag &= ~(ICANON | ECHO | ECHONL);
-    options.c_iflag &= ~(ICRNL | INLCR);
+    // Read control keys as input, including Ctrl-C and Ctrl-S/Ctrl-Q.
+    options.c_lflag &= ~(ICANON | ECHO | ECHONL | ISIG | IEXTEN);
+    options.c_iflag &= ~(ICRNL | INLCR | IGNCR | IXON);
     options.c_cc[VMIN] = 1;
     options.c_cc[VTIME] = 0;
     if (!tcsetattr(0, TCSANOW, &options)) return saved;

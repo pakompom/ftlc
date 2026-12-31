@@ -1,4 +1,7 @@
+import os
+import select
 import subprocess
+import termios
 
 from pascal.support import check
 
@@ -99,6 +102,41 @@ end.
     data = b"a\x1b[A\x1b[3~\x7f\x1b"
     output = subprocess.check_output([work / "keys"], cwd=work, input=data, timeout=5)
     assert output == b"a 0 8 27 x 0\n", output
+
+
+def test_keyboard_terminal(compiler, work):
+    (work / "control.pas").write_text("""
+program ControlKeys;
+uses Crt;
+begin
+  if KeyPressed then Halt(1);
+  WriteLn('ready');
+  Flush(Output);
+  WriteLn(Ord(ReadKey));
+  WriteLn(Ord(ReadKey));
+  Halt(7)
+end.
+""")
+    subprocess.run([compiler, "-O3", "control.pas", "-o", "app"], cwd=work, check=True)
+    master, slave = os.openpty()
+    try:
+        before = termios.tcgetattr(slave)
+        with subprocess.Popen([work / "app"], cwd=work, stdin=slave, stdout=subprocess.PIPE) as p:
+            try:
+                assert select.select([p.stdout], [], [], 5)[0]
+                assert p.stdout.readline() == b"ready\n"
+                os.write(master, b"\x03\x11ab")
+                output, _ = p.communicate(timeout=5)
+                assert (p.returncode, output) == (7, b"3\n17\n"), (p.returncode, output)
+            finally:
+                if p.poll() is None:
+                    p.kill()
+        after = termios.tcgetattr(slave)
+        flags = termios.ECHO | termios.ICANON | termios.ISIG | termios.IEXTEN
+        assert before[0] == after[0] and before[3] & flags == after[3] & flags
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 def test_crt_window(compiler, work):
