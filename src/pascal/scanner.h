@@ -17,7 +17,7 @@ struct Mode {
     bool delphi : 1 = true, writable_const : 1 = true, implicit_result : 1 = true;
     bool io_check : 1 = true, extended_syntax : 1 = true, assertions : 1 = false, scoped_enums : 1 = false;
     bool statement_expressions : 1 = true, type_inquiry : 1 = false, record_composition : 1 = false;
-    bool type_helpers : 1 = false, implicit_generics : 1 = true;
+    bool type_helpers : 1 = false, multi_helpers : 1 = false, implicit_generics : 1 = true;
     bool anonymous : 1 = true, references : 1 = true, nested_procvars : 1 = false, array_operators : 1 = true;
     bool inlining : 1 = true, stack_frames : 1 = false;
     bool c_operators : 1 = true; // C-style assignment operators (+=, etc.)
@@ -34,14 +34,17 @@ struct Mode {
 
     u64 key() const {
         u64 bits = 0;
-        for (bool b : {objective_c, pc24, compact, delphi_order, integer32, bool_complete, range_check, overflow_check, pointer_math,
-                       auto_deref, long_strings, unicode_strings, typed_address, delphi, writable_const, io_check, extended_syntax,
-                       assertions, scoped_enums, statement_expressions, type_inquiry, record_composition, type_helpers,
-                       implicit_generics, anonymous, references, nested_procvars, array_operators,
-                       inlining, stack_frames, published, c_operators, excess_precision, raw_interfaces,
-                       pointer_to_procvar, duplicate_locals, repeat_forward, nested_comments, implicit_result, classic_procvars,
-                       var_string_checks, inherit_rtti, prefixed_attributes})
-            bits = bits * 2 + b;
+        const bool flags[] = {
+            multi_helpers, objective_c, pc24, compact, delphi_order, integer32, bool_complete,
+            range_check, overflow_check, pointer_math, auto_deref, long_strings, unicode_strings, typed_address,
+            delphi, writable_const, io_check, extended_syntax, assertions, scoped_enums, statement_expressions,
+            type_inquiry, record_composition, type_helpers, implicit_generics, anonymous, references, nested_procvars,
+            array_operators, inlining, stack_frames, published, c_operators, excess_precision, raw_interfaces,
+            pointer_to_procvar, duplicate_locals, repeat_forward, nested_comments, implicit_result, classic_procvars,
+            var_string_checks, inherit_rtti, prefixed_attributes
+        };
+        static_assert(std::size(flags) + 20 <= 64);
+        for (bool b : flags) bits = bits * 2 + b;
         return ((bits << 20) + (rtti << 12) + (alignment << 7) + (enum_size << 4) + pack_set) * 0x9e3779b97f4a7c15;
     }
 };

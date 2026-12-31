@@ -204,7 +204,7 @@ Symbol* Scope::visible_member(Type* receiver, const String& name) const {
     return nullptr;
 }
 
-Symbol* Scope::lookup(const String& name, u32 limit, Vec<Symbol*>* candidates, bool qualified) const {
+Symbol* Scope::lookup(const String& name, u32 limit, Vec<Symbol*>* candidates, bool qualified, bool multi) const {
     Symbol* first = nullptr;
     // Keep private overloads out of the interface chain used by importers.
     auto visit = [&](Symbol* group, bool private_part = false) {
@@ -228,9 +228,9 @@ Symbol* Scope::lookup(const String& name, u32 limit, Vec<Symbol*>* candidates, b
         const Scope* api = s->module && s == s->module->impl ? s->module->exports : nullptr;
         if (s != visited && visit(s->local(name, limit), api != nullptr)) break;
         if (!qualified && s->owner) {
-            if (visit(member(s->owner, name, limit))) break;
+            if (visit(member(s->owner, name, limit, multi))) break;
             Type* t = enclosing_type(s->owner);
-            while (t && !visit(member(t, name, limit))) t = enclosing_type(t);
+            while (t && !visit(member(t, name, limit, multi))) t = enclosing_type(t);
             if (t) break;
         }
         // The interface and implementation are one declaration group.
@@ -254,25 +254,57 @@ Symbol* Type::member(const String& name) const {
     return nullptr;
 }
 
-// Only the nearest applicable helper participates, even if it lacks
-// the requested member. Search the class before ancestor helpers.
-Type* Scope::helper(Type* extended, u32 limit) const {
-    if (!extended->has_helpers) return nullptr;
-    auto active = [&](const Scope* s) -> Type* {
+// Helpers follow lexical scope and uses order. Without MultiHelpers the
+// nearest helper hides earlier ones even if it lacks the requested member.
+static void visit_helpers(const Scope* scope, Type* extended, u32 limit, auto visit) {
+    if (!extended->has_helpers) return;
+    auto active = [&](const Scope* s) {
         for (usize i = s->helpers.size(); i; --i) {
             const auto& helper = s->helpers[i - 1];
-            if (helper.declared_at <= limit && helper.type->base == extended) return helper.type;
+            if (helper.declared_at <= limit && helper.type->base == extended && visit(helper.type)) return true;
         }
-        return nullptr;
+        return false;
     };
-    for (auto* s = this; s; s = s->parent) {
-        if (Type* t = active(s)) return t;
-        if (s->module && s == s->module->impl)
-            if (Type* t = active(s->module->exports)) return t;
+    for (auto* s = scope; s; s = s->parent) {
+        if (active(s)) return;
+        if (s->module && s == s->module->impl && active(s->module->exports)) return;
         for (usize i = s->uses.size(); i; --i)
-            if (Type* t = active(s->uses[i-1].unit->exports)) return t;
+            if (active(s->uses[i-1].unit->exports)) return;
     }
-    return nullptr;
+}
+
+Symbol* Scope::active_helper(Type* extended, const String& name, u32 limit, bool multi) const {
+    Symbol* result = nullptr;
+    visit_helpers(this, extended, limit, [&](Type* h) {
+        if (name.empty()) {
+            for (; h && !result; h = h->parent_helper) result = h->default_prop;
+        } else result = helper_member(h, name);
+        return result || !multi;
+    });
+    return result;
+}
+
+// Keep use-site overloads out of the declaration chain. Two importing
+// modules can see different helpers for exactly the same receiver.
+Vec<Symbol*> Scope::helper_overloads(const Expr& callee, u32 limit) const {
+    Symbol* first = callee.sym;
+    Vec<Symbol*> choices;
+    auto add = [&](Symbol* group) {
+        for (auto* s = group; s; s = s->overload)
+            if (!contains(choices, s)) choices.push_back(s);
+    };
+    add(first);
+    auto* target = first->scope->owner->base;
+    visit_helpers(this, target, limit, [&](Type* h) {
+        auto* group = helper_member(h, first->name);
+        if (group && group->routine && group->routine->is_overload) add(group);
+        return false;
+    });
+    // Preserve overloads inherited from the extended class.
+    Overloads inherited(callee);
+    while (auto* s = inherited.next())
+        if (!contains(choices, s)) choices.push_back(s);
+    return choices;
 }
 
 Symbol* Scope::helper_member(Type* helper, const String& name) const {
@@ -282,7 +314,7 @@ Symbol* Scope::helper_member(Type* helper, const String& name) const {
     return nullptr;
 }
 
-Symbol* Scope::member(Type* receiver, const String& name, u32 limit) const {
+Symbol* Scope::member(Type* receiver, const String& name, u32 limit, bool multi) const {
     // A parent helper can extend an ancestor of the current receiver.
     // After searching the helpers, resume at the actual extended class.
     if (receiver->kind == Kind::Helper) {
@@ -292,7 +324,7 @@ Symbol* Scope::member(Type* receiver, const String& name, u32 limit) const {
     Type* instance = receiver->kind == Kind::ClassRef ? receiver->base : receiver;
     if (instance->completed_at > limit) return nullptr;
     for (auto* t = receiver; t; t = t->ancestor()) {
-        if (auto* sym = helper_member(helper(t, limit), name)) return sym;
+        if (auto* sym = active_helper(t, name, limit, multi)) return sym;
         if (t->members)
             for (auto* s = t->members->local(name); s; s = s->overload)
                 if (accessible(s, receiver)) return s;
@@ -300,8 +332,9 @@ Symbol* Scope::member(Type* receiver, const String& name, u32 limit) const {
     return nullptr;
 }
 
-At Compiler::synthetic(String name) {
+At Compiler::synthetic(String name, At site) {
     Token* id = new Token;
+    if (site) id->mode = site->mode;
     synthetics.emplace_back(id);
     id->word = scanner.words.identifier(name);
     id->kind = TK::Id;

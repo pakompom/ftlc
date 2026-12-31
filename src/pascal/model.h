@@ -599,10 +599,14 @@ struct Scope {
     Scope* unit(const String& name) const;
     Symbol* qualified(const String& name, u32 limit = UINT32_MAX) const;
     Symbol* lookup(const String& name, u32 limit = UINT32_MAX,
-                   Vec<Symbol*>* candidates = nullptr, bool qualified = false) const;
-    Type* helper(Type* extended, u32 limit) const;
+                   Vec<Symbol*>* candidates = nullptr, bool qualified = false, bool multi = false) const;
+    Symbol* active_helper(Type* extended, const String& name, u32 limit, bool multi) const;
+    Vec<Symbol*> helper_overloads(const Expr& callee, u32 limit) const;
     Symbol* helper_member(Type* helper, const String& name) const;
-    Symbol* member(Type* receiver, const String& name, u32 limit = UINT32_MAX) const;
+    Symbol* member(Type* receiver, const String& name, u32 limit = UINT32_MAX, bool multi = false) const;
+    Symbol* member(Type* receiver, At id, u32 limit) const {
+        return member(receiver, id->text(), limit, id->mode.multi_helpers);
+    }
     bool accessible(Symbol* sym, Type* receiver, Type* accessor = nullptr) const;
     void require_access(Symbol* sym, At at, Type* accessor = nullptr, Type* receiver = nullptr) const;
     Symbol* visible_member(Type* receiver, const String& name) const;
@@ -749,7 +753,7 @@ struct Compiler : Context {
     explicit Compiler(const Options& o);
     ~Compiler();
     String fresh(StringView prefix = "p") { return String(prefix) + std::to_string(++serial); }
-    At synthetic(String name);
+    At synthetic(String name, At site = nullptr);
     Scope* scope(Scope* parent, Module* m = nullptr);
     Symbol* define(Scope* s, At name, Role role, Type* type, String as = {});
     Type* type(Kind k, At at = nullptr, String cpp = {});

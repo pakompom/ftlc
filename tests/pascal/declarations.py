@@ -953,6 +953,72 @@ end.
 """, "42\n", files=files)
 
 
+def test_multi_helpers(compiler, work):
+    source = """
+program Many;
+{$mode objfpc}{$H+}{$modeswitch multihelpers}
+type
+  TBase = class
+    function Pick(N: Integer): Integer; overload;
+  end;
+  TFirst = class helper for TBase
+    function Pick(const S: String): Integer; overload;
+    function Seed: Integer;
+  end;
+  TSecond = class helper for TBase
+    function Pick(B: Boolean): Integer; overload;
+    function More: Integer;
+  end;
+function TBase.Pick(N: Integer): Integer; begin Result := N end;
+function TFirst.Pick(const S: String): Integer; begin Result := Length(S) end;
+function TFirst.Seed: Integer; begin Result := 17 end;
+function TSecond.Pick(B: Boolean): Integer; begin Result := Ord(B) end;
+function TSecond.More: Integer; begin Result := Seed + Self.Pick('aa') end;
+var X: TBase;
+begin
+  X := TBase.Create;
+  with X do WriteLn(Pick(5),' ',Pick('abc'),' ',X.Pick(True),' ',X.More);
+  X.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "5 3 1 19\n", flags=flags)
+    reject(compiler, work, source.replace("multihelpers}", "multihelpers-}"), "unknown identifier 'Seed'")
+
+
+def test_multi_helper_units(compiler, work):
+    files = {}
+    for unit, value in (("Alpha", 2), ("Beta", 7)):
+        files[unit + ".pas"] = f"""
+unit {unit};
+interface
+type H = record helper for Integer
+  function Rank: Integer;
+  function From{unit}: Integer;
+private
+  function Hidden{unit}: Integer;
+end;
+implementation
+function H.Rank: Integer; begin Result := {value} end;
+function H.From{unit}: Integer; begin Result := Hidden{unit} end;
+function H.Hidden{unit}: Integer; begin Result := Self + {value} end;
+end.
+"""
+    source = """
+program Both;
+{$modeswitch multihelpers}
+uses Alpha, Beta;
+var N: Integer;
+begin
+  N := 10;
+  WriteLn(N.Rank,' ',N.FromAlpha,' ',N.FromBeta)
+end.
+"""
+    check(compiler, work, source, "7 12 17\n", files=files)
+    check(compiler, work, source.replace("Alpha, Beta", "Beta, Alpha"), "2 12 17\n", files=files)
+    reject(compiler, work, source.replace("FromAlpha", "HiddenAlpha"), "unknown member 'HiddenAlpha'", files=files)
+
+
 def test_helper_declaration_point(compiler, work):
     check(compiler, work, """
 program Helpers;

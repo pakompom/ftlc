@@ -153,9 +153,10 @@ struct Binder {
         Parser q(p.c, p.scope, at, at);
         q.binding_limit = p.binding_limit;
         auto member = [&](const Expr& value, const char* name) {
-            if (!value.type || !q.scope->member(value.type, name, q.binding_limit))
+            At id = p.c.synthetic(name, at);
+            if (!value.type || !q.scope->member(value.type, id, q.binding_limit))
                 error(*at, "missing enumerator member '" + String(name) + "'");
-            return q.postfix(q.field(value, p.c.synthetic(name)));
+            return q.postfix(q.field(value, id));
         };
         s.op = Op::Enumerator;
         s.temp = p.fresh_name("ps_seq");
@@ -446,14 +447,14 @@ struct Binder {
         if (p.pos[qualified ? 2 : 0].kind != TK::Id) return false;
         At first = p.pos;
         for (const auto& receiver : p.withs)
-            if (p.scope->member(receiver.value.type, first->text(), p.binding_limit)) return false;
+            if (p.scope->member(receiver.value.type, first, p.binding_limit)) return false;
         if (qualified) {
             ++p.pos;
             if (p.unit_qualifier(first) != &p.c.system) {
                 p.pos = first;
                 return false;
             }
-        } else if (p.scope->lookup(first->text(), p.binding_limit)) return false;
+        } else if (p.scope->lookup(first->text(), p.binding_limit, nullptr, false, first->mode.multi_helpers)) return false;
         ++p.pos;
         if (name == "exit") leave(s);
         else s.op = name == "break" ? Op::Break : Op::Continue;

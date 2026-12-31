@@ -235,6 +235,14 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
         error(*at, "select helper members through '" + display_type(owner->base) + "'");
     if (base.is_type && owner->kind == Kind::Class) owner = p.c.meta(owner);
     Expr e = symbol(p, sym, at);
+    if (at->mode.multi_helpers && sym->routine && sym->routine->is_overload &&
+        sym->scope->owner->kind == Kind::Helper && !accessor && sym->name == at->text()) {
+        auto groups = p.scope->helper_overloads(e, p.binding_limit);
+        if (groups.size() > 1) {
+            p.c.overload_sets.emplace_back(new Vec<Symbol*>(std::move(groups)));
+            e.candidates = p.c.overload_sets.back().get();
+        }
+    }
     if (sym->role != Role::Field || e.type->kind == Kind::Proc) {
         // A helper can modify Self through a writable cast or string element.
         e.rest.edit().receiver = base.lvalue && owner->by_address() ? base.target() : base.code;
@@ -678,7 +686,7 @@ Expr Parser::lookup(At at, Designator context) {
             layer = layer->parent;
         }
         const Expr& v = receiver.value;
-        if (auto* s = scope->member(v.type, name, binding_limit)) return expr::member(*this, v, s, at);
+        if (auto* s = scope->member(v.type, at, binding_limit)) return expr::member(*this, v, s, at);
     }
     Scope* where = scope;
     bool qualified = false;
@@ -700,7 +708,7 @@ Expr Parser::lookup(At at, Designator context) {
         }
     }
     Vec<Symbol*> candidates;
-    Symbol* sym = where->lookup(id, binding_limit, &candidates, qualified);
+    Symbol* sym = where->lookup(id, binding_limit, &candidates, qualified, at->mode.multi_helpers);
     if (!sym && (!qualified || where == &c.system)) {
         // Addr takes a designator without calling it. Unlike @, it ignores {$T+}.
         if (id == "addr") {
@@ -767,10 +775,10 @@ Expr Parser::field(Expr base, At name, bool type_query) {
         base = expr::dereference(*this, base);
     if (name->word->folded->generic_routine) {
         auto* found = find_generic(name, base.type);
-        if (found && (generic_arity(true) || (name->mode.implicit_generics && is("(") && !scope->member(base.type, name->text(), binding_limit))))
+        if (found && (generic_arity(true) || (name->mode.implicit_generics && is("(") && !scope->member(base.type, name, binding_limit))))
             return generic_member(&base, found, name);
     }
-    Symbol* sym = scope->member(base.type, name->text(), binding_limit);
+    Symbol* sym = scope->member(base.type, name, binding_limit);
     if (!sym && base.type == b.variant) error(*name, "calling a method of a Variant needs OLE automation, which this target does not have");
     if (!sym) scope->unknown(name, base.type, false, binding_limit);
     if (type_query && base.is_type && sym->role == Role::Field) {
@@ -878,7 +886,7 @@ Expr Parser::primary(Type* expected, Designator context) {
         String id = named ? ident()->text() : current->name;
         bool helper = frame->owner->kind == Kind::Helper;
         // The extended type wins over parent helpers, which win over its ancestors.
-        Symbol* s = helper ? scope->visible_member(owner, id) : scope->member(owner, id, binding_limit);
+        Symbol* s = helper ? scope->visible_member(owner, id) : scope->member(owner, id, binding_limit, at->mode.multi_helpers);
         if (helper && (!s || s->scope->owner != owner))
             if (auto* parent = scope->helper_member(frame->owner->parent_helper, id)) s = parent;
         if (!s && !named && !helper) {
@@ -1082,9 +1090,8 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             Symbol* implicit = nullptr;
             if (t && t->members)
                 for (; t && !implicit; t = t->ancestor()) {
-                    implicit = t->default_prop;
-                    for (auto* h = scope->helper(t, binding_limit); h; h = h->parent_helper)
-                        if (h->default_prop) { implicit = h->default_prop; break; }
+                    implicit = scope->active_helper(t, {}, binding_limit, pos->mode.multi_helpers);
+                    if (!implicit) implicit = t->default_prop;
                 }
             if (implicit) {
                 // FPC allows [] even when the default property name is inaccessible.

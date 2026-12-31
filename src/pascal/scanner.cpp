@@ -1000,7 +1000,7 @@ struct State {
         mode.statement_expressions = mode.delphi;
         mode.type_inquiry = name == "objfpc";
         mode.implicit_result = name != "fpc";
-        mode.type_helpers = mode.objective_c = false;
+        mode.type_helpers = mode.multi_helpers = mode.objective_c = false;
         mode.implicit_generics = mode.anonymous = mode.references = mode.array_operators = mode.delphi;
         mode.record_composition = false;
         mode.long_strings = mode.var_string_checks = mode.delphi;
@@ -1534,6 +1534,7 @@ struct State {
             else if (arg == "objectivec1") mode.objective_c = enabled;
             else if (arg == "prefixedattributes") mode.prefixed_attributes = enabled;
             else if (arg == "typehelpers") mode.type_helpers = enabled;
+            else if (arg == "multihelpers") mode.multi_helpers = enabled;
             else if (arg == "anonymousfunctions") mode.anonymous = enabled;
             else if (arg == "functionreferences") mode.references = enabled;
             else if (arg == "arrayoperators") mode.array_operators = enabled;
