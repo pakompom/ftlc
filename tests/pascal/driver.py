@@ -1486,16 +1486,16 @@ def test_stable_groups(compiler, work):
 
 
 def test_published_property_dependencies(compiler, work):
-    # The main object emits property metadata even for private classes in other units.
+    # Keep Classes out of the first build. Its collection support already imports
+    # TypInfo, which would enable property metadata before the main program asks for it.
     def shapes(default):
         (work / "Shapes.pas").write_text(f"""unit Shapes;
-{{$mode objfpc}}
+{{$mode objfpc}}{{$M+}}
 interface
-uses Classes;
-function NewShape: TPersistent;
+function NewShape: TObject;
 implementation
 type
-  TShape = class(TPersistent)
+  TShape = class
   private
     FSides: Integer;
     function GetSides: Integer;
@@ -1504,7 +1504,7 @@ type
   end;
 function TShape.GetSides: Integer;
 begin Result := FSides + 3 end;
-function NewShape: TPersistent;
+function NewShape: TObject;
 begin Result := TShape.Create end;
 end.
 """)
@@ -1521,8 +1521,8 @@ end.
     def main(body, units=""):
         (work / "main.pas").write_text(f"""program Main;
 {{$mode objfpc}}
-uses Shapes, Plain, Classes{units};
-var P: TPersistent;
+uses Shapes, Plain{units};
+var P: TObject;
 begin P := NewShape; {body} end.
 """)
 
