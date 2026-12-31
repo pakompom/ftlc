@@ -331,6 +331,7 @@ type
     destructor Destroy; override;
   end;
   TSequence = class
+    Empty: Boolean;
     function GetEnumerator: TCursor;
   end;
 var Destroyed: Integer;
@@ -346,6 +347,7 @@ begin
 end;
 function TSequence.GetEnumerator: TCursor;
 begin
+  if Empty then Exit(nil);
   Result := TCursor.Create
 end;
 function FirstPair(Values: TSequence): Integer;
@@ -362,10 +364,12 @@ var Values: TSequence;
 begin
   Values := TSequence.Create;
   WriteLn(FirstPair(Values));
+  Values.Empty := True;
+  WriteLn(FirstPair(Values));
   WriteLn(Destroyed);
   Values.Free
 end.
-""", "3\n1\n")
+""", "3\n0\n1\n")
 
 
 def test_case_labels(compiler, work):

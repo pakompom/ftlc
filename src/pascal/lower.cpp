@@ -197,8 +197,10 @@ struct Writer {
         if (s.op == Op::Enumerator) {
             String iter = seq + "_iter";
             add("auto ", iter, "=", s.args[1].code, ";");
-            if (s.args[1].type->kind == Kind::Class)
+            if (s.args[1].type->kind == Kind::Class) {
                 out += "struct ps_guard{PsObject* p;~ps_guard(){ps_free(p);}} ps_owner{" + iter + "};";
+                out += "if(" + iter + ")";
+            }
             add("while(", s.args[2].code, "){");
         } else {
             String i = seq + "_i";
