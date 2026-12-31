@@ -282,7 +282,6 @@ inline String pascal_embed(const fs::path& src, const std::vector<fs::path>& fil
     fs::path rt = src / "pascal/rtl/runtime";
     String out = "constexpr char prelude[] = " + literal(rt) + ";\n";
     out += "constexpr char variant_storage[] = " + literal(rt / "variants.h") + ";\n";
-    out += "constexpr char jpeg_writer[] = " + literal(rt / "images.h") + ";\n";
     out += "constexpr Unit units[] = {\n";
     for (const auto& file : files)
         if (file.parent_path() == "pascal/rtl/units" && file.extension() == ".pas")

@@ -1,4 +1,6 @@
 unit FPImage;
+{$mode delphi}
+
 interface
 uses Classes, SysUtils;
 type

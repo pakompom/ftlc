@@ -964,7 +964,6 @@ Vec<u16> utf16_literal(StringView s);
 StringView library_unit(StringView name);
 StringView library_name(StringView name);
 StringView runtime();
-StringView image_runtime();
 StringView variant_runtime();
 
 } // namespace Ftl::Pascal

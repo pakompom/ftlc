@@ -427,7 +427,6 @@ void Groups::write_program(const Program::Sink& sink, bool trees) {
         String head, storage;
         if (reads_heap_status()) head += "#define PS_TRACK_HEAP 1\n";
         head += runtime();
-        if (c.units.contains("fpwritejpeg")) head += image_runtime();
         if (c.uses_variants()) head += variant_runtime();
         for (auto* m : c.order) storage += c.emit_scope(m->exports, true) + c.emit_scope(m->impl, true);
         if (!c.resources.empty() || c.units.contains("classes")) head += "static void* ps_resource_data(const PsStr&,const PsStr&,int64_t&);\n";
@@ -561,7 +560,6 @@ Program::Group Groups::translate(usize group) {
     if (c.dynamic_classes) out += "#define PS_DYNAMIC_CLASSES 1\n";
     if (reads_heap_status()) out += "#define PS_TRACK_HEAP 1\n";
     out += prelude;
-    if (c.units.contains("fpwritejpeg")) out += image_runtime();
     if (c.uses_variants()) out += variant_runtime();
     UnorderedSet<String> literals;
     out += groups::literals(c.literals, literals, {metadata, storage, body.text});

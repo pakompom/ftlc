@@ -28,6 +28,5 @@ StringView library_name(StringView name) {
 // Embed the runtime prelude so compilation needs no external Pascal installation.
 StringView runtime() { return {library::prelude, sizeof library::prelude - 1}; }
 StringView variant_runtime() { return {library::variant_storage, sizeof library::variant_storage - 1}; }
-StringView image_runtime() { return {library::jpeg_writer, sizeof library::jpeg_writer - 1}; }
 
 } // namespace Ftl::Pascal
