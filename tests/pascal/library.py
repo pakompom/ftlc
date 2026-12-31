@@ -296,7 +296,7 @@ def test_streams(compiler, work):
 program Streams;
 uses SysUtils, Classes;
 var Lines: TStringList; A: TFileStream; B: TMemoryStream;
-    Found: TSearchRec; S, Path: string;
+    Found: TRawByteSearchRec; S, Path: string;
 begin
   if not ForceDirectories('nested/data') then Halt(1);
   Path := ChangeFileExt('nested/data/notes.raw','.txt');

@@ -260,6 +260,7 @@ type
     Attr: Integer;
     FindHandle: Pointer;
   end;
+  TRawByteSearchRec = TSearchRec;
   TUnicodeSearchRec = record
     Name: UnicodeString;
     Time, Size: Int64;
