@@ -489,6 +489,11 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (GATED(loops, fill_loops_as_memset(f, memset_fn, memmove_fn)))
             simplify_cfg(f), simplify(f), eliminate_dead_code(f);
         if (GATED(loops, remove_empty_counted_loops(f))) clean();
+        // A reduction whose result is truncated can use narrower vector lanes.
+        if (target_vector_bits && loops && any_inst(f, [](const Inst* i) {
+                return i->op == Op::Trunc && i->ty == Ty::I32 && i->ops[0]->op == Op::Phi;
+            }))
+            narrow_low_half_arith(f);
         if (target_has_vec128_int) canonicalize_constants(f);
         if (target_has_vec128_int && Facts::on) [[unlikely]] Facts::loops_seen(f);
         const bool small = m.optimize_size || (f.attrs & FnAttr::Cold);

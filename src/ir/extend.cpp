@@ -580,6 +580,9 @@ static bool reads_low_bits(const Inst* u, const Inst* v, int w) {
 }
 
 bool narrow_low_half_arith(Function& f) {
+    auto candidate = [](const Inst* i) {
+        return (i->op == Op::Phi && i->ty == Ty::I64) || narrowable(i);
+    };
     usize n = usize(f.next_id);
     Vec<u8> low(n, 0);
     Vec<u32> uses(n, 0), low_uses(n, 0);
@@ -587,10 +590,10 @@ bool narrow_low_half_arith(Function& f) {
     auto reads_low = [&](const Inst* u, usize j) {
         if (u->op == Op::Trunc) return u->ty == Ty::I32;
         if (u->op == Op::Store) return j == 1 && u->ops[0] != u->ops[1] && ty_size(u->mem) <= 4;
-        return narrowable(u) && !(u->op == Op::Shl && j == 1);
+        return candidate(u) && !(u->op == Op::Shl && j == 1);
     };
     for (Inst* u : insts_of(f)) {
-        if (narrowable(u)) low[u->id] = 1, cands.push_back(u);
+        if (candidate(u)) low[u->id] = 1, cands.push_back(u);
         for (usize j = 0; j < u->ops.size(); ++j) {
             usize id = usize(u->ops[j]->id);
             ++uses[id];
@@ -654,11 +657,10 @@ bool narrow_low_half_arith(Function& f) {
             return v;
         }
         if (id >= n || !worth[id]) return after(v).make(Op::Trunc, Ty::I32, {v});
-        Inst* a = self(self, v->ops[0]);
-        Inst* b = v->ops.size() > 1 ? self(self, v->ops[1]) : nullptr;
-        Inst* r = after(v).make(v->op, Ty::I32, {a});
-        if (b) add_operand(r, b);
-        return made[id] = r;
+        // Record the narrow value before following a loop back edge.
+        Inst* r = made[id] = IRBuilder(f).before(v).make(v->op, Ty::I32);
+        for (Inst* o : v->ops) add_operand(r, self(self, o));
+        return r;
     };
     Vec<Inst*> roots;
     for (Inst* u : insts_of(f))

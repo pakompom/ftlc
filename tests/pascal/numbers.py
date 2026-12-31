@@ -291,6 +291,31 @@ end.
 """, "-2143158241 4295098369\n65539 251\n-4294967296 -2 2147483648 1073741824\nrange\noverflow\n")
 
 
+def test_wide_reduction(compiler, work):
+    check(compiler, work, """
+program WideReduction;
+{$mode objfpc}{$Q-}{$R-}
+type TValues = array of LongInt;
+function Sum(const A: TValues): Int64; inline;
+var I: LongInt; S: Int64;
+begin
+  S := 7;
+  for I := 0 to High(A) do S := S + A[I]*A[I];
+  Result := S
+end;
+var A: TValues; I: LongInt; S: Int64;
+begin
+  WriteLn(LongInt(Sum(A)));
+  SetLength(A, 35);
+  for I := 0 to High(A) do A[I] := -65537;
+  WriteLn(LongInt(Sum(A)));
+  A[0] := 65537;
+  S := Sum(A);
+  WriteLn(LongInt(S), ' ', S shr 32)
+end.
+""", "7\n4587562\n4587562 35\n")
+
+
 def test_integer_constant_width(compiler, work):
     check(compiler, work, """
 program constants;
