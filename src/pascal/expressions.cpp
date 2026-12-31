@@ -972,9 +972,8 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             }
             if (is(":=")) return e;
             e = expr::property(*this, e, e.sym->reader, false);
-            // Field-backed reads have an address, including through parentheses,
-            // but properties cannot be passed as var arguments.
-            if (e.lvalue) e.readonly = true;
+            e.property_field = e.lvalue;
+            e.lvalue = false;
             continue;
         }
         // In "type of x(y)", a non-callable x means a cast of y to the type of x.
@@ -1064,7 +1063,7 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             continue;
         }
         if (address) {
-            if (!e.lvalue) fail("expected addressable expression");
+            if (!e.lvalue && !e.property_field) fail("expected addressable expression");
             if (e.type->kind == Kind::Proc && !e.type->reference && pos->mode.classic_procvars) {
                 // @ProcVar names the code pointer. Writing it preserves a bound receiver.
                 Code slot = e.type->plain_code() ? e.code : cpp::field(e.code, false, "code");

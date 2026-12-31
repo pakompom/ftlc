@@ -120,6 +120,7 @@ struct Expr {
     bool accessor_projection = false;
     unsigned scalar_cost() const { return is_constant() ? 0 : accessor_cost; }
     bool lvalue = false;
+    bool property_field = false; // @ can address a field-backed getter, including through parentheses
     u8 packed_bits = 0; // a bit field is assignable but has no address
     bool readonly = false;
     bool writable_view = false; // Slice elements are writable, the descriptor is read-only

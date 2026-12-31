@@ -400,3 +400,28 @@ end.
            "expected addressable expression")
     reject(compiler, work, source.replace("P := @A[1].Value", "Inc(A[1].Value)"),
            "'inc' requires a variable")
+
+
+def test_nested_property_write(compiler, work):
+    check(compiler, work, """
+program PropertyField;
+{$mode objfpc}{$H+}{$modeswitch advancedrecords}
+type
+ TRecord = record
+    X: Integer;
+    property Value: Integer read X write X;
+ end;
+ TCell = class
+ private
+   FItem: TRecord;
+ public
+   property Item: TRecord read FItem;
+ end;
+var A: TCell;
+begin
+  A := TCell.Create;
+  A.Item.Value := 42;
+  WriteLn(A.Item.Value);
+  A.Free
+end.
+""", "42\n")
