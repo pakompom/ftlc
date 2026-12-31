@@ -227,7 +227,7 @@ PS_RTL int ps_compare_text(const PsStr& a, const PsStr& b) {
 // describe an entire bit pattern, e.g. $FFFFFFFF for a 32-bit Integer.
 template<class I> bool ps_try_int(const PsStr& s, I& out) {
     intptr_t i=0, n=s.size();
-    while (i<n && s[i]==' ') ++i;
+    while (i<n && (s[i]==' ' || s[i]=='\t')) ++i;
     bool neg=s[i]=='-';
     if (neg || s[i]=='+') ++i;
     int base=10;
@@ -235,7 +235,8 @@ template<class I> bool ps_try_int(const PsStr& s, I& out) {
     else if (s[i]=='%') { base=2; ++i; }
     else if (s[i]=='&') { base=8; ++i; }
     else if (s[i]=='0' && ps_upper(s[i+1])=='X') { base=16; i+=2; }
-    if (i>=n) return false;
+    else if (ps_upper(s[i])=='X') { base=16; ++i; }
+    if (i>=n || !s[i]) return false;
     uint64_t high = uint64_t(1) << (sizeof(I)*8-1);
     uint64_t limit = neg ? high : base == 10 ? high-1 : high+(high-1);
     if constexpr (std::is_unsigned_v<I>) {
@@ -243,7 +244,7 @@ template<class I> bool ps_try_int(const PsStr& s, I& out) {
         limit=high+(high-1);
     }
     uint64_t value=0;
-    for (; i<n; ++i) {
+    for (; i<n && s[i]; ++i) {
         char c=ps_upper(s[i]);
         int digit=c>='0' && c<='9' ? c-'0' : c>='A' && c<='F' ? c-'A'+10 : 16;
         if (digit>=base || value>(limit-digit)/base) return false;
@@ -254,7 +255,7 @@ template<class I> bool ps_try_int(const PsStr& s, I& out) {
 }
 PS_RTL bool ps_try_float(PsStr s, double& out,char separator='.') {
     if (separator!='.') {
-        for (intptr_t i=0; i<s.size(); ++i) {
+        for (intptr_t i=0; i<s.size() && s[i]; ++i) {
             if (s[i]=='.') return false;
             if (s[i]==separator) s.write(i)='.';
         }
@@ -266,8 +267,10 @@ PS_RTL bool ps_try_float(PsStr s, double& out,char separator='.') {
     errno=0;
     double v=strtod(s.data(), &end);
     if (end==s.data() || errno==ERANGE) return false;
-    while (end<s.data()+s.size() && *end==' ') ++end;
-    if (end!=s.data()+s.size()) return false;
+    if (*end) {
+        while (*end==' ') ++end;
+        if (end!=s.data()+s.size()) return false;
+    }
     out=v;
     return true;
 }

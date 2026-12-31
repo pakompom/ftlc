@@ -1,6 +1,26 @@
 from pascal.support import check
 
 
+def test_numeric_strings(compiler, work):
+    check(compiler, work, """
+program ParseText;
+{$mode objfpc}{$H+}
+uses SysUtils;
+var
+  N: Integer;
+  D: Double;
+  B: Boolean;
+begin
+  WriteLn(StrToInt(#9'-x2F'),' ',StrToInt('XCAFE'),' ',StrToInt('17'#0' bytes'));
+  WriteLn(TryStrToInt('x'#0'2',N),' ',TryStrToInt('12s',N));
+  if not TryStrToFloat('2.5'#0' seconds',D) then Halt(1);
+  WriteLn(Trunc(10*D),' ',TryStrToFloat('2.5x',D));
+  if not TryStrToBool('0'#0'flag',B) then Halt(2);
+  WriteLn(B)
+end.
+""", "-47 51966 17\nFALSE FALSE\n25 FALSE\nFALSE\n")
+
+
 def test_number_helpers(compiler, work):
     check(compiler, work, """
 program NumberText;
