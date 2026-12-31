@@ -530,17 +530,18 @@ constexpr Pair<const char*, const char*> help_topics[] = {
     {"pascal",
      "program.pas\tcompile one Pascal program, optionally with C and C++ files\n"
      "\t(.pas, .pp, .p, .dpr or .lpr)\n"
-     "-x pascal\ttreat a file with another extension as Pascal\n"
-     "-Mdelphi\tDelphi mode (default), also -Mobjfpc and -Mfpc\n"
+     "-x pascal\tread Pascal explicitly, restore detection with -x none\n"
+     "-Mdelphi\tDelphi mode (default), also -Mobjfpc (-S2) and -Mfpc\n"
      "-Sh, -Sh-\tdefault string to AnsiString or ShortString\n"
      "-Fu<dir>\tsearch for units in <dir>\n"
      "-Fi<dir>\tsearch for includes in <dir>\n"
      "-Fl<dir>\tsearch for libraries in <dir> (same as -L)\n"
-     "-I<dir>\tsearch for both units and includes\n"
-     "-d<name>, -D<name>\tdefine a conditional symbol\n"
-     "-U<name>\tundefine a conditional symbol\n"
+     "-I<dir>\tsearch for Pascal units, includes and C/C++ headers\n"
+     "-d<name>\tdefine a Pascal conditional symbol\n"
+     "-D<name>, -U<name>\tdefine or undefine a symbol in Pascal and C/C++\n"
      "-FcUTF8\tread UTF-8 sources (default)\n"
-     "--emit-cpp\twrite the lowered C++ to stdout or -o <file>\n"},
+     "--separate\tcache each Pascal unit group and each C/C++ source\n"
+     "--emit-cpp\twrite the Pascal translation to stdout or -o <file>\n"},
 #endif
     {"diagnostics",
      "--color=<when>\tcolors: auto (the default: on a terminal),\n"
@@ -1490,8 +1491,6 @@ Options parse_args(int argc, char** argv) {
     if (o.pascal_program) {
         if (StringView(o.pascal_program) == "-") option_error("Pascal requires a source file");
         if (is_object_path(o.pascal_program)) option_error("expected a Pascal source file");
-        for (usize k = 0; k < o.inputs.size(); ++k)
-            if (o.inputs[k] == o.pascal_program) o.input_langs[k] = Options::Lang::Cxx;
         if ((o.compile_only && !o.separate) || !o.live.empty() || o.dylib)
             option_error("Pascal requires --separate for -c and does not support --live or -shared");
         if (o.preprocess || o.deps || o.fix != Ftl::FixMode::Off)
@@ -2418,19 +2417,8 @@ Unit unit_from_source(Options& opt, const char* path, const Vec<String>* dirs = 
     u.path = canonical_path(path);
     u.shown = std::strcmp(path, "-") == 0 ? "<stdin>" : path;
     u.src = input_source(opt, path);
-    u.predefs = opt.predefs;
-    if (dirs) u.include_dirs = *dirs;
-    else
-        for (const String& d : opt.include_dirs) u.include_dirs.push_back(absolute_spelling(d));
-    for (const String& d : opt.embed_dirs) u.embed_dirs.push_back(absolute_spelling(d));
-    u.quote_count = opt.quote_count;
-    u.builtin_from = opt.builtin_from;
     Options::Lang lang = input_lang(opt, in, k);
     u.cxx = lang == Options::Lang::Cxx;
-    if (lang >= Options::Lang::Asm)
-        u.src = asm_as_c(lang == Options::Lang::Asm ? u.src
-                                                    : asm_main_lines(asm_preprocess(opt, path, u.src, true), path));
-    if (opt.strict_ansi & (u.cxx ? 2 : 1)) u.predefs.insert(0, "#define __STRICT_ANSI__ 1\n");
     u.c_stdc_version = opt.c_stdc_version, u.c_before_c23 = opt.c_before_c23, u.gnu89_inline = opt.gnu89_inline;
     u.x87_long_double = i8(opt.x87_long_double), u.zmm = opt.zmm, u.macro_prefix_map = opt.macro_prefix_map;
     u.strict_std = opt.strict_std;
@@ -2439,13 +2427,22 @@ Unit unit_from_source(Options& opt, const char* path, const Vec<String>* dirs = 
     u.isa = opt.isa;
     u.link = opt.link;
     if (path == opt.pascal_program) {
-        // Only native sources see C macros and forced includes.
-        u.predefs.clear();
-        u.include_dirs.clear();
-        u.quote_count = u.builtin_from = 0;
+        // C macros, include paths and forced includes belong to native sources.
         u.link.pascal();
         u.no_warnings = true;
+        return u;
     }
+    u.predefs = opt.predefs;
+    if (dirs) u.include_dirs = *dirs;
+    else
+        for (const String& d : opt.include_dirs) u.include_dirs.push_back(absolute_spelling(d));
+    for (const String& d : opt.embed_dirs) u.embed_dirs.push_back(absolute_spelling(d));
+    u.quote_count = opt.quote_count;
+    u.builtin_from = opt.builtin_from;
+    if (lang >= Options::Lang::Asm)
+        u.src = asm_as_c(lang == Options::Lang::Asm ? u.src
+                                                    : asm_main_lines(asm_preprocess(opt, path, u.src, true), path));
+    if (opt.strict_ansi & (u.cxx ? 2 : 1)) u.predefs.insert(0, "#define __STRICT_ANSI__ 1\n");
     return u;
 }
 

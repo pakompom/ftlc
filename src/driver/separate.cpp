@@ -13,7 +13,7 @@ static void check(const Options& o) {
     for (usize k = 0; k < o.inputs.size(); ++k) {
         StringView path(o.inputs[k]);
         if (path == "-" || (!is_object_path(path) && input_lang(o, path, k) >= Options::Lang::Asm))
-            fatal("--separate: expected C or C++ source or a separate Triac object, got '{}'", path);
+            fatal("--separate: expected Pascal, C or C++ source or a separate Triac object, got '{}'", path);
     }
 }
 
