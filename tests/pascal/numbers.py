@@ -509,6 +509,24 @@ end.
 """)
 
 
+def test_point_comparison(compiler, work):
+    check(compiler, work, """
+program PointComparison;
+{$mode objfpc}{$H+}
+uses Types;
+operator = (const A, B: TPointF): Boolean;
+begin Result := (A.X = B.X) and (A.Y = B.Y) end;
+var A, B: TPointF;
+begin
+  A := PointF(500, 0);
+  B := PointF(500.04, 0.00005);
+  WriteLn(A = B, ' ', A <> B);
+  B.X := 500.1;
+  WriteLn(A = B, ' ', A <> B)
+end.
+""", "TRUE FALSE\nFALSE TRUE\n")
+
+
 def test_coordinate_math(compiler, work):
     check(compiler, work, """
 program CoordinateMath;

@@ -115,11 +115,11 @@ function CompareValue(A,B: Int64): TValueRelationship; overload;
 function CompareValue(A,B: QWord): TValueRelationship; overload;
 function CompareValue(A,B: Single; Epsilon: Single = 0): TValueRelationship; overload;
 function CompareValue(A,B: Double; Epsilon: Double = 0): TValueRelationship; overload;
-function SameValue(A,B: Single): Boolean; overload;
-function SameValue(A,B,Epsilon: Single): Boolean; overload;
+function SameValue(A,B: Single): Boolean; overload; inline;
+function SameValue(A,B,Epsilon: Single): Boolean; overload; inline;
 function IsZero(A: Single; Epsilon: Single = 0): Boolean; overload;
-function SameValue(A,B: Double): Boolean; overload;
-function SameValue(A,B,Epsilon: Double): Boolean; overload;
+function SameValue(A,B: Double): Boolean; overload; inline;
+function SameValue(A,B,Epsilon: Double): Boolean; overload; inline;
 function IsZero(A: Double; Epsilon: Double = 0): Boolean; overload;
 function Sign(X: Integer): TValueSign; overload;
 function Sign(X: Int64): TValueSign; overload;
@@ -195,6 +195,7 @@ function DegNormalize(V: Single): Single; overload;
 function IsNan(V: Single): Boolean; overload; external name 'ps_isnan';
 function IsInfinite(V: Single): Boolean; overload; external name 'ps_isinfinite';
 implementation
+uses MathSupport;
 function Min(A,B: Integer): Integer;
 begin if A<B then Result := A else Result := B end;
 function Min(A,B: Cardinal): Cardinal;
@@ -299,32 +300,18 @@ begin
   else if A > B then Result := GreaterThanValue
   else Result := LessThanValue
 end;
-// Scale the default tolerance by the smaller magnitude, with a minimum scale of 1.
-const SingleTolerance = 1E-4; DoubleTolerance = 1E-12;
-function DefaultTolerance(A,B,Relative: Double): Double;
-var Smaller: Double;
-begin
-  Smaller := Min(Abs(A),Abs(B));
-  if Smaller > 1 then Result := Smaller*Relative else Result := Relative
-end;
 function SameValue(A,B: Single): Boolean;
-begin Result := SameValue(A,B,DefaultTolerance(A,B,SingleTolerance)) end;
+begin Result := SameSingle(A,B) end;
 function SameValue(A,B,Epsilon: Single): Boolean;
-begin
-  if Epsilon = 0 then Epsilon := DefaultTolerance(A,B,SingleTolerance);
-  Result := (A = B) or (Abs(A - B) <= Epsilon) // subtracting equal infinities yields NaN
-end;
+begin Result := SameSingle(A,B,Epsilon) end;
 function IsZero(A: Single; Epsilon: Single): Boolean;
 begin
   if Epsilon = 0 then Result := Abs(A) <= SingleTolerance else Result := Abs(A) <= Epsilon
 end;
 function SameValue(A,B: Double): Boolean;
-begin Result := SameValue(A,B,DefaultTolerance(A,B,DoubleTolerance)) end;
+begin Result := SameDouble(A,B) end;
 function SameValue(A,B,Epsilon: Double): Boolean;
-begin
-  if Epsilon = 0 then Epsilon := DefaultTolerance(A,B,DoubleTolerance);
-  Result := (A = B) or (Abs(A - B) <= Epsilon) // subtracting equal infinities yields NaN
-end;
+begin Result := SameDouble(A,B,Epsilon) end;
 function IsZero(A: Double; Epsilon: Double): Boolean;
 begin
   if Epsilon = 0 then Result := Abs(A) <= DoubleTolerance else Result := Abs(A) <= Epsilon

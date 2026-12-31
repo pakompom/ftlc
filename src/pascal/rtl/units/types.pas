@@ -16,6 +16,7 @@ type
   PPoint = ^TPoint;
   TPointF = record
     X, Y: Single;
+    class operator Equal(const A,B: TPointF): Boolean; inline;
     class operator Multiply(const A,B: TPointF): TPointF; inline;
     class operator Multiply(const A: TPointF; K: Single): TPointF; inline;
     class operator Multiply(K: Single; const A: TPointF): TPointF; inline;
@@ -91,6 +92,9 @@ function UnionRect(var R: TRect; const A,B: TRect): Boolean;
 function InflateRect(var R: TRect; DX,DY: Integer): Boolean;
 function OffsetRect(var R: TRect; DX,DY: Integer): Boolean;
 implementation
+uses MathSupport;
+class operator TPointF.Equal(const A,B: TPointF): Boolean;
+begin Result := SameSingle(A.X,B.X) and SameSingle(A.Y,B.Y) end;
 function Size(W,H: Integer): TSize;
 begin Result.cx := W; Result.cy := H end;
 class operator TRectF.Implicit(const R: TRect): TRectF;
