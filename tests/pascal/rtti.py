@@ -114,9 +114,12 @@ begin
   DynArraySetLength(Pointer(B), P, 2, @Lens[0]);
   A[1,2] := 'other';
   DynArrayClear(Pointer(A), P);
-  WriteLn(Length(A), ' ', Length(B[1]), ' ', B[1,2], '.', B[1,3], '.', DynArrayRefCount(Pointer(B)))
+  WriteLn(Length(A), ' ', Length(B[1]), ' ', B[1,2], '.', B[1,3], '.', DynArrayRefCount(Pointer(B)));
+  Lens[1] := 0;
+  DynArraySetLength(Pointer(B[0]), TypeInfo(TNames), 1, @Lens[1]);
+  WriteLn(Length(B[0]), ' ', Length(B[1]))
 end.
-""", "2 3 2\n0 4 nameA..1\n")
+""", "2 3 2\n0 4 nameA..1\n0 4\n")
 
 
 def test_set_elements(compiler, work):
