@@ -4,6 +4,26 @@ import subprocess
 from pascal.support import check, reject
 
 
+def test_character_case(compiler, work):
+    check(compiler, work, """
+program Lookup;
+{$mode objfpc}{$H+}
+uses cwstring, SysUtils;
+var
+  cmp: function(const a,b: ShortString): SizeInt;
+  s: AnsiString;
+  w: WideChar;
+begin
+  s := 'ABC';
+  w := #$410;
+  writeln(ord(LowerCase(s[1])), ' ', Ord(LowerCase(w)), ' ', LowerCase(s), ' ', LowerCase('XYZ'));
+  cmp := @ShortCompareText;
+  writeln(cmp('xyz','XYz'), ' ', cmp('A','azb'), ' ', cmp('[','a'));
+  writeln(cmp('x'#0'a', 'X'#0'X'), ' ', cmp(#255,#0));
+end.
+""", "97 1072 abc xyz\n0 -2 26\n-23 255\n")
+
+
 def test_split_character(compiler, work):
     check(compiler, work, """
 program Parts;

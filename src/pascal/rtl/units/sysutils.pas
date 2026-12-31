@@ -335,7 +335,7 @@ function Trim(const S: string): string; external name 'ps_trim';
 function TrimLeft(const S: string): string; external name 'ps_trim_left';
 function TrimRight(const S: string): string; external name 'ps_trim_right';
 function UpperCase(const S: string): string; external name 'ps_upper_case';
-function LowerCase(const S: string): string; external name 'ps_lower_case';
+function LowerCase(const S: string): string; overload; external name 'ps_lower_case';
 function WideLowerCase(const S: WideString): WideString; external name 'ps_wide_lower';
 function WideUpperCase(const S: WideString): WideString; external name 'ps_wide_upper';
 function UnicodeUpperCase(const S: UnicodeString): UnicodeString; external name 'ps_wide_upper';

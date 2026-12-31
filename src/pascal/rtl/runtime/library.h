@@ -204,6 +204,7 @@ PS_LOCAL PsWide ps_wide_case_copy(PsWide s,bool upper) {
     for (intptr_t i=0; i<s.size(); ++i) s.data()[i]=ps_wide_case(s[i],upper);
     return s;
 }
+PS_RTL char16_t ps_wide_lower_char(char16_t c) { return ps_wide_case(c,false); }
 PS_RTL PsWide ps_wide_lower(const PsWide& s) { return ps_wide_case_copy(s,false); }
 PS_RTL PsWide ps_wide_upper(const PsWide& s) { return ps_wide_case_copy(s,true); }
 PS_RTL int ps_wide_compare(const PsWide& a,const PsWide& b) { return a.compare(b); }

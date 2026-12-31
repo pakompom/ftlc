@@ -363,6 +363,8 @@ function CompareChar0(const A, B; Count: SizeInt): SizeInt;
 
 function LowerCase(const S: AnsiString): AnsiString; overload; external name 'ps_lower_case';
 function LowerCase(C: AnsiChar): AnsiChar; overload;
+function LowerCase(C: WideChar): WideChar; overload; external name 'ps_wide_lower_char';
+function ShortCompareText(const A, B: ShortString): SizeInt;
 function LowerCase(const S: UnicodeString): UnicodeString; overload; external name 'ps_wide_lower';
 function UTF8ToString(const S: AnsiString): UnicodeString;
 function UTF8ToAnsi(const S: AnsiString): AnsiString;
@@ -583,6 +585,18 @@ function LowerCase(C: AnsiChar): AnsiChar;
 begin
   Result := C;
   if (C >= 'A') and (C <= 'Z') then Result := AnsiChar(Ord(C) + 32)
+end;
+function ShortCompareText(const A, B: ShortString): SizeInt;
+var I, N: SizeInt;
+begin
+  N := Length(A);
+  if Length(B) < N then N := Length(B);
+  for I := 1 to N do
+    if A[I] <> B[I] then begin
+      Result := Ord(UpCase(A[I])) - Ord(UpCase(B[I]));
+      if Result <> 0 then Exit
+    end;
+  Result := Length(A) - Length(B)
 end;
 function UTF8ToString(const S: AnsiString): UnicodeString; begin Result := UTF8Decode(S) end;
 function UTF8ToAnsi(const S: AnsiString): AnsiString; begin Result := S end;
