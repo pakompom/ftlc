@@ -36,11 +36,11 @@ Vec<String> attributes(Parser& p) {
             At id = p.ident();
             Scope* unit = p.unit_qualifier(id);
             if (unit) id = p.ident();
-            auto lookup = [&](const String& name) {
-                return (unit ? unit : p.scope)->type(name, 0, p.binding_limit, unit != nullptr);
-            };
-            Symbol* attr = lookup(id->text() + "attribute");
-            if (!attr) attr = lookup(id->text());
+            Scope* scope = unit ? unit : p.scope;
+            Token suffixed = *id;
+            suffixed.word = p.c.scanner.words.identifier(id->text() + "attribute");
+            Symbol* attr = scope->type(&suffixed, 0, p.binding_limit, unit != nullptr);
+            if (!attr) attr = scope->type(id, 0, p.binding_limit, unit != nullptr);
             if (!attr || attr->type->kind != Kind::Class || !inherits(attr->type, p.c.system.local("tcustomattribute")->type))
                 error(*id, "expected a TCustomAttribute descendant");
             p.scope->require_access(attr, id);
