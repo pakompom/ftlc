@@ -239,8 +239,9 @@ PS_LOCAL void ps_drain_text(PsFile& file) {
     }
 }
 PS_LOCAL void ps_close_text(PsFile& file) {
-    // The host owns the standard descriptors even when a Pascal file uses one.
-    if (file.fd > 2 && close(file.fd)) ps_ioerror = 101;
+    // Only unnamed streams borrow a standard descriptor. A named file can
+    // also get fd 0, 1 or 2 when a standard stream was closed.
+    if (file.name[0] && close(file.fd)) ps_ioerror = 101;
     file.fd = -1;
 }
 PS_LOCAL void ps_text_device(PsFile& file) {

@@ -231,6 +231,28 @@ end.
 """, "1:ab2:   3\n101\n3:!\n")
 
 
+def test_text_file_reuses_stdin(compiler, work):
+    check(compiler, work, """
+program ReusedDescriptor;
+{$mode objfpc}{$H+}
+uses SysUtils;
+var F: Text; H: THandle; Line: string;
+begin
+  FileClose(0);
+  AssignFile(F, 'named.txt');
+  Rewrite(F);
+  WriteLn(F, 'hello');
+  CloseFile(F);
+  Reset(F);
+  ReadLn(F, Line);
+  CloseFile(F);
+  H := FileOpen('named.txt',fmOpenRead);
+  WriteLn(H,' ',Line);
+  FileClose(H)
+end.
+""", "0 hello\n")
+
+
 def test_text_driver(compiler, work):
     # The CR/LF pair straddles a refill boundary. Flush and Close call InOut,
     # whereas each Write and WriteLn ends with a call to FlushFunc.
