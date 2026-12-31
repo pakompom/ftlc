@@ -407,6 +407,19 @@ end.
         reject(compiler, work, source.replace(option + "+", option + "-"), "incompatible signature")
 
 
+def test_procvar_distance(compiler, work):
+    check(compiler, work, """
+program Callbacks;
+{$mode objfpc}
+type TStep = function(N: Integer): Integer; near;
+var X: function(N: Integer): Integer; far;
+    Y: TStep;
+function Next(N: Integer): Integer; far;
+begin Result := N + 1 end;
+begin X := @Next; Y := X; WriteLn(Y(41)) end.
+""", "42\n")
+
+
 def test_explicit_callback_cast(compiler, work):
     source = """
 {$mode objfpc}{$modeswitch pointertoprocvar-}

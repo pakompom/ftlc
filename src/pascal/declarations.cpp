@@ -160,6 +160,10 @@ Generic* new_generic(Parser& p, At id, Vec<Generic::Parameter> parameters, bool 
     return g;
 }
 
+static bool proc_directive(StringView word) {
+    return word == "near" || word == "far" || convention(word) != Convention::Default;
+}
+
 // Skip the generic type without binding names. Ignore internal semicolons.
 static void skip_type(Parser& p) {
     At start = p.pos;
@@ -168,7 +172,7 @@ static void skip_type(Parser& p) {
         bool nested = depth || parens;
         if (!nested && p.is(";")) {
             // A calling convention can follow a procedural type's semicolon.
-            if (convention(p.peek(1)) == Convention::Default || p.peek(2) != ";") return;
+            if (!proc_directive(p.peek(1)) || p.peek(2) != ";") return;
             continue;
         }
         if (p.is("(") || p.is("[")) ++parens;
@@ -500,8 +504,13 @@ Type* Parser::parse_type(At named) {
             pos += 2;
             t->nested = true;
         }
-        if (is(";") && decl::convention(peek(1)) != Convention::Default) ++pos;
-        if (decl::convention(peek()) != Convention::Default) t->convention = decl::convention(next()->text());
+        // Near and far do not affect the calling convention on flat targets.
+        for (;;) {
+            if (is(";") && decl::proc_directive(peek(1)) && peek(2) != ":") ++pos;
+            if (take("near") || take("far")) continue;
+            if (decl::convention(peek()) == Convention::Default) break;
+            t->convention = decl::convention(next()->text());
+        }
         return t;
     }
     if (is("string") && (peek(1) == "[" || !pos->mode.long_strings)) {
