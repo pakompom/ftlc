@@ -240,6 +240,9 @@ begin
   Parse('5-6-20 25:00'); Parse('31-2-20'); Parse('13:00 pm'); Parse('');
   F := DefaultFormatSettings; F.ShortDateFormat := 'yyyy.mm.dd'; F.DateSeparator := '/'; F.LongTimeFormat := 'h:nn ampm';
   WriteLn(DateTimeToStr(44000.25,F),' ',DateToStr(44000,F),' ',TimeToStr(0.75,F),' ',StrToDate('2020/5/6',F):0:0);
+  F.TimePMString := 'post';
+  if StrToTime('post 4 : 15',F) <> EncodeTime(16,15,0,0) then Halt(1);
+  if TryStrToTime('4:15'#9'pm',D,F) or TryStrToTime('pm4am',D,F) then Halt(2);
   try D := EncodeDate(2021,2,30) except on E: EConvertError do WriteLn(E.Message) end;
   with DateTimeToTimeStamp(EncodeDate(2020,1,2)+0.5) do WriteLn(Date,' ',Time)
 end.

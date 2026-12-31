@@ -2468,36 +2468,56 @@ begin Result := StrToDate(S,DefaultFormatSettings) end;
 
 { hours[:minutes[:seconds[.milliseconds]]] with an optional AM or PM. }
 function ParseTime(const S: string; Separator: Char; const Settings: TFormatSettings; out Value: TDateTime): Boolean;
-var Fields: array[0..3] of Integer; I, Count: Integer; Text, Mark: string; Afternoon, HalfDay: Boolean;
+var
+  Fields: array[0..3] of Integer;
+  I, Count: SizeInt;
+  HalfDay, Afternoon: Boolean;
+
+  procedure SkipSpaces;
+  begin
+    while (I <= Length(S)) and (S[I] = ' ') do Inc(I)
+  end;
+
+  function ReadMark: Boolean;
+  var Start: SizeInt; Mark: string;
+  begin
+    Start := I;
+    while (I <= Length(S)) and not (S[I] in ['0'..'9',' ',Separator,Settings.DecimalSeparator]) do Inc(I);
+    if I = Start then Exit(False);
+    Mark := Copy(S,Start,I-Start);
+    Afternoon := (CompareText(Mark,Settings.TimePMString) = 0) or (CompareText(Mark,'PM') = 0);
+    Result := Afternoon or (CompareText(Mark,Settings.TimeAMString) = 0) or (CompareText(Mark,'AM') = 0);
+    SkipSpaces
+  end;
+
 begin
   Value := 0;
   Result := False;
-  Text := Trim(S);
-  I := Length(Text);
-  while (I > 0) and not (Text[I] in ['0'..'9']) do Dec(I);
-  Mark := Trim(Copy(Text,I+1,Length(Text)));
-  SetLength(Text,I);
-  Afternoon := (CompareText(Mark,Settings.TimePMString) = 0) or (CompareText(Mark,'PM') = 0);
-  HalfDay := Afternoon or (CompareText(Mark,Settings.TimeAMString) = 0) or (CompareText(Mark,'AM') = 0);
-  if (Mark <> '') and not HalfDay then Exit;
-  for I := 0 to 3 do Fields[I] := 0;
-  Count := 0;
   I := 1;
-  while I <= Length(Text) do begin
-    while (I <= Length(Text)) and (Text[I] = ' ') do Inc(I);
-    if (I > Length(Text)) or not (Text[I] in ['0'..'9']) or (Count > 3) then Exit;
-    while (I <= Length(Text)) and (Text[I] in ['0'..'9']) do begin
-      Fields[Count] := Fields[Count]*10 + Ord(Text[I]) - Ord('0');
+  SkipSpaces;
+  HalfDay := (I <= Length(S)) and not (S[I] in ['0'..'9']);
+  if HalfDay and not ReadMark then Exit;
+  for Count := 0 to 3 do Fields[Count] := 0;
+  Count := 0;
+  repeat
+    if (I > Length(S)) or not (S[I] in ['0'..'9']) then Exit;
+    repeat
+      Fields[Count] := Fields[Count]*10 + Ord(S[I]) - Ord('0');
       if Fields[Count] > 999 then Exit;
       Inc(I)
-    end;
+    until (I > Length(S)) or not (S[I] in ['0'..'9']);
     Inc(Count);
-    if I > Length(Text) then Break;
-    if Count = 3 then begin if Text[I] <> Settings.DecimalSeparator then Exit end
-    else if Text[I] <> Separator then Exit;
-    Inc(I)
-  end;
-  if Count = 0 then Exit;
+    SkipSpaces;
+    if I > Length(S) then Break;
+    if ((Count < 3) and (S[I] = Separator)) or ((Count = 3) and (S[I] = Settings.DecimalSeparator)) then begin
+      Inc(I);
+      SkipSpaces
+    end else begin
+      if HalfDay or not ReadMark or (I <= Length(S)) then Exit;
+      HalfDay := True;
+      Break
+    end
+  until False;
   if HalfDay then begin
     if (Fields[0] < 1) or (Fields[0] > 12) then Exit;
     Fields[0] := Fields[0] mod 12 + 12*Ord(Afternoon)
