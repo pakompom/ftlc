@@ -172,6 +172,8 @@ type
     FItems: TFPList;
     FItemClass: TCollectionItemClass;
     FNextID, FUpdateCount: Integer;
+    FPropName: string;
+    function GetPropName: string;
     procedure FreeItems;
     function GetCount: Integer;
   protected
@@ -181,6 +183,7 @@ type
     procedure Notify(Item: TCollectionItem; Action: TCollectionNotification); virtual;
     procedure Update(Item: TCollectionItem); virtual;
     procedure Changed;
+    property PropName: string read GetPropName write FPropName;
     property UpdateCount: Integer read FUpdateCount;
   public
     constructor Create(AItemClass: TCollectionItemClass);
@@ -669,12 +672,16 @@ type
 var
   MainThreadID: PtrUInt;
   RegisterComponentsProc: procedure(const Page: string; ComponentClasses: array of TComponentClass);
+procedure RegisterClass(AClass: TPersistentClass);
+procedure UnregisterClass(AClass: TPersistentClass);
+function GetClass(const Name: string): TPersistentClass;
 procedure RegisterComponents(const Page: string; ComponentClasses: array of TComponentClass);
 function Bounds(X,Y,W,H: Integer): TRect;
 function Point(X,Y: Integer): TPoint;
 function Rect(L,T,R,B: Integer): TRect;
 implementation
-uses RtlConsts;
+uses RtlConsts, TypInfo;
+var RegisteredClasses: TStringList;
 threadvar
   ActiveThread: TThread;
 procedure MoveItems(Items: Pointer; Size, Source, Dest, Count: NativeInt); external name 'ps_move_items';
@@ -763,6 +770,34 @@ class procedure TThread.Sleep(Milliseconds: Cardinal);
 begin SysUtils.Sleep(Milliseconds) end;
 class function TThread.GetTickCount64: QWord;
 begin Result := SysUtils.GetTickCount64 end;
+function GetClass(const Name: string): TPersistentClass;
+var I: Integer;
+begin
+  if (RegisteredClasses <> nil) and RegisteredClasses.Find(Name,I) then
+    Result := TPersistentClass(Pointer(RegisteredClasses.Objects[I]))
+  else Result := nil
+end;
+procedure RegisterClass(AClass: TPersistentClass);
+var Known: TPersistentClass;
+begin
+  if RegisteredClasses = nil then begin
+    RegisteredClasses := TStringList.Create;
+    RegisteredClasses.Sorted := True
+  end;
+  while (AClass <> nil) and AClass.InheritsFrom(TPersistent) do begin
+    Known := GetClass(AClass.ClassName);
+    if Known = AClass then Exit;
+    if Known <> nil then raise EComponentError.CreateFmt('Class "%s" already registered',[AClass.ClassName]);
+    RegisteredClasses.AddObject(AClass.ClassName,TObject(Pointer(AClass)));
+    AClass := TPersistentClass(AClass.ClassParent)
+  end
+end;
+procedure UnregisterClass(AClass: TPersistentClass);
+var I: Integer;
+begin
+  if (RegisteredClasses <> nil) and RegisteredClasses.Find(AClass.ClassName,I) and
+     (Pointer(RegisteredClasses.Objects[I]) = Pointer(AClass)) then RegisteredClasses.Delete(I)
+end;
 procedure RegisterComponents(const Page: string; ComponentClasses: array of TComponentClass);
 begin
   if Assigned(RegisterComponentsProc) then RegisterComponentsProc(Page,ComponentClasses)
@@ -1099,8 +1134,33 @@ begin
 end;
 function TCollection.Owner: TPersistent;
 begin Result := GetOwner end;
+function TCollection.GetPropName: string;
+var Parent: TPersistent; Props: PPropList; I,Count: Integer; Info: PPropInfo;
+begin
+  if FPropName <> '' then Exit(FPropName);
+  Parent := GetOwner;
+  if Parent = nil then Exit('');
+  Count := GetPropList(Parent,Props);
+  try
+    for I := 0 to Count-1 do begin
+      Info := Props^[I];
+      if (Info^.PropType^.Kind = tkClass) and
+         InheritsFrom(GetTypeData(Info^.PropType)^.ClassType) and
+         (GetObjectProp(Parent,Info) = Self) then begin
+        FPropName := Info^.Name;
+        Break
+      end
+    end
+  finally FreeMem(Props) end;
+  Result := FPropName
+end;
 function TCollection.GetNamePath: string;
-begin Result := ClassName end;
+var Parent: TPersistent;
+begin
+  Parent := GetOwner;
+  if (Parent <> nil) and (PropName <> '') then Result := Parent.GetNamePath + '.' + PropName
+  else Result := ClassName
+end;
 function TCollection.GetCount: Integer;
 begin Result := FItems.Count end;
 function TCollection.GetItem(Index: Integer): TCollectionItem;
@@ -2563,5 +2623,6 @@ end;
 initialization
   MainThreadID := GetCurrentThreadID;
 finalization
+  RegisteredClasses.Free;
   ActiveThread.Free;
 end.

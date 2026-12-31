@@ -178,6 +178,34 @@ end.
      "!owner11!second11!watcher11\n", flags=("--separate",))
 
 
+def test_class_registry(compiler, work):
+    check(compiler, work, """
+program Registry;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes, TypInfo;
+type TBase = class(TPersistent);
+  TLeaf = class(TBase);
+  TNode = class(TComponent)
+  private FData: TOwnedCollection;
+  published property Data: TOwnedCollection read FData;
+  end;
+var N: TNode;
+begin
+  WriteLn(Assigned(GetClass('TBase')),' ',Assigned(GetClass('TPersistent')),' ',Assigned(GetClass('TComponent')));
+  RegisterClass(TLeaf);
+  RegisterClass(TLeaf);
+  WriteLn(GetClass('tleaf')=TLeaf,' ',GetClass('TBase')=TBase,' ',Assigned(GetClass('TPersistent')));
+  UnregisterClass(TLeaf);
+  WriteLn(Assigned(GetClass('TLeaf')),' ',Assigned(GetClass('TBase')));
+  N:=TNode.Create(nil);
+  N.Name:='Node'; N.FData:=TOwnedCollection.Create(N,TCollectionItem);
+  WriteLn(N.Data.GetNamePath);
+  N.FData.Free;
+  N.Free
+end.
+""", "FALSE FALSE FALSE\nTRUE TRUE TRUE\nFALSE TRUE\nNode.Data\n")
+
+
 def test_streamed_children(compiler, work):
     check(compiler, work, """
 program StreamChildren;
