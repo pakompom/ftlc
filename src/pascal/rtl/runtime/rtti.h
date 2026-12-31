@@ -1,6 +1,37 @@
+// Only TValue needs type-erased construction, assignment and destruction.
+// Keep this descriptor immediately before the public TTypeInfo.
+#ifdef PS_TVALUE
+struct PsValueOps {
+    intptr_t size;
+    void (*manage)(void*, void*);
+};
+template<class T> void ps_manage_value(void* dst, void* src) {
+    if (!src) ::new(dst) T{};
+    else if (!dst) ((T*)src)->~T();
+    else if (dst != src) *(T*)dst = *(const T*)src;
+}
+#define PS_VALUE_TYPE(...) {sizeof(__VA_ARGS__),std::is_trivially_copyable_v<__VA_ARGS__> ? nullptr : ps_manage_value<__VA_ARGS__>},
+#define PS_EMPTY_VALUE {0,nullptr},
+inline const PsValueOps& ps_value_ops(void* info) {
+    return *(const PsValueOps*)((const char*)info - sizeof(PsValueOps));
+}
+PS_RTL intptr_t ps_raw_size(void* info) { return ps_value_ops(info).size; }
+PS_RTL void ps_raw_copy(void* info, void* dst, void* src) {
+    const auto& ops = ps_value_ops(info);
+    if (ops.manage) ops.manage(dst, src);
+    else if (dst && src) memmove(dst, src, ops.size);
+}
+#else
+#define PS_VALUE_TYPE(...)
+#define PS_EMPTY_VALUE
+#endif
+
 // Match TypInfo's 8-byte alignment for data following the type name.
 template<int Name, class Data> struct PsType {
     void* self;
+#ifdef PS_TVALUE
+    PsValueOps ops;
+#endif
     struct { uint8_t kind, length; char name[Name]; alignas(8) Data data; } info;
 };
 using PsTypeCell = void* const*;
@@ -56,7 +87,14 @@ PS_RTL void* ps_class_info(PsVmt* c) {
     size_t length = strlen(c->name);
     const char* unit = c->name + length + 1;
     size_t size = (3 + length + 7) / 8 * 8 + sizeof(PsClassHeader) + strlen(unit) + 2;
-    auto* made = (uint8_t*)calloc(1, size);
+#ifdef PS_TVALUE
+    auto* block = (PsValueOps*)calloc(1, size + sizeof(PsValueOps));
+    block->size = sizeof(void*);
+    auto* made = (uint8_t*)(block + 1);
+#else
+    auto* block = (uint8_t*)calloc(1, size);
+    auto* made = block;
+#endif
     made[0] = 15;
     made[1] = (uint8_t)length;
     memcpy(made + 2, c->name, length);
@@ -68,7 +106,7 @@ PS_RTL void* ps_class_info(PsVmt* c) {
     memcpy(text + 1, unit, strlen(unit));
     void* known = nullptr;
     if (__atomic_compare_exchange_n(&c->info, &known, (void*)made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return made;
-    free(made);
+    free(block);
     return known;
 }
 PS_RTL bool ps_same_name(const char* a, const PsStr& b) {

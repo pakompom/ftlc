@@ -268,8 +268,9 @@ String Compiler::type_cell(Type* t) {
         auto [type, data] = rtti::Describer{*this}.data(t);
         String text = rtti::name(t).substr(0, 255);
         String head = "PsType<" + std::to_string(text.size() + 1) + "," + type + "> " + name;
+        String storage = t->kind == Kind::Void ? "PS_EMPTY_VALUE" : "PS_VALUE_TYPE(" + t->cpp + ")";
         type_infos[name] = {"extern inline " + head + ";\n",
-                            "inline " + head + "={&" + name + ".info,{" + std::to_string(kind) + "," + std::to_string(text.size()) + "," +
+                            "inline " + head + "={&" + name + ".info," + storage + "{" + std::to_string(kind) + "," + std::to_string(text.size()) + "," +
                             quoted(text) + "," + data + "}};\n"};
     }
     return String("&") + name + ".self";
@@ -365,7 +366,7 @@ String Compiler::class_info(Type* t, const String& linkage) {
     String places = table("_places", fields, field_count);
     String name = t->at->spelling(), unit = unit_name(t);
     out += linkage + "PsType<" + std::to_string(name.size() + 1) + ",PsClassData<" + std::to_string(unit.size() / 4 + 1) + ">> " + t->tag +
-           "_info={nullptr,{15," + std::to_string(name.size()) + "," + quoted(name) + ",{{" + t->vmt() + "," +
+           "_info={nullptr,PS_VALUE_TYPE(void*){15," + std::to_string(name.size()) + "," + quoted(name) + ",{{" + t->vmt() + "," +
            (t->base ? type_cell(t->base) : String("nullptr")) + "," + props + "," + procs + "," + places + "," + std::to_string(own) + ",0," +
            std::to_string(all.size()) + "},\"" + unit + "\"}}};\n";
     return out;

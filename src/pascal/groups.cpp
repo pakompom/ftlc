@@ -435,6 +435,7 @@ void Groups::write_program(const Program::Sink& sink, bool trees) {
     {
         String head, storage;
         if (reads_heap_status()) head += "#define PS_TRACK_HEAP 1\n";
+        if (c.units.contains("rttivalue")) head += "#define PS_TVALUE 1\n";
         head += runtime();
         if (c.uses_variants()) head += variant_runtime();
         storage = c.emit_storage();
@@ -569,6 +570,7 @@ Program::Group Groups::translate(usize group) {
     if (count() > 1) out += group ? "#define PS_IMPORT_RUNTIME 1\n" : "#define PS_IMPORT_RUNTIME 0\n";
     if (c.dynamic_classes) out += "#define PS_DYNAMIC_CLASSES 1\n";
     if (reads_heap_status()) out += "#define PS_TRACK_HEAP 1\n";
+    if (c.units.contains("rttivalue")) out += "#define PS_TVALUE 1\n";
     out += prelude;
     if (c.uses_variants()) out += variant_runtime();
     UnorderedSet<String> literals;

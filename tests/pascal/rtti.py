@@ -497,3 +497,40 @@ begin
   end
 end.
 """, "Second Second\nThird Third\nFirst First\n")
+
+
+def test_tvalue_storage(compiler, work):
+    for flags in ((), ("--separate",)):
+        check(compiler, work, """
+program TestVal;
+{$mode delphi}{$H+}
+uses RttiValue, TypInfo, SysUtils;
+type TPayload=record N: Integer; S: string; A: array of string; end;
+     PPayload=^TPayload;
+     TNums=array of Integer;
+     TCounter=class(TInterfacedObject)
+       destructor Destroy; override;
+     end;
+destructor TCounter.Destroy; begin WriteLn('released'); inherited Destroy end;
+procedure Work;
+var V,A:TValue; R,T:TPayload; D,E:TNums; I,J:IInterface; N:Integer;
+begin
+  N:=11; V:=TValue.From<Integer>(N); A:=V; PInteger(V.GetReferenceToRawData)^:=12;
+  A.ExtractRawData(@N); WriteLn(N,' ',V.DataSize);
+  SetLength(D,2); D[0]:=42;
+  V:=TValue.From<TNums>(D); A:=V; V:=TValue.Empty; D:=nil;
+  A.ExtractRawData(@E); A:=TValue.Empty; WriteLn(E[0]);
+  R.S:=StringOfChar('x',31); R.N:=8; SetLength(R.A,1); R.A[0]:=R.S+'!';
+  V:=TValue.From<TPayload>(R); A:=V; R:=Default(TPayload); V:=TValue.Empty;
+  T.S:=StringOfChar('y',33); A.ExtractRawData(@T); A:=TValue.Empty;
+  WriteLn(T.N,' ',Length(T.S),' ',Length(T.A[0]));
+  TValue.Make(nil,TypeInfo(TPayload),A);
+  PPayload(A.GetReferenceToRawData)^.S := 'abc'; A.ExtractRawData(@T);
+  WriteLn(T.S,' ',Length(T.A));
+  I:=TCounter.Create; TValue.Make(@I,TypeInfo(IInterface),V); I:=nil;
+  A:=V; V:=TValue.Empty; A.ExtractRawData(@J); A:=TValue.Empty;
+  WriteLn(J<>nil); J:=nil;
+  TValue.Make(nil,TypeInfo(TCounter),V); WriteLn(V.DataSize)
+end;
+begin Work end.
+""", "11 4\n42\n8 31 32\nabc 0\nTRUE\nreleased\n8\n", flags=flags)
