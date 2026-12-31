@@ -42,6 +42,28 @@ end.
     check(compiler, work, source, "Option at position 1 needs an argument : n\n", args=['-n'])
 
 
+def test_option_case(compiler, work):
+    check(compiler, work, """
+program Options;
+{$mode objfpc}{$H+}
+uses CustApp;
+var IsLong: Boolean;
+begin
+  with TCustomApplication.Create(nil) do
+  try
+    CaseSensitiveOptions := False;
+    CaseSensitiveShortOptions := True;
+    WriteLn(FindOptionIndex('x',IsLong), ' ', IsLong);
+    WriteLn(FindOptionIndex('x',IsLong,2), ' ', IsLong);
+    WriteLn(FindOptionIndex('name',IsLong), ' ', IsLong);
+    WriteLn(GetOptionValue('name'), ' ', CheckOptions('xX',['name:']) = '');
+    CaseSensitiveOptions := True;
+    WriteLn(HasOption('name'))
+  finally Free end
+end.
+""", "3 FALSE\n-1 FALSE\n2 TRUE\nSam TRUE\nFALSE\n", args=['-X', '--NAME=Sam', '-x'])
+
+
 def test_component_log(compiler, work):
     check(compiler, work, """
 program Events;

@@ -6,6 +6,7 @@ type
   private
     FTerminated: Boolean;
     function GetExeName: string;
+    procedure SetCaseSensitiveOptions(Value: Boolean);
     function FindOption(const Name: string; out Value: string): Boolean;
     function ParseOptions(const ShortOpts: string; const LongOpts: array of string;
                           AllErrors: Boolean; out Args: TStringArray): string;
@@ -15,7 +16,7 @@ type
     function GetParamCount: Integer; virtual;
   public
     Title: string;
-    StopOnException, CaseSensitiveOptions: Boolean;
+    StopOnException, CaseSensitiveShortOptions, CaseSensitiveLongOptions: Boolean;
     OptionChar: Char;
     ExceptionExitCode: Integer;
     constructor Create(AOwner: TComponent); override;
@@ -23,6 +24,7 @@ type
     procedure Run;
     procedure Terminate; virtual; overload;
     procedure Terminate(Code: Integer); virtual; overload;
+    function FindOptionIndex(const Name: string; var LongOpt: Boolean; StartAt: Integer = -1): Integer;
     function HasOption(const Name: string): Boolean; overload;
     function HasOption(const Short: Char; const Long: string): Boolean; overload;
     function GetOptionValue(const Name: string): string; overload;
@@ -31,6 +33,7 @@ type
     function CheckOptions(const ShortOpts: string; const LongOpts: array of string;
                           AllErrors: Boolean = False): string; overload;
     function GetNonOptions(const ShortOpts: string; const LongOpts: array of string): TStringArray;
+    property CaseSensitiveOptions: Boolean read CaseSensitiveLongOptions write SetCaseSensitiveOptions;
     property ExeName: string read GetExeName;
     property Terminated: Boolean read FTerminated;
     property ParamCount: Integer read GetParamCount;
@@ -69,30 +72,53 @@ begin Result := System.ParamStr(Index) end;
 function TCustomApplication.GetParamCount: Integer;
 begin Result := System.ParamCount end;
 
-function TCustomApplication.FindOption(const Name: string; out Value: string): Boolean;
-var I, P: Integer; Key, S: string; IsLong: Boolean;
+procedure TCustomApplication.SetCaseSensitiveOptions(Value: Boolean);
 begin
-  Value := '';
-  for I := ParamCount downto 1 do begin
+  CaseSensitiveShortOptions := Value;
+  CaseSensitiveLongOptions := Value
+end;
+function TCustomApplication.FindOptionIndex(const Name: string; var LongOpt: Boolean; StartAt: Integer): Integer;
+var I, P: Integer; Key, S: string; IsLong, MatchCase: Boolean;
+begin
+  LongOpt := False;
+  if StartAt = -1 then StartAt := ParamCount;
+  for I := StartAt downto 1 do begin
     S := Params[I];
     if (Length(S) < 2) or (S[1] <> OptionChar) then Continue;
     IsLong := S[2] = OptionChar;
     if IsLong then begin
       P := Pos('=',S);
       if P = 0 then P := Length(S)+1;
-      Key := Copy(S,3,P-3)
-    end else Key := Copy(S,2,Length(S)-1);
-    if (Key = Name) or ((not CaseSensitiveOptions) and SameText(Key,Name)) then begin
-      if IsLong then Value := Copy(S,P+1,Length(S))
-      else if (I < ParamCount) and (Copy(Params[I+1],1,1) <> OptionChar) then Value := Params[I+1];
-      Exit(True)
+      Key := Copy(S,3,P-3);
+      MatchCase := CaseSensitiveLongOptions
+    end else begin
+      Key := Copy(S,2,Length(S)-1);
+      MatchCase := CaseSensitiveShortOptions
+    end;
+    if (Key = Name) or ((not MatchCase) and SameText(Key,Name)) then begin
+      LongOpt := IsLong;
+      Exit(I)
     end
   end;
-  Result := False
+  Result := -1
+end;
+function TCustomApplication.FindOption(const Name: string; out Value: string): Boolean;
+var I, P: Integer; IsLong: Boolean; S: string;
+begin
+  Value := '';
+  I := FindOptionIndex(Name,IsLong);
+  Result := I > 0;
+  if not Result then Exit;
+  if IsLong then begin
+    S := Params[I];
+    P := Pos('=',S);
+    if P > 0 then Value := Copy(S,P+1,Length(S))
+  end else if (I < ParamCount) and (Copy(Params[I+1],1,1) <> OptionChar) then
+    Value := Params[I+1]
 end;
 function TCustomApplication.HasOption(const Name: string): Boolean;
-var Value: string;
-begin Result := FindOption(Name,Value) end;
+var IsLong: Boolean;
+begin Result := FindOptionIndex(Name,IsLong) > 0 end;
 function TCustomApplication.HasOption(const Short: Char; const Long: string): Boolean;
 begin Result := HasOption(Short) or HasOption(Long) end;
 function TCustomApplication.GetOptionValue(const Name: string): string;
@@ -112,7 +138,7 @@ begin
   Result := '';
   SetLength(Args,ParamCount);
   Shorts := ShortOpts;
-  if not CaseSensitiveOptions then Shorts := LowerCase(Shorts);
+  if not CaseSensitiveShortOptions then Shorts := LowerCase(Shorts);
   while I <= ParamCount do begin
     S := Params[I];
     Err := '';
@@ -135,7 +161,7 @@ begin
           NeedsValue := P <> 0;
           Optional := NeedsValue and (P < Length(Spec)) and (Spec[P+1] = ':');
           if NeedsValue then SetLength(Spec,P-1);
-          if (Spec = Key) or ((not CaseSensitiveOptions) and SameText(Spec,Key)) then begin
+          if (Spec = Key) or ((not CaseSensitiveLongOptions) and SameText(Spec,Key)) then begin
             Err := '';
             if HasValue and not NeedsValue then Err := 'Unexpected';
             if NeedsValue and not HasValue and not Optional then Err := 'Missing';
@@ -143,7 +169,7 @@ begin
           end
         end
       end else begin
-        if not CaseSensitiveOptions then S := LowerCase(S);
+        if not CaseSensitiveShortOptions then S := LowerCase(S);
         for J := 2 to Length(S) do begin
           Key := S[J];
           P := Pos(Key,Shorts);
