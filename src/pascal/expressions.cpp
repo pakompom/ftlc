@@ -407,26 +407,28 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
     }
     bool indirect = t->kind == Kind::Pointer || t->kind == Kind::Dynamic;
     // A reference to the element must not outlive its owner.
-    const bool location = e.lvalue || indirect || e.kept;
-    Expr r(elem, nullptr, e.lvalue || indirect);
+    bool literal = t->kind == Kind::String && e.code->op == Op::Literal;
+    Expr r(elem, nullptr, e.lvalue || indirect || literal);
+    const bool location = r.lvalue || e.kept;
+    const bool writable_text = t->str() && location && !literal;
     if (p.pos->mode.range_check && t->kind != Kind::Pointer) {
         auto checked = [&](cpp::Fragment helper) {
             return cpp::checked(helper, {e.code, index.code, t->str() ? String("1") : std::to_string(t->low)});
         };
         r.code = cpp::stored(borrowed ? cpp::checked("ps_checked_dynamic_at", {e.code, index.code}) : checked("ps_checked_at"));
         if (!location) r.code = cpp::make(elem, {r.code});
-        else if (t->str()) r.code = cpp::place(r.code, cpp::stored(checked("ps_checked_write")), true);
+        else if (writable_text) r.code = cpp::place(r.code, cpp::stored(checked("ps_checked_write")), true);
     } else {
         r.code = cpp::index(e.code, sub, borrowed || t->kind == Kind::Pointer);
         // Writing detaches a shared buffer.
-        if (t->str() && location) r.code = cpp::place(r.code, cpp::stored(cpp::query(e.code, "write", {sub})), true);
+        if (writable_text) r.code = cpp::place(r.code, cpp::stored(cpp::query(e.code, "write", {sub})), true);
     }
     if (location) r.code = cpp::stored(r.code);
     r.kept = e.kept;
     r.code = cpp::order(steps, r.code, location ? Node::Location : 0);
     if ((t->kind == Kind::Array || t->kind == Kind::ShortString) && index.constant) r.storage = e.storage;
     // A const dynamic array still allows element writes through its handle.
-    r.readonly = e.readonly && !indirect;
+    r.readonly = literal || (e.readonly && !indirect);
     if (elem->ordinal() || elem->pointer() || elem->real()) {
         r.accessor_cost = min(255u, e.scalar_cost() + index.scalar_cost() + 1);
         r.accessor_projection = true;

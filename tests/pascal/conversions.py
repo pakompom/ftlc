@@ -203,6 +203,27 @@ end.
 """, "47 47\n")
 
 
+def test_literal_element_address(compiler, work):
+    source = """
+program LiteralBytes;
+{$mode objfpc}{$H+}
+const Boundary = '<~>';
+var I: Integer;
+procedure Show(const Data);
+begin WriteLn(PChar(@Data)[0], PChar(@Data)[1]) end;
+begin
+  Show(Boundary[1]);
+  {$R+}
+  I := 2;
+  Show(Boundary[I]);
+  WriteLn(PChar(@Boundary[1])[1])
+end.
+"""
+    for flags in [(), ("--separate",)]:
+        check(compiler, work, source, "<~\n~>\n~\n", flags=flags)
+    reject(compiler, work, source.replace("Show(Boundary[1])", "Boundary[1] := 'x'"), "read-only")
+
+
 def test_pointer_conversion_boundaries(compiler, work):
     source = """program Pointers;
 var P: PChar; S: String; Bytes: array of Byte; Raw: Pointer;
