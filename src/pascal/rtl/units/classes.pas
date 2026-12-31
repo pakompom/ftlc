@@ -53,6 +53,7 @@ type
   EListError = SysUtils.EListError;
   TPointerList = array[0..268435454] of Pointer;
   PPointerList = ^TPointerList;
+  TListSortCompare = function(Item1,Item2: Pointer): Integer;
   TListNotification = (lnAdded, lnExtracted, lnDeleted);
   TListEnumerator = class;
   TList = class(TObject)
@@ -81,6 +82,7 @@ type
     procedure Clear; virtual;
     procedure Move(CurIndex,NewIndex: Integer);
     procedure Pack;
+    procedure Sort(Compare: TListSortCompare);
     procedure Exchange(A,B: Integer);
     function First: Pointer;
     function Last: Pointer;
@@ -748,6 +750,26 @@ begin
       Inc(N)
     end;
   FCount := N
+end;
+procedure TList.Sort(Compare: TListSortCompare);
+var I: Integer;
+  procedure SiftDown(Root,Limit: Integer);
+  var Child: Integer;
+  begin
+    while Root < Limit div 2 do begin
+      Child := Root*2 + 1;
+      if (Child+1 < Limit) and (Compare(FItems[Child],FItems[Child+1]) < 0) then Inc(Child);
+      if Compare(FItems[Root],FItems[Child]) >= 0 then Break;
+      Exchange(Root,Child);
+      Root := Child
+    end
+  end;
+begin
+  for I := FCount div 2 - 1 downto 0 do SiftDown(I,FCount);
+  for I := FCount - 1 downto 1 do begin
+    Exchange(0,I);
+    SiftDown(0,I)
+  end
 end;
 function TList.First: Pointer;
 begin if FCount=0 then Result := nil else Result := FItems[0] end;

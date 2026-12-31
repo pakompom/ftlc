@@ -49,6 +49,7 @@ type
     procedure Exchange(A,B: Integer);
     procedure Move(CurIndex,NewIndex: Integer);
     procedure Pack;
+    procedure Sort(Compare: TListSortCompare);
     function First: TObject;
     function Last: TObject;
     property Count: Integer read GetCount write SetCount;
@@ -56,6 +57,46 @@ type
     property Items[Index: Integer]: TObject read GetItem write SetItem; default;
     property OwnsObjects: Boolean read FOwnsObjects write FOwnsObjects;
     property List: TFPList read FList;
+  end;
+
+  TOrderedList = class
+  private
+    FList: TList;
+  protected
+    property List: TList read FList;
+    procedure PushItem(Item: Pointer); virtual; abstract;
+    function PeekItem: Pointer; virtual;
+    function PopItem: Pointer; virtual;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    function Count: Integer;
+    function AtLeast(ACount: Integer): Boolean;
+    function Push(Item: Pointer): Pointer;
+    function Peek: Pointer;
+    function Pop: Pointer;
+  end;
+
+  TStack = class(TOrderedList)
+  protected
+    procedure PushItem(Item: Pointer); override;
+  end;
+  TObjectStack = class(TStack)
+  public
+    function Push(Item: TObject): TObject;
+    function Peek: TObject;
+    function Pop: TObject;
+  end;
+
+  TQueue = class(TOrderedList)
+  protected
+    procedure PushItem(Item: Pointer); override;
+  end;
+  TObjectQueue = class(TQueue)
+  public
+    function Push(Item: TObject): TObject;
+    function Peek: TObject;
+    function Pop: TObject;
   end;
 
 implementation
@@ -156,5 +197,45 @@ function TFPObjectList.First: TObject;
 begin Result := TObject(FList.First) end;
 function TFPObjectList.Last: TObject;
 begin Result := TObject(FList.Last) end;
+
+procedure TFPObjectList.Sort(Compare: TListSortCompare);
+begin FList.Sort(Compare) end;
+
+constructor TOrderedList.Create;
+begin inherited Create; FList := TList.Create end;
+destructor TOrderedList.Destroy;
+begin FList.Free; inherited Destroy end;
+function TOrderedList.Count: Integer;
+begin Result := FList.Count end;
+function TOrderedList.AtLeast(ACount: Integer): Boolean;
+begin Result := Count >= ACount end;
+function TOrderedList.Push(Item: Pointer): Pointer;
+begin PushItem(Item); Result := Item end;
+function TOrderedList.Peek: Pointer;
+begin if Count = 0 then Result := nil else Result := PeekItem end;
+function TOrderedList.Pop: Pointer;
+begin if Count = 0 then Result := nil else Result := PopItem end;
+function TOrderedList.PeekItem: Pointer;
+begin Result := FList.Last end;
+function TOrderedList.PopItem: Pointer;
+begin Result := FList.Last; FList.Delete(Count-1) end;
+
+procedure TStack.PushItem(Item: Pointer);
+begin List.Add(Item) end;
+function TObjectStack.Push(Item: TObject): TObject;
+begin Result := TObject(inherited Push(Item)) end;
+function TObjectStack.Peek: TObject;
+begin Result := TObject(inherited Peek) end;
+function TObjectStack.Pop: TObject;
+begin Result := TObject(inherited Pop) end;
+
+procedure TQueue.PushItem(Item: Pointer);
+begin List.Insert(0,Item) end;
+function TObjectQueue.Push(Item: TObject): TObject;
+begin Result := TObject(inherited Push(Item)) end;
+function TObjectQueue.Peek: TObject;
+begin Result := TObject(inherited Peek) end;
+function TObjectQueue.Pop: TObject;
+begin Result := TObject(inherited Pop) end;
 
 end.

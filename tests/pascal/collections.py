@@ -274,3 +274,35 @@ end.
 """
     for flags in BOTH:
         check(compiler, work, source, "abcdefghiJellyklmnop\n4231\n1234\n", flags=flags)
+
+
+def test_ordered_lists(compiler, work):
+    source = """
+program Order;
+{$mode objfpc}{$H+}
+uses Classes, Contnrs;
+function Desc(A,B: Pointer): Integer;
+begin Result := PtrInt(B)-PtrInt(A) end;
+var S: TObjectStack; Q: TObjectQueue; A,B: TObject; L: TList; I: Integer;
+begin
+  S := TObjectStack.Create;
+  Q := TObjectQueue.Create;
+  A := TObject.Create; B := TObject.Create;
+  WriteLn(S.Pop=nil,' ',Q.Peek=nil,' ',S.AtLeast(0));
+  WriteLn(S.Push(A)=A,' ',Q.Push(A)=A);
+  S.Push(B); Q.Push(B);
+  WriteLn(S.Peek=B,' ',Q.Peek=A,' ',S.AtLeast(2),' ',Q.Count);
+  WriteLn(S.Pop=B,' ',Q.Pop=A,' ',S.Pop=A,' ',Q.Pop=B);
+  S.Free; Q.Free; A.Free; B.Free;
+  L := TList.Create;
+  L.Sort(@Desc);
+  for I := 1 to 17 do L.Add(Pointer(PtrInt((I*5) mod 8)));
+  L.Sort(@Desc);
+  for I := 0 to L.Count-1 do Write(PtrInt(L[I]));
+  WriteLn;
+  L.Free
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "TRUE TRUE TRUE\nTRUE TRUE\nTRUE TRUE TRUE 2\n"
+              "TRUE TRUE TRUE TRUE\n77665554433221100\n", flags=flags)
