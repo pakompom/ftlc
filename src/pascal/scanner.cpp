@@ -1012,10 +1012,13 @@ struct State {
                            "fpc_setbase_used", "fpc_rtti_packset1", "str_concat_procs"})
             defines.try_emplace(name);
         if (!target_is_x64) defines.try_emplace("fpc_requires_proper_alignment");
-        defines["fpc_version"] = fpc_version;
-        defines["fpc_release"] = fpc_release;
-        defines["fpc_patch"] = fpc_patch;
-        defines["fpc_fullversion"] = fpc_version * 10000 + fpc_release * 100 + fpc_patch;
+        auto numeric = [&](const char* name, int value) {
+            define(at, name, true, value, std::to_string(value));
+        };
+        numeric("fpc_version", fpc_version);
+        numeric("fpc_release", fpc_release);
+        numeric("fpc_patch", fpc_patch);
+        numeric("fpc_fullversion", fpc_version * 10000 + fpc_release * 100 + fpc_patch);
         String version = "ver" + std::to_string(fpc_version);
         defines.try_emplace(version);
         version += "_" + std::to_string(fpc_release);
@@ -1033,7 +1036,7 @@ struct State {
         }
         dialect(at, fold(initial_mode));
         for (const String& sym : s.options.defines) defines.try_emplace(fold(sym));
-        for (const String& sym : s.options.undefines) defines.erase(fold(sym));
+        for (const String& sym : s.options.undefines) define(at, fold(sym), false);
     }
 
     bool test(const Token& at, StringView cmd, StringView source, Branch& branch, Vec<Token>* tokens = nullptr) {
