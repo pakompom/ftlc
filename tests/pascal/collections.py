@@ -306,3 +306,38 @@ end.
     for flags in BOTH:
         check(compiler, work, source, "TRUE TRUE TRUE\nTRUE TRUE\nTRUE TRUE TRUE 2\n"
               "TRUE TRUE TRUE TRUE\n77665554433221100\n", flags=flags)
+
+
+def test_hash_object_list(compiler, work):
+    source = """
+program HashList;
+{$mode objfpc}{$H+}
+uses Contnrs, SysUtils;
+type TItem = class
+    destructor Destroy; override;
+  end;
+var H: TFPHashObjectList; A,B: TObject; I,Freed: Integer; S: AnsiString;
+destructor TItem.Destroy;
+begin Inc(Freed); inherited Destroy end;
+begin
+  H := TFPHashObjectList.Create;
+  A := TItem.Create; B := TItem.Create;
+  H.Add('same',A);
+  for I := 1 to 25 do H.Add(IntToStr(I), TItem.Create);
+  H.Add('same',B);
+  H.Add('SAME',nil);
+  S := StringOfChar('x', 300);
+  H.Add(S,TItem.Create);
+  WriteLn(H.Find('same')=B,' ',H.FindIndexOf('SAME'),' ',H.FindIndexOf('21'),' ',Length(H.NameOfIndex(H.Count-1)));
+  H.Delete(2);
+  WriteLn(H.NameOfIndex(2),' ',H.FindIndexOf('same'),' ',H.Extract(B)=B);
+  WriteLn(H.Find('same')=A,' ',H.IndexOf(A),' ',H.FindIndexOf(S),' ',Freed);
+  H[0] := TItem.Create;
+  if H[0]=A then Halt(1);
+  WriteLn(H.Remove(H[3]),' ',Freed);
+  H.Free; B.Free;
+  WriteLn(Freed)
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "TRUE -1 21 300\n3 25 TRUE\nTRUE 0 26 1\n3 3\n29\n", flags=flags)

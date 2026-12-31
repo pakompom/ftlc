@@ -59,6 +59,43 @@ type
     property List: TFPList read FList;
   end;
 
+  TFPHashObjectList = class
+  private type
+    TEntry = record
+      Name: RawByteString;
+      Value: TObject;
+      Next: Integer;
+    end;
+  private
+    FEntries: array of TEntry;
+    FBuckets: array of Integer;
+    FCount: Integer;
+    FOwnsObjects: Boolean;
+    procedure CheckIndex(Index: Integer);
+    procedure Link(Index: Integer);
+    procedure Rebuild;
+    function GetCapacity: Integer;
+    procedure SetCapacity(Value: Integer);
+    function GetItem(Index: Integer): TObject;
+    procedure SetItem(Index: Integer; Value: TObject);
+  public
+    constructor Create(FreeObjects: Boolean = True);
+    destructor Destroy; override;
+    function Add(const Name: RawByteString; Item: TObject): Integer;
+    function NameOfIndex(Index: Integer): RawByteString;
+    function IndexOf(Item: TObject): Integer;
+    function FindIndexOf(const Name: RawByteString): Integer;
+    function Find(const Name: RawByteString): TObject;
+    function Extract(Item: TObject): TObject;
+    function Remove(Item: TObject): Integer;
+    procedure Delete(Index: Integer);
+    procedure Clear;
+    property Count: Integer read FCount;
+    property Capacity: Integer read GetCapacity write SetCapacity;
+    property Items[Index: Integer]: TObject read GetItem write SetItem; default;
+    property OwnsObjects: Boolean read FOwnsObjects write FOwnsObjects;
+  end;
+
   TOrderedList = class
   private
     FList: TList;
@@ -200,6 +237,120 @@ begin Result := TObject(FList.Last) end;
 
 procedure TFPObjectList.Sort(Compare: TListSortCompare);
 begin FList.Sort(Compare) end;
+
+function NameHash(const Name: RawByteString): Integer; external name 'ps_hash_value';
+
+constructor TFPHashObjectList.Create(FreeObjects: Boolean);
+begin inherited Create; FOwnsObjects := FreeObjects end;
+destructor TFPHashObjectList.Destroy;
+begin Clear; inherited Destroy end;
+procedure TFPHashObjectList.CheckIndex(Index: Integer);
+begin
+  if (Index < 0) or (Index >= FCount) then raise EListError.Create('List index out of bounds')
+end;
+function TFPHashObjectList.GetCapacity: Integer;
+begin Result := Length(FEntries) end;
+procedure TFPHashObjectList.SetCapacity(Value: Integer);
+var N: SizeInt;
+begin
+  if Value < FCount then raise EListError.Create('List capacity too small');
+  SetLength(FEntries,Value);
+  N := 1;
+  while N < Value do N := N * 2;
+  SetLength(FBuckets,N);
+  Rebuild
+end;
+{ Buckets link entries from newest to oldest. Deletion shifts the ordered
+  entries, so their indices need to be rebuilt. }
+procedure TFPHashObjectList.Link(Index: Integer);
+var Slot: Integer;
+begin
+  Slot := NameHash(FEntries[Index].Name) and High(FBuckets);
+  FEntries[Index].Next := FBuckets[Slot];
+  FBuckets[Slot] := Index
+end;
+procedure TFPHashObjectList.Rebuild;
+var I: Integer;
+begin
+  for I := 0 to High(FBuckets) do FBuckets[I] := -1;
+  for I := 0 to FCount-1 do Link(I)
+end;
+function TFPHashObjectList.Add(const Name: RawByteString; Item: TObject): Integer;
+begin
+  if FCount = Capacity then begin
+    if FCount = 0 then SetCapacity(4) else SetCapacity(FCount*2)
+  end;
+  Result := FCount;
+  Inc(FCount);
+  FEntries[Result].Name := Name;
+  FEntries[Result].Value := Item;
+  Link(Result)
+end;
+function TFPHashObjectList.GetItem(Index: Integer): TObject;
+begin CheckIndex(Index); Result := FEntries[Index].Value end;
+procedure TFPHashObjectList.SetItem(Index: Integer; Value: TObject);
+var Old: TObject;
+begin
+  Old := GetItem(Index);
+  FEntries[Index].Value := Value;
+  if FOwnsObjects and (Old <> Value) then Old.Free
+end;
+function TFPHashObjectList.NameOfIndex(Index: Integer): RawByteString;
+begin CheckIndex(Index); Result := FEntries[Index].Name end;
+function TFPHashObjectList.IndexOf(Item: TObject): Integer;
+var I: Integer;
+begin
+  for I := 0 to FCount-1 do if FEntries[I].Value = Item then Exit(I);
+  Result := -1
+end;
+function TFPHashObjectList.FindIndexOf(const Name: RawByteString): Integer;
+begin
+  if FCount = 0 then Exit(-1);
+  Result := FBuckets[NameHash(Name) and High(FBuckets)];
+  while Result >= 0 do begin
+    if (FEntries[Result].Value <> nil) and (FEntries[Result].Name = Name) then Exit;
+    Result := FEntries[Result].Next
+  end
+end;
+function TFPHashObjectList.Find(const Name: RawByteString): TObject;
+var I: Integer;
+begin
+  I := FindIndexOf(Name);
+  if I < 0 then Result := nil else Result := FEntries[I].Value
+end;
+procedure TFPHashObjectList.Delete(Index: Integer);
+var I: Integer; Old: TObject;
+begin
+  Old := GetItem(Index);
+  Dec(FCount);
+  for I := Index to FCount-1 do FEntries[I] := FEntries[I+1];
+  FEntries[FCount].Name := '';
+  FEntries[FCount].Value := nil;
+  Rebuild;
+  if FOwnsObjects then Old.Free
+end;
+function TFPHashObjectList.Extract(Item: TObject): TObject;
+var I: Integer;
+begin
+  I := IndexOf(Item);
+  if I < 0 then Exit(nil);
+  FEntries[I].Value := nil;
+  Delete(I);
+  Result := Item
+end;
+function TFPHashObjectList.Remove(Item: TObject): Integer;
+begin
+  Result := IndexOf(Item);
+  if Result >= 0 then Delete(Result)
+end;
+procedure TFPHashObjectList.Clear;
+var I: Integer;
+begin
+  if FOwnsObjects then for I := FCount-1 downto 0 do FEntries[I].Value.Free;
+  FCount := 0;
+  FEntries := nil;
+  FBuckets := nil
+end;
 
 constructor TOrderedList.Create;
 begin inherited Create; FList := TList.Create end;
