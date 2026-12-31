@@ -586,6 +586,7 @@ struct Function {
     bool weak_inline : 1 = false;
     bool c_export : 1 = false;
     bool no_popcnt : 1 = false;
+    bool tls_free_leaf : 1 = false;
     bool exc_entry_clear = false;
     bool keeps_exc_flag = false;
     bool exc_always = false;

@@ -99,6 +99,7 @@ struct FuncCode {
     Vec<DataFix> data;
     Vec<CallFix> calls;
     bool handwritten = false;
+    bool leaf = false;
     FuncCodeCache::Code cached;
     Unique<FuncDebug> dbg;
     Vec<Pair<u32, u32>> code_words;
@@ -4303,7 +4304,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
     }
     void inst(Inst* i) {
-        if (calls(i)) lse_held_ = false;
+        if (calls(i)) {
+            lse_held_ = false;
+            // Indirect calls and inline assembly leave no call relocation.
+            if constexpr (target_os_macos) out_.leaf = false;
+        }
         if (i == paired_ || post_[i->id]) return;
         if (!woven_.empty() && woven_[i->id] == 1) return;
         if (steps_pair(i)) return;
@@ -5207,6 +5212,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
 
     void emit() {
+        out_.leaf = target_os_macos;
         if (out_.dbg) {
             // A retry with longer branches has a different instruction layout.
             out_.dbg->lines.clear();
@@ -5888,7 +5894,7 @@ static String encode_code(const FuncCode& fc, const CodeRefs& refs, const Functi
     // Non-PIE Linux jump tables also need absolute code relocations.
     if (f.asm_impossible_at || !fc.code_words.empty()) return {};
     String out;
-    out.reserve(32 + fc.a.pos() + 24 * fc.data.size() + 8 * fc.calls.size());
+    out.reserve(32 + target_os_macos + fc.a.pos() + 24 * fc.data.size() + 8 * fc.calls.size());
     auto bytes = [&](const auto& v) {
         usize size = v.size() * sizeof(v[0]);
         code_put(out, size);
@@ -5914,6 +5920,7 @@ static String encode_code(const FuncCode& fc, const CodeRefs& refs, const Functi
         if (k < 0) return {};
         code_put(out, u64(c.at) | u64(k) << 32);
     }
+    if constexpr (target_os_macos) out.push_back(fc.leaf);
     return out;
 }
 
@@ -5963,6 +5970,11 @@ static bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc, Vec<V
         u64 fix;
         if (!get(fix) || !valid(u32(fix), 4) || (fix >> 32) >= refs.callees.size()) return false;
         fc.calls.push_back({u32(fix), refs.callees.list[fix >> 32]});
+    }
+    if constexpr (target_os_macos) {
+        if (in.size() != 1 || u8(in.front()) > 1) return false;
+        fc.leaf = in.front() != 0;
+        return true;
     }
     return in.empty();
 }
@@ -6218,6 +6230,12 @@ void Executable::write(const char* path) {
         FuncCode& fc = *owned;
         if (!fc.cached.key.empty()) func_code_cache->fresh.push_back(std::move(fc.cached));
         if (fc.a.code.empty()) continue;
+        // Darwin TLS, including the exception flag, needs a relocation.
+        // Inlined runtime helpers can also depend on __ftl_threaded.
+        if constexpr (target_os_macos)
+            m.funcs[k]->tls_free_leaf = fc.leaf && fc.calls.empty() && none_of(fc.data, [&](const DataFix& d) {
+                return !d.is_string && d.index >= 0 && !m.globals[d.index].readonly;
+            });
         u32 al = max<u32>(16, m.funcs[k]->align);
         if (!m.native_object) link.branches.before(text, fc.a.pos() + loop_padding, al);
         usize base = (text.size() * 4 + al - 1) & ~usize(al - 1);

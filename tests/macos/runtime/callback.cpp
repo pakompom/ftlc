@@ -14,6 +14,7 @@ static void drop(void* p) {
     if (p == &value && value == 11) __atomic_fetch_add(&key_done, 1, __ATOMIC_SEQ_CST);
 }
 int prepare() { return pthread_key_create(&key, drop); }
+int twice(int x) { return 2 * x; }
 int finish() {
     return !pthread_key_delete(key) && value == 9 && cpp_done == 2 && key_done == 2;
 }

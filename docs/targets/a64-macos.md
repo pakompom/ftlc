@@ -13,7 +13,8 @@ Experimental: macOS 11 or later on Apple silicon (no Intel Macs, no iOS).
 ## Darwin ABI
 
 C callbacks on library-created threads acquire Triac thread state on first
-entry. `<dlfcn.h>` uses dyld. Normal exit runs Triac cleanup before libSystem
+entry unless the compiler proves the callback is a leaf that needs no thread
+state. `<dlfcn.h>` uses dyld. Normal exit runs Triac cleanup before libSystem
 finalizers. Triac's default allocator can free and resize Darwin malloc-zone
 allocations. Native libraries that take ownership need a compatible allocator.
 

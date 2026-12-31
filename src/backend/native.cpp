@@ -52,7 +52,7 @@ constexpr usize header_size = target_os_linux ? 32 : 28;
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
     Import = 128, Export = 256, Entry = 512, CExport = 1024, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384,
-    Fallback = 32768, Callback = 65536, Cxx = 131072, Label = 262144
+    Fallback = 32768, Callback = 65536, Cxx = 131072, Label = 262144, TlsFreeLeaf = 524288
 };
 struct Symbol {
     u32 flags, align, name, len, data, size, first, count;
@@ -187,6 +187,7 @@ void write(const char* path, LinkImage& img, Module& m) {
         if (f->text_pos < 0) continue;
         if (n != ~0u) body(n, from, u32(f->text_pos));
         n = function(f), from = u32(f->text_pos);
+        if (f->tls_free_leaf) syms[n].flags |= TlsFreeLeaf;
     }
     if (n != ~0u) body(n, from, u32(img.code_size));
     while (!work.empty()) {
@@ -532,9 +533,9 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeOpt
         }
     }
 #if defined(FTL_OS_MACOS)
-    // A foreign pthread has no FTLC thread block until its first callback.
-    // Guard the observable address once, never a direct call, virtual
-    // dispatch or TLS load. All relocations for &f share the same address.
+    // A foreign pthread needs a thread block only when a callback can
+    // use TLS or call other code. Guard the function address so all uses
+    // of &f agree and direct calls need no check.
     // The runtime's own pthread hooks manage their thread blocks themselves.
     // --live partitions a closed program after parsing. It has no native
     // callback ABI and does not request the foreign-thread runtime.
@@ -543,7 +544,7 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeOpt
     Node* slot = nullptr;
     auto address = [&](Node* n) {
         if (n->fn && n->fn->text_pos != n->pos) return n->fn;
-        if (!callbacks || !(n->sym.flags & (Callback | Export)) || (n->sym.flags & (Import | Fallback)))
+        if (!callbacks || !(n->sym.flags & (Callback | Export)) || (n->sym.flags & (Import | Fallback | TlsFreeLeaf)))
             return n->function();
         Node* enter = attach->second;
         if (!slot) {
