@@ -203,6 +203,21 @@ static void skip_type(Parser& p) {
     }
 }
 
+// A cycle between procedure aliases must pass through a forward pointer.
+// Check only its resolved target, after all pointers in the section are bound.
+static bool recursive_proc(Type* target) {
+    UnorderedSet<Type*> seen;
+    auto visit = [&](auto& self, Type* type) -> bool {
+        Type* dep = type->proc_dependency();
+        if (!dep || dep->recursive_proc) return false;
+        if (!seen.insert(dep).second) return dep == target;
+        if (self(self, dep->result)) return true;
+        for (auto& p : dep->params) if (self(self, p.type)) return true;
+        return false;
+    };
+    return visit(visit, target);
+}
+
 void type_section(Parser& p, bool member) {
     auto begins = [&]() { return p.peek(1) == "=" || p.peek(1) == "<" || (!p.pos->mode.delphi && p.is("generic")); };
     if (!more_declarations(p) || (member && !begins())) p.fail("expected type declaration");
@@ -272,6 +287,7 @@ void type_section(Parser& p, bool member) {
     p.pending_pointers = outer;
     // A later local declaration of T takes precedence over an imported T in ^T.
     bool changed = false;
+    Vec<Type*> callbacks;
     for (auto& [ptr, scope] : pending) {
         Type* target = visible_type(scope, ptr->at, p.binding_limit);
         if (!target) {
@@ -284,6 +300,7 @@ void type_section(Parser& p, bool member) {
             if (target->kind != Kind::Class) error(*ptr->at, "expected a class type");
             if (!target->meta) target->meta = ptr;
         }
+        if (ptr->base != target && target->kind == Kind::Proc) callbacks.push_back(target);
         changed |= ptr->base != target;
         ptr->base = target;
     }
@@ -292,6 +309,11 @@ void type_section(Parser& p, bool member) {
         if ((t->kind == Kind::Class || t->kind == Kind::Interface) && !t->members && t->at->mode.delphi)
             error(*t->at, "incomplete type '" + t->at->spelling() + "'");
         if (changed) refresh_reference(t, pending.front().first->at);
+    }
+    for (auto* t : callbacks) {
+        if (t->recursive_proc || !recursive_proc(t)) continue;
+        if (t->reference) error(*t->at, "recursive function references are unsupported");
+        t->recursive_proc = true;
     }
 }
 

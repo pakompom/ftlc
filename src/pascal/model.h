@@ -325,12 +325,18 @@ struct Type {
     bool of_object = false;
     bool reference = false; // counted closure, "reference to function"
     bool nested = false; // routine with its enclosing frame
+    bool recursive_proc = false; // the procedure signature refers back to its own type
     bool late = false; // created while binding a routine body
     bool native_bool() const { return kind == Kind::Bool && uns && bytes == 1; }
     // ByteBool, WordBool and LongBool treat any nonzero value as true.
     // Converting Boolean True sets all bits.
     bool wide_bool() const { return kind == Kind::Bool && !uns; }
     bool plain_code() const { return !of_object && !nested && !reference; }
+    Type* proc_dependency() {
+        Type* t = this;
+        while (t->array() || (t->kind == Kind::Pointer && t->base)) t = t->base;
+        return t->kind == Kind::Proc ? t : nullptr;
+    }
     Convention convention = Convention::Default;
     bool has_helpers = false;
     // Managed slots require initialization and finalization. Interface
@@ -1008,6 +1014,7 @@ struct BuiltinFacts {
 };
 const BuiltinFacts* builtin_facts(StringView name);
 String param_type(const Param& p);
+String proc_signature(const Type* t);
 String unit_id(const Module* m);
 // Static link for a nested call.
 String nested_frame(Routine* caller, Routine* target, At at);

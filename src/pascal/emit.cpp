@@ -19,6 +19,18 @@ String param_type(const Param& p) {
     return cpp;
 }
 
+String proc_signature(const Type* t) {
+    bool bound = t->of_object || t->nested;
+    String args = bound ? "void*" : "";
+    for (const Param& p : t->params) {
+        if (!args.empty()) args += ",";
+        args += param_type(p);
+    }
+    if (t->reference) return "PsReference<" + t->result->cpp + (args.empty() ? "" : ",") + args + ">";
+    String pointer = t->result->cpp + "(*)(" + args + ")";
+    return bound ? "PsMethod<" + pointer + ">" : pointer;
+}
+
 static String self_type(Routine* r) {
     if (r->class_method) return "PsVmt*";
     if (r->owner->kind != Kind::Helper) return r->owner->tag + "*";

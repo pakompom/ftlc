@@ -169,20 +169,6 @@ static void prepare_class(Type* t) {
     }
 }
 
-
-static String proc_alias(Type* t) {
-    bool bound = t->of_object || t->nested;
-    String args = bound ? "void*" : "";
-    for (const Param& p : t->params) {
-        if (!args.empty()) args += ",";
-        args += param_type(p);
-    }
-    String expr = t->result->cpp + "(*)(" + args + ")";
-    if (bound) expr = "PsMethod<" + expr + ">";
-    if (t->reference) expr = "PsReference<" + t->result->cpp + (args.empty() ? "" : ",") + args + ">";
-    return "using " + t->tag + " = " + expr + ";\n";
-}
-
 // Emit nested variant parts as nested unions.
 static void emit_fields(Type* t, usize& i, int arm, String& out) {
     bool variants = false;
@@ -418,9 +404,15 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known, Wr
     auto emit = [&](auto&& self, Type* t) -> void {
         if (!t || !written.done.insert(t).second || (t->late && !written.late.insert(t->tag).second) || t == b.object) return;
         if (t->kind == Kind::Proc) {
-            if (t->result->kind == Kind::Proc) self(self, t->result);
-            for (auto& p : t->params) if (p.type->kind == Kind::Proc) self(self, p.type);
-            out += objects::proc_alias(t);
+            // C++ aliases cannot refer to themselves. Keep the same pointer
+            // layout and recover the full signature at indirect calls.
+            if (t->recursive_proc) {
+                out += "using " + t->tag + " = " + (t->plain_code() ? "PsCode" : "PsMethod<PsCode>") + ";\n";
+                return;
+            }
+            self(self, t->result->proc_dependency());
+            for (auto& p : t->params) self(self, p.type->proc_dependency());
+            out += "using " + t->tag + " = " + proc_signature(t) + ";\n";
         } else if (t->kind == Kind::Class || t->kind == Kind::Record) {
             self(self, t->base);
             for (auto* f : t->fields) {

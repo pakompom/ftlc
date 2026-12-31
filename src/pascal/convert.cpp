@@ -340,10 +340,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             Type plain = *t;
             plain.reference = false;
             plain.of_object = r->owner && !r->is_static;
-            String args = plain.of_object ? "void*" : "";
-            for (const Param& p : t->params) args += (args.empty() ? "" : ",") + param_type(p);
-            plain.cpp = t->result->cpp + "(*)(" + args + ")";
-            if (plain.of_object) plain.cpp = "PsMethod<" + plain.cpp + ">";
+            plain.cpp = proc_signature(&plain);
             Code target = plain.of_object ? convert_impl::method_value(r, e, plain.cpp)
                                           : cpp::cast(cpp::Fragment(plain.cpp), cpp::address(cpp::name(r)));
             return result(cpp::acting(cpp::make(t, {target})));

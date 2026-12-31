@@ -192,6 +192,41 @@ end.
         check(compiler, work, source, "TRUE\nTRUE 42\nmethod TRUE\nreference 15\n", flags=flags)
 
 
+def test_recursive_callback_types(compiler, work):
+    source = """
+program Callbacks;
+{$mode objfpc}{$H+}
+type
+  POp = ^TOp;
+  TOp = function(Op: POp; N: Integer): Integer;
+  PStep = ^TStep;
+  TStep = function(N: Integer): PStep of object;
+  TCounter = class
+    Step: TStep;
+    Total: Integer;
+    function Add(N: Integer): PStep;
+  end;
+function TCounter.Add(N: Integer): PStep;
+begin Inc(Total, N); Result := @Step end;
+function Twice(Op: POp; N: Integer): Integer;
+begin
+  if Op <> nil then Result := Op^(nil, N) * 2 else Result := N
+end;
+var C: TCounter; Next: PStep; F: TOp;
+begin
+  C := TCounter.Create;
+  C.Step := @C.Add;
+  Next := C.Step(7);
+  Next^(4);
+  F := @Twice;
+  WriteLn(C.Total, ' ', F(@F, C.Total), ' ', SizeOf(F), ' ', SizeOf(C.Step));
+  C.Free
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "11 22 8 16\n", flags=flags)
+
+
 def test_nested_callbacks(compiler, work):
     source = """
 program Nested;
