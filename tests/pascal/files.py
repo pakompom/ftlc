@@ -18,12 +18,16 @@ def test_archive_metadata(compiler, work):
 program ArchiveMetadata;
 {$mode objfpc}{$H+}
 uses BaseUnix, SysUtils;
-var H: THandle; Entry: TSearchRec;
+var H: THandle; Entry: TSearchRec; Stamp: TDateTime;
 begin
   H := FileCreate('data');
   if H = feInvalidHandle then Halt(1);
   WriteLn(FileSetDate(H,Int64(1700000010)));
+  if FileGetDate(H) <> 1700000010 then Halt(7);
+  if not FileGetDate(H,Stamp) or (DateTimeToFileDate(Stamp) <> 1700000010) then Halt(8);
+  if not FileGetDateUTC(H,Stamp) or (Round((Stamp-25569)*86400) <> 1700000010) then Halt(9);
   FileClose(H);
+  if FileGetDate(feInvalidHandle,Stamp) then Halt(10);
   WriteLn(FileAge('data'), ' ', FileSetDate('missing',Int64(0)) <> 0);
   if FileSetDate('data',Int64(1700000020)) <> 0 then Halt(2);
   if FpChmod('data',&644) <> 0 then Halt(3);

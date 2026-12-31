@@ -517,6 +517,9 @@ procedure FileClose(Handle: THandle); external name 'ps_file_close';
 function FileRead(Handle: THandle; var Buffer; Count: Integer): Integer; external name 'ps_file_read';
 function FileWrite(Handle: THandle; const Buffer; Count: Integer): Integer; external name 'ps_file_write';
 function FileSeek(Handle: THandle; Offset: Int64; Origin: Integer): Int64; external name 'ps_file_seek';
+function FileGetDate(Handle: THandle): Int64; overload; external name 'ps_file_get_date';
+function FileGetDate(Handle: THandle; out Value: TDateTime): Boolean; overload;
+function FileGetDateUTC(Handle: THandle; out Value: TDateTime): Boolean;
 function FileSetDate(Handle: THandle; Age: Int64): Integer; overload; external name 'ps_file_set_handle_date';
 function FileSetDate(const Name: string; Age: Int64): Integer; overload; external name 'ps_file_set_date';
 function FileAge(const Name: string): Int64; overload; external name 'ps_file_age';
@@ -2316,6 +2319,17 @@ begin
 end;
 function TimeStampToMSecs(const Value: TTimeStamp): Comp;
 begin Result := Int64(Value.Date)*MSecsPerDay + Value.Time end;
+function TryHandleDate(Handle: THandle; out Value: TDateTime; UTC: Boolean): Boolean;
+var Stamp: Int64;
+begin
+  Stamp := FileGetDate(Handle);
+  Result := Stamp >= 0;
+  if Result then Value := LocalTimestamp(Stamp,UTC)
+end;
+function FileGetDate(Handle: THandle; out Value: TDateTime): Boolean;
+begin Result := TryHandleDate(Handle,Value,False) end;
+function FileGetDateUTC(Handle: THandle; out Value: TDateTime): Boolean;
+begin Result := TryHandleDate(Handle,Value,True) end;
 function TryFileAge(const Name: string; out Stamp: Int64; FollowLink: Boolean): Boolean; external name 'ps_try_file_age';
 function FileAge(const Name: string; out Value: TDateTime; FollowLink: Boolean): Boolean;
 var Stamp: Int64;

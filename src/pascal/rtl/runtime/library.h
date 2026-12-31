@@ -428,6 +428,10 @@ PS_RTL int ps_file_set_date(const PsStr& path, int64_t age) {
     timespec times[2] = {{age,0},{age,0}};
     return utimensat(AT_FDCWD,path.data(),times,0) ? errno : 0;
 }
+PS_RTL int64_t ps_file_get_date(int fd) {
+    struct stat s;
+    return fstat(fd,&s)==0 ? s.st_mtime : -1;
+}
 PS_RTL int ps_file_set_handle_date(int fd, int64_t age) {
     timespec times[2] = {{age,0},{age,0}};
     return futimens(fd,times) ? errno : 0;
