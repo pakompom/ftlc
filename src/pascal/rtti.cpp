@@ -258,7 +258,7 @@ bool publishable(const Type* t) {
 
 String Compiler::type_cell(Type* t) {
     if (t == b.extended) t = b.dbl;
-    if (t->kind == Kind::Class) return "&" + t->tag + "_vmt.info";
+    if (t->kind == Kind::Class) return t->objc_name.empty() ? "&" + t->tag + "_vmt.info" : "nullptr";
     int kind = rtti::kind(t);
     if (!kind || (t->kind == Kind::Enum && !rtti::contiguous(rtti::enumeration(t)))) return "nullptr";
     char name[32];
@@ -277,7 +277,7 @@ String Compiler::type_cell(Type* t) {
 
 // Return nullopt for types without RTTI.
 Optional<Expr> Compiler::type_info(Type* t) {
-    if (t->kind == Kind::Class) return Expr(b.ptr, cpp::compute("ps_class_info", {t->vmt()}));
+    if (t->kind == Kind::Class && t->objc_name.empty()) return Expr(b.ptr, cpp::compute("ps_class_info", {t->vmt()}));
     String cell = type_cell(t);
     if (cell == "nullptr") return {};
     Expr e(b.ptr, cpp::cast("void*", cpp::text(cell.substr(0, cell.size() - 5) + ".info", Level::Unary)));

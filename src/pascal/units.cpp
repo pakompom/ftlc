@@ -119,27 +119,30 @@ Scope* Parser::unit_qualifier(At first) {
 }
 
 void Parser::uses() {
-    if (!take("uses")) return;
     // An earlier unit can import a later one by name. Resolve every explicit
     // path relative to the file that supplied it before loading interfaces.
     Vec<Pair<At, String>> imports;
     Module& from = *scope->module;
-    do {
-        At at = ident();
-        String name = at->text();
-        while (take(".")) name += "." + ident()->text();
-        if (take("in")) {
-            if (pos->kind != TK::Text) fail("expected unit path after 'in'");
-            At path = next();
-            if (!c.unit_paths.contains(name) && !c.units.contains(name)) {
-                String file = c.scanner.find_unit(name, from.path, from.unit_dirs, path->text());
-                if (file.empty()) error(*at, "cannot find unit '" + name + "'");
-                c.unit_paths.emplace(name, std::move(file));
+    if (target_os_macos && pos->mode.objective_c && (from.program || scope == from.exports))
+        imports.emplace_back(pos, "objc");
+    if (take("uses")) {
+        do {
+            At at = ident();
+            String name = at->text();
+            while (take(".")) name += "." + ident()->text();
+            if (take("in")) {
+                if (pos->kind != TK::Text) fail("expected unit path after 'in'");
+                At path = next();
+                if (!c.unit_paths.contains(name) && !c.units.contains(name)) {
+                    String file = c.scanner.find_unit(name, from.path, from.unit_dirs, path->text());
+                    if (file.empty()) error(*at, "cannot find unit '" + name + "'");
+                    c.unit_paths.emplace(name, std::move(file));
+                }
             }
-        }
-        imports.emplace_back(at, std::move(name));
-    } while (take(","));
-    expect(";");
+            imports.emplace_back(at, std::move(name));
+        } while (take(","));
+        expect(";");
+    }
 
     for (auto& [at, name] : imports) {
         if (scope->unit(name) || name == "system")
@@ -236,6 +239,9 @@ Module* Compiler::load(const String& path, const String& builtin) {
         m->loading = true;
         p.uses();
         p.declarations(true);
+        if (m->name == "objc")
+            if (auto* id = m->exports->local("id"); id && id->role == Role::Type && id->type->kind == Kind::Pointer)
+                b.objc_id = id->type;
         p.expect("implementation");
         m->loading = false;
     }

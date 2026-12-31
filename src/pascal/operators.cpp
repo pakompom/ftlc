@@ -290,7 +290,7 @@ struct Operation {
 };
 
 Expr Operation::type_test() {
-    if (left.is_type) invalid();
+    if (left.is_type || !l->objc_name.empty()) invalid();
     if (l->kind != Kind::Class && l->kind != Kind::Nil && l->kind != Kind::Interface) invalid();
     if (r->kind == Kind::Interface && right.is_type) {
         if (r->guid.empty()) error(*at, "interface '" + display_type(r) + "' has no GUID to ask for");
@@ -302,7 +302,7 @@ Expr Operation::type_test() {
         return p.hold(std::move(out));
     }
     Type* target = r->kind == Kind::ClassRef ? r->base : r;
-    if (!target || target->kind != Kind::Class || (!right.is_type && r->kind != Kind::ClassRef)) invalid();
+    if (!target || target->kind != Kind::Class || !target->objc_name.empty() || (!right.is_type && r->kind != Kind::ClassRef)) invalid();
     if (l->kind == Kind::Class && !inherits(l, target, p.binding_limit) && !inherits(target, l, p.binding_limit)) invalid();
     if (op == "is" && right.is_type && c.active_module) {
         c.active_module->class_tests.push_back(target);

@@ -12,7 +12,7 @@ StringView library_unit(StringView name) {
     // The runtime always has native threads and UTF-8 conversion enabled.
     if (name == "cthreads") return "unit cthreads; interface implementation end.";
     if (name == "cwstring") return "unit cwstring; interface implementation end.";
-    if (name == "sysctl" && !target_os_macos) return {};
+    if (!target_os_macos && (name == "sysctl" || name == "objc")) return {};
     for (const auto& unit : library::units)
         if (unit.name == name) return unit.text;
     return {};

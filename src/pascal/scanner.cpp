@@ -990,7 +990,7 @@ struct State {
         mode.statement_expressions = mode.delphi;
         mode.type_inquiry = name == "objfpc";
         mode.implicit_result = name != "fpc";
-        mode.type_helpers = false;
+        mode.type_helpers = mode.objective_c = false;
         mode.implicit_generics = mode.anonymous = mode.references = mode.array_operators = mode.delphi;
         mode.record_composition = false;
         mode.long_strings = mode.delphi;
@@ -1483,6 +1483,7 @@ struct State {
                 if (module_header()) mode.implicit_result = enabled;
                 else warn_at(Warn::Cpp, at, "the result mode switch must precede declarations");
             }
+            else if (arg == "objectivec1") mode.objective_c = enabled;
             else if (arg == "typehelpers") mode.type_helpers = enabled;
             else if (arg == "anonymousfunctions") mode.anonymous = enabled;
             else if (arg == "functionreferences") mode.references = enabled;
@@ -1507,7 +1508,7 @@ struct State {
                      arg == "defaultparameters" || arg == "hintdirective" || arg == "initfinal" ||
                      arg == "objpas" || arg == "pchartostring" || arg == "properties")) return;
             else if (!enabled && (arg == "macprocvars" || arg == "unicodestrings")) return;
-            else if (arg != "objectivec1" && arg != "advancedrecords")
+            else if (arg != "advancedrecords")
                 error(at, "unsupported mode switch '" + arg + "'");
         } else if (cmd == "l" && arg != "+" && arg != "-") error(at, "cannot link the object file '" + String(value) + "'");
         else if (!ignored(cmd)) error(at, "unsupported compiler directive $" + String(raw));

@@ -327,10 +327,16 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
     }
     if (keyword->text() == "objcclass") {
         p.expect("external");
+        type->base = nullptr;
         type->objc_name = id->spelling();
         if (p.take("name")) {
             if (p.pos->kind != TK::Text) p.fail("expected Objective-C class name");
             type->objc_name = p.next()->text();
+            if (type->objc_name.empty()) error(*id, "empty Objective-C class name");
+        }
+        if (p.is(";")) {
+            type->defining = false;
+            return type;
         }
     }
     type->object_type = keyword->text() == "object";
@@ -348,6 +354,7 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             Type* parent = ancestor();
             if ((parent->kind != k && !(k == Kind::Class && parent->kind == Kind::Interface)) ||
                 parent->object_type != type->object_type) error(*id, "invalid ancestor type");
+            if (parent->objc_name.empty() != type->objc_name.empty()) error(*id, "invalid Objective-C ancestor");
             if (parent->sealed) error(*id, "cannot inherit from sealed type '" + display_type(parent) + "'");
             for (Type* t = parent; t; t = t->base)
                 if (t == type) error(*id, "circular inheritance");

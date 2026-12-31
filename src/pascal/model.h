@@ -334,7 +334,7 @@ struct Type {
         return id;
     }
     String vmt() const { return "&" + tag + "_vmt"; }
-    Code class_table() const { return cpp::cast("PsVmt*", cpp::text(vmt(), Level::Unary), true); }
+    Code class_table() const;
     bool file() const { return kind == Kind::TextFile || kind == Kind::BinaryFile; }
     bool contains_file() const;
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
@@ -623,6 +623,10 @@ struct Builtins {
     Type *object, *metaclass, *vararg, *set, *text_file, *binary_file, *pending_type;
     Type *variant;
     Type *guid, *iinterface; // declared in System
+    Type* objc_id;
+    bool objc_conversion(const Type* a, const Type* b) const {
+        return (a == objc_id && !b->objc_name.empty()) || (b == objc_id && !a->objc_name.empty());
+    }
 };
 
 // Binding state saved across nested routine and specialization requests.

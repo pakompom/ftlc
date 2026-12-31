@@ -15,6 +15,11 @@ void Compiler::setup_objects() {
     define(&system, synthetic("TClass"), Role::Type, b.metaclass);
 }
 
+Code Type::class_table() const {
+    if (!objc_name.empty()) return cpp::cast("PsVmt*", cpp::call("objc_getClass", {quoted(objc_name)}));
+    return cpp::cast("PsVmt*", cpp::text(vmt(), Level::Unary), true);
+}
+
 void Compiler::setup_platform() {
     Type* heap = type(Kind::Record, synthetic("TFPCHeapStatus"));
     heap->members = scope(&system);
@@ -381,10 +386,11 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known, Wr
         if (t->kind == Kind::Interface && written.interfaces.insert(t->interface_id()).second)
             out += "inline const PsInterfaceId " + t->interface_id() + "[1] = {{{" + guid_bytes(t->raw_interface ? String() : t->guid) + "}," +
                    quoted(t->guid.empty() ? t->tag : t->guid) + "}};\n";
-        if (t->kind == Kind::Class || t->has_vmt) out += (i < known ? "extern " : "extern inline ") + objects::class_table(t) + ";\n";
         if (!t->objc_name.empty()) objc = true;
+        else if (t->kind == Kind::Class || t->has_vmt) out += (i < known ? "extern " : "extern inline ") + objects::class_table(t) + ";\n";
     }
     if (objc) out += "extern \"C\" void* objc_getClass(const char*);\n"
+                     "extern \"C\" void* object_getClass(void*);\n"
                      "extern \"C\" void* sel_registerName(const char*);\n"
                      "extern \"C\" void objc_msgSend(void*,void*);\n";
     // Emit by-value dependencies first. Forward declarations suffice for pointers
@@ -431,7 +437,7 @@ String Compiler::emit_vtables(usize begin, usize end) {
     const char* linkage = late ? "inline " : "";
     for (usize i = begin; i < end; ++i) {
         auto* t = types[i].get();
-        if (t->kind != Kind::Class && !t->has_vmt) continue;
+        if ((t->kind != Kind::Class && !t->has_vmt) || !t->objc_name.empty()) continue;
         String tag = t->tag;
         out += objects::interface_tables(*this, t, linkage);
         String counting = objects::counting_table(t, b.iinterface);
@@ -522,10 +528,12 @@ Code Parser::emit_call(Routine* r, Expr callee, const Vec<Code>& args) {
     if (r->owner->kind == Kind::Interface && !r->external)
         return returned(cpp::call("ps_interface_call<" + call_types(r) + ">", list({self, r->owner->interface_id(), std::to_string(r->slot)})));
     if (!r->owner->objc_name.empty()) {
-        if (!r->class_method || !args.empty() || r->result != b.nothing)
-            error(*r->at, "only parameterless Objective Pascal class procedures are supported");
-        return cpp::call("objc_msgSend", {cpp::call("objc_getClass", {quoted(r->owner->objc_name)}),
-                                          cpp::call("sel_registerName", {quoted(r->external_name)})});
+        // The target ABI assigns registers from the method's exact signature.
+        if (r->class_method && !meta) self = cpp::call("object_getClass", {self});
+        String signature = r->result->cpp + "(*)(void*,void*";
+        for (const Param& param : r->params) signature += "," + param_type(param);
+        Code send = cpp::cast(signature + ")", cpp::name("objc_msgSend"));
+        return cpp::call(send, list({self, cpp::call("sel_registerName", {quoted(r->external_name)})}));
     }
     if (r->is_static) return direct(nullptr);
     bool own = cpp::is(self, "ps_self"), own_record = cpp::own_record(self);

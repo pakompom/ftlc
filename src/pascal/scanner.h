@@ -25,12 +25,12 @@ struct Mode {
     bool published : 1 = false; // $M+, default class visibility is published
     bool raw_interfaces : 1 = false; // $INTERFACES CORBA
     bool pointer_to_procvar : 1 = true, duplicate_locals : 1 = true, repeat_forward : 1 = false;
-    bool nested_comments : 1 = false, classic_procvars : 1 = true;
+    bool nested_comments : 1 = false, classic_procvars : 1 = true, objective_c : 1 = false;
     u8 alignment = 8, enum_size = 1, pack_set = 1;
 
     u64 key() const {
         u64 bits = 0;
-        for (bool b : {pc24, compact, delphi_order, integer32, bool_complete, range_check, overflow_check, pointer_math,
+        for (bool b : {objective_c, pc24, compact, delphi_order, integer32, bool_complete, range_check, overflow_check, pointer_math,
                        auto_deref, long_strings, typed_address, delphi, writable_const, io_check, extended_syntax,
                        assertions, scoped_enums, statement_expressions, type_inquiry, record_composition, type_helpers,
                        implicit_generics, anonymous, references, nested_procvars, array_operators,

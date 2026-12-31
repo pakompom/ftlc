@@ -158,6 +158,7 @@ static Fit fit_reference(Parser& p, const Expr& arg, Type* a, Type* t) {
     const bool delphi = p.pos->mode.delphi;
     using enum Loss;
     bool raw = t == c.b.ptr;
+    if (c.b.objc_conversion(a, t)) return Conversion{Adapted};
     if (arg.type == c.b.nil) {
         if (raw) return Conversion{};
         if (text_kind(t) == Text::WidePointer) return Conversion{Rebuilt};

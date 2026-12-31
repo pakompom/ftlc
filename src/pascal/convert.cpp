@@ -577,7 +577,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return result(cpp::checked("ps_checked_cast<" + t->cpp + ">", {e.code, lo, hi}));
     }
     if (!cast && t->pointer() && from->pointer() && from != b.ptr && t != b.ptr &&
-        !e.untyped_address && !convert_impl::pointer_assignment(from, t, binding_limit)) invalid();
+        !e.untyped_address && !b.objc_conversion(from, t) &&
+        !convert_impl::pointer_assignment(from, t, binding_limit)) invalid();
     if (!cast && t->kind == Kind::Class && from->kind == Kind::Interface) invalid();
     if (t->kind == Kind::Proc && t->reference && from->kind == Kind::Proc && !from->reference &&
         matching(t->params, from->params) && same_storage(t->result, from->result))

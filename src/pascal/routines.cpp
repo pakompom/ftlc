@@ -404,6 +404,8 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
         } else if (owner && !owner->objc_name.empty() && take("message")) {
             if (pos->kind != TK::Text) fail("expected Objective-C selector");
             r->external_name = next()->text();
+            if (r->external_name.empty() || usize(std::ranges::count(r->external_name, ':')) != r->params.size())
+                error(*r->at, "Objective-C selector does not match the parameter list");
             r->external = true;
         } else if (decl::convention(peek()) != Convention::Default) {
             r->convention = decl::convention(next()->text());
@@ -420,6 +422,8 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
         }
         expect(";");
     }
+    if (owner && !owner->objc_name.empty() && r->external_name.empty())
+        error(*r->at, "Objective-C methods require a message selector");
     if (owner && owner->kind == Kind::Helper && !r->class_init) {
         // Delphi accepts virtual here, but the call always binds statically.
         if ((r->is_virtual && !r->at->mode.delphi) || r->abstract || r->destructor)
