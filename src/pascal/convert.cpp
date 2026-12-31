@@ -25,7 +25,7 @@ Vec<u16> utf16_literal(StringView s) {
     Vec<u16> units;
     for (const char *p = s.data(), *end = p + s.size(); p != end;) {
         u32 ch = decode_utf8(p, end);
-        if (ch > 0x10ffff || (ch >= 0xd800 && ch < 0xe000)) ch = 0xfffd;
+        if (ch > 0x10ffff) ch = 0xfffd;
         if (ch > 0xffff) {
             ch -= 0x10000;
             units.push_back(u16(0xd800 + (ch >> 10)));

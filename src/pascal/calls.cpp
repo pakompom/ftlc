@@ -109,10 +109,10 @@ static Fit fit_text(const Expr& arg, Type* a, Type* t) {
             default: return {};
         }
     };
-    if (arg.literal && a->str()) {
+    if (arg.literal && a->str() && !a->wide) {
         // Prefer Char over WideChar for single-character literals.
         if (to == Text::Char || to == Text::WideChar) {
-            if (utf16_literal(arg.text).size() != 1) return {};
+            if (arg.text.size() != 1) return {};
             return Conversion{to == Text::Char ? None : Adapted};
         }
         if (array || to == Text::Short) return preferred(Adapted);

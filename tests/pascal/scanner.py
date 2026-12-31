@@ -15,6 +15,34 @@ end.
 """, "42 4\nDon't К!\n3\n")
 
 
+def test_utf16_code_units(compiler, work):
+    source = """
+program CodeUnits;
+{$mode objfpc}{$H+}
+const Codes: array[0..3] of WideChar = (#$D800, #$DFFF, #$D8FC, #$DC04);
+var W: UnicodeString; I: Integer;
+procedure Kind(C: AnsiChar); overload; begin Write('C') end;
+procedure Kind(C: WideChar); overload; begin Write('W') end;
+procedure Kind(S: AnsiString); overload; begin Write('A') end;
+procedure Kind(S: UnicodeString); overload; begin Write('U') end;
+begin
+  for I := Low(Codes) to High(Codes) do Write(Ord(Codes[I]), ' ');
+  WriteLn(Ord(#$D800));
+  W := #$D83C#65#$D83C#$DF0D#$DC00;
+  for I := 1 to Length(W) do Write(Ord(W[I]), ' ');
+  WriteLn(Length(W));
+  Kind(#65); Kind(#$D800); Kind(#$D83C#$DF0D);
+  Kind(#$D0#$90); Kind(#$0410); Kind('А');
+  WriteLn
+end.
+"""
+    expected = "55296 57343 55548 56324 55296\n55356 65 55356 57101 56320 5\n"
+    check(compiler, work, source, expected + "CWUAWW\n", flags=("--separate",))
+    # The byte sequence is identical, but the new token binds a different overload.
+    source = source.replace("#$D0#$90", "#$0410")
+    check(compiler, work, source, expected + "CWUWWW\n", flags=("--separate",))
+
+
 def test_scanner_spellings(compiler, work):
     # Grow the identifier table after recording the first declaration. Its
     # original spelling can also appear in a case-sensitive string literal.
@@ -189,7 +217,6 @@ def test_scanner_bad_numbers(compiler, work):
         ("1e999999", "real literal out of range"),
         ("#", "expected character code"),
         ("#$110000", "invalid character code"),
-        ("#$D83C#65", "expected low surrogate"),
     ]:
         reject(compiler, work, f"program p; const X = {literal}; begin end.", message)
     reject(compiler, work, "program p; const X =\n'ok'#$110000; begin end.", "main.pas:2:5")

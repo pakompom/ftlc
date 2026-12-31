@@ -20,7 +20,7 @@ Hash128 Groups::hash(Range range, Vec<Range> skip) const {
             mode = at->mode;
             mode_key = mode.key();
         }
-        h.add_u64(at->word->hash ^ (mode_key + u64(at->kind) * 0x9e3779b97f4a7c15 + at->escaped));
+        h.add_u64(at->word->hash ^ (mode_key + u64(at->kind) * 0x9e3779b97f4a7c15 + at->escaped + 2 * at->wide_text));
         if (c.options.source_lines) h.add_u64(at->line);
     }
     return h.finish();

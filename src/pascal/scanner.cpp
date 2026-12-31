@@ -574,18 +574,27 @@ struct Input {
             if (take() == '#') {
                 if (!number_start(peek())) error(part, "expected character code after '#'");
                 u64 code = number(part, true);
-                if (code >= 0xd800 && code <= 0xdbff && peek() == '#') {
+                if (code > 0x10ffff) error(part, "invalid character code");
+                // Keep lone UTF-16 code units for WideChar literals. Encode a
+                // valid pair together so its UTF-8 spelling stays canonical.
+                if (code >= 0xd800 && code <= 0xdbff && peek() == '#' && number_start(peek(1))) {
+                    usize start = pos;
                     Token second = here(tok.mode);
                     take();
                     u64 low = number(second, true);
-                    if (low < 0xdc00 || low > 0xdfff) error(second, "expected low surrogate");
-                    code = 0x10000 + (code - 0xd800) * 1024 + low - 0xdc00;
+                    if (low >= 0xdc00 && low <= 0xdfff)
+                        code = 0x10000 + (code - 0xd800) * 1024 + low - 0xdc00;
+                    else {
+                        pos = start;
+                        column = second.column;
+                    }
                 }
-                if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
-                    error(part, "invalid character code");
                 // #nnn can spell an individual byte of a UTF-8 string.
                 if (code < 256) value += char(code);
-                else put_utf8(value, u32(code));
+                else {
+                    tok.wide_text = true;
+                    put_utf8(value, u32(code));
+                }
             } else {
                 for (;;) {
                     if (done() || peek() == '\r' || peek() == '\n') error(part, "unterminated Pascal string");
@@ -594,6 +603,7 @@ struct Input {
                         if (peek() != '\'') break;
                         take();
                     }
+                    if (u8(c) >= 128) tok.wide_text = true;
                     value += c;
                 }
             }

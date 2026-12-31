@@ -79,7 +79,7 @@ struct Token {
     u32 line = 0, column = 0;
     Mode mode;
     TK kind = TK::End;
-    bool escaped = false;
+    bool escaped = false, wide_text = false;
 
     const String& text() const { return word->text; }
     const String& spelling() const { return word->spelling; }

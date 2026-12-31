@@ -894,6 +894,13 @@ Expr Parser::primary(Type* expected) {
     if (at->kind == TK::Text) {
         ++pos;
         const String& s = at->text();
+        if (at->wide_text) {
+            auto units = utf16_literal(s);
+            Expr e = units.size() == 1 ? ordinal_value(b.wch, units[0]) : Expr(b.wide, c.literal(units));
+            e.literal = e.demand.constant = true;
+            e.text = s;
+            return e;
+        }
         if (s.size() != 1) return c.text(s);
         Expr e = ordinal_value(b.ch, u8(s[0]));
         e.text = s;
