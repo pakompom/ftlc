@@ -43,6 +43,19 @@ end.
         check(compiler, work, source, "4 0031\n", flags=flags)
 
 
+def test_aligned_memory(compiler, work):
+    check(compiler, work, """
+program Aligned;
+var Buf: array[0..63] of Byte; P: PIntegerArray;
+begin
+  P := PIntegerArray(Align(Pointer(@Buf[1]), 32));
+  Prefetch(P^[2]);
+  P^[2] := 17;
+  WriteLn(PtrUInt(P) mod 32, ' ', P^[2], ' ', Align(PtrUInt(19), 3))
+end.
+""", "0 17 21\n")
+
+
 def test_variadic_conversion(compiler, work):
     check(compiler, work, """
 program Varargs;

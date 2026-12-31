@@ -15,6 +15,8 @@ type
   PDateTime = ^TDateTime;
   PDate = ^TDate;
   PTime = ^TTime;
+  IntegerArray = array[0..$effffff] of Integer;
+  PIntegerArray = ^IntegerArray;
   TMethod = record
     Code: CodePointer;
     Data: Pointer
@@ -330,6 +332,11 @@ var
 // Do not jump across managed locals or try/finally blocks.
 function SetJmp(var Buf: jmp_buf): LongInt; external name 'ps_setjmp';
 procedure LongJmp(var Buf: jmp_buf; Value: LongInt); external name 'ps_longjmp';
+
+procedure Prefetch(const Data); external name 'ps_prefetch';
+function Align(Addr, Alignment: PtrUInt): PtrUInt; overload; inline;
+function Align(Addr: Pointer; Alignment: PtrUInt): Pointer; overload; inline;
+
 function HexStr(Value: Int64; Count: Byte): ShortString; overload;
 function HexStr(Value: Pointer): ShortString; overload;
 function OctStr(Value: Int64; Count: Byte): ShortString;
@@ -433,6 +440,14 @@ procedure GetDir(Drive: Byte; var Path: AnsiString); overload;
 procedure GetDir(Drive: Byte; var Path: ShortString); overload;
 
 implementation
+function Align(Addr, Alignment: PtrUInt): PtrUInt;
+begin
+  if Alignment = 0 then Exit(0);
+  Result := ((Addr + Alignment - 1) div Alignment) * Alignment
+end;
+function Align(Addr: Pointer; Alignment: PtrUInt): Pointer;
+begin Result := Pointer(Align(PtrUInt(Addr), Alignment)) end;
+
 procedure TObject.DefaultHandler(var Message);
 begin end;
 procedure TObject.DefaultHandlerStr(var Message);

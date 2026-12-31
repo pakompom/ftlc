@@ -585,6 +585,8 @@ PS_RTL int ps_day_of_week(double value) {
     gmtime_r(&seconds,&t);
     return t.tm_wday+1;
 }
+inline void ps_prefetch(const void* data) { __builtin_prefetch(data); }
+
 struct PsThread {
     pthread_t id{};
     PsMethod<void(*)(void*)> run;
