@@ -301,7 +301,11 @@ struct Writer {
             }
             if (s.store) store(*s.store);
             break;
-        case Op::Raise: add("throw PsException(", object(s.args[0]), ");"); break;
+        case Op::Raise:
+            add("throw PsException(", object(s.args[0]));
+            if (s.args.size() > 1) add(",", cpp::assigned(s.args[1].code));
+            out += ");";
+            break;
         case Op::Reraise: out += "throw;"; break;
         case Op::Goto: out += "goto " + s.target->symbol->cpp + ";"; break;
         case Op::Label:

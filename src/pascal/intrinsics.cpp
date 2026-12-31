@@ -1099,6 +1099,7 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"hinstance", {0, 0, PS_VALUE(Expr(f.b.u64, cpp::compute("uint64_t", {"0"})))}},
         {"pi", {0, 0, PS_VALUE(intr::real_constant(f.b.extended, real_literal("3.14159265358979323846")))}},
         {"randomize", {0, 0, PS_VALUE(f.action(cpp::call("ps_randomize")))}},
+        {"get_frame", {0, 0, PS_VALUE(Expr(f.b.ptr, cpp::compute("__builtin_frame_address", {"0"})))}},
         {"exceptobject", {0, 0, PS_VALUE(Expr(f.b.object, cpp::text("ps_except_active?ps_except_active->object:nullptr", Level::Assign)))}},
         {"exceptaddr", {0, 0, PS_VALUE(Expr(f.b.ptr, cpp::text("ps_except_active?ps_except_active->address:nullptr", Level::Assign)))}},
         {"exceptframes", {0, 0, PS_VALUE(Expr(f.c.pointer(f.b.ptr), cpp::cast("void**", cpp::name("nullptr"))))}},

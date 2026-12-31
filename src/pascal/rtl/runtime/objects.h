@@ -101,11 +101,13 @@ inline void ps_free(PsObject* p) { if (p) ps_destroy(p, true); }
 struct PsException {
     PsObject* object;
     void* address;
+    unsigned acquired = 0;
     // Capture the raise site even when optimization is enabled.
     __attribute__((noinline)) explicit PsException(PsObject* p)
         : object(p), address(__builtin_return_address(0)) {}
+    PsException(PsObject* p, void* site) : object(p), address(site) {}
     PsException(const PsException&) = delete;
-    ~PsException() { ps_free(object); }
+    ~PsException() { if (!acquired) ps_free(object); }
 };
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
 extern thread_local PsException* ps_except_active;

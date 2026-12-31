@@ -492,6 +492,7 @@ struct Binder {
             if (ex.is_type || !ex.type || ex.type->kind != Kind::Class)
                 error(*value, "raise requires an exception object");
             s.args.push_back(std::move(ex));
+            if (p.take("at")) s.args.push_back(p.convert(p.expression(0, p.b.ptr), p.b.ptr));
         } else if (p.take("goto")) label(s, true);
         else if (p.peek(1) == ":") label(s, false);
         else simple(s);

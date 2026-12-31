@@ -370,6 +370,15 @@ PS_RTL void ps_end_write(PsFile& file, bool line, bool check) {
     if (file.flush_fn && !ps_ioerror) file.flush_fn(file);
     if (check) ps_io_check();
 }
+// An outstanding acquisition transfers ownership when the handler returns.
+PS_RTL void* ps_acquire_exception() {
+    if (!ps_except_active) return nullptr;
+    ++ps_except_active->acquired;
+    return ps_except_active->object;
+}
+PS_RTL void ps_release_exception() {
+    if (ps_except_active && ps_except_active->acquired) --ps_except_active->acquired;
+}
 PS_RTL void ps_dump_exception(PsFile& file) {
     if (!ps_except_active || file.mode != ps_fm_output) return;
     char text[32];

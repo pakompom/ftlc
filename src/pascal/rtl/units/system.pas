@@ -446,6 +446,9 @@ function Utf8ToUnicode(Dest: PWideChar; Source: PAnsiChar; Size: SizeInt): SizeI
 function StringToWideChar(const S: AnsiString; Dest: PWideChar; Size: SizeInt): PWideChar;
 function WideCharLenToString(S: PWideChar; Count: SizeInt): UnicodeString;
 
+function AcquireExceptionObject: Pointer; external name 'ps_acquire_exception';
+procedure ReleaseExceptionObject; external name 'ps_release_exception';
+function Get_Caller_Addr(Frame: Pointer; Addr: CodePointer = nil): CodePointer;
 procedure Error(Reason: TRuntimeError); noreturn;
 procedure RunError(Code: Word); overload; noreturn;
 procedure RunError; overload; noreturn;
@@ -795,6 +798,11 @@ end;
 function WideCharLenToString(S: PWideChar; Count: SizeInt): UnicodeString;
 begin SetString(Result, S, Count) end;
 
+function Get_Caller_Addr(Frame: Pointer; Addr: CodePointer): CodePointer;
+begin
+  if Frame = nil then Exit(nil);
+  Result := PPointer(PtrUInt(Frame)+SizeOf(Pointer))^
+end;
 procedure Error(Reason: TRuntimeError);
 begin RunError(RuntimeErrorExitCodes[Reason]) end;
 procedure RunError(Code: Word);

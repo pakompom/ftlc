@@ -229,6 +229,41 @@ begin writeln(Test) end.
 """, "146\n")
 
 
+def test_exception_acquisition(compiler, work):
+    check(compiler, work, """
+program HoldException;
+{$mode objfpc}{$H+}
+uses SysUtils;
+type TProblem = class(Exception)
+  destructor Destroy; override;
+end;
+var Released: Integer;
+    Saved: Pointer;
+destructor TProblem.Destroy;
+begin Inc(Released); inherited Destroy end;
+procedure RaiseAtCaller;
+begin raise TProblem.Create('caller') at Get_Caller_Addr(Get_Frame) end;
+begin
+  try
+    raise TProblem.Create('first') at Pointer(123)
+  except
+    Saved := AcquireExceptionObject;
+    if AcquireExceptionObject <> Saved then Halt(1);
+    ReleaseExceptionObject;
+    WriteLn(Saved = Pointer(ExceptObject),' ',PtrUInt(ExceptAddr))
+  end;
+  WriteLn(Released,' ',TProblem(Saved).Message);
+  TProblem(Saved).Free;
+  try RaiseAtCaller except
+    if AcquireExceptionObject <> Pointer(ExceptObject) then Halt(2);
+    ReleaseExceptionObject;
+    WriteLn(ExceptAddr <> nil)
+  end;
+  WriteLn(Released)
+end.
+""", "TRUE 123\n0 first\nTRUE\n2\n")
+
+
 def test_exception_handlers(compiler, work):
     check(compiler, work, """
 program Handlers;
