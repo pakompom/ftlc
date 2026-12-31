@@ -559,9 +559,12 @@ Code Parser::emit_call(Routine* r, Expr callee, const Vec<Code>& args) {
     }
     if (r->constructor && r->owner->object_type && !callee.inherited && !own_record)
         return cpp::call("ps_object_init", list({self, callee.owner->vmt(), cpp::address(cpp::name(r))}));
-    if (r->constructor && meta && !callee.inherited)
+    if (r->constructor && meta && !callee.inherited) {
+        // Virtual constructors use the class slot. An abstract one has no entry point.
+        Code fn = r->slot >= 0 ? cpp::name("nullptr") : cpp::cast("PsCode", cpp::address(cpp::name(r)));
         return cpp::cast(callee.owner->base, cpp::call("ps_construct<" + call_types(r, true) + ">",
-            list({cpp::assigned(self), cpp::cast("PsCode", cpp::address(cpp::name(r))), std::to_string(r->slot)})));
+            list({cpp::assigned(self), fn, std::to_string(r->slot)})));
+    }
     if (r->constructor && !callee.inherited && !r->owner->object_type && callee.owner->kind == Kind::Record && !own && !own_record) {
         Code cell = fresh("record");
         return cpp::sequence({cpp::bind(Node::Reference, cell, self), cpp::run(direct(cpp::address(cell)))}, cell, !proc);

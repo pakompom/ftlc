@@ -48,6 +48,33 @@ end.
         check(compiler, work, code, expected, files=files, flags=flags)
 
 
+def test_abstract_constructor(compiler, work):
+    source = """
+program Factory;
+{$mode objfpc}
+type
+  TBase = class
+    Value: Integer;
+    constructor Create(N: Integer); virtual; abstract;
+  end;
+  TChild = class(TBase)
+    constructor Create(N: Integer); override;
+  end;
+  TFactory = class of TBase;
+constructor TChild.Create(N: Integer);
+begin Value := N end;
+var C: TFactory; Obj: TBase;
+begin
+  C := TChild;
+  Obj := C.Create(42);
+  WriteLn(Obj.Value);
+  Obj.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "42\n", flags=flags)
+
+
 def test_virtual_methods_and_lifetime(compiler, work):
     check(compiler, work, """
 program Dispatch;
