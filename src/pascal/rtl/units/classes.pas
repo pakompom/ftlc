@@ -630,6 +630,7 @@ function Bounds(X,Y,W,H: Integer): TRect;
 function Point(X,Y: Integer): TPoint;
 function Rect(L,T,R,B: Integer): TRect;
 implementation
+uses RtlConsts;
 threadvar
   ActiveThread: TThread;
 procedure MoveItems(Items: Pointer; Size, Source, Dest, Count: NativeInt); external name 'ps_move_items';
@@ -1453,10 +1454,10 @@ begin
   inherited Create(-1);
   if (Mode and fmCreate) = fmCreate then begin
     FHandle := FileCreate(FileName,Mode and $70,&666);
-    if FHandle < 0 then raise EFCreateError.Create('Cannot create ' + FileName)
+    if FHandle < 0 then raise EFCreateError.CreateFmt(SFCreateError,[FileName])
   end else begin
     FHandle := FileOpen(FileName,Mode);
-    if FHandle < 0 then raise EFOpenError.Create('Cannot open ' + FileName)
+    if FHandle < 0 then raise EFOpenError.CreateFmt(SFOpenError,[FileName])
   end
 end;
 destructor TFileStream.Destroy;

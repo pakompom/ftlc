@@ -39,6 +39,27 @@ end.
 """, "0\n1700000010 TRUE\nTRUE\n1700000020 TRUE\n4 TRUE\n")
 
 
+def test_stream_file_errors(compiler, work):
+    check(compiler, work, """
+program StreamErrors;
+{$mode objfpc}{$H+}
+uses Classes, SysUtils, RtlConsts;
+const Name = 'missing/f%.txt';
+begin
+  try
+    TFileStream.Create(Name,fmOpenRead).Free
+  except
+    on E: EFOpenError do WriteLn(E.Message = Format(SFOpenError,[Name]))
+  end;
+  try
+    TFileStream.Create(Name,fmCreate).Free
+  except
+    on E: EFCreateError do WriteLn(E.Message = Format(SFCreateError,[Name]))
+  end
+end.
+""", "TRUE\nTRUE\n")
+
+
 def test_output_driver(compiler, work):
     check(compiler, work, """
 program Redirect;
