@@ -120,3 +120,29 @@ begin
   if (WhereX <> 4) or (WhereY <> 1) then Halt(4)
 end.
 """, "123456789a\nxyz")
+
+
+def test_video_buffer(compiler, work):
+    check(compiler, work, """
+program Display;
+uses Video;
+var M: TVideoMode; Last: Integer;
+begin
+  InitVideo;
+  GetVideoMode(M);
+  if not SetVideoMode(M) or (VideoBufSize <> M.Col*M.Row*2) then Halt(1);
+  Last := M.Col*M.Row-1;
+  if (VideoBuf^[0] <> $0720) or (VideoBuf^[Last] <> $0720) then Halt(2);
+  SetCursorType(crBlock);
+  SetCursorPos(4, 5);
+  VideoBuf^[0] := Ord('X') or (Yellow shl 8);
+  VideoBuf^[1] := $07C4;
+  VideoBuf^[Last] := $0714;
+  UpdateScreen(False);
+  UpdateScreen(False);
+  if OldVideoBuf^[Last] <> $0714 then Halt(3);
+  if (GetCursorType <> crBlock) or (CursorX <> 4) or (CursorY <> 5) then Halt(4);
+  DoneVideo;
+  if (VideoBuf <> nil) or (OldVideoBuf <> nil) or (VideoBufSize <> 0) then Halt(5)
+end.
+""", "X─\n¶\n")

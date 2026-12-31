@@ -31,9 +31,7 @@ procedure CursorOff;
 function KeyPressed: Boolean;
 function ReadKey: AnsiChar;
 implementation
-uses SysUtils, BaseUnix, Keyboard;
-function IsATty(Fd: Integer): Integer; cdecl; external name 'isatty';
-procedure TerminalSize(var Width, Height: Integer); external name 'ps_tty_size';
+uses SysUtils, BaseUnix, Keyboard, AnsiConsole;
 type
   TCell = record
     C: Char;
@@ -41,26 +39,12 @@ type
   end;
   TDrain = procedure(var F: TextRec);
 var
-  Terminal, CursorHidden: Boolean;
+  CursorHidden: Boolean;
   SavedWrite: TDrain;
   Column, Row, Width, Height: Integer;
-  CurrentAttr: Byte = LightGray;
   Cells: array of TCell;
   NextScan: Byte;
 
-procedure ApplyAttr(Attr: Byte);
-const
-  { DOS numbers colors BGR, ANSI numbers them RGB. }
-  Digit: array[0..7] of Char = ('0','4','2','6','1','5','3','7');
-begin
-  if not Terminal or (CurrentAttr = Attr) then Exit;
-  CurrentAttr := Attr;
-  if Attr = LightGray then begin Write(StdOut, #27'[0m'); Exit end;
-  Write(StdOut, #27'[0');
-  if Attr and 8 <> 0 then Write(StdOut, ';1');
-  if Attr and Blink <> 0 then Write(StdOut, ';5');
-  Write(StdOut, ';3', Digit[Attr and 7], ';4', Digit[(Attr shr 4) and 7], 'm')
-end;
 procedure TextColor(Color: Byte);
 begin TextAttr := (TextAttr and $70) or (Color and $8F) end;
 procedure TextBackground(Color: Byte);
@@ -225,7 +209,6 @@ begin
   end else SavedWrite(F)
 end;
 initialization
-  Terminal := IsATty(1) = 1;
   if Terminal then TerminalSize(ScreenWidth, ScreenHeight);
   SetWindow(1,1,ScreenWidth,ScreenHeight);
   SavedWrite := TDrain(TextRec(Output).InOutFunc);
