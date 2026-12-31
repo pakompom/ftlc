@@ -2171,15 +2171,15 @@ void Parser::unit_header_statics() {
 }
 
 void Parser::c_names() {
-    auto included = [&](const char* h) { return contains(lx_.includes, h); };
-    bool c17 = c_before_c23, stdbool = included("stdbool.h");
-    bool tls_kw = !c17 || included("threads.h");
+    bool c17 = c_before_c23;
+    bool tls_kw = !c17 || contains(lx_.includes, "threads.h");
     u32 sym_tls = interner().intern("thread_local"), sym_tls_kw = interner().intern("_Thread_local");
     u8 name[256] = {};
     for (Tok k : {Tok::KwClass, Tok::KwTemplate, Tok::KwTypename, Tok::KwUsing, Tok::KwNamespace, Tok::KwNoexcept})
         name[u8(k)] = 1;
     name[u8(Tok::KwNullptr)] = name[u8(Tok::KwConstexpr)] = c17;
-    for (Tok k : {Tok::KwBool, Tok::KwTrue, Tok::KwFalse}) name[u8(k)] = c17 && !stdbool;
+    // In C through C17, stdbool.h expands these macros during preprocessing.
+    for (Tok k : {Tok::KwBool, Tok::KwTrue, Tok::KwFalse}) name[u8(k)] = c17;
     for (usize i = user_start_; i < prog_end_; ++i) {
         Token& t = toks_[i];
         if (t.kind == Tok::Ident) {

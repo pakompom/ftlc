@@ -120,3 +120,26 @@ def test_source_archive(compiler, work):
     subprocess.run(["ar", "rcs", "liball.a", "root.o", "leaf.o", "middle.o"], cwd=work, check=True)
     subprocess.run([compiler, "calc.c", "liball.a", "-lz" if macos else "-ldl", "-o", "app"], cwd=work, check=True)
     subprocess.run([work / "app"], cwd=work, check=True)
+
+
+def test_stdbool_scope(compiler, work):
+    (work / "with.c").write_text("""
+#include <stdbool.h>
+#if !true || false || !__bool_true_false_are_defined
+#error expected the stdbool macros
+#endif
+int read_flag(void) { bool flag = true; return flag; }
+""")
+    (work / "without.c").write_text("""
+#if true || defined(__bool_true_false_are_defined)
+#error stdbool.h leaked across files
+#endif
+typedef int bool;
+enum { false = 10, true = 41 };
+int read_flag(void);
+int main(void) {
+    bool result = true + read_flag();
+    return result != 42 || false != 10;
+}
+""")
+    check(compiler, work, ["-std=gnu11", "with.c", "without.c"], 2, "")

@@ -2540,10 +2540,7 @@ struct Preprocessor {
         int_macro("__STDC_UTF_16__", 1);
         int_macro("__STDC_UTF_32__", 1);
         int_macro("__STDC_ISO_10646__", 201706, true);
-        if (!lex_options.cxx) {
-            int_macro("__bool_true_false_are_defined", 1);
-            text_macros("_Noreturn __attribute__((noreturn))\n");
-        }
+        if (!lex_options.cxx) text_macros("_Noreturn __attribute__((noreturn))\n");
         if (lex_options.cxx) {
             int_macro("__GNUG__", 16);
             int_macro("__EXCEPTIONS", 1);
@@ -2597,8 +2594,6 @@ struct Preprocessor {
             "random", "ranges", "regex", "spanstream", "sstream", "stack", "stacktrace", "stdexcept", "stop_token",
             "streambuf", "string", "syncstream", "system_error", "thread", "version"};
         if (lex_options.cxx && any_of(string_users, included)) int_macro("__cpp_lib_string_udls", 201304, true);
-        if (lex_options.cxx && (included("stdbool.h") || included("cstdbool")))
-            int_macro("__bool_true_false_are_defined", 1);
         if (lex_options.cxx && (included("signal.h") || included("csignal")))
             text_macros("SIGSTKSZ " "sysconf(250)\n" "MINSIGSTKSZ SIGSTKSZ\n");
         if (lex_options.cxx && (included("inttypes.h") || included("cinttypes"))) define_inttypes_macros(true);
@@ -2615,7 +2610,6 @@ struct Preprocessor {
                                       "UINT32_C", "UINT64_C", "UINTMAX_C"})
                     hide(n);
             if (!included("float.h")) hide("FLT_EVAL_METHOD");
-            if (!included("stdbool.h")) hide("__bool_true_false_are_defined");
             if (!included("pthread.h"))
                 for (const char* n : {"PTHREAD_MUTEX_INITIALIZER", "PTHREAD_COND_INITIALIZER", "PTHREAD_RWLOCK_INITIALIZER"})
                     hide(n);
@@ -2962,7 +2956,7 @@ struct Preprocessor {
                 return v;
             }
             case Tok::KwTrue:
-                return {!c_before_c23 || lex_options.cxx || std::ranges::contains(lx.includes, "stdbool.h"), false};
+                return {!c_before_c23 || lex_options.cxx, false};
             case Tok::Ident:
                 if (const HeaderInt* h = limit(t.sym)) return {h->v, h->t == 'u' || h->t == 'L' || h->t == 'y'};
                 return {0, false};
