@@ -322,6 +322,36 @@ end.
     reject(compiler, work, "begin WriteLn(Length([1..3])) end.", "invalid argument for 'length'")
 
 
+def test_unaligned(compiler, work):
+    check(compiler, work, """
+program PackedAccess;
+{$mode objfpc}{$H+}
+type
+  TPair = packed record X,Y: Word end;
+  PPair = ^TPair;
+var
+  Buf: array[0..11] of Byte;
+  Writes: Integer;
+  Pair: TPair;
+function AtOffset: PLongWord;
+begin
+  Inc(Writes);
+  Result := @Buf[1]
+end;
+begin
+  FillChar(Buf,SizeOf(Buf),0);
+  Unaligned(AtOffset^) := $12345678;
+  Inc(Unaligned(PLongWord(@Buf[1])^));
+  WriteLn(Writes, ' ', Unaligned(PWord(@Buf[1])^), ' ', Unaligned(PWord(@Buf[3])^));
+  Pair := Unaligned(PPair(@Buf[1])^);
+  Unaligned(PPair(@Buf[5])^) := Pair;
+  WriteLn(Pair.X, ' ', Pair.Y, ' ', Unaligned(PLongWord(@Buf[5])^));
+end.
+""", "1 22137 4660\n22137 4660 305419897\n")
+    reject(compiler, work, "program Bad; var I: Integer; begin Write(Unaligned(I+1)) end.",
+           "Unaligned requires a variable")
+
+
 def test_move(compiler, work):
     check(compiler, work, """
 program Memory;

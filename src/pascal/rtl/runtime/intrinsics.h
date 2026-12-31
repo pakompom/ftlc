@@ -80,6 +80,11 @@ template<class T> T ps_compare_exchange(T& cell, T value, T expected) {
     return expected;
 }
 
+// A packed member keeps Unaligned usable on both sides of an assignment.
+#pragma pack(push,1)
+template<class T> struct PsUnaligned { T value; };
+#pragma pack(pop)
+
 // Pascal's untyped formal arguments denote storage, including unaligned
 // fields. Never read the first element just to compute the address.
 template<class T> const void* ps_const_address(const T& x) { return &x; }

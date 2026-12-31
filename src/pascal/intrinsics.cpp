@@ -276,7 +276,7 @@ struct Builtin {
     Expr position(), seek(), transfer(), assertion(), assigned(), size_of(), bit_size_of(), type_info();
     Expr default_value(), bounds(), slice(), bit_scan(), arithmetic_shift(), step_variable(), odd();
     Expr upcase(), ordinal(), half(), byte_order(), magnitude(), nearest(), real_function();
-    Expr pointer_storage(), lifetime(), allocate(), free_memory(), reallocate(), move(), fill_or_index();
+    Expr pointer_storage(), unaligned(), lifetime(), allocate(), free_memory(), reallocate(), move(), fill_or_index();
     Expr compare_memory(), critical_section(), interlocked(), set_member(), set_length();
     Expr set_string(), unique_string(), set_code_page(), copy(), delete_range(), insert();
     Expr position_of(), concat(), repeat(), terminated(), utf8();
@@ -711,6 +711,16 @@ Expr Builtin::real_function() {
     return pure(b.extended, cpp::compute(fn, list), 1);
 }
 
+Expr Builtin::unaligned() {
+    if (!a.lvalue) error(site(0), "Unaligned requires a variable");
+    auto access = [&](Code place) {
+        return cpp::field(cpp::cast("PsUnaligned<" + t->cpp + ">*", cpp::address(place)), true, "value");
+    };
+    Code read = access(x);
+    a.code = x->facts & Fact::Split ? cpp::place(read, access(a.target()), cpp::detaches(x)) : read;
+    return std::move(a);
+}
+
 Expr Builtin::pointer_storage() {
     if (name == "dispose" && t == b.ptr) return action(cpp::call("ps_dealloc", {x}));
     if (t->kind != Kind::Pointer || !t->base || t == b.ptr) error(site(0), "typed pointer expected");
@@ -983,6 +993,7 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"blockwrite", {3, 4, PS_CALL(transfer), {.writes = 8}}},
         {"assert", {1, 2, PS_CALL(assertion)}},
         {"assigned", {1, 1, PS_CALL(assigned)}},
+        {"unaligned", {1, 1, PS_CALL(unaligned)}},
         {"sizeof", {1, 1, PS_CALL(size_of), type_only}},
         {"bitsizeof", {1, 1, PS_CALL(bit_size_of), type_only}},
         {"typeinfo", {1, 1, PS_CALL(type_info), type_only}},
