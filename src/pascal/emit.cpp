@@ -76,8 +76,8 @@ String Compiler::prototype(Routine* r) {
         if (r->owner == b.object || !unit || unit->builtin) return {};
     }
     String text = signature(r, false);
-    // Keep the name used by earlier Pascal declarations and callback initializers.
-    if (!r->external && !r->external_name.empty()) text += " PS_ALIAS(" + quoted(r->external_name) + ")";
+    if (!r->external_name.empty() && r->cpp != r->external_name)
+        text += " PS_ALIAS(" + r->external_name + ")";
     return text + ";\n";
 }
 

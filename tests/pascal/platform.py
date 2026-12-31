@@ -26,6 +26,23 @@ end.
 """, "0 42 TRUE\n")
 
 
+def test_native_import_name(compiler, work):
+    source = """
+program ImportName;
+{$mode objfpc}{$H+}
+function FormatBuf(Buf: PChar; N: SizeUInt; Fmt: PChar): LongInt; cdecl; varargs;
+  external name 'snprintf';
+var Buf: array[0..15] of Char; Fmt: AnsiString; N: Integer;
+begin
+  Fmt := '%04d';
+  N := FormatBuf(@Buf[0], Length(Buf), PChar(Fmt), 31);
+  WriteLn(N, ' ', PChar(@Buf[0]))
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "4 0031\n", flags=flags)
+
+
 def test_variadic_conversion(compiler, work):
     check(compiler, work, """
 program Varargs;

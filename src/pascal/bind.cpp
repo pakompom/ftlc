@@ -751,7 +751,9 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
     }
     if (r->external) {
         if (r->external_name.empty()) r->external_name = r->at->spelling();
-        r->cpp = r->external_name;
+        // A Pascal import can describe the same ABI with different C++ types.
+        // Keep it out of the overload set declared by the runtime headers.
+        r->cpp = s->module && !s->module->builtin ? "ps_import_" + r->external_name : r->external_name;
     }
     r->sym->cpp = r->cpp;
     if (!header) open_routine(s, r);

@@ -1625,7 +1625,7 @@ end.
     run = subprocess.run([compiler, "-j2", "-fsyntax-only", "-ferror-limit=1", "main.pas"],
                          cwd=work, text=True, capture_output=True)
     assert run.returncode == 1, run
-    assert "clash();" in run.stderr and "clash(int32_t);" in run.stderr, run.stderr
+    assert "clash() PS_ALIAS(clash)" in run.stderr and "clash(int32_t) PS_ALIAS(clash)" in run.stderr, run.stderr
 
 
 def test_public_routine_aliases(compiler, work):

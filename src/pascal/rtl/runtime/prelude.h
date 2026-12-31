@@ -14,9 +14,10 @@
 #include <stdexcept>
 #include <mutex>
 
-// Native object output adds Darwin's C symbol prefix. Clang expects it in the label.
+// Keep the identifier visible to library selection before preprocessing.
+// Clang expects the Darwin C symbol prefix in the label.
 #if defined(__APPLE__) && !defined(__FTLC__)
-#define PS_ALIAS(name) asm("_" name)
+#define PS_ALIAS(name) asm("_" #name)
 #else
-#define PS_ALIAS(name) asm(name)
+#define PS_ALIAS(name) asm(#name)
 #endif
