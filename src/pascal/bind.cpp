@@ -571,9 +571,10 @@ Routine* Compiler::routine(At at) {
     return r;
 }
 
-// Overload resolution distinguishes "type T" from T.
+// Scalar aliases can share storage implicitly. Array conversions follow
+// the dialect's array compatibility rules even when declared with "type T".
 bool renamed(const Type* a, const Type* b) {
-    if (a == b || (!a->alias_of && !b->alias_of)) return false;
+    if (a == b || (!a->alias_of && !b->alias_of) || a->array()) return false;
     while (a->alias_of) a = a->alias_of;
     while (b->alias_of) b = b->alias_of;
     return a == b;

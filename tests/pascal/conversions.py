@@ -102,6 +102,32 @@ begin X := Y end.
 """, "incompatible types")
 
 
+def test_strong_array_aliases(compiler, work):
+    source = """
+program Alias;
+{$mode objfpc}
+type TRow = array[1..2] of Integer;
+     TLine = type TRow;
+     TList = array of Integer;
+     TNumbers = type TList;
+procedure Pick(const A: TRow); overload; begin Write('row ') end;
+procedure Pick(const A: TLine); overload; begin Write('line ') end;
+procedure Pick(const A: TList); overload; begin Write('list ') end;
+procedure Pick(const A: TNumbers); overload; begin Write('numbers ') end;
+var R: TRow; L: TLine; V: TList; N: TNumbers;
+begin
+  R[1] := 42;
+  L := R;
+  SetLength(N,1);
+  V := N;
+  Pick(R); Pick(L); Pick(V); Pick(N);
+  WriteLn(L[1])
+end.
+"""
+    check(compiler, work, source, "row line list numbers 42\n")
+    reject(compiler, work, source.replace("objfpc", "delphi"), "incompatible types")
+
+
 def test_dynamic_array_identity(compiler, work):
     for flags in ((), ("--separate",)):
         check(compiler, work, """

@@ -531,9 +531,9 @@ Type* Parser::parse_type(At named) {
                 error(*start, "expected a typed expression");
             base = operand.type;
         } else base = decl::lookup_type(*this);
-        // A strong scalar alias has the same representation and arithmetic
-        // behavior, but a separate Pascal type identity for RTTI and overloads.
-        if (!distinct || !named || !(base->ordinal() || base->real() || base->str())) return base;
+        // A strong alias keeps its representation but has its own identity
+        // for overloads, generic instances and RTTI.
+        if (!distinct || !named || !(base->ordinal() || base->real() || base->str() || base->array())) return base;
         Type* t = c.type(base->kind, named, base->cpp);
         String tag = t->tag;
         *t = *base;
