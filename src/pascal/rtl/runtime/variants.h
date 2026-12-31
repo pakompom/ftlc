@@ -109,7 +109,7 @@ inline PsVariant ps_variant_real(int type, double v) {
     return out;
 }
 inline PsVariant ps_variant_currency(PsCurrency v) { return {6, __builtin_bit_cast(int64_t, v)}; }
-inline PsVariant ps_variant_boolean(bool v) { return {11, v ? -1 : 0}; }
+inline PsVariant ps_variant_boolean(uint8_t v) { return {11, v ? -1 : 0}; }
 template<class T> PsVariant ps_variant_owner(int type, T value) {
     PsVariant v((uint16_t)type, 0);
     memcpy(&v.pointer, (void*)&value, sizeof v.pointer);

@@ -30,8 +30,8 @@ PS_RTL int64_t ps_ceil64(double v) { return ps_trunc(std::ceil(v)); }
 PS_RTL int32_t ps_floor(double v) { return int32_t(ps_floor64(v)); }
 PS_RTL int32_t ps_ceil(double v) { return int32_t(ps_ceil64(v)); }
 inline uint8_t ps_random_byte() { return uint8_t(arc4random()); }
-PS_RTL bool ps_isnan(double v) { return std::isnan(v); }
-PS_RTL bool ps_isinfinite(double v) { return std::isinf(v); }
+template<class T> uint8_t ps_isnan(T v) { return std::isnan(v); }
+template<class T> uint8_t ps_isinfinite(T v) { return std::isinf(v); }
 PS_RTL double ps_hypot(double x, double y) { return std::hypot(x,y); }
 PS_RTL double ps_math_acos(double x) { return std::acos(x); }
 PS_RTL double ps_math_asin(double x) { return std::asin(x); }
@@ -83,7 +83,7 @@ PS_LOCAL void ps_mask_traps(int disabled) {
     feenableexcept(FE_ALL_EXCEPT & ~disabled);
 #endif
 }
-PS_RTL void ps_clear_exceptions(bool raise_pending) {
+PS_RTL void ps_clear_exceptions(uint8_t raise_pending) {
     int pending = fetestexcept(FE_ALL_EXCEPT);
     feclearexcept(FE_ALL_EXCEPT);
     if (raise_pending) {
@@ -252,7 +252,7 @@ PS_RTL int ps_ansi_compare_text(const PsStr& a, const PsStr& b) { return ps_comp
 
 // Decimal uses the signed destination range. Hex, binary and octal can
 // describe an entire bit pattern, e.g. $FFFFFFFF for a 32-bit Integer.
-template<class I> bool ps_try_int(const PsStr& s, I& out) {
+template<class I> uint8_t ps_try_int(const PsStr& s, I& out) {
     intptr_t i=0, n=s.size();
     while (i<n && (s[i]==' ' || s[i]=='\t')) ++i;
     bool neg=s[i]=='-';
@@ -280,7 +280,7 @@ template<class I> bool ps_try_int(const PsStr& s, I& out) {
     out=I(neg ? 0-value : value);
     return true;
 }
-PS_RTL bool ps_try_float(PsStr s, double& out,char separator='.') {
+PS_RTL uint8_t ps_try_float(PsStr s, double& out,char separator='.') {
     if (separator!='.') {
         for (intptr_t i=0; i<s.size() && s[i]; ++i) {
             if (s[i]=='.') return false;
@@ -336,8 +336,8 @@ PS_RTL int ps_file_create(const PsStr& name,int share,int rights) {
     return ps_file_open_impl(name,share,true,rights);
 }
 PS_RTL void ps_file_close(int fd) { close(fd); }
-PS_RTL bool ps_file_flush(int fd) { return fsync(fd)==0; }
-PS_RTL bool ps_file_truncate(int fd,int64_t size) { return ftruncate(fd,size)==0; }
+PS_RTL uint8_t ps_file_flush(int fd) { return fsync(fd)==0; }
+PS_RTL uint8_t ps_file_truncate(int fd,int64_t size) { return ftruncate(fd,size)==0; }
 PS_RTL int ps_file_read(int fd,void* p,int n) { return n<0 ? -1 : int(read(fd,p,n)); }
 PS_RTL int ps_file_write(int fd,const void* p,int n) { return n<0 ? -1 : int(write(fd,p,n)); }
 PS_RTL int64_t ps_file_seek(int fd,int64_t offset,int origin) { return lseek(fd,offset,origin); }
@@ -451,15 +451,15 @@ PS_RTL void ps_truncate(PsBinaryFile& file) {
 PS_RTL void ps_mkdir(const PsStr& path) { if (!ps_io_pending(false)) ps_file_status(mkdir(path.data(), 0777)); }
 PS_RTL void ps_rmdir(const PsStr& path) { if (!ps_io_pending(false)) ps_file_status(rmdir(path.data())); }
 PS_RTL void ps_chdir(const PsStr& path) { if (!ps_io_pending(false)) ps_file_status(chdir(path.data())); }
-PS_RTL bool ps_file_exists(const PsStr& path) {
+PS_RTL uint8_t ps_file_exists(const PsStr& path) {
     struct stat s;
     return stat(path.data(),&s)==0 && !S_ISDIR(s.st_mode);
 }
-PS_RTL bool ps_directory_exists(const PsStr& path) {
+PS_RTL uint8_t ps_directory_exists(const PsStr& path) {
     struct stat s;
     return stat(path.data(),&s)==0 && S_ISDIR(s.st_mode);
 }
-PS_RTL bool ps_try_file_age(const PsStr& path,int64_t& stamp,bool follow) {
+PS_RTL uint8_t ps_try_file_age(const PsStr& path,int64_t& stamp,uint8_t follow) {
     struct stat s;
     if ((follow ? stat(path.data(),&s) : lstat(path.data(),&s)) != 0 || S_ISDIR(s.st_mode)) return false;
     stamp = s.st_mtime;
@@ -501,11 +501,11 @@ PS_RTL int ps_file_attributes(const PsStr& path) {
     if (lstat(path.data(),&s)<0) return -1;
     return ps_attributes(AT_FDCWD,path.data(),s);
 }
-PS_RTL bool ps_create_dir(const PsStr& path) { return mkdir(path.data(),0777)==0; }
-PS_RTL bool ps_remove_dir(const PsStr& path) { return rmdir(path.data())==0; }
-PS_RTL bool ps_delete_file(const PsStr& path) { return unlink(path.data())==0; }
-PS_RTL bool ps_rename_file(const PsStr& a,const PsStr& b) { return rename(a.data(),b.data())==0; }
-PS_RTL bool ps_set_current_dir(const PsStr& path) { return chdir(path.data())==0; }
+PS_RTL uint8_t ps_create_dir(const PsStr& path) { return mkdir(path.data(),0777)==0; }
+PS_RTL uint8_t ps_remove_dir(const PsStr& path) { return rmdir(path.data())==0; }
+PS_RTL uint8_t ps_delete_file(const PsStr& path) { return unlink(path.data())==0; }
+PS_RTL uint8_t ps_rename_file(const PsStr& a,const PsStr& b) { return rename(a.data(),b.data())==0; }
+PS_RTL uint8_t ps_set_current_dir(const PsStr& path) { return chdir(path.data())==0; }
 PS_RTL PsStr ps_current_dir() {
     PsStr p;
     for (intptr_t n=256; n<=1048576; n*=2) {
@@ -600,7 +600,7 @@ PS_RTL uintptr_t ps_safe_load_library(const PsStr& name) {
     return handle;
 }
 PS_RTL void* ps_get_proc(uintptr_t h,const PsStr& name) { return dlsym((void*)h,name.data()); }
-PS_RTL bool ps_unload_library(uintptr_t h) { return h && dlclose((void*)h)==0; }
+PS_RTL uint8_t ps_unload_library(uintptr_t h) { return h && dlclose((void*)h)==0; }
 
 // TDateTime stores an integer day count from 1899-12-30. The magnitude
 // of the fractional part is the time of day, including for negative dates.
@@ -624,7 +624,7 @@ PS_LOCAL int64_t ps_local_seconds(time_t utc) {
     localtime_r(&utc,&t);
     return timegm(&t);
 }
-PS_RTL int64_t ps_date_to_unix(double value,bool utc) {
+PS_RTL int64_t ps_date_to_unix(double value,uint8_t utc) {
     time_t seconds=ps_whole_seconds(ps_epoch_ms(value));
     if (utc) return seconds;
     struct tm t{};
@@ -632,7 +632,7 @@ PS_RTL int64_t ps_date_to_unix(double value,bool utc) {
     t.tm_isdst=-1;
     return mktime(&t);
 }
-PS_RTL double ps_unix_to_date(int64_t seconds,bool utc) {
+PS_RTL double ps_unix_to_date(int64_t seconds,uint8_t utc) {
     return ps_serial_date((utc ? seconds : ps_local_seconds(seconds))*1000);
 }
 PS_LOCAL double ps_read_clock(bool utc) {
@@ -646,7 +646,7 @@ PS_RTL int ps_compare_date(double a,double b) {
     int64_t x=ps_epoch_ms(a), y=ps_epoch_ms(b);
     return (x>y)-(x<y);
 }
-PS_RTL bool ps_try_date(int year,int month,int day,double& result) {
+PS_RTL uint8_t ps_try_date(uint16_t year,uint16_t month,uint16_t day,double& result) {
     if (year<1 || year>9999 || month<1 || month>12 || day<1 || day>31) return false;
     struct tm t{};
     t.tm_year=year-1900;
@@ -714,7 +714,7 @@ PS_LOCAL timespec ps_deadline(int ms) {
     t.tv_nsec %= 1000000000;
     return t;
 }
-PS_RTL bool ps_event_wait(void* event, int timeout) {
+PS_RTL uint8_t ps_event_wait(void* event, int timeout) {
     auto* e = (PsEvent*)event;
     pthread_mutex_lock(&e->mutex);
     timespec until{};
@@ -766,7 +766,7 @@ PS_LOCAL void* ps_thread_call(void* p) {
 }
 // Instantiate the pthread_create calls only when used. Taking the entry
 // point's address otherwise retains its callback wrapper in every program.
-template<class F> uint64_t ps_begin_thread(F run, void* arg, uintptr_t stack, bool paused) {
+template<class F> uint64_t ps_begin_thread(F run, void* arg, uintptr_t stack, uint8_t paused) {
     pthread_attr_t attr;
     if (pthread_attr_init(&attr)) return 0;
     if (stack && pthread_attr_setstacksize(&attr, stack)) {
@@ -837,10 +837,10 @@ struct PsThread {
     bool stopped = false, finished = false, joined = false, free_on_terminate = false;
 };
 
-PS_RTL bool ps_thread_auto_free(void* state) {
+PS_RTL uint8_t ps_thread_auto_free(void* state) {
     return __atomic_load_n(&((PsThread*)state)->free_on_terminate,__ATOMIC_ACQUIRE);
 }
-PS_RTL void ps_thread_set_auto_free(void* state,bool value) {
+PS_RTL void ps_thread_set_auto_free(void* state,uint8_t value) {
     __atomic_store_n(&((PsThread*)state)->free_on_terminate,value,__ATOMIC_RELEASE);
 }
 PS_LOCAL void* ps_thread_entry(void* arg) {
@@ -881,10 +881,10 @@ PS_RTL void ps_thread_attach(void* state, PsObject* object) {
 PS_RTL void ps_thread_stop(void* state) {
     __atomic_store_n(&((PsThread*)state)->stopped,true,__ATOMIC_RELEASE);
 }
-PS_RTL bool ps_thread_stopped(void* state) {
+PS_RTL uint8_t ps_thread_stopped(void* state) {
     return __atomic_load_n(&((PsThread*)state)->stopped,__ATOMIC_ACQUIRE);
 }
-PS_RTL bool ps_thread_finished(void* state) {
+PS_RTL uint8_t ps_thread_finished(void* state) {
     return __atomic_load_n(&((PsThread*)state)->finished,__ATOMIC_ACQUIRE);
 }
 PS_RTL PsObject* ps_thread_failure(void* state) {
@@ -903,7 +903,7 @@ PS_RTL void ps_thread_priority(void* state,int value) {
     param.sched_priority=lo+(hi-lo)*value/6;
     pthread_setschedparam(t->id,policy,&param);
 }
-template<class F> bool ps_thread_start(void* state, F run, int priority) {
+template<class F> uint8_t ps_thread_start(void* state, F run, int priority) {
     auto* t=(PsThread*)state;
     std::lock_guard<std::mutex> guard(t->startup);
     if (t->id) return false;
@@ -915,7 +915,7 @@ template<class F> bool ps_thread_start(void* state, F run, int priority) {
     if (priority >= 0) ps_thread_priority(t,priority);
     return true;
 }
-PS_RTL bool ps_thread_wait(void* state) {
+PS_RTL uint8_t ps_thread_wait(void* state) {
     auto* t=(PsThread*)state;
     if (!t->id || t->joined) return true;
     t->joined=pthread_join(t->id,nullptr)==0;

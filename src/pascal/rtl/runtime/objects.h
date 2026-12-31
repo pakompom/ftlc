@@ -44,13 +44,13 @@ inline long long ps_instance_size(PsVmt* c) { return c->size; }
 #define PS_UNNUMBERED (~0u)
 #if defined(PS_DYNAMIC_CLASSES)
 // Walk unnumbered late specializations before testing the ancestor's ID range.
-inline bool ps_inherits(PsVmt* c, PsVmt* parent) {
+inline uint8_t ps_inherits(PsVmt* c, PsVmt* parent) {
     if (!parent) return false;
     while (c && c != parent && c->id == PS_UNNUMBERED) c = c->parent;
     return c && (c == parent || c->id - parent->id < parent->count);
 }
 #else
-inline bool ps_inherits(PsVmt* c, PsVmt* parent) {
+inline uint8_t ps_inherits(PsVmt* c, PsVmt* parent) {
     return c && parent && c->id - parent->id < parent->count;
 }
 #endif
@@ -287,22 +287,22 @@ template<class S> const PsInterfaceTable* ps_find_named(PsVmt* v, const S& text)
     PsStr name(text);
     return ps_find_listed(v, [&](const PsInterfaceId& i) { return name == PsStr(i.text); });
 }
-template<class G> bool ps_class_has_guid(PsVmt* v, const G& id) { return ps_find_guid(v, id) != nullptr; }
-template<class S> bool ps_class_has_name(PsVmt* v, const S& text) { return ps_find_named(v, text) != nullptr; }
+template<class G> uint8_t ps_class_has_guid(PsVmt* v, const G& id) { return ps_find_guid(v, id) != nullptr; }
+template<class S> uint8_t ps_class_has_name(PsVmt* v, const S& text) { return ps_find_named(v, text) != nullptr; }
 template<class G> int ps_query_interface(PsObject* obj, const G& id, void* dest) {
     auto* i = ps_find_guid(obj->vmt, id);
     *(PsInterface*)dest = i ? ps_interface<PsInterface>(obj, i->id) : PsInterface();
     return i ? 0 : (int)0x80004002u;
 }
-template<class G> bool ps_get_interface(PsObject* obj, const G& id, void* dest) {
+template<class G> uint8_t ps_get_interface(PsObject* obj, const G& id, void* dest) {
     return ps_query_interface(obj, id, dest) == 0;
 }
-template<class G> bool ps_get_interface_weak(PsObject* obj, const G& id, void* dest) {
+template<class G> uint8_t ps_get_interface_weak(PsObject* obj, const G& id, void* dest) {
     auto* i = ps_find_guid(obj->vmt, id);
     *(PsRawInterface*)dest = i ? PsRawInterface(ps_interface<PsInterface>(obj, i->id).object) : PsRawInterface();
     return i != nullptr;
 }
-template<class S> bool ps_get_interface_by_text(PsObject* obj, const S& text, void* dest) {
+template<class S> uint8_t ps_get_interface_by_text(PsObject* obj, const S& text, void* dest) {
     auto* i = ps_find_named(obj->vmt, text);
     if (i && !ps_no_guid(i->id->guid)) *(PsInterface*)dest = ps_interface<PsInterface>(obj, i->id);
     else *(PsRawInterface*)dest = i ? ps_interface<PsRawInterface>(obj, i->id) : PsRawInterface();

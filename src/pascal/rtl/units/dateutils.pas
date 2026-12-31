@@ -20,8 +20,8 @@ const
   ApproxDaysPerMonth = 30.4375;
   RecodeLeaveFieldAsIs = High(Word);
 function CompareDateTime(A,B: TDateTime): Integer; external name 'ps_compare_date';
-function DateTimeToUnix(Value: TDateTime; InputIsUTC: Boolean = True): Int64; external name 'ps_date_to_unix';
-function UnixToDateTime(Seconds: Int64; ReturnUTC: Boolean = True): TDateTime; external name 'ps_unix_to_date';
+function DateTimeToUnix(const Value: TDateTime; InputIsUTC: Boolean = True): Int64; external name 'ps_date_to_unix';
+function UnixToDateTime(const Seconds: Int64; ReturnUTC: Boolean = True): TDateTime; external name 'ps_unix_to_date';
 function DateOf(const Value: TDateTime): TDateTime;
 function TimeOf(const Value: TDateTime): TDateTime;
 function Today: TDateTime;

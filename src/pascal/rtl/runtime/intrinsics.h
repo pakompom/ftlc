@@ -536,14 +536,14 @@ PS_LOCAL int ps_digits(char* digits, double x, bool single, int& exponent) {
     memmove(digits + 1, digits + 2, size - 1);
     return size;
 }
-PS_RTL PsStr ps_float_digits(double x, bool single, bool full, int32_t& exponent) {
+PS_RTL PsStr ps_float_digits(double x, uint8_t single, uint8_t full, int32_t& exponent) {
     char buf[40];
     int size = ps_digits(buf + 1, x, single, exponent);
     char* digits = full ? buf + 1 : ps_round_digits(buf + 1, size, exponent, single ? 8 : 15);
     while (size && digits[size - 1] == '0') --size;
     return PsStr(digits, size);
 }
-PS_RTL PsStr ps_fixed(double v, bool single, int precision) {
+PS_RTL PsStr ps_fixed(double v, uint8_t single, int precision) {
     if (!std::isfinite(v)) return PsStr(v != v ? "Nan" : v < 0 ? "-Inf" : "+Inf");
     if (precision > 255) precision = 255;
     int whole, always = single ? 8 : 15;

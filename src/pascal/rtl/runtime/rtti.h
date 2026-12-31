@@ -100,7 +100,7 @@ template<int N> struct PsProperty {
 };
 // The private calling convention byte follows the terminated property
 // name. N includes the terminator, so the public fields keep their offsets.
-inline bool ps_setter_by_reference(const void* property) {
+inline uint8_t ps_setter_by_reference(const void* property) {
     auto* bytes = (const uint8_t*)property;
     return bytes[offsetof(PsProperty<1>, by_reference) + bytes[offsetof(PsProperty<1>, length)]];
 }

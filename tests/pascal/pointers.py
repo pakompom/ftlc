@@ -301,15 +301,29 @@ end.
 
 
 def test_library_routine_address(compiler, work):
-    # Library routines can be C++ templates, which only a target type selects.
-    check(compiler, work, """
+    # Calling through a variable requires the exact parameter and result types.
+    source = """
 program LibraryAddress;
-{$mode delphi}
-uses SysUtils;
-type TParse = function(const S: AnsiString; out I: LongInt): Boolean;
-var F: TParse; I: LongInt;
-begin F := @TryStrToInt; if F('42', I) then WriteLn(I) end.
-""", "42\n")
+{$mode objfpc}{$H+}
+uses SysUtils, DateUtils, Math;
+type
+  TParse = function(const S: AnsiString; out I: LongInt): Boolean;
+  TTime = function(const Value: TDateTime; UTC: Boolean): Int64;
+  TMakeDate = function(Y,M,D: Word; out Value: TDateTime): Boolean;
+  TFloatTest = function(const V: Single): Boolean;
+var Parse: TParse; ToTime: TTime; MakeDate: TMakeDate; IsBad: TFloatTest;
+    I: LongInt; Stamp: TDateTime;
+begin
+  Parse := @TryStrToInt;
+  ToTime := @DateTimeToUnix;
+  MakeDate := @TryEncodeDate;
+  IsBad := @IsNan;
+  if Parse('42',I) and MakeDate(1970,1,2,Stamp) then
+    WriteLn(I,' ',ToTime(Stamp,True),' ',IsBad(0.5))
+end.
+"""
+    check(compiler, work, source, "42 86400 FALSE\n")
+    check(compiler, work, source.replace("objfpc", "delphi"), "42 86400 FALSE\n", flags=("--separate",))
 
 
 def test_addr(compiler, work):

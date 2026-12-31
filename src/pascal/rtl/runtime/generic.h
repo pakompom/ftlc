@@ -18,7 +18,7 @@ template<class T> int ps_compare_values(const T& a, const T& b) {
         return (n > 0) - (n < 0);
     }
 }
-template<class T> bool ps_equal_values(const T& a, const T& b) {
+template<class T> uint8_t ps_equal_values(const T& a, const T& b) {
     if constexpr (std::is_arithmetic_v<T> || std::is_pointer_v<T> || std::is_enum_v<T>) return a == b;
     else return !ps_compare_values(a, b);
 }

@@ -34,13 +34,13 @@ PS_RTL int ps_spawn(const PsStr& path, const PsStr& dir, PsOpen<PsStr> args, boo
     return e ? -e : pid;
 }
 
-PS_RTL int ps_wait_process(int pid, int& status, bool block) {
+PS_RTL int ps_wait_process(int pid, int& status, uint8_t block) {
     int r;
     do r = waitpid(pid, &status, block ? 0 : WNOHANG); while (r < 0 && errno == EINTR);
     return r;
 }
 
-PS_RTL bool ps_pipe(int& reader, int& writer) {
+PS_RTL uint8_t ps_pipe(int& reader, int& writer) {
     int fd[2];
 #if defined(__APPLE__) && !defined(__FTLC__)
     if (pipe(fd) < 0) return false;
@@ -75,7 +75,7 @@ PS_RTL int ps_pipe_poll(int output, int error, int timeout) {
     return (fds[0].revents ? 1 : 0) | (fds[1].revents ? 2 : 0);
 }
 
-PS_RTL bool ps_signal_process(int pid, int signal) { return kill(pid, signal) == 0; }
+PS_RTL uint8_t ps_signal_process(int pid, int signal) { return kill(pid, signal) == 0; }
 
 PS_LOCAL void* ps_reap_child(void* handle) {
     int status;
