@@ -168,11 +168,24 @@ type
   end;
   TEntry = class(TBase)
     Guard: IInterface;
+    procedure Populate; virtual;
     procedure FreeInstance; override;
+  end;
+  TChild = class(TEntry)
+    Extra: IInterface;
+    procedure Populate; override;
   end;
 var Released: Integer;
 destructor TGuard.Destroy;
 begin Inc(Released); inherited Destroy end;
+procedure TEntry.Populate;
+begin Guard := TGuard.Create end;
+procedure TChild.Populate;
+begin
+  inherited Populate;
+  if Extra <> nil then Halt(2);
+  Extra := TGuard.Create
+end;
 procedure TEntry.FreeInstance;
 begin
   CleanupInstance;
@@ -180,14 +193,14 @@ begin
 end;
 var Storage: Pointer; C: TClass; E: TEntry; I: Integer;
 begin
-  C := TEntry;
-  GetMem(Storage, C.InstanceSize);
-  FillChar(Storage^, C.InstanceSize, 255);
-  for I := 1 to 2 do begin
+  GetMem(Storage, TChild.InstanceSize);
+  FillChar(Storage^, TChild.InstanceSize, 255);
+  for I := 1 to 3 do begin
+    if I = 2 then C := TEntry else C := TChild;
     E := TEntry(C.InitInstance(Storage));
     if (Pointer(E) <> Storage) or (E.ClassType <> C) or (E.Tag <> 0) or (E.S <> '') then Halt(1);
     E.S := StringOfChar('x', 500);
-    E.Guard := TGuard.Create;
+    E.Populate;
     E.Tag := I;
     E.Free
   end;
@@ -195,7 +208,7 @@ begin
 end.
 """
     for flags in ((), ("--separate",)):
-        check(compiler, work, source, "1 0 TRUE 1\n2 0 TRUE 2\n", flags=flags)
+        check(compiler, work, source, "1 0 TRUE 2\n2 0 TRUE 3\n3 0 TRUE 5\n", flags=flags)
 
 
 def test_inherited_object_cleanup(compiler, work):
