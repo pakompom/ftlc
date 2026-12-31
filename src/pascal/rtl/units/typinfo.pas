@@ -216,6 +216,10 @@ function GetUnicodeStrProp(Instance: TObject; PropInfo: PPropInfo): UnicodeStrin
 function GetUnicodeStrProp(Instance: TObject; const PropName: string): UnicodeString; overload;
 procedure SetUnicodeStrProp(Instance: TObject; PropInfo: PPropInfo; const Value: UnicodeString); overload;
 procedure SetUnicodeStrProp(Instance: TObject; const PropName: string; const Value: UnicodeString); overload;
+function GetDynArrayProp(Instance: TObject; PropInfo: PPropInfo): Pointer; overload;
+function GetDynArrayProp(Instance: TObject; const PropName: string): Pointer; overload;
+procedure SetDynArrayProp(Instance: TObject; PropInfo: PPropInfo; const Value: Pointer); overload;
+procedure SetDynArrayProp(Instance: TObject; const PropName: string; const Value: Pointer); overload;
 function GetObjectProp(Instance: TObject; PropInfo: PPropInfo; MinClass: TClass = nil): TObject; overload;
 function GetObjectProp(Instance: TObject; const PropName: string; MinClass: TClass = nil): TObject; overload;
 procedure SetObjectProp(Instance: TObject; PropInfo: PPropInfo; Value: TObject); overload;
@@ -803,6 +807,30 @@ procedure SetWideStrProp(Instance: TObject; PropInfo: PPropInfo; const Value: Wi
 begin SetUnicodeStrProp(Instance,PropInfo,Value) end;
 procedure SetWideStrProp(Instance: TObject; const PropName: string; const Value: WideString);
 begin SetUnicodeStrProp(Instance,PropName,Value) end;
+
+{ Method calls use the managed array ABI. Field reads borrow the handle,
+  while assignments release the old elements using their actual type. }
+type TDynAccess = specialize TAccess<TBytes>;
+function GetDynArrayProp(Instance: TObject; PropInfo: PPropInfo): Pointer;
+var Method: TMethod; Place: Pointer;
+begin
+  if PropInfo^.PropType^.Kind <> tkDynArray then Exit(nil);
+  if not Getter(Instance,PropInfo,Method,Place) then Result := PPointer(Place)^
+  else if Indexed(PropInfo) then Result := Pointer(TDynAccess.TIndexGetter(Method)(PropInfo^.Index))
+  else Result := Pointer(TDynAccess.TGetter(Method)())
+end;
+function GetDynArrayProp(Instance: TObject; const PropName: string): Pointer;
+begin Result := GetDynArrayProp(Instance,FindPropInfo(Instance,PropName)) end;
+procedure SetDynArrayProp(Instance: TObject; PropInfo: PPropInfo; const Value: Pointer);
+var Method: TMethod; Place: Pointer;
+begin
+  if PropInfo^.PropType^.Kind <> tkDynArray then Exit;
+  if not Setter(Instance,PropInfo,Method,Place) then DynArrayAssign(PPointer(Place)^,Value,PropInfo^.PropType)
+  else if Indexed(PropInfo) then TDynAccess.TIndexSetter(Method)(PropInfo^.Index,TBytes(Value))
+  else TDynAccess.TSetter(Method)(TBytes(Value))
+end;
+procedure SetDynArrayProp(Instance: TObject; const PropName: string; const Value: Pointer);
+begin SetDynArrayProp(Instance,FindPropInfo(Instance,PropName),Value) end;
 
 function GetObjectProp(Instance: TObject; PropInfo: PPropInfo; MinClass: TClass): TObject;
 begin

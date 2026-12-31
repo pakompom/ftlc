@@ -1,6 +1,48 @@
 from pascal.support import check, reject
 
 
+def test_dynarray_properties(compiler, work):
+    check(compiler, work, """
+program DynProp;
+{$mode objfpc}{$H+}{$M+}
+uses SysUtils, TypInfo;
+type TNames = array of String;
+     TOwner = class
+     private
+       FNames, FOther: TNames;
+       function ReadOthers(I: Integer): TNames;
+       procedure WriteOthers(I: Integer; const V: TNames);
+     published
+       property Names: TNames read FNames write FNames;
+       property Others: TNames index 3 read ReadOthers write WriteOthers;
+     end;
+function TOwner.ReadOthers(I: Integer): TNames;
+begin
+  if I=3 then Result := FOther
+end;
+procedure TOwner.WriteOthers(I: Integer; const V: TNames);
+begin
+  if I=3 then FOther := V
+end;
+var O: TOwner; N: TNames;
+begin
+  O := TOwner.Create;
+  SetLength(N,2);
+  N[1] := 'name';
+  SetDynArrayProp(O,'Names',Pointer(N));
+  WriteLn(DynArrayRefCount(Pointer(N)), ' ', GetDynArrayProp(O,'Names') = Pointer(N));
+  WriteLn(DynArrayRefCount(Pointer(N)));
+  SetDynArrayProp(O,'Others',Pointer(N));
+  WriteLn(DynArrayRefCount(Pointer(N)), ' ', GetDynArrayProp(O,'Others') = Pointer(N));
+  WriteLn(DynArrayRefCount(Pointer(N)));
+  N := nil;
+  SetDynArrayProp(O,'Names',nil);
+  WriteLn(Length(O.Names),' ',O.Others[1]);
+  O.Free
+end.
+""", "2 TRUE\n2\n3 TRUE\n3\n0 name\n")
+
+
 def test_dynarray_runtime(compiler, work):
     check(compiler, work, """
 program DynInfo;
