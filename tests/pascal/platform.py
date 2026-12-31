@@ -160,6 +160,7 @@ begin
   if FpUnlink('data') <> 0 then Halt(10);
   if FpUname(Info) <> 0 then Halt(11);
   if Info.release[0] = #0 then Halt(12);
+  if GetHostName <> PAnsiChar(@Info.nodename[0]) then Halt(13);
   Writeln(ReadBack)
 end.
 """, "437\n")
