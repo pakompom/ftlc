@@ -402,6 +402,13 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
             if (r->nested) error(*r->at, "a nested routine cannot be external");
             r->external = true;
             decl::external(*this, r->at, r->external_name, r->library);
+            if (!r->library.empty() && take("index")) {
+                At at = pos;
+                i64 index = ordinal();
+                if (index < 0 || index > UINT16_MAX) error(*at, "external index must be in 0..65535");
+                // FPC uses an ordinary symbol on Unix. Index zero keeps the declared name.
+                if (index) r->external_name = "index_" + std::to_string(index);
+            }
         } else if (owner && !owner->objc_name.empty() && take("message")) {
             if (pos->kind != TK::Text) fail("expected Objective-C selector");
             r->external_name = next()->text();

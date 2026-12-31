@@ -351,3 +351,21 @@ program Framework;
 function CFStringGetTypeID: NativeUInt; cdecl; external;
 begin Writeln(CFStringGetTypeID <> 0) end.
 """, "TRUE\n")
+
+
+def test_external_index(compiler, work):
+    source = """
+program NativeImports;
+const Base = 40;
+function ReadValue(N: LongInt): LongInt; cdecl; external 'provider' index Base + 2;
+function Original(N: LongInt): LongInt; cdecl; external 'provider' index 0;
+begin WriteLn(ReadValue(5), ' ', Original(6)) end.
+"""
+    files = {"provider.c": """
+int index_42(int n) { return n+37; }
+int Original(int n) { return n-2; }
+"""}
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "42 4\n", flags=(*flags, "provider.c"), files=files)
+    unresolved = subprocess.run([compiler, "main.pas"], cwd=work, text=True, capture_output=True)
+    assert unresolved.returncode != 0 and "index_42" in unresolved.stderr, unresolved
