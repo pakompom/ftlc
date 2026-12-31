@@ -251,6 +251,33 @@ end.
               files=files, flags=flags)
 
 
+def test_wide_input_initialization(compiler, work):
+    reader = """
+unit BeforeReader;
+interface
+procedure ShowInput;
+implementation
+procedure ShowInput;
+var F: Text; W: WideChar; C: Char;
+begin
+  Assign(F,'letters.txt');
+  Reset(F);
+  Read(F,W,C);
+  Close(F);
+  WriteLn(Ord(W),' ',Ord(C))
+end;
+initialization
+  ShowInput
+end.
+"""
+    check(compiler, work, """
+program Ordering;
+uses BeforeReader, {$ifdef darwin}IOSXWStr{$else}CWString{$endif};
+begin ShowInput end.
+""", "195 169\n233 33\n", flags=("--separate",),
+          files={"beforereader.pas": reader, "letters.txt": "é!"})
+
+
 def test_input_status(compiler, work):
     check(compiler, work, """
 program Status;

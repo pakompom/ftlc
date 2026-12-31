@@ -674,15 +674,17 @@ template<intptr_t N> void ps_read_chars(PsFile& file, PsArray<char,N>& out, bool
     if (n < N) out[n] = 0;
     else if (zero_based && N) out[N-1] = 0;
 }
-PS_RTL void ps_read_wide(PsFile& file, char16_t& out, bool multibyte, bool check) {
+PS_RTL void ps_enable_multibyte_input() { ps_multibyte_input = true; }
+PS_RTL void ps_read(PsFile& file, char16_t& out, bool check) {
     char bytes[4];
     ps_read(file, bytes[0], check);
     unsigned first = (unsigned char)bytes[0];
+    if (first < 128) { out = char16_t(first); return; }
     if (ps_single_byte(file.codepage)) {
         out = char16_t(ps_decode_byte(first, file.codepage));
         return;
     }
-    if (!multibyte || first < 128) { out = char16_t(first); return; }
+    if (!ps_multibyte_input) { out = char16_t(first); return; }
     if (first < 194 || first > 244) { ps_io_fail(106, check); return; }
     int n = first < 224 ? 2 : first < 240 ? 3 : 4;
     for (int i = 1; i < n; ++i) ps_read(file, bytes[i], check);

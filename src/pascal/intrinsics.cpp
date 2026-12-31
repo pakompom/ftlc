@@ -180,8 +180,6 @@ static Code io(Parser& p, const String& name, const Vec<Expr>& args, Code ck) {
                 run(cpp::call("ps_read_enum", {file, dst, enum_names(t), ck}));
             } else if (character_array(t) && !t->base->wide) {
                 run(cpp::call("ps_read_chars", {file, dst, cpp::flag(t->low == 0), ck}));
-            } else if (t->kind == Kind::Char && t->wide) {
-                run(cpp::call("ps_read_wide", {file, dst, cpp::flag(p.c.units.contains("cwstring")), ck}));
             } else if (t->str() || t->kind == Kind::Char) {
                 run(cpp::call("ps_read", {file, dst, ck}));
             } else error(*at, "cannot read value of type '" + display_type(t) + "'");

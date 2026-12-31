@@ -38,10 +38,13 @@ PS_LOCAL __attribute__((noinline)) void ps_assign_text(void** place, void* text)
 }
 
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
+extern bool ps_multibyte_input;
 extern uint16_t ps_default_codepage, ps_unicode_codepage;
 #elif defined(PS_IMPORT_RUNTIME)
+bool ps_multibyte_input;
 uint16_t ps_default_codepage = 65001, ps_unicode_codepage = 1200;
 #else
+static bool ps_multibyte_input;
 static uint16_t ps_default_codepage = 65001, ps_unicode_codepage = 1200;
 #endif
 

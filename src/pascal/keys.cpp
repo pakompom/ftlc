@@ -316,7 +316,7 @@ String Groups::key(usize group, const String& imports) {
     Hasher h;
     auto add = [&](Hash128 x) { h.add_u64(x.lo).add_u64(x.hi); };
     h.field("ftlpas group 1").add_u64(count()).add_u64(group).add_u64(c.import_accessors);
-    h.add_u64(c.dynamic_classes).add_u64(reads_heap_status()).add_u64(c.units.contains("cwstring"))
+    h.add_u64(c.dynamic_classes).add_u64(reads_heap_status())
      .add_u64(c.describes_classes()).add_u64(c.uses_variants());
     for (auto* m : c.order) {
         const auto& unit = hashes(m);
