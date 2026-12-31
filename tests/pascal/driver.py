@@ -531,6 +531,81 @@ end.
     build(1, "17\n")
 
 
+def test_mixed_sources(compiler, work):
+    inc = work / "inc"
+    inc.mkdir()
+    unit = inc / "local.pas"
+    unit.write_text("""
+unit Local;
+interface
+function Value: LongInt;
+implementation
+function Value: LongInt;
+begin Value := 20 end;
+end.
+""")
+    (work / "app.lpr").write_text("""
+program Mixed;
+uses Local;
+{$if not defined(amount) or not defined(PasOnly)} {$error missing symbol} {$endif}
+type TMap = function(N: LongInt): LongInt; cdecl;
+function CallMap(N: LongInt; F: TMap): LongInt; cdecl; external name 'call_map';
+function Twice(N: LongInt): LongInt; cdecl;
+begin Result := N * 2 end;
+begin WriteLn(CallMap(Value, @Twice)) end.
+""")
+    header = inc / "common.h"
+    header.write_text("""
+#ifdef PasOnly
+#error Pascal symbol leaked to native code
+#endif
+#ifdef __cplusplus
+extern "C"
+#endif
+int offset(void);
+#define BASE 1
+""")
+    (work / "call.c").write_text("""
+#ifdef __cplusplus
+#error expected C
+#endif
+#include "common.h"
+int call_map(int n, int (*map)(int)) { return map(n) + offset(); }
+""")
+    cpp = work / "offset.cpp"
+    cpp.write_text("""
+#include "common.h"
+template<int N> constexpr int add() { return N + BASE; }
+extern "C" int offset(void) { return add<Amount>(); }
+""")
+    flags = [compiler, "-O3", "-j2", "-I", "inc", "-DAmount=1", "-dPasOnly", "-Dmain=renamed", "-o", "app"]
+
+    def build(files, expected, compiled=None):
+        cmd = [*flags, *files]
+        if compiled is not None:
+            cmd.extend(["--separate", "--time=json"])
+        run = subprocess.run(cmd, cwd=work, text=True, capture_output=True)
+        assert run.returncode == 0, (cmd, run.stderr)
+        assert subprocess.check_output([work / "app"], cwd=work, text=True) == f"{expected}\n"
+        if compiled is not None:
+            times = json.loads(run.stderr)
+            assert times["compiled"] == compiled, times
+            return times
+
+    files = ["call.c", "app.lpr", "offset.cpp"]
+    build(files, 42)
+    build(["app.lpr", "offset.cpp", "call.c"], 42)
+    build(files, 42, 4)
+    build(files, 42, 0)
+    cpp.write_text(cpp.read_text().replace("N + BASE", "N + 4 * BASE"))
+    assert build(files, 45, 1)["pascal"] == 0
+    header.write_text(header.read_text().replace("BASE 1", "BASE 2"))
+    assert build(files, 49, 2)["pascal"] == 0
+    unit.write_text(unit.read_text().replace("20", "21"))
+    build(files, 51, 1)
+    build(["call.c", "offset.cpp", "app.lpr"], 51, 0)
+
+
 def test_c_callback(compiler, work):
     # Test a C callback into Pascal that updates the caller's record.
     (work / "probe.c").write_text("""

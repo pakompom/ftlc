@@ -214,6 +214,12 @@ struct LinkFlags {
     bool common = false;
     bool frame_pointer = false;
     bool pie = false;
+
+    // Pascal permits overlapping storage, wrapping integer operations and nil receivers.
+    void pascal() {
+        wrapv = true;
+        strict_aliasing = delete_null_checks = fp_contract = false;
+    }
 };
 
 struct LinkLibrary {
@@ -235,7 +241,9 @@ static bool elf_library_path(StringView s) {
 struct Options {
     const char* input = nullptr;
     Ftl::Pascal::Options pascal;
-    bool pascal_program = false, emit_cpp = false;
+    const char* pascal_program = nullptr; // argv entry, independent of input order
+    Clock::duration pascal_time{};
+    bool emit_cpp = false;
     Vec<const char*> inputs;
     Vec<String> lib_dirs;
     Vec<String> exports;
@@ -316,6 +324,13 @@ struct Options {
     bool zmm = false;
     bool plugin_trace = false;
     enum class Pgo : u8 { None, Generate, Use } pgo = Pgo::None;
+
+    void pascal_unit() {
+        link.pascal();
+        predefs.clear();
+        include_dirs.clear();
+        quote_count = system_from = builtin_from = 0;
+    }
 };
 
 #if defined(FTL_NATIVE_LINK)
@@ -928,6 +943,12 @@ bool pascal_extension(StringView path) {
     return ext == "pas" || ext == "pp" || ext == "p" || ext == "lpr" || ext == "dpr";
 }
 
+void pascal_define(Ftl::Pascal::Options& p, String name, bool undefine) {
+    std::erase(p.defines, name);
+    std::erase(p.undefines, name);
+    (undefine ? p.undefines : p.defines).push_back(std::move(name));
+}
+
 bool pascal_option(Options& o, const String& a, int& i, int argc, char** argv) {
     auto& p = o.pascal;
     auto value = [&](usize prefix) -> String {
@@ -938,48 +959,43 @@ bool pascal_option(Options& o, const String& a, int& i, int argc, char** argv) {
     if (a.starts_with("-Fu")) p.unit_dirs.push_back(value(3));
     else if (a.starts_with("-Fi")) p.include_dirs.push_back(value(3));
     else if (a.starts_with("-Fl")) o.lib_dirs.push_back(value(3));
-    else if (a.starts_with("-I")) {
-        String d = value(2);
-        p.include_dirs.push_back(d);
-        p.unit_dirs.push_back(std::move(d));
-    } else if (a.starts_with("-Fc")) {
+    else if (a.starts_with("-Fc")) {
         String cp = Ftl::Pascal::fold(a.substr(3));
         if (cp != "utf8" && cp != "utf-8") option_error("'%s': expected -FcUTF8", a.c_str());
     } else if (a.starts_with("-M")) {
         String mode = Ftl::Pascal::fold(a.substr(2));
         if (mode != "delphi" && mode != "objfpc" && mode != "fpc") return false;
         p.mode = std::move(mode);
-    } else if (a.starts_with("-D") || a.starts_with("-U")
-               || (a.starts_with("-d") && !a.starts_with("-dump") && a != "-dynamiclib")) {
+    } else if (a.starts_with("-d") && !a.starts_with("-dump") && a != "-dynamiclib") {
         String d = value(2);
         String name = Ftl::Pascal::fold(StringView(d).substr(0, d.find('=')));
         if (name.empty() || (name[0] >= '0' && name[0] <= '9'))
             option_error("'%s': expected a conditional symbol", d.c_str());
         for (char c : name)
             if (!Ftl::is_ident_char(c)) option_error("'%s': expected a conditional symbol", d.c_str());
-        // Keep the last -D/-U decision independent of the case of the name.
-        std::erase(p.defines, name);
-        std::erase(p.undefines, name);
-        (a[1] == 'U' ? p.undefines : p.defines).push_back(std::move(name));
+        pascal_define(p, std::move(name), false);
     } else return false;
     return true;
 }
 
 // Pascal -Fu, -Fi and -Fl look like Darwin -F paths. Determine the input
 // language before interpreting any of these switches or -D definitions.
-bool pascal_input(int argc, char** argv) {
+const char* pascal_input(int argc, char** argv) {
+    const char* program = nullptr;
     StringView lang = "none";
     bool end = false;
     for (int i = 1; i < argc; ++i) {
         StringView a = argv[i];
         if (end || !a.starts_with('-') || a == "-") {
-            if (lang == "pascal" || (lang == "none" && pascal_extension(a))) return true;
+            if (lang != "pascal" && !(lang == "none" && pascal_extension(a))) continue;
+            if (program) option_error("expected one Pascal program (use -Fu to locate its units)");
+            program = argv[i];
         } else if (a == "--") end = true;
         else if (a.starts_with("-x") && (a.size() > 2 || i + 1 < argc))
             lang = a.size() > 2 ? a.substr(2) : StringView(argv[++i]);
         else if (takes_value(a)) ++i;
     }
-    return false;
+    return program;
 }
 
 int asm_extension(StringView path) {
@@ -1303,9 +1319,13 @@ Options parse_args(int argc, char** argv) {
             else option_error("'-x %s': expected pascal, c, c++, assembler or assembler-with-cpp", l.c_str());
         } else if (a == "--emit-ir") o.emit_ir = true;
         else if (a == "--emit-cpp") o.emit_cpp = true;
-        else if (a.starts_with("-I") && (a.size() > 2 || i + 1 < argc))
-            o.include_dirs.push_back(a.size() > 2 ? a.substr(2) : String(argv[++i]));
-        else if (a.starts_with("--embed-dir=") || a.starts_with("--embed-directory=")
+        else if (a.starts_with("-I") && (a.size() > 2 || i + 1 < argc)) {
+            const auto& d = o.include_dirs.emplace_back(a.size() > 2 ? a.substr(2) : String(argv[++i]));
+            if (o.pascal_program) {
+                o.pascal.include_dirs.push_back(d);
+                o.pascal.unit_dirs.push_back(d);
+            }
+        } else if (a.starts_with("--embed-dir=") || a.starts_with("--embed-directory=")
                  || (a == "--embed-directory" && i + 1 < argc)) {
             String d = a.find('=') != String::npos ? a.substr(a.find('=') + 1) : String(argv[++i]);
             if (!d.empty() && !contains(o.embed_dirs, d)) o.embed_dirs.push_back(std::move(d));
@@ -1319,6 +1339,7 @@ Options parse_args(int argc, char** argv) {
                 for (char ch : name)
                     ident &= Ftl::is_ident_char(ch) || u8(ch) >= 0x80;
                 if (!ident) option_error("'%s': macro names must be identifiers", a.c_str());
+                if (o.pascal_program) pascal_define(o.pascal, Ftl::Pascal::fold(name), a[1] == 'U');
             }
             if (StringView name = StringView(d).substr(0, d.find('=')); a[1] == 'D' && name == "_FORTIFY_SOURCE" && d != "_FORTIFY_SOURCE=0")
                 note_no_effect("-D" + d + " has no effect: Triac's C library has no fortified functions");
@@ -1460,9 +1481,10 @@ Options parse_args(int argc, char** argv) {
     }
     if (o.emit_cpp && !o.pascal_program) option_error("--emit-cpp requires a Pascal program");
     if (o.pascal_program) {
-        if (o.inputs.size() != 1 || is_object_path(o.inputs[0]))
-            option_error("expected one Pascal program (use -Fu to locate its units)");
-        if (StringView(o.inputs[0]) == "-") option_error("Pascal requires a source file");
+        if (StringView(o.pascal_program) == "-") option_error("Pascal requires a source file");
+        if (is_object_path(o.pascal_program)) option_error("expected a Pascal source file");
+        for (usize k = 0; k < o.inputs.size(); ++k)
+            if (o.inputs[k] == o.pascal_program) o.input_langs[k] = Options::Lang::Cxx;
         if ((o.compile_only && !o.separate) || !o.live.empty() || o.dylib)
             option_error("Pascal requires --separate for -c and does not support --live or -shared");
         if (o.preprocess || o.deps || o.fix != Ftl::FixMode::Off)
@@ -1471,10 +1493,7 @@ Options parse_args(int argc, char** argv) {
         if (o.emit_cpp && (o.emit_ir || o.assembly || o.syntax_only || o.separate || !o.pgo_train.empty()))
             option_error("--emit-cpp is incompatible with --emit-ir, -S, -fsyntax-only, --separate and --pgo-train");
         o.pascal.verbose = verbose;
-        // Pascal permits overlapping storage, wrapping integer operations
-        // and nil receivers. Keep the evaluation points chosen by the frontend.
-        o.link.wrapv = true;
-        o.link.strict_aliasing = o.link.delete_null_checks = o.link.fp_contract = false;
+        if (o.inputs.size() == 1) o.pascal_unit();
     }
     if (o.link.wrapv) Ftl::sanitize.checks &= ~(Ftl::SanSignedOverflow | Ftl::SanShiftBase);
     else if (trapv) Ftl::sanitize.checks |= Ftl::SanSignedOverflow, Ftl::sanitize.abort |= Ftl::SanSignedOverflow;
@@ -2369,20 +2388,23 @@ String absolute_spelling(const String& p) {
     return cwd.empty() ? p : cwd + "/" + p;
 }
 
-String input_source(const Options& opt, const char* path, StringView head = {}) {
+String input_source(Options& opt, const char* path, StringView head = {}) {
 #if defined(FTL_NATIVE_LINK)
-    if (opt.pascal_program) {
-        // Let the OS reclaim the unit graph at process exit.
+    if (opt.pascal_program == path) {
+        auto start = Clock::now();
+        Ftl::Pascal::Program program(path, opt.pascal, false);
         String src(head);
-        if (!(new Ftl::Pascal::Program(path, opt.pascal, false))->write([&](Ftl::Pascal::Piece piece) { src += piece.text; }, false)) Ftl::diag_finish();
+        if (!program.write([&](Ftl::Pascal::Piece piece) { src += piece.text; }, false)) Ftl::diag_finish();
         Ftl::diag_summary();
+        if (!opt.emit_cpp && !opt.emit_ir && !opt.assembly) pascal_libraries(opt, program.libraries());
+        if (opt.time_phases || opt.time_json) opt.pascal_time = Clock::now() - start;
         return src;
     }
 #endif
     return read_source(path, head);
 }
 
-Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* dirs = nullptr, usize k = 0) {
+Unit unit_from_source(Options& opt, const char* path, const Vec<String>* dirs = nullptr, usize k = 0) {
     Unit u;
     StringView in(path);
     u.no_warnings = Ftl::diag_no_warnings();
@@ -2409,6 +2431,14 @@ Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* d
     u.opt_level = opt.opt_level;
     u.isa = opt.isa;
     u.link = opt.link;
+    if (path == opt.pascal_program) {
+        // Only native sources see C macros and forced includes.
+        u.predefs.clear();
+        u.include_dirs.clear();
+        u.quote_count = u.builtin_from = 0;
+        u.link.pascal();
+        u.no_warnings = true;
+    }
     return u;
 }
 
@@ -3390,8 +3420,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     auto stamp = [timed = opt.time_phases || opt.time_json] { return timed ? Clock::now() : Clock::time_point{}; };
     auto loops = [&opt] { return opt.time_phases ? Ftl::loop_stats() : Ftl::LoopStats{}; };
     Ftl::LoopStats l0 = loops();
-    auto t0 = stamp();
-    Clock::duration pascal_time{}, stream_time{};
+    // A mixed build translated Pascal when collecting the source units.
+    Clock::duration pascal_time = opt.pascal_time, stream_time{};
+    auto t0 = stamp() - pascal_time;
     LexResult lx;
 #if defined(FTL_NATIVE_LINK)
     // diag_finish() calls exit(), which skips stack destructors. A thread-local
@@ -3631,7 +3662,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     set_diag_file(std::strcmp(opt.input, "-") == 0 ? "<stdin>" : opt.input);
     // Pascal warnings are issued on bound Pascal expressions. Compiler-
     // generated names, temporaries and control flow are implementation details.
-    if (opt.pascal_program) diag_set_no_warnings(true);
+    if (opt.pascal_program && !front_units) diag_set_no_warnings(true);
     diag_set_source(src.data(), src.size());
     diag_resolve_warning_groups(cxx);
     lex_options.line_map = user_map;
@@ -4590,7 +4621,7 @@ static int compile_sources(const Vec<const char*>& sources, int width, Compile&&
 int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
     using namespace Ftl;
     if (opt.emit_cpp) {
-        String source = input_source(opt, opt.input);
+        String source = input_source(opt, opt.pascal_program);
         if (opt.output_set && opt.output != "-") write_whole(opt.output, source);
         else write_stdout(source);
         return 0;
@@ -4703,7 +4734,10 @@ int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
             Vec<Unit> units;
             // Read the Pascal program inside compile(), including the
             // time spent resolving its units in --time.
-            if (!opt.pascal_program) units.push_back(unit_from_source(opt, in));
+            if (in != opt.pascal_program) {
+                opt.pascal_program = nullptr;
+                units.push_back(unit_from_source(opt, in));
+            } else opt.pascal_unit();
             auto* source = opt.pascal_program ? nullptr : &units;
             opt.input = in;
             if (sources.size() > 1) catch_crashes({in});
@@ -4780,7 +4814,7 @@ int compile_main(Options& opt, [[maybe_unused]] Ftl::Hash128 separate_key) {
     } else {
         Vec<String> quiet;
         for (const Unit& u : units)
-            if (!u.fresh) quiet.push_back(u.shown.empty() ? u.path : u.shown);
+            if (!u.fresh || u.no_warnings) quiet.push_back(u.shown.empty() ? u.path : u.shown);
         Ftl::diag_set_quiet_files(std::move(quiet));
     }
     return compile(opt, &units, nullptr);
