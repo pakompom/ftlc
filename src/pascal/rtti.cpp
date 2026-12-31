@@ -30,7 +30,7 @@ int kind(const Type* t) {
         case Kind::ClassRef: return 28;
         case Kind::Pointer: return 29;
         case Kind::Opaque: return 13;
-        case Kind::TextFile: case Kind::BinaryFile: return 27;
+        case Kind::TextFile: case Kind::BinaryFile: return 0; // FPC emits a tkUnknown descriptor for files.
         default: return 0;
     }
 }
@@ -351,7 +351,7 @@ String Compiler::type_cell(Type* t) {
     if (t == b.extended) t = b.dbl;
     if (t->kind == Kind::Class) return t->objc_name.empty() ? "&" + t->tag + "_vmt.info" : "nullptr";
     int kind = rtti::kind(t);
-    if (!kind || (t->kind == Kind::Enum && !rtti::contiguous(rtti::enumeration(t)))) return "nullptr";
+    if ((!kind && !t->file()) || (t->kind == Kind::Enum && !rtti::contiguous(rtti::enumeration(t)))) return "nullptr";
     char name[32];
     std::snprintf(name, sizeof name, "ps_type_%016llx", (unsigned long long)Words::hash(type_key(t)));
     // Insert before recursion to handle mutually recursive types.

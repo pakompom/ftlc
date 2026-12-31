@@ -730,3 +730,24 @@ begin
   D.Free
 end.
 """, "1 TRUE\nF mvPrivate TRUE TBase\n3 4 TSub\nTSub TSub\n8 10\na! 2\n")
+
+
+def test_file_rtti(compiler, work):
+    check(compiler, work, """{$mode objfpc}
+uses TypInfo, Rtti;
+type
+  TNumbers = file of Integer;
+  {$RTTI EXPLICIT FIELDS([vcPublic])}
+  TSource = class
+    Data: File;
+    Lines: Text;
+    Values: TNumbers;
+  end;
+var C: TRttiContext; F: TRttiField;
+begin
+  WriteLn(GetTypeKind(Text),' ',PTypeInfo(TypeInfo(TNumbers))^.Kind);
+  C:=TRttiContext.Create(False);
+  for F in C.GetType(TSource).GetFields do WriteLn(F.Name,' ',F.DataType.TypeKind);
+  C.Free
+end.
+""", "tkUnknown tkUnknown\nData tkUnknown\nLines tkUnknown\nValues tkUnknown\n")
