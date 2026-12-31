@@ -128,6 +128,33 @@ end.
     reject(compiler, work, source.replace("objfpc", "delphi"), "incompatible types")
 
 
+def test_array_code_pages(compiler, work):
+    source = """
+program ByteStrings;
+{$mode objfpc}{$H+}
+type
+  TWords = array of AnsiString;
+  TBytes = array of RawByteString;
+  TUtf = array of UTF8String;
+var W: TWords; R: TBytes; U: TUtf;
+procedure Change(var A: TWords);
+begin A[0] := 'changed' end;
+procedure Show(const A: array of AnsiString);
+begin WriteLn(A[0]) end;
+begin
+  SetLength(R,1);
+  W := R;
+  Change(R);
+  Show(R);
+  U := R;
+  U[0] := 'same';
+  WriteLn(W[0],' ',Pointer(U) = Pointer(R))
+end.
+"""
+    check(compiler, work, source, "changed\nsame TRUE\n")
+    reject(compiler, work, source.replace("U := R", "U := W"), "incompatible types")
+
+
 def test_dynamic_array_identity(compiler, work):
     for flags in ((), ("--separate",)):
         check(compiler, work, """

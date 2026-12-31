@@ -5,6 +5,13 @@
 
 namespace Ftl::Pascal {
 
+bool compatible_elements(Type* a, Type* b, bool structural_arrays) {
+    // RawByteString accepts any byte-string code page in arrays. Scalar
+    // var parameters still require an exact string type.
+    return same_storage(a, b, structural_arrays) || renamed(a, b) ||
+           (a->byte_string() && b->byte_string() && (a->code_page == cp_none || b->code_page == cp_none));
+}
+
 bool same_storage(Type* a, Type* b, bool structural_arrays) {
     if (a == b) return true;
     if (a->kind != b->kind) return false;
@@ -19,7 +26,7 @@ bool same_storage(Type* a, Type* b, bool structural_arrays) {
         if (a->index != b->index && (!a->index || !b->index || !compatible_ordinal(a->index, b->index))) return false;
     }
     if (a->kind == Kind::Array || a->kind == Kind::Dynamic)
-        return same_storage(a->base, b->base, structural_arrays) || renamed(a->base, b->base);
+        return compatible_elements(a->base, b->base, structural_arrays);
     if (a->kind == Kind::Set)
         return a->low == b->low && a->high == b->high && a->cpp == b->cpp && compatible_ordinal(a->base, b->base);
     if (a->kind == Kind::ShortString) return a->bytes == b->bytes;
