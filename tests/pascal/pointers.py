@@ -447,6 +447,34 @@ end.
 """, "4\n7 4\n")
 
 
+def test_managed_storage_casts(compiler, work):
+    source = """
+program Handles;
+{$mode objfpc}{$H+}
+type TNames = array of AnsiString;
+var Names, Shared, Saved: TNames; P: Pointer;
+function Fetch: Pointer;
+begin Result := P end;
+procedure Replace(var Value);
+begin AnsiString(Value)[1] := 'B' end;
+begin
+  SetLength(Names,1);
+  Names[0] := 'box';
+  P := Pointer(Names);
+  Pointer(Names) := nil;
+  Shared := P;
+  Saved := TNames(Fetch());
+  Replace(TNames(P)[0]);
+  SetLength(TNames(P),2);
+  TNames(P)[0] := 'new';
+  Pointer(Names) := P;
+  WriteLn(Length(Names), ' ', Names[0], ' ', Shared[0], ' ', Saved[0])
+end.
+"""
+    check(compiler, work, source, "2 new Box Box\n")
+    reject(compiler, work, source.replace("Shared := P", "Shared := PByte(P)"), "incompatible types")
+
+
 def test_string_alias_storage(compiler, work):
     check(compiler, work, """
 program TextAliases;

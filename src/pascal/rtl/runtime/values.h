@@ -693,9 +693,10 @@ template<class T> struct PsDyn {
     }
     PsDyn() = default;
     PsDyn(decltype(nullptr)) {}
-    PsDyn(const PsDyn& a) : ptr(a.ptr) {
+    explicit PsDyn(void* handle) : ptr((T*)handle) {
         if (ptr) __atomic_fetch_add(&header()->refs, 1, __ATOMIC_RELAXED);
     }
+    PsDyn(const PsDyn& a) : PsDyn(a.ptr) {}
     PsDyn(PsDyn&& a) : ptr(a.ptr) { a.ptr = nullptr; }
     PsDyn& operator=(const PsDyn& a) {
         PsDyn next(a);

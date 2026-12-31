@@ -287,6 +287,11 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     if (t->kind != Kind::Proc && e.address && e.sym && e.sym->routine && e.sym->routine->nested && !e.sym->routine->external)
         error(*(e.origin ? e.origin : pos), "the address of a nested routine needs a nested procedural type");
     auto reinterpret = [&](Code place) { return cpp::prefix('*', cpp::pointer_cast(t, cpp::address(place))); };
+    auto storage_view = [&] {
+        Expr r = result(reinterpret(e.target()));
+        r.lvalue = true;
+        return r;
+    };
     // A writable hard cast uses the conversion for reads, but assignments
     // and var arguments refer to the bits of the original variable.
     auto hard_cast = [&](Code value) {
@@ -435,6 +440,14 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         if (t->pointer() || t->kind == Kind::Proc || (cast && t->ordinal())) return result(cpp::cast(t, cpp::name("nullptr"), !t->ordinal()));
         invalid();
     }
+    if (cast && from == b.untyped) {
+        if (!e.lvalue) invalid();
+        return storage_view();
+    }
+    if (t->kind == Kind::Dynamic && from->kind == Kind::Pointer && (cast || from == b.ptr)) {
+        if (e.lvalue) return storage_view();
+        return result(cpp::make(t, {cpp::cast("void*", e.code)}));
+    }
     if (t->kind == Kind::Dynamic && e.array_constructor) {
         convert_elements(e, t->base);
         Vec<Code> items;
@@ -472,19 +485,15 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             r.text = e.text;
             return r;
         }
-        if (cast && from == b.ptr) {
+        if (cast && from->kind == Kind::Pointer) {
             Type* chars = t->wide ? b.pwide : b.pchar;
             if (t->kind == Kind::String) {
                 // Index writes must detach the original handle, not a retained copy.
-                if (e.lvalue) {
-                    Expr r = result(reinterpret(e.target()));
-                    r.lvalue = true;
-                    return r;
-                }
+                if (e.lvalue) return storage_view();
                 Code data = cpp::cast(chars, cpp::call("ps_retain", {e.code}));
                 return result(cpp::make(t, {cpp::name("nullptr"), data}));
             }
-            return result(cpp::make(t, {cpp::cast(chars, e.code)}));
+            if (from == b.ptr) return result(cpp::make(t, {cpp::cast(chars, e.code)}));
         }
         invalid();
     }
@@ -524,14 +533,12 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return result(value);
     }
     // Reinterpret lvalues in place and bit-copy temporaries.
-    if (cast && (from == b.untyped || t->kind == Kind::Record || from->kind == Kind::Record ||
+    if (cast && (t->kind == Kind::Record || from->kind == Kind::Record ||
                  t->kind == Kind::Array || t->kind == Kind::Set || from->kind == Kind::Set ||
                  (from->kind == Kind::Array && (t->ordinal() || t->real())))) {
-        if (from != b.untyped && type_bytes(t) != type_bytes(from)) invalid();
+        if (type_bytes(t) != type_bytes(from)) invalid();
         if (!e.lvalue) return result(cpp::compute("std::bit_cast<" + t->cpp + ">", {e.code}));
-        Expr r = result(reinterpret(e.code));
-        r.lvalue = true;
-        return r;
+        return storage_view();
     }
     if (!cast && t->ordinal() && from->ordinal() && !compatible_ordinal(t, from)) invalid();
     if (t->real() && from->ordinal() && from->kind != Kind::Int) invalid();
