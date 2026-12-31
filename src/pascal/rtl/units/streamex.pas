@@ -55,6 +55,7 @@ type
   end;
 
 implementation
+uses SysUtils;
 
 function TTextReader.ReadLine: AnsiString;
 begin ReadLine(Result) end;

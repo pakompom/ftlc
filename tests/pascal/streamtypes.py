@@ -211,9 +211,13 @@ begin
   R := TStreamReader.Create(S);
   WriteLn(R.OwnsStream, ' ', R.ReadLine);
   R.Free;
-  S.Free
+  S.Free;
+  R := TStreamReader.Create('lines.txt');
+  WriteLn(R.OwnsStream, ' ', R.ReadLine);
+  R.Free
 end.
-""", "[xyz][][abcd][][e][g]| TRUE\nxyz FALSE\nTRUE TRUE\nFALSE xyz\n")
+""", "[xyz][][abcd][][e][g]| TRUE\nxyz FALSE\nTRUE TRUE\nFALSE xyz\nTRUE sample\n",
+          files={"lines.txt": "sample\n"})
 
 
 def test_stream_words(compiler, work):
