@@ -4,11 +4,19 @@ type
   {$push}{$packenum 4}
   TDuplicates = (dupIgnore, dupAccept, dupError);
   {$pop}
-  TPoint = record X, Y: Integer end;
+  TPoint = record
+    X, Y: Integer;
+    class operator Equal(const A,B: TPoint): Boolean; inline;
+    class operator NotEqual(const A,B: TPoint): Boolean; inline;
+  end;
   PPoint = ^TPoint;
   TPointF = record X, Y: Single end;
   PPointF = ^TPointF;
-  TSize = record cx, cy: Integer end;
+  TSize = record
+    cx, cy: Integer;
+    class operator Equal(const A,B: TSize): Boolean; inline;
+    class operator NotEqual(const A,B: TSize): Boolean; inline;
+  end;
   PSize = ^TSize;
   TRect = record
     function IsEmpty: Boolean;
@@ -20,6 +28,8 @@ type
     procedure SetHeight(V: Integer);
     property Width: Integer read GetWidth write SetWidth;
     property Height: Integer read GetHeight write SetHeight;
+    class operator Equal(const A,B: TRect): Boolean; inline;
+    class operator NotEqual(const A,B: TRect): Boolean; inline;
     case Integer of
       0: (Left, Top, Right, Bottom: Integer);
       1: (TopLeft, BottomRight: TPoint);
@@ -53,6 +63,18 @@ function UnionRect(var R: TRect; const A,B: TRect): Boolean;
 function InflateRect(var R: TRect; DX,DY: Integer): Boolean;
 function OffsetRect(var R: TRect; DX,DY: Integer): Boolean;
 implementation
+class operator TPoint.Equal(const A,B: TPoint): Boolean;
+begin Result := (A.X = B.X) and (A.Y = B.Y) end;
+class operator TPoint.NotEqual(const A,B: TPoint): Boolean;
+begin Result := not (A = B) end;
+class operator TSize.Equal(const A,B: TSize): Boolean;
+begin Result := (A.cx = B.cx) and (A.cy = B.cy) end;
+class operator TSize.NotEqual(const A,B: TSize): Boolean;
+begin Result := not (A = B) end;
+class operator TRect.Equal(const A,B: TRect): Boolean;
+begin Result := (A.TopLeft = B.TopLeft) and (A.BottomRight = B.BottomRight) end;
+class operator TRect.NotEqual(const A,B: TRect): Boolean;
+begin Result := not (A = B) end;
 function TRect.IsEmpty: Boolean;
 begin Result := (Right<=Left) or (Bottom<=Top) end;
 procedure TRect.Intersect(const R: TRect);
@@ -87,10 +109,7 @@ begin
   Result.Right := R; Result.Bottom := B
 end;
 function EqualRect(const A,B: TRect): Boolean;
-begin
-  Result := (A.Left = B.Left) and (A.Right = B.Right) and
-            (A.Top = B.Top) and (A.Bottom = B.Bottom)
-end;
+begin Result := A = B end;
 function PtInRect(const R: TRect; const P: TPoint): Boolean;
 begin
   Result := (P.X >= R.Left) and (P.X < R.Right) and

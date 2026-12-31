@@ -285,7 +285,7 @@ struct Operation {
         error(*at, "incompatible operands for '" + op + "': '" + display_type(l) + "' and '" + display_type(r) + "'");
     }
 
-    Expr type_test(), membership(), coordinates(), sets(), text();
+    Expr type_test(), membership(), sets(), text();
     Expr compare_addresses(), offset_pointer(), reals(), compare_ordinals(), logic(), integers(), variants();
     Expr emit(bool real);
 };
@@ -354,22 +354,6 @@ Expr Operation::membership() {
         return result(b.boolean, cpp::splice(Level::LogAnd, {x, "<256&&((uint8_t)" + quoted(right.text) + "[", x, ">>3]&1u<<(", x, "&7))!=0"}));
     }
     return result(b.boolean, cpp::query(right.code, "has", {value}));
-}
-
-Expr Operation::coordinates() {
-    // Compare the fields of built-in coordinate types to exclude record padding.
-    Module* m = l->members->module;
-    if (!m || !m->builtin || m->name != "types" ||
-        (l->name != "tpoint" && l->name != "trect" && l->name != "tsize")) invalid();
-    String compare;
-    for (Symbol* field : l->fields) {
-        if (field->variant > 0) continue;
-        if (!compare.empty()) compare += "&&";
-        compare += "a." + field->cpp + "==b." + field->cpp;
-    }
-    String args = "const " + l->cpp + "& a,const " + l->cpp + "& b";
-    Code eq = cpp::compute("[](" + args + "){return " + compare + ";}", {left.code, right.code});
-    return result(b.boolean, op == "=" ? eq : cpp::prefix('!', eq));
 }
 
 // Bind array elements before checking for effects. An implicit conversion
@@ -731,7 +715,6 @@ Expr Operation::emit(bool real) {
     if (left.is_type && !(cmp && l->kind == Kind::Class)) invalid();
     if (right.is_type && !(cmp && r->kind == Kind::Class)) invalid();
     if (op == "in") return membership();
-    if ((op == "=" || op == "<>") && l == r && l->kind == Kind::Record && l->members) return coordinates();
     if (l->kind == Kind::Set || r->kind == Kind::Set) return sets();
     bool array_compare = cmp && (l->kind == Kind::Array || r->kind == Kind::Array);
     if (l->str() || r->str() || ((op == "+" || array_compare) && l->text() && r->text())) return text();

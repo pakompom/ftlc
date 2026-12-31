@@ -45,7 +45,7 @@ def test_rectangles(compiler, work):
     check(compiler, work, """
 program Rectangles;
 uses Types, Math;
-var A,B: TRect; F: TRectF; P: TPoint; D: Double;
+var A,B: TRect; F: TRectF; P: TPoint; D: Double; S,T: TSize;
 begin
   A := Types.Rect(1,2,8,9);
   B := Rect(4,5,10,12);
@@ -57,6 +57,14 @@ begin
   if (F.Left<>4) or (F.Top<>6.5) or (F.Right<>7.25) or (F.Bottom<>9) then Halt(4);
   A.Intersect(Bounds(4,3,2,4));
   if A.IsEmpty or (A.CenterPoint.X <> 5) or (A.CenterPoint.Y <> 6) then Halt(5);
+  B := Rect(4,5,6,7);
+  if (A <> B) or (P <> B.TopLeft) then Halt(6);
+  Inc(B.BottomRight.Y);
+  if (A = B) or EqualRect(A,B) or (B.BottomRight = A.BottomRight) then Halt(7);
+  S.cx := A.Width; S.cy := A.Height; T := S;
+  if S <> T then Halt(8);
+  Inc(T.cx);
+  if S = T then Halt(9);
   D := EnsureRange(Hypot(3,4), 1.0, 4.25);
   WriteLn(Ceil(D), ' ', Floor(-D), ' ', Min(12,Max(1,-1)));
 end.
