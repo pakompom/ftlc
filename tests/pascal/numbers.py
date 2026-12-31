@@ -822,6 +822,32 @@ end.
 """)
 
 
+def test_mixed_comparison(compiler, work):
+    check(compiler, work, """
+program MixedCompare;
+{$mode objfpc}{$R-}
+uses SysUtils;
+procedure Compare(Q: QWord; N: Int64; I: LongInt);
+begin
+  WriteLn(Q = N, ' ', N < Q, ' ', Q = I, ' ', I < Q, ' ', Q = -1, ' ', N = High(QWord));
+  {$R+}
+  try Write(Q < N, ' ') except on ERangeError do Write('range ') end;
+  try WriteLn(I > Q) except on ERangeError do WriteLn('range') end
+end;
+begin
+  Compare(High(QWord), -1, -1);
+  Compare(High(QWord), 0, 0);
+  Compare(0, -1, -1)
+end.
+""", """TRUE FALSE TRUE FALSE TRUE TRUE
+range range
+FALSE FALSE FALSE TRUE TRUE FALSE
+range FALSE
+FALSE TRUE FALSE FALSE FALSE TRUE
+FALSE range
+""")
+
+
 def test_mixed_division(compiler, work):
     # With a QWord operand, a signed Integer forces signed div and mod
     # unless it's a nonnegative constant.

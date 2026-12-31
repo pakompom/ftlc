@@ -641,6 +641,18 @@ Expr Operation::compare_ordinals() {
     }
     if (l->bytes == r->bytes && l->uns == r->uns && (op == "=" || op == "<>") && !left.constant && !right.constant)
         return result(b.boolean, infix(left.code, right.code));
+    if (l->kind == Kind::Int && r->kind == Kind::Int && l->uns != r->uns) {
+        Expr& u = l->uns ? left : right;
+        Expr& s = l->uns ? right : left;
+        // A runtime Int64 takes precedence over QWord. A runtime QWord
+        // takes precedence over narrower signed operands. In either case
+        // the implicit conversion must honor range checking.
+        if (u.type->bytes == 8) {
+            if (s.type->bytes == 8 && !s.constant) u = p.convert(std::move(u), b.i64, false, at);
+            else if (s.type->bytes < 8 && !u.constant && !(s.constant && s.value >= 0))
+                s = p.convert(std::move(s), b.u64, false, at);
+        }
+    }
     Operand x(left), y(right);
     // Widen if the common type is unsigned and an operand can be negative.
     auto signed_value = [](const Operand& v, const Expr& e) {
