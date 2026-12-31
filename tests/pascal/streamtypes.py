@@ -117,6 +117,7 @@ begin
   try
     X := 'abcdef';
     F.WriteBuffer(X[1],6);
+    if not F.Flush then Halt(1);
     F.Size := 3;
     WriteLn(F.Size,' ',F.Position,' ',F.Seek(-1,soEnd));
     WriteLn(F.ReadByte)

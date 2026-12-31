@@ -359,6 +359,7 @@ type
   public
     constructor Create(const FileName: string; Mode: Integer; Rights: Cardinal = &666);
     destructor Destroy; override;
+    function Flush: Boolean;
   end;
   TCustomMemoryStream = class(TStream)
   private
@@ -1620,6 +1621,8 @@ begin
     if FHandle < 0 then raise EFOpenError.CreateFmt(SFOpenError,[FileName])
   end
 end;
+function TFileStream.Flush: Boolean;
+begin Result := FileFlush(FHandle) end;
 destructor TFileStream.Destroy;
 begin
   if FHandle >= 0 then FileClose(FHandle);
