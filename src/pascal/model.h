@@ -613,7 +613,7 @@ struct Module : Names {
 };
 
 struct Builtins {
-    Type *nothing, *untyped, *nil, *boolean, *ch, *wch, *str, *wide, *ptr, *pchar, *pwide;
+    Type *nothing, *untyped, *nil, *boolean, *ch, *wch, *str, *shortstr, *wide, *ptr, *pchar, *pwide;
     Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended, *currency;
     Type *object, *metaclass, *vararg, *set, *text_file, *binary_file, *pending_type;
     Type *variant;

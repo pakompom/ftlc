@@ -863,10 +863,10 @@ void Compiler::setup() {
     bind(scalar(Kind::Int, "int64_t", 8), {"comp"});
     bind(b.str, {"string","ansistring","utf8string","rawbytestring"});
     bind(b.wide, {"widestring","unicodestring"});
-    auto* shortstr = scalar(Kind::ShortString, "PsShort<255>", 256);
-    shortstr->base = b.ch;
-    shortstr->high = 255;
-    bind(shortstr, {"shortstring"});
+    b.shortstr = scalar(Kind::ShortString, "PsShort<255>", 256);
+    b.shortstr->base = b.ch;
+    b.shortstr->high = 255;
+    bind(b.shortstr, {"shortstring"});
     bind(b.ptr, {"pointer","codepointer"});
     bind(b.pchar, {"pchar","pansichar","putf8char","makeintresource"});
     bind(b.pwide, {"pwidechar","punicodechar"});

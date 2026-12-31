@@ -482,7 +482,8 @@ Type* Parser::parse_type(At named) {
             expect("]");
             if (cap < 0 || cap > 255) error(*start, "shortstring length outside 0..255");
         }
-        Type* t = c.type(Kind::ShortString, start, "PsShort<" + std::to_string(cap) + ">");
+        if (cap == 255 && !distinct) return b.shortstr;
+        Type* t = c.type(Kind::ShortString, named ? named : start, "PsShort<" + std::to_string(cap) + ">");
         t->base = b.ch;
         t->bytes = int(cap + 1);
         t->high = cap;

@@ -637,7 +637,7 @@ Expr Parser::variant_argument(Expr e) {
     case Kind::ShortString:
         kind = vtString;
         address = true;
-        as = c.system.local("shortstring")->type;
+        as = b.shortstr;
         break;
     case Kind::Array:
         if (character_array(t)) kind = t->base->wide ? vtPWideChar : vtPChar, as = t->base->wide ? b.pwide : b.pchar;

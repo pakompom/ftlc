@@ -356,6 +356,25 @@ end.
 """, "42 0 FALSE\n1 0 255\n")
 
 
+def test_open_short_strings(compiler, work):
+    check(compiler, work, """
+program OpenStrings;
+{$mode objfpc}{$H-}
+type
+  TAlias = string[255];
+  TName = string[8];
+procedure Show(const V: array of string); forward;
+procedure Show(const V: array of ShortString);
+begin WriteLn(Length(V), ' ', V[1]) end;
+var Words: array of TAlias;
+begin
+  Words := ['one','two'];
+  Show(Words);
+  WriteLn(TypeInfo(TAlias) = TypeInfo(ShortString), ' ', TypeInfo(TName) = TypeInfo(ShortString))
+end.
+""", "2 two\nTRUE FALSE\n")
+
+
 def test_dynamic_array_initializers(compiler, work):
     check(compiler, work, """
 program Tables;
