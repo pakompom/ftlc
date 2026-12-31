@@ -136,6 +136,9 @@ type
     Time, Date: LongInt
   end;
   TStringHelper = record helper for string
+    function Trim: string;
+    function TrimLeft: string;
+    function TrimRight: string;
     function Substring(StartIndex: SizeInt; Count: SizeInt = High(SizeInt)): string;
     function IndexOf(const Value: string; StartIndex: SizeInt = 0; Count: SizeInt = High(SizeInt)): SizeInt;
     function IndexOfAny(const Values: array of Char; StartIndex: SizeInt = 0; Count: SizeInt = High(SizeInt)): SizeInt; overload;
@@ -1531,6 +1534,12 @@ function WideFormat(const Fmt: WideString; const Args: array of const): WideStri
 begin Result := UnicodeFormat(Fmt,Args,DefaultFormatSettings) end;
 function WideFormat(const Fmt: WideString; const Args: array of const; const Settings: TFormatSettings): WideString;
 begin Result := FormatText<UnicodeString>(Fmt,Args,Settings) end;
+function TStringHelper.Trim: string;
+begin Result := SysUtils.Trim(Self) end;
+function TStringHelper.TrimLeft: string;
+begin Result := SysUtils.TrimLeft(Self) end;
+function TStringHelper.TrimRight: string;
+begin Result := SysUtils.TrimRight(Self) end;
 function TStringHelper.Substring(StartIndex, Count: SizeInt): string;
 begin
   if StartIndex >= Length(Self) then Exit('');

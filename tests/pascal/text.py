@@ -53,6 +53,8 @@ begin
 end;
 var S: string; Seps: TStringArray; Which: SizeInt;
 begin
+  S := '  left right'#9;
+  Show(S.Trim.Split([' ']));
   S := 'x,"foo,bar",y,,z';
   Show(S.Split(',', '"', '"'));
   Show(S.Split(',', '"'));
@@ -72,7 +74,8 @@ begin
   S := 'aa#a##b';
   Show(S.Split(['##','#']))
 end.
-""", """[x]["foo,bar"][y][][z]
+""", """[left][right]
+[x]["foo,bar"][y][][z]
 [x]["foo,bar"][y][][z]
 5
 [a][b]
