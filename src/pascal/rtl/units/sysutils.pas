@@ -414,6 +414,8 @@ function AnsiSameStr(const A,B: string): Boolean;
 function AnsiSameText(const A,B: string): Boolean;
 function CompareMem(P1,P2: Pointer; Length: PtrUInt): Boolean;
 function CompareMemRange(P1,P2: Pointer; Length: PtrUInt): Integer;
+function LeftStr(const S: string; Count: Integer): string;
+function RightStr(const S: string; Count: Integer): string;
 function QuotedStr(const S: string): string;
 function AnsiQuotedStr(const S: string; Quote: Char): string;
 function AnsiExtractQuotedStr(var Source: PAnsiChar; Quote: Char): string;
@@ -1302,6 +1304,13 @@ function CompareMem(P1,P2: Pointer; Length: PtrUInt): Boolean;
 begin Result := CompareByte(P1^,P2^,Length) = 0 end;
 function AnsiQuotedStr(const S: string; Quote: Char): string;
 begin Result := Quote + StringReplace(S,Quote,Quote+Quote,[rfReplaceAll]) + Quote end;
+function LeftStr(const S: string; Count: Integer): string;
+begin Result := Copy(S,1,Count) end;
+function RightStr(const S: string; Count: Integer): string;
+begin
+  if Count >= Length(S) then Exit(S);
+  Result := Copy(S,Length(S)-Count+1,Count)
+end;
 function QuotedStr(const S: string): string;
 begin Result := AnsiQuotedStr(S,'''') end;
 function AnsiExtractQuotedStr(var Source: PAnsiChar; Quote: Char): string;

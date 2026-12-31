@@ -40,6 +40,17 @@ end.
 """, "[][x][y][][foo][]\n1\n")
 
 
+def test_sysutils_slices(compiler, work):
+    check(compiler, work, """
+program Slices;
+uses SysUtils;
+var N: Integer;
+begin
+  for N := -1 to 4 do WriteLn('[',LeftStr('abc',N),'][',RightStr('abc',N),']')
+end.
+""", "[][]\n[][]\n[a][c]\n[ab][bc]\n[abc][abc]\n[abc][abc]\n")
+
+
 def test_posex(compiler, work):
     check(compiler, work, """
 program Position;
