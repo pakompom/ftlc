@@ -308,6 +308,8 @@ begin
   WriteLn(IsValidIdent('a1'),IsValidIdent('1a'),IsValidIdent(''),IsValidIdent('a.b'),IsValidIdent('a.b',True));
   WriteLn(StrCopy(Buf,'hello'),' ',StrCat(Buf,' world'),' ',StrLCopy(Buf,'hello',3),' ',StrECopy(Buf,'xyz')-PAnsiChar(Buf),' ',
     StrComp('a','b') < 0,' ',StrIComp('AB','ab'),' ',StrLComp('abc','abd',2),' ',StrLIComp('ABC','abd',2));
+  if AnsiStrLComp('a'#0'b','a'#0'c',3) >= 0 then Halt(1);
+  if AnsiStrLIComp('A'#0'b','a'#0'C',3) >= 0 then Halt(2);
   StrCopy(Buf,'Hello World');
   WriteLn(StrScan(Buf,'o'),' ',StrRScan(Buf,'o'),' ',StrPos(Buf,'Wor'),' ',StrPos(Buf,'zz') = nil,' ',StrUpper(Buf),' ',StrLen(Buf));
   P := StrAlloc(10); WriteLn(StrBufSize(P)); StrDispose(P);

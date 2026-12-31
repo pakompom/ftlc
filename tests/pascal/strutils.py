@@ -60,6 +60,7 @@ begin
   WriteLn(PosSet(DigitChars, 'v4.0'), ' ', PosSetEx('xz','xyz',2));
   WriteLn(AnsiStartsText('abc','AbCd'), ' ', EndsStr('CD','AbCd'), ' ', ContainsText('AbCd','bc'));
   WriteLn(StartsStr('', 'a'), ' ', EndsText('', ''), ' ', ContainsStr('a', ''));
+  if not AnsiStartsText('É','étoile') or not AnsiEndsText('É','café') then Halt(1);
   W := 'ab'#$153'ab'#$153;
   WriteLn(RPos(UnicodeString('b')+#$153, W), ' ', Ord(RightStr(W,1)[1]));
   W := '.' + W + '.';

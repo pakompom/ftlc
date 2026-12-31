@@ -533,6 +533,8 @@ function StrComp(A,B: PWideChar): SizeInt; overload;
 function StrIComp(A,B: PAnsiChar): SizeInt;
 function AnsiStrComp(A,B: PAnsiChar): Integer;
 function AnsiStrIComp(A,B: PAnsiChar): Integer;
+function AnsiStrLComp(A,B: PAnsiChar; MaxLen: SizeUInt): Integer;
+function AnsiStrLIComp(A,B: PAnsiChar; MaxLen: SizeUInt): Integer;
 function StrLComp(A,B: PAnsiChar; MaxLen: SizeInt): SizeInt;
 function StrLIComp(A,B: PAnsiChar; MaxLen: SizeInt): SizeInt;
 function StrScan(P: PAnsiChar; C: AnsiChar): PAnsiChar;
@@ -1929,6 +1931,16 @@ function AnsiStrComp(A,B: PAnsiChar): Integer;
 begin Result := AnsiCompareStr(A,B) end;
 function AnsiStrIComp(A,B: PAnsiChar): Integer;
 begin Result := AnsiCompareText(A,B) end;
+// The AnsiStrL routines compare counted spans, including embedded nulls.
+function AnsiStrLComp(A,B: PAnsiChar; MaxLen: SizeUInt): Integer;
+begin Result := CompareByte(A^,B^,MaxLen) end;
+function AnsiStrLIComp(A,B: PAnsiChar; MaxLen: SizeUInt): Integer;
+var Left, Right: AnsiString;
+begin
+  SetString(Left,A,MaxLen);
+  SetString(Right,B,MaxLen);
+  Result := AnsiCompareText(Left,Right)
+end;
 function StrLComp(A,B: PAnsiChar; MaxLen: SizeInt): SizeInt;
 begin Result := Strings.StrLComp(A,B,MaxLen) end;
 function StrLIComp(A,B: PAnsiChar; MaxLen: SizeInt): SizeInt;
