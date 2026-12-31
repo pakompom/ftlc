@@ -4,12 +4,19 @@ uses SysUtils, Classes, Types;
 const
   MOFileHeaderMagic = $950412DE;
 type
+  TMOFileHeader = packed record
+    Magic, Revision, NStrings: LongWord;
+    OrigTabOffset, TransTabOffset, HashTabSize, HashTabOffset: LongWord;
+  end;
+  TMOStringInfo = packed record
+    Length, Offset: LongWord;
+  end;
   EMOFileError = class(Exception);
   TMOFile = class
   private
     Data: TBytes;
     Swapped: Boolean;
-    Count, Originals, Translations: SizeInt;
+    Count, Originals, Translations, HashSize, HashOffset: SizeInt;
     procedure Load(Stream: TStream);
     function Number(Offset: SizeInt): LongWord;
     function Entry(Table, Index: SizeInt): PAnsiChar;
@@ -58,7 +65,7 @@ procedure TMOFile.Load(Stream: TStream);
 var N: SizeInt;
 begin
   N := Stream.Size - Stream.Position;
-  if N < 28 then raise EMOFileError.Create('Incomplete message catalog header');
+  if N < SizeOf(TMOFileHeader) then raise EMOFileError.Create('Incomplete message catalog header');
   SetLength(Data,N);
   Stream.ReadBuffer(Data[0],N);
   Swapped := Number(0) <> MOFileHeaderMagic;
@@ -66,13 +73,17 @@ begin
   Count := Number(8);
   Originals := Number(12);
   Translations := Number(16);
-  if (Originals + 8*Count > N) or (Translations + 8*Count > N) then
-    raise EMOFileError.Create('Invalid message catalog string table')
+  HashSize := Number(20);
+  HashOffset := Number(24);
+  if (Originals + SizeOf(TMOStringInfo)*Count > N) or (Translations + SizeOf(TMOStringInfo)*Count > N) then
+    raise EMOFileError.Create('Invalid message catalog string table');
+  if (HashSize > 0) and (HashOffset + SizeOf(LongWord)*HashSize > N) then
+    raise EMOFileError.Create('Invalid message catalog hash table')
 end;
 function TMOFile.Entry(Table, Index: SizeInt): PAnsiChar;
 var Start, Stop: SizeInt;
 begin
-  Inc(Table, Index*8);
+  Inc(Table, Index*SizeOf(TMOStringInfo));
   Start := Number(Table+4);
   Stop := Start + Number(Table);
   if (Stop >= Length(Data)) or (Data[Stop] <> 0) then
@@ -80,12 +91,30 @@ begin
   Result := PAnsiChar(@Data[Start])
 end;
 
-{ Original strings are sorted even when the optional hash table is absent. }
 function TMOFile.Translate(const Text: AnsiString): AnsiString;
-var L, H, M, C: SizeInt;
+begin Result := Translate(Text,Hash(Text)) end;
+function TMOFile.Translate(const Text: AnsiString; AHash: LongWord): AnsiString;
+var L, H, M, C, Slot, Step, I: SizeInt;
 begin
-  { The empty key holds the catalog header, not a message. }
+  { The empty key holds the catalog header. }
   if Text = '' then Exit('');
+  if HashSize > 2 then begin
+    Slot := AHash mod HashSize;
+    Step := 1 + AHash mod (HashSize-2);
+    { GNU MO hash slots hold one-based string indices. Bound the probe
+      count in case a malformed table has no empty slot. }
+    for I := 1 to HashSize do begin
+      M := Number(HashOffset + Slot*SizeOf(LongWord));
+      if M = 0 then Exit('');
+      if M > Count then raise EMOFileError.Create('Invalid message catalog hash entry');
+      if StrComp(Entry(Originals,M-1),PAnsiChar(Text)) = 0 then
+        Exit(AnsiString(Entry(Translations,M-1)));
+      Inc(Slot,Step);
+      if Slot >= HashSize then Dec(Slot,HashSize)
+    end;
+    Exit('')
+  end;
+  { Hashless catalogs require sorted keys. }
   L := 0;
   H := Count;
   while L < H do begin
@@ -96,13 +125,11 @@ begin
   end;
   Result := ''
 end;
-function TMOFile.Translate(const Text: AnsiString; AHash: LongWord): AnsiString;
-begin Result := Translate(Text) end;
 function TMOFile.Translate(Text: PAnsiChar; Len: Integer; AHash: LongWord): AnsiString;
 var S: AnsiString;
 begin
   SetString(S,Text,Len);
-  Result := Translate(S)
+  Result := Translate(S,AHash)
 end;
 
 function NormalizeLanguageID(const Locale: AnsiString): AnsiString;
@@ -159,7 +186,7 @@ begin
 end;
 
 function Lookup(Name, Value: AnsiString; ID: LongInt; Arg: Pointer): AnsiString;
-begin Result := TMOFile(Arg).Translate(Value) end;
+begin Result := TMOFile(Arg).Translate(Value,LongWord(ID)) end;
 procedure TranslateUnitResourceStrings(const UnitName: AnsiString; Catalog: TMOFile);
 begin SetUnitResourceStrings(UnitName, @Lookup, Pointer(Catalog)) end;
 procedure TranslateResourceStrings(Catalog: TMOFile);

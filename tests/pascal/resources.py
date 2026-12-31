@@ -200,19 +200,24 @@ first World
 
 
 def test_gettext_catalogs(compiler, work):
-    def catalog(endian, entries):
-        keys = sorted(entries)
+    def catalog(endian, entries, slots=()):
+        keys = list(entries) if slots else sorted(entries)
         strings = [s.encode() for s in keys + [entries[key] for key in keys]]
         table = 28 + len(keys) * 8
-        data = bytearray(struct.pack(endian + "7I", 0x950412DE, 0, len(keys), 28, table, 0, 0))
-        offset = table + len(keys) * 8
+        hashes = table + len(keys) * 8
+        data = bytearray(struct.pack(endian + "7I", 0x950412DE, 0, len(keys), 28, table, len(slots), hashes))
+        offset = hashes + 4*len(slots)
         for s in strings:
             data.extend(struct.pack(endian + "II", len(s), offset))
             offset += len(s) + 1
+        for slot in slots:
+            data.extend(struct.pack(endian + "I", slot))
         return data + b"\0".join(strings) + b"\0"
 
     (work / "fr.mo").write_bytes(catalog("<", {"": "metadata", "City": "ville", "Road": "route"}))
     (work / "fr_CA.mo").write_bytes(catalog(">", {"Road": "chaussée"}))
+    # Both single-byte keys start in slot two and advance by one.
+    (work / "hashed.mo").write_bytes(catalog(">", {"D": "first", "A": "second"}, [2, 0, 1]))
     invalid = catalog("<", {"City": "bad"})
     struct.pack_into("<I", invalid, 32, 0xfffffffe)
     (work / "broken.mo").write_bytes(invalid)
@@ -231,6 +236,10 @@ begin
   ReRaise := False
 end;
 begin
+  with TMOFile.Create('hashed.mo') do
+  try
+    WriteLn(Translate('D'), ' ', Translate('A',Hash('A')), Translate('G'))
+  finally Free end;
   IDs := GetLanguageIDList('fr_CA:fr:de_DE.UTF-8@euro:de', '', 'de_DE', 'C');
   for I := 0 to High(IDs) do Write(IDs[I], ' ');
   WriteLn;
@@ -242,4 +251,4 @@ begin
   TranslateResourceStrings('broken.mo', IDs);
   WriteLn(City, ' ', Road)
 end.
-""", "fr_CA fr de_DE de \nville chaussée\nbroken.mo\nville chaussée\n")
+""", "first second\nfr_CA fr de_DE de \nville chaussée\nbroken.mo\nville chaussée\n")
