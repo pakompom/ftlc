@@ -34,7 +34,9 @@ Code Parser::keep(Code value, const Type* t, At at) {
 }
 
 void Parser::keep(Expr& e, At at) {
-    if (e.lvalue || e.kept) return;
+    // A field-backed array property borrows the field even though Pascal
+    // disallows assigning to it directly. A method result owns a handle.
+    if (e.lvalue || e.kept || (e.property_field && e.type->kind == Kind::Dynamic)) return;
     e.code = keep(e.code, e.type, at);
     e.releases = false;
     e.kept = true;

@@ -300,6 +300,34 @@ end.
         check(compiler, work, source, "42 2\n42\nrange\nfinalize 42\nreleased\n99\nfinalize 99\n", flags=flags)
 
 
+def test_array_property_lifetime(compiler, work):
+    check(compiler, work, """
+program FieldProp;
+{$mode objfpc}
+type
+  TItems = array of Integer;
+  TContainer = class
+    Items: TItems;
+    function GetItems: TItems;
+    property View: TItems read Items;
+    property Owned: TItems read GetItems;
+  end;
+function TContainer.GetItems: TItems;
+begin Result := Items end;
+var C: TContainer;
+begin
+  C := TContainer.Create;
+  SetLength(C.Items,1);
+  C.Items[0] := 42;
+  WriteLn(C.View[0]);
+  WriteLn(DynArrayRefCount(Pointer(C.View)));
+  WriteLn(C.Owned[0]);
+  WriteLn(DynArrayRefCount(Pointer(C.Items)));
+  C.Free
+end.
+""", "42\n1\n42\n2\n")
+
+
 def test_kept_temporaries(compiler, work):
     # A temporary lives at least as long as what points into it, and releasing
     # one never changes a result that depends on it.
