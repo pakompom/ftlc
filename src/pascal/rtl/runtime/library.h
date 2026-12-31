@@ -330,6 +330,7 @@ struct PsBinaryFile {
     PsStr path;
     int fd = -1;
     int width = 0;
+    void set_path(const PsStr& name) { path = name; }
 };
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
 extern uint8_t ps_filemode;
@@ -398,7 +399,7 @@ template<class F> void ps_rename(F& file, const PsStr& name) {
     if (ps_io_pending(false)) return;
     int failed = rename(file.path.data(), name.data());
     ps_file_status(failed);
-    if (!failed) file.path = name;
+    if (!failed) file.set_path(name);
 }
 PS_RTL void ps_truncate(PsBinaryFile& file) {
     if (ps_io_pending(false)) return;

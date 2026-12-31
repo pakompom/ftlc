@@ -1,6 +1,7 @@
 unit SysUtils;
 interface
 type
+  TTextRec = TextRec;
   Exception = class(TObject)
     Message: string;
     constructor Create(const Msg: string);

@@ -190,7 +190,7 @@ static Code io(Parser& p, const String& name, const Vec<Expr>& args, Code ck) {
             } else error(*at, "cannot read value of type '" + display_type(t) + "'");
         }
     }
-    if (name == "writeln") run(cpp::call("ps_write", {file, cpp::compute("PsStr", {"\"\\n\""}), "0", ck}));
+    if (write) run(cpp::call("ps_end_write", {file, cpp::flag(name == "writeln"), ck}));
     if (name == "readln") run(cpp::call("ps_line", {file, "nullptr", ck}));
     if (steps.empty()) return cpp::text("(void)0", Level::Unary);
     Code last = (*steps.back())[0];
@@ -277,7 +277,7 @@ struct Builtin {
         return e;
     }
 
-    Expr io(), halt(), end_of(), heap_status(), random(), str(), val(), assign(), close(), open();
+    Expr io(), halt(), end_of(), heap_status(), random(), str(), val(), assign(), close(), open(), text_buffer();
     Expr position(), seek(), transfer(), assertion(), assigned(), size_of(), bit_size_of(), type_info();
     Expr default_value(), bounds(), slice(), bit_scan(), arithmetic_shift(), step_variable(), odd();
     Expr upcase(), ordinal(), byte_order(), magnitude(), nearest(), real_function();
@@ -346,13 +346,18 @@ Expr Builtin::close() {
     return action(cpp::call("ps_close", {file(Any), ck}));
 }
 
+Expr Builtin::text_buffer() {
+    Code size = n == 3 ? as(2, b.i64) : cpp::number(cpp::literal_int, type_bytes(args[1].type));
+    return action(cpp::call("ps_set_text_buf", {file(Text), address_of(1), size}));
+}
+
 Expr Builtin::open() {
     if (t->cpp == "PsBinaryFile" && name != "append") {
         return action(cpp::call("ps_binary_open", {var(0), n == 2 ? as(1, b.i32) : cpp::name("128"), cpp::flag(name == "rewrite"), ck}));
     }
     if (n != 1) wrong_count();
-    StringView access = name == "reset" ? "rb" : name == "rewrite" ? "wb" : "ab";
-    return action(cpp::call("ps_open", {file(Text), quoted(access), ck}));
+    StringView access = name == "reset" ? "ps_fm_input" : name == "rewrite" ? "ps_fm_output" : "ps_fm_append";
+    return action(cpp::call("ps_open", {file(Text), cpp::name(access), ck}));
 }
 
 Expr Builtin::position() {
@@ -921,6 +926,7 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"close", {1, 1, PS_CALL(close)}},
         {"closefile", {1, 1, PS_CALL(close)}},
         {"flush", {1, 1, PS_CALL(close)}},
+        {"settextbuf", {2, 3, PS_CALL(text_buffer), {.addresses = 2}}},
         {"reset", {1, 2, PS_CALL(open)}},
         {"rewrite", {1, 2, PS_CALL(open)}},
         {"append", {1, 1, PS_CALL(open)}},

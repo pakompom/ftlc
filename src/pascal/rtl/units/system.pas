@@ -182,6 +182,32 @@ type
     tkUChar, tkHelper, tkFile, tkClassRef, tkPointer);
   {$pop}
   THandle = Integer;
+const
+  TextRecNameLength = 256;
+  TextRecBufSize = 256;
+type
+  TLineEndStr = string[3];
+  TFileTextRecChar = WideChar;
+  PFileTextRecChar = ^TFileTextRecChar;
+  TextBuf = array[0..TextRecBufSize-1] of AnsiChar;
+  TTextBuf = TextBuf;
+  { Text is accessed through this record by Pascal device drivers. }
+  TextRec = record
+    Handle: THandle;
+    Mode: LongInt;
+    BufSize, _Private, BufPos, BufEnd: SizeInt;
+    BufPtr: ^TextBuf;
+    OpenFunc, InOutFunc, FlushFunc, CloseFunc: CodePointer;
+    UserData: array[1..32] of Byte;
+    Name: array[0..TextRecNameLength-1] of TFileTextRecChar;
+    LineEnd: TLineEndStr;
+    Buffer: TextBuf;
+    CodePage: TSystemCodePage;
+    FullName: Pointer;
+    ReadUTF16Buf: procedure(var F: TextRec);
+    WriteUTF16Buf: procedure(var F: TextRec; Final: Boolean);
+    UTF16Rest: array[0..3] of Byte;
+  end;
   TProcedure = procedure;
   PText = ^Text;
   PPPointer = ^PPointer;
@@ -387,8 +413,6 @@ procedure RmDir(const Path: AnsiString); iocheck; external name 'ps_rmdir';
 procedure ChDir(const Path: AnsiString); iocheck; external name 'ps_chdir';
 procedure GetDir(Drive: Byte; var Path: AnsiString); overload;
 procedure GetDir(Drive: Byte; var Path: ShortString); overload;
-procedure SetTextBuf(var F: Text; var Buffer); overload;
-procedure SetTextBuf(var F: Text; var Buffer; Size: SizeInt); overload;
 
 implementation
 procedure TObject.DefaultHandler(var Message);
@@ -649,7 +673,4 @@ end;
 procedure RunError; begin RunError(0) end;
 procedure GetDir(Drive: Byte; var Path: AnsiString); begin Path := CurrentDir end;
 procedure GetDir(Drive: Byte; var Path: ShortString); begin Path := CurrentDir end;
-{ The runtime always buffers text files itself. }
-procedure SetTextBuf(var F: Text; var Buffer); begin end;
-procedure SetTextBuf(var F: Text; var Buffer; Size: SizeInt); begin end;
 end.

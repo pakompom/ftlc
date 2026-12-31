@@ -871,7 +871,7 @@ void Compiler::setup() {
     bind(b.pchar, {"pchar","pansichar","putf8char","makeintresource"});
     bind(b.pwide, {"pwidechar","punicodechar"});
     bind(scalar(Kind::Opaque,"PsCritical",8), {"trtlcriticalsection"});
-    b.text_file = scalar(Kind::Opaque,"PsFile",24);
+    b.text_file = scalar(Kind::Opaque,"PsFile",920);
     b.binary_file = scalar(Kind::Opaque,"PsBinaryFile",16);
     // FPC returns 1 for SizeOf before resolving the variable type.
     b.pending_type = scalar(Kind::Forward, "void", 1);
@@ -892,8 +892,11 @@ void Compiler::setup() {
     var("filemode", b.u8, "ps_filemode");
     var("defaultsystemcodepage", b.u16, "ps_default_codepage");
     for (auto* name : {"input","stdin"}) var(name, b.text_file, "ps_input");
-    for (auto* name : {"output","stdout"}) var(name, b.text_file, "ps_output");
-    for (auto* name : {"erroutput","stderr"}) var(name, b.text_file, "ps_erroutput");
+    var("output", b.text_file, "ps_output");
+    var("erroutput", b.text_file, "ps_erroutput");
+    var("stdout", b.text_file, "ps_stdout");
+    var("stderr", b.text_file, "ps_stderr");
+    var("inoutres", b.u16, "ps_ioerror");
     auto constant = [&](const char* name, Expr value) -> Expr& {
         auto* sym = define(&system, nullptr, Role::Const, value.type, name);
         sym->value = std::make_unique<Stored>(std::move(value));

@@ -1,6 +1,7 @@
 #include <charconv>
 #include <pthread.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
 extern int ps_argc, ps_exitcode, ps_finish_count;
@@ -34,6 +35,7 @@ PS_RTL void ps_run_late_classes(uint64_t unit, bool finish) {
     for (; p; p = finish ? p->next : p->after)
         if (p->unit == unit && p->finish == finish) p->run();
 }
+PS_RTL void ps_finish_stdio();
 // Pop each finalizer before calling it so a nested Halt resumes with the next unit.
 PS_RTL void ps_shutdown() {
     while (void* p = ps_exitproc) {
@@ -41,6 +43,7 @@ PS_RTL void ps_shutdown() {
         ((void(*)())p)();
     }
     while (ps_finish_count) ps_finish[--ps_finish_count]();
+    ps_finish_stdio();
 }
 [[noreturn]] PS_RTL void ps_halt(int code) {
     ps_exitcode = code;
@@ -142,23 +145,11 @@ template<class T, class C> void ps_set_transcoded(T& dst, const C* ptr, intptr_t
     dst = T(PsText<C>(ptr, count < 0 ? 0 : count));
 }
 
-struct PsFile {
-    FILE* stream = nullptr;
-    PsStr path;
-    bool assigned = false, output = false;
-};
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
-extern PsFile ps_input, ps_output, ps_erroutput;
-extern thread_local int ps_ioerror;
+extern thread_local uint16_t ps_ioerror;
 #else
-PsFile ps_input{stdin,{},true}, ps_output{stdout,{},true,true}, ps_erroutput{stderr,{},true,true};
-thread_local int ps_ioerror;
+thread_local uint16_t ps_ioerror;
 #endif
-PS_RTL void ps_dump_exception(PsFile& file) {
-    // At present the exception carries only the raise site.
-    if (ps_except_active && file.stream)
-        fprintf(file.stream, "  %p\n", ps_except_active->address);
-}
 PS_RTL uint16_t ps_ioresult() { int n = ps_ioerror; ps_ioerror = 0; return uint16_t(n); }
 PS_RTL void ps_io_fail(int code, bool check) {
     if (check) {
@@ -179,57 +170,176 @@ PS_RTL bool ps_io_pending(bool check) {
     return true;
 }
 PS_RTL void ps_io_check() { ps_io_pending(true); }
+
+// The layout is shared with System.TextRec. A device callback updates the
+// buffer cursors directly and reports errors through System.InOutRes.
+enum { ps_fm_closed = 0xd7b0, ps_fm_input, ps_fm_output, ps_fm_inout, ps_fm_append };
+struct PsFile {
+    using Driver = void(*)(PsFile&);
+    int fd = 0, mode = 0;
+    int64_t size = 0, reserved = 0, pos = 0, end = 0;
+    char* buf = nullptr;
+    Driver open_fn = nullptr, io_fn = nullptr, flush_fn = nullptr, close_fn = nullptr;
+    unsigned char user[32]{};
+    char16_t name[256]{};
+    PsShort<3> line_end{};
+    char buffer[256]{};
+    uint16_t codepage = 0;
+    PsStr path;
+    Driver read_wide = nullptr;
+    void (*write_wide)(PsFile&, bool) = nullptr;
+    unsigned char rest[4]{};
+
+    void set_path(const PsStr& value) {
+        path = value;
+        PsWide w(value);
+        intptr_t n = w.size() < 255 ? w.size() : 255;
+        if (n) memcpy(name, w.data(), n * sizeof(char16_t));
+        name[n] = 0;
+    }
+    void setup();
+    PsFile() = default;
+    explicit PsFile(int handle);
+};
+static_assert(sizeof(PsFile) == 920);
+
+PS_LOCAL void ps_fill_text(PsFile& file) {
+    file.pos = 0;
+    do file.end = read(file.fd, file.buf, file.size); while (file.end < 0 && errno == EINTR);
+    if (file.end < 0) { file.end = 0; ps_ioerror = 100; }
+}
+PS_LOCAL void ps_drain_text(PsFile& file) {
+    intptr_t n = file.pos;
+    file.pos = 0;
+    for (intptr_t sent = 0; sent < n;) {
+        auto done = write(file.fd, file.buf + sent, n - sent);
+        if (done > 0) sent += done;
+        else if (done == 0 || errno != EINTR) { ps_ioerror = 101; break; }
+    }
+}
+PS_LOCAL void ps_close_text(PsFile& file) {
+    // The host owns the standard descriptors even when a Pascal file uses one.
+    if (file.fd > 2 && close(file.fd)) ps_ioerror = 101;
+    file.fd = -1;
+}
+PS_LOCAL void ps_text_device(PsFile& file) {
+    bool output = file.mode != ps_fm_input;
+    file.io_fn = output ? ps_drain_text : ps_fill_text;
+    file.flush_fn = output && isatty(file.fd) ? ps_drain_text : nullptr;
+    file.close_fn = ps_close_text;
+}
+PS_LOCAL void ps_open_text(PsFile& file) {
+    bool input = file.mode == ps_fm_input;
+    int flags = input ? O_RDONLY : file.mode == ps_fm_append ? O_WRONLY | O_APPEND : O_WRONLY | O_CREAT | O_TRUNC;
+    file.fd = file.path.size() ? open(file.path.data(), flags, 0666) : input ? 0 : 1;
+    if (file.fd < 0) { ps_ioerror = errno == ENOENT ? 2 : 5; return; }
+    if (!input) file.mode = ps_fm_output;
+    ps_text_device(file);
+}
+inline void PsFile::setup() {
+    buf = buffer;
+    size = sizeof buffer;
+    line_end = PsShort<3>('\n');
+    open_fn = ps_open_text;
+}
+inline PsFile::PsFile(int handle) {
+    setup();
+    fd = handle;
+    mode = fd ? ps_fm_output : ps_fm_input;
+    ps_text_device(*this);
+}
+#if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
+extern PsFile ps_input, ps_output, ps_erroutput, ps_stdout, ps_stderr;
+#else
+PsFile ps_input(0), ps_output(1), ps_erroutput(2), ps_stdout(1), ps_stderr(2);
+#endif
+PS_RTL void ps_assign(PsFile& file, const PsStr& path) {
+    file = PsFile{};
+    file.setup();
+    file.mode = ps_fm_closed;
+    file.fd = -1;
+    file.set_path(path);
+}
+PS_RTL void ps_set_text_buf(PsFile& file, void* buf, int64_t size) {
+    file.buf = (char*)buf;
+    file.size = size;
+    file.pos = file.end = 0;
+}
 PS_RTL bool ps_text_ready(PsFile& file, bool output, bool check) {
     if (ps_io_pending(check)) return false;
-    if (!file.stream) ps_io_fail(103, check);
-    else if (file.output != output) ps_io_fail(output ? 105 : 104, check);
-    else return true;
+    if (file.mode == (output ? ps_fm_output : ps_fm_input)) return true;
+    if (file.mode == ps_fm_input || file.mode == ps_fm_output) ps_io_fail(output ? 105 : 104, check);
+    else ps_io_fail(103, check);
     return false;
-}
-PS_RTL void ps_assign(PsFile& file, const PsStr& path) {
-    file.path = path;
-    file.stream = nullptr;
-    file.assigned = true;
 }
 PS_RTL void ps_close(PsFile& file, bool check) {
     if (ps_io_pending(check)) return;
-    if (!file.stream) { ps_io_fail(103, check); return; }
-    // The host runtime still owns the original standard streams.
-    int failed = file.stream == stdin ? 0
-        : file.stream == stdout || file.stream == stderr ? fflush(file.stream) : fclose(file.stream);
-    file.stream = nullptr;
-    if (failed) ps_io_fail(101, check);
+    if (file.mode == 0 || file.mode == ps_fm_closed) { ps_io_fail(103, check); return; }
+    if (file.mode == ps_fm_output && file.io_fn) file.io_fn(file);
+    if (file.close_fn) file.close_fn(file);
+    file.mode = ps_fm_closed;
+    if (check) ps_io_check();
 }
-PS_RTL void ps_open(PsFile& file, const char* mode, bool check) {
+PS_RTL void ps_open(PsFile& file, int mode, bool check) {
     if (ps_io_pending(check)) return;
-    if (!file.assigned) { ps_io_fail(102, check); return; }
-    if (file.stream) ps_close(file, check);
+    if (!file.open_fn) { ps_io_fail(102, check); return; }
+    if (file.mode != ps_fm_closed) ps_close(file, check);
     if (ps_ioerror) return;
-    file.output = *mode != 'r';
-    if (file.path.size()) file.stream = fopen(file.path.data(), mode);
-    else {
-        // Assign(F,'') uses the same descriptor as Input or Output, with
-        // independent buffering and lifetime for the new Pascal text file.
-        bool input = *mode == 'r';
-        int fd = dup(input ? 0 : 1);
-        if (fd >= 0) {
-            file.stream = fdopen(fd, input ? "rb" : "wb");
-            if (!file.stream) close(fd);
-        }
+    file.pos = file.end = 0;
+    file.mode = mode;
+    file.open_fn(file);
+    if (ps_ioerror) {
+        file.mode = ps_fm_closed;
+        if (check) ps_io_check();
     }
-    if (!file.stream) ps_io_fail(errno == ENOENT ? 2 : 5, check);
 }
 PS_RTL void ps_flush(PsFile& file, bool check) {
-    if (ps_text_ready(file, true, check) && fflush(file.stream)) ps_io_fail(101, check);
+    if (!ps_text_ready(file, true, check)) return;
+    if (file.io_fn) file.io_fn(file);
+    else ps_io_fail(101, check);
+    if (check) ps_io_check();
+}
+PS_RTL void ps_finish_stdio() {
+    for (auto* f : {&ps_output, &ps_erroutput, &ps_stdout, &ps_stderr})
+        if (f->mode == ps_fm_output && f->io_fn) f->io_fn(*f);
+}
+
+PS_LOCAL void ps_put(PsFile& file, const char* text, intptr_t n, bool check) {
+    while (n > 0) {
+        if (file.pos == file.size && file.io_fn) {
+            file.io_fn(file);
+            if (ps_io_pending(check)) return;
+        }
+        if (!file.buf || file.pos < 0 || file.pos >= file.size) { ps_io_fail(101, check); return; }
+        intptr_t count = file.size - file.pos;
+        if (count > n) count = n;
+        if (text) { memcpy(file.buf + file.pos, text, count); text += count; }
+        else memset(file.buf + file.pos, ' ', count);
+        file.pos += count;
+        n -= count;
+    }
 }
 PS_RTL void ps_write(PsFile& file, const PsStr& text, int width, bool check) {
     if (!ps_text_ready(file, true, check)) return;
-    FILE* f = file.stream;
-    for (intptr_t i = text.size(); i < width; ++i) {
-        if (fputc(' ', f) < 0) { ps_io_fail(101, check); return; }
+    if (width > text.size()) {
+        ps_put(file, nullptr, width - text.size(), check);
+        if (ps_ioerror) return;
     }
-    if (text.size() && fwrite(text.data(), 1, text.size(), f) != size_t(text.size()))
-        ps_io_fail(101, check);
+    ps_put(file, text.data(), text.size(), check);
+}
+// Write and WriteLn invoke FlushFunc once, after all their arguments.
+PS_RTL void ps_end_write(PsFile& file, bool line, bool check) {
+    if (!ps_text_ready(file, true, check)) return;
+    if (line) ps_put(file, file.line_end.data(), file.line_end.size(), check);
+    if (file.flush_fn && !ps_ioerror) file.flush_fn(file);
+    if (check) ps_io_check();
+}
+PS_RTL void ps_dump_exception(PsFile& file) {
+    if (!ps_except_active || file.mode != ps_fm_output) return;
+    char text[32];
+    int n = snprintf(text, sizeof text, "  %p", ps_except_active->address);
+    ps_put(file, text, n, false);
+    ps_end_write(file, true, false);
 }
 PS_RTL PsStr ps_pad(const PsStr& s, int width) {
     if (s.size() >= width) return s;
@@ -448,17 +558,22 @@ PS_RTL PsStr ps_fmt_real(PsCurrency c, bool, int width, int precision) {
              exponent < 0 ? '-' : '+', std::abs(exponent));
     return PsStr(buf);
 }
+PS_LOCAL int ps_get(PsFile& file, bool check) {
+    if (file.pos >= file.end) {
+        if (!file.io_fn || !file.buf || file.size <= 0) { ps_io_fail(100, check); return EOF; }
+        file.io_fn(file);
+        if (ps_io_pending(check) || file.pos >= file.end) return EOF;
+    }
+    return (unsigned char)file.buf[file.pos++];
+}
 PS_RTL bool ps_eof(PsFile& file, bool eol, bool check, bool seek = false) {
     if (!ps_text_ready(file, false, check)) return true;
     int ch;
     do {
-        ch = fgetc(file.stream);
+        ch = ps_get(file, check);
     } while (seek && (ch == ' ' || ch == '\t' || (!eol && (ch == '\r' || ch == '\n'))));
-    if (ch == EOF) {
-        if (ferror(file.stream)) ps_io_fail(100, check);
-        return true;
-    }
-    ungetc(ch, file.stream);
+    if (ch == EOF) return true;
+    --file.pos;
     return eol && (ch == '\r' || ch == '\n');
 }
 // Read strings through the last character before the line terminator.
@@ -466,22 +581,20 @@ PS_RTL bool ps_eof(PsFile& file, bool eol, bool check, bool seek = false) {
 PS_RTL void ps_line(PsFile& file, PsStr* out, bool check, intptr_t limit = INTPTR_MAX) {
     if (out) out->resize(0);
     if (!ps_text_ready(file, false, check)) return;
-    FILE* f = file.stream;
     intptr_t len = 0;
     int ch = EOF;
-    while (len < limit && (ch = fgetc(f)) != EOF && ch != '\r' && ch != '\n') {
+    while (len < limit && (ch = ps_get(file, check)) != EOF && ch != '\r' && ch != '\n') {
         if (!out) continue;
         if (len == out->size()) out->resize(len ? len * 2 : 64);
         out->data()[len++] = char(ch);
     }
     if (out) {
         out->resize(len);
-        if (ch == '\r' || ch == '\n') ungetc(ch, f);
+        if (ch == '\r' || ch == '\n') --file.pos;
     } else if (ch == '\r') {
-        int next = fgetc(f);
-        if (next != EOF && next != '\n') ungetc(next, f);
+        int next = ps_get(file, check);
+        if (next != EOF && next != '\n') --file.pos;
     }
-    if (ferror(f)) ps_io_fail(100, check);
 }
 PS_RTL void ps_read(PsFile& file, PsStr& out, bool check) { ps_line(file, &out, check); }
 template<int N> void ps_read(PsFile& file, PsShort<N>& out, bool check) {
@@ -497,8 +610,8 @@ PS_RTL void ps_read(PsFile& file, PsWide& out, bool check) {
 PS_RTL void ps_read(PsFile& file, char& out, bool check) {
     out = 0;
     if (!ps_text_ready(file, false, check)) return;
-    int ch = fgetc(file.stream);
-    if (ch == EOF && ferror(file.stream)) { ps_io_fail(100, check); return; }
+    int ch = ps_get(file, check);
+    if (ps_ioerror) return;
     out = ch == EOF ? 26 : char(ch);
 }
 template<intptr_t N> void ps_read_chars(PsFile& file, PsArray<char,N>& out, bool zero_based, bool check) {
@@ -527,15 +640,15 @@ PS_RTL void ps_read_wide(PsFile& file, char16_t& out, bool multibyte, bool check
 PS_RTL bool ps_read_token(PsFile& file, char* token, bool check) {
     if (!ps_text_ready(file, false, check)) return false;
     int ch;
-    do { ch = fgetc(file.stream); } while (ch != EOF && ch <= ' ');
+    do { ch = ps_get(file, check); } while (ch != EOF && ch <= ' ');
     int n = 0;
     while (ch > ' ') {
         token[n++] = char(ch);
         if (n == 255) break;
-        ch = fgetc(file.stream);
+        ch = ps_get(file, check);
     }
-    if (ch != EOF && ch <= ' ') ungetc(ch, file.stream);
-    if (ferror(file.stream)) { ps_io_fail(100, check); return false; }
+    if (ch != EOF && ch <= ' ') --file.pos;
+    if (ps_ioerror) return false;
     token[n] = 0;
     return true;
 }
