@@ -346,6 +346,8 @@ var
   { Boolean spellings default to TRUE and FALSE for empty lists. }
   TrueBoolStrs, FalseBoolStrs: array of string;
   BackTraceStrFunc: TBackTraceStrFunc;
+  OnShowException: procedure(Msg: ShortString);
+procedure ShowException(E: TObject; Addr: Pointer);
 procedure Abort;
 procedure OutOfMemoryError;
 procedure FreeAndNil(var Obj);
@@ -550,6 +552,8 @@ function StringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TRep
 function StringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags): UnicodeString; overload;
 function LastDelimiter(const Delimiters,S: string): Integer;
 function GetEnvironmentVariable(const Name: string): string; external name 'ps_getenv';
+function GetEnvironmentVariableCount: Integer; external name 'ps_env_count';
+function GetEnvironmentString(Index: Integer): string; external name 'ps_env_entry';
 function GetTickCount64: QWord; external name 'ps_ticks';
 procedure Sleep(Milliseconds: Cardinal); external name 'ps_sleep';
 function GetLastOSError: Integer; external name 'ps_os_error';
@@ -834,6 +838,15 @@ constructor Exception.CreateFmt(const Fmt: string; const Args: array of const);
 begin
   inherited Create;
   Message := Format(Fmt,Args)
+end;
+procedure ShowException(E: TObject; Addr: Pointer);
+var Msg: ShortString;
+begin
+  Msg := 'Exception at ' + HexStr(Addr) + ': ' + E.ClassName;
+  if E is Exception then Msg := Msg + ':' + LineEnding + Exception(E).Message;
+  if Msg[Length(Msg)] <> '.' then Msg := Msg + '.';
+  if IsConsole then WriteLn(Msg)
+  else if Assigned(OnShowException) then OnShowException(Msg)
 end;
 procedure Abort;
 begin raise EAbort.Create('Operation aborted') end;

@@ -126,7 +126,19 @@ template<class Mask> Mask ps_set_exception_mask(const Mask& mask) {
     return prev;
 }
 
+extern char** environ;
 PS_RTL PsStr ps_getenv(const PsStr& name) { return PsStr(getenv(name.data())); }
+PS_RTL int ps_env_count() {
+    int count = 0;
+    if (environ) while (environ[count]) ++count;
+    return count;
+}
+PS_RTL PsStr ps_env_entry(int index) {
+    char** entry = environ;
+    if (!entry) return {};
+    for (int i = 1; i < index && *entry; ++i) ++entry;
+    return PsStr(*entry);
+}
 PS_RTL uint64_t ps_ticks() {
     struct timespec t{};
     clock_gettime(CLOCK_MONOTONIC, &t);

@@ -5,8 +5,6 @@
 #include <poll.h>
 #include <signal.h>
 
-extern char** environ;
-
 PS_RTL int ps_spawn(const PsStr& path, const PsStr& dir, PsOpen<PsStr> args, bool search,
                     int input, int output, int error) {
     PsDyn<char*> argv;

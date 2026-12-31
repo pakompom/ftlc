@@ -18,8 +18,10 @@ const
   kCFStringEncodingUTF8 = $08000100;
 
 function CFBundleGetMainBundle: CFBundleRef; cdecl; external;
+function CFBundleCopyExecutableURL(Bundle: CFBundleRef): CFURLRef; cdecl; external;
 function CFBundleCopyBundleURL(Bundle: CFBundleRef): CFURLRef; cdecl; external;
 function CFURLCopyFileSystemPath(URL: CFURLRef; PathStyle: CFURLPathStyle): CFStringRef; cdecl; external;
+function CFStringGetLength(S: CFStringRef): CFIndex; cdecl; external;
 function CFStringGetSystemEncoding: CFStringEncoding; cdecl; external;
 function CFStringGetPascalString(S: CFStringRef; Buffer: Pointer; BufferSize: CFIndex;
   Encoding: CFStringEncoding): Boolean; cdecl; external;

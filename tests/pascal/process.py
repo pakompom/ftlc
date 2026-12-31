@@ -1,8 +1,27 @@
 """Program arguments, child status and redirected streams."""
 
+import subprocess
+
 from pascal.support import check
 
 BOTH = ((), ("--separate",))
+
+
+def test_environment_entries(compiler, work):
+    (work / "main.pas").write_text("""
+program EnvEntries;
+uses SysUtils;
+var I: Integer;
+begin
+  WriteLn(GetEnvironmentVariableCount);
+  for I := 1 to GetEnvironmentVariableCount do WriteLn(GetEnvironmentString(I));
+  WriteLn(GetEnvironmentString(GetEnvironmentVariableCount+1) = '')
+end.
+""")
+    subprocess.run([compiler, "-O3", "main.pas", "-o", "app"], cwd=work, check=True)
+    env = {"FIRST": "a=b", "LAST": ""}
+    output = subprocess.check_output([work / "app"], cwd=work, env=env, text=True)
+    assert output == "2\nFIRST=a=b\nLAST=\nTRUE\n", output
 
 
 def test_execute_process(compiler, work):

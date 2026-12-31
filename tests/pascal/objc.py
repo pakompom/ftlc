@@ -78,7 +78,12 @@ begin
   if not CFStringGetCString(Path, @Buffer[0], SizeOf(Buffer), kCFStringEncodingUTF8) then Halt(2);
   WriteLn(Buffer[0] = '/');
   CFRelease(Path);
+  CFRelease(URL);
+  URL := CFBundleCopyExecutableURL(CFBundleGetMainBundle());
+  Path := CFURLCopyFileSystemPath(URL, kCFURLPOSIXPathStyle);
+  WriteLn(CFStringGetLength(Path) > 0);
+  CFRelease(Path);
   CFRelease(URL)
 end.
-""", "TRUE\nTRUE\n", flags=(f"-Fu{package}", "-lobjc", "-framework", "Cocoa",
+""", "TRUE\nTRUE\nTRUE\n", flags=(f"-Fu{package}", "-lobjc", "-framework", "Cocoa",
                            "-framework", "CoreFoundation"))

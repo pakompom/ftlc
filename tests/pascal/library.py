@@ -397,6 +397,26 @@ end.
         check(compiler, work, source, "2\n", flags=flags)
 
 
+def test_show_exception(compiler, work):
+    check(compiler, work, """
+program ReportException;
+uses SysUtils;
+procedure Report(Msg: ShortString);
+begin WriteLn('callback ', Msg) end;
+var E: Exception;
+begin
+  E := EConvertError.Create('invalid value');
+  ShowException(E, Pointer($1234));
+  IsConsole := False;
+  OnShowException := @Report;
+  E.Message := 'invalid value.';
+  ShowException(E, nil);
+  E.Free
+end.
+""", "Exception at 0000000000001234: EConvertError:\ninvalid value.\n"
+     "callback Exception at 0000000000000000: EConvertError:\ninvalid value.\n")
+
+
 def test_raw_thread_exception(compiler, work):
     source = """
 program ThreadError;
