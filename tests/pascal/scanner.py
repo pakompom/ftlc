@@ -12,11 +12,15 @@ type
   end;
   [TMark(2 + 3, TObject)]
   TBox = class
+    FValue: Integer;
+    destructor Destroy; override;
     [TMarkAttribute(4, TObject)]
-    Value: Integer;
+    property Value: Integer read FValue;
   end;
 constructor TMarkAttribute.Create(N: Integer; Owner: TClass);
 begin Inc(Created) end;
+destructor TBox.Destroy;
+begin inherited end;
 begin WriteLn(TBox.ClassName, ' ', Created) end.
 """
     # Constructors run only when the program requests the metadata.

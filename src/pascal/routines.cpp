@@ -370,7 +370,9 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     bool list = false;
     for (;;) {
         settle();
-        if (!list && separated) list = take("[");
+        // In a class or record with prefixed attributes the next bracket
+        // starts a member declaration, even after an override directive.
+        if (!list && separated && !(owner && header && pos->mode.prefixed_attributes)) list = take("[");
         if (take("virtual") || take("dynamic")) r->is_virtual = true;
         else if (take("override")) r->is_override = r->is_virtual = true;
         else if (is("abstract")) { abstract_at = next(); r->abstract = true; }
