@@ -188,6 +188,34 @@ TRUE a TRUE
         check(compiler, work, source, expected, flags=flags)
 
 
+def test_stream_reader(compiler, work):
+    check(compiler, work, """
+program Lines;
+uses Classes, StreamEx;
+var S: TStringStream; R: TStreamReader; Line: AnsiString;
+begin
+  S := TStringStream.Create('xyz'#13#10#10'abcd'#10#13'e'#13'g');
+  R := TStreamReader.Create(S, 2, False);
+  while not R.Eof do
+  begin
+    R.ReadLine(Line);
+    Write('[', Line, ']')
+  end;
+  WriteLn('|', R.ReadLine, ' ', R.EndOfStream);
+  R.Reset;
+  WriteLn(R.ReadLine, ' ', R.Eof);
+  R.Close;
+  WriteLn(R.Eof, ' ', R.BaseStream = S);
+  R.Free;
+  S.Position := 0;
+  R := TStreamReader.Create(S);
+  WriteLn(R.OwnsStream, ' ', R.ReadLine);
+  R.Free;
+  S.Free
+end.
+""", "[xyz][][abcd][][e][g]| TRUE\nxyz FALSE\nTRUE TRUE\nFALSE xyz\n")
+
+
 def test_stream_words(compiler, work):
     check(compiler, work, """
 program StreamWords;
