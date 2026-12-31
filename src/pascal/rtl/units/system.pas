@@ -225,6 +225,10 @@ type
   PNativeUInt = ^NativeUInt;
   HMODULE = PtrInt;
   TExitCode = LongInt;
+  jmp_buf = record
+    Context: array[0..31] of QWord;
+  end;
+  pjmp_buf = ^jmp_buf;
   TTextLineBreakStyle = (tlbsLF, tlbsCRLF, tlbsCR);
   {$push}{$packenum 4}
   TRuntimeError = (reNone, reOutOfMemory, reInvalidPtr, reDivByZero, reRangeError,
@@ -321,6 +325,10 @@ var
   IsMultiThread: Boolean = False;
   ReturnNilIfGrowHeapFails: Boolean = False;
 
+// Call SetJmp directly. LongJmp bypasses cleanup in intervening frames.
+// Do not jump across managed locals or try/finally blocks.
+function SetJmp(var Buf: jmp_buf): LongInt; external name 'ps_setjmp';
+procedure LongJmp(var Buf: jmp_buf; Value: LongInt); external name 'ps_longjmp';
 function HexStr(Value: Int64; Count: Byte): ShortString; overload;
 function HexStr(Value: Pointer): ShortString; overload;
 function OctStr(Value: Int64; Count: Byte): ShortString;

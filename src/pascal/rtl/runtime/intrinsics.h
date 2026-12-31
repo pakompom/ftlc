@@ -2,6 +2,12 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <setjmp.h>
+
+template<class B> jmp_buf& ps_jump_context(B& b) {
+    static_assert(sizeof(B) >= sizeof(jmp_buf) && alignof(B) >= alignof(jmp_buf));
+    return *reinterpret_cast<jmp_buf*>(&b);
+}
 
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
 extern int ps_argc, ps_exitcode, ps_finish_count;

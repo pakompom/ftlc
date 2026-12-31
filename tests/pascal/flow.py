@@ -6,6 +6,35 @@ import subprocess
 from pascal.support import check, reject
 
 
+def test_nonlocal_jump(compiler, work):
+    for flags in (("-O3",), ("-O3", "--separate")):
+        check(compiler, work, """
+program NonLocal;
+{$mode objfpc}{$H+}
+type
+  TDecoder = record
+    State: jmp_buf;
+    Value: LongInt;
+  end;
+procedure Fail(var State: jmp_buf; Value: LongInt);
+begin LongJmp(State,Value) end;
+procedure Decode(P: pjmp_buf; Value: LongInt);
+begin Fail(P^,Value) end;
+procedure Run(Value: LongInt);
+var D: TDecoder; Code: LongInt;
+begin
+  D.Value := Value;
+  Code := SetJmp(D.State);
+  if Code = 0 then Decode(@D.State,D.Value);
+  WriteLn(D.Value, ' ', Code)
+end;
+begin
+  Run(42);
+  Run(-1)
+end.
+""", "42 42\n-1 -1\n", flags=flags)
+
+
 def test_assignment_flow(compiler, work):
     source = """
 program Flow;

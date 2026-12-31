@@ -841,6 +841,12 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         Code function = r ? cpp::name(r) : callee.code;
         StringView name = r ? StringView(r->cpp) : StringView();
         if (r && r->nested && !r->external) function = cpp::text(nested_frame(proc, r, call_at) + "." + r->cpp, Level::Primary);
+        // setjmp must save the Pascal caller's frame. A wrapper would have
+        // returned before the matching longjmp.
+        if (unit == c.system.module && (name == "ps_setjmp" || name == "ps_longjmp")) {
+            actuals[0] = cpp::compute("ps_jump_context", {actuals[0]});
+            code = cpp::call(name.substr(3), actuals);
+        }
         if (name == "ps_power" || name == "ps_intpower" || name == "ps_acos" || name == "ps_asin" ||
             name == "ps_acos_single" || name == "ps_asin_single") {
             bool pc24_math = call_at->mode.pc24;
