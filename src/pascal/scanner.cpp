@@ -1202,7 +1202,15 @@ struct State {
             } else if (symbol == "%file%")
                 at.word = scanner.words.literal(StringView(*at.file).substr(at.file->rfind('/') + 1));
             else if (symbol == "%line%") at.word = scanner.words.literal(std::to_string(at.line));
-            else error(at, "unsupported include variable " + name);
+            else {
+                String key = symbol.substr(1, symbol.size() - 2);
+                for (char& ch : key)
+                    if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
+                StringView value = Track::env_value(key);
+                if (Track::on()) Track::add(Track::Env, key, hash128(value).hex());
+                if (value.empty()) warn(at, "environment variable '" + key + "' is empty or undefined");
+                at.word = scanner.words.literal(value);
+            }
             tokens.push_back(std::move(at));
             return;
         }

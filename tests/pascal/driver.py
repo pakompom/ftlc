@@ -1655,3 +1655,25 @@ end.
 """}
     for flags in ((), ("--separate",)):
         check(compiler, work, source, "6 4 7 11\nTRUE\n", flags=flags, files=files)
+
+
+def test_environment_includes(compiler, work):
+    (work / "main.pas").write_text("""
+program BuildInfo;
+begin WriteLn('[', {$I %Build_Label%}, ']') end.
+""")
+    for mode in (["--cache"], ["--separate"]):
+        cmd = [compiler, *mode, "main.pas", "-o", "app"]
+        env = dict(os.environ, Build_Label="wrong case")
+        env.pop("BUILD_LABEL", None)
+        for label in (None, "first", "next's", "next's"):
+            if label is not None:
+                env["BUILD_LABEL"] = label
+            build = subprocess.run(cmd, env=env, cwd=work, capture_output=True, text=True, check=True)
+            if label is None:
+                assert "BUILD_LABEL" in build.stderr, build
+            output = subprocess.check_output([work / "app"], cwd=work, text=True)
+            assert output == f"[{label or ''}]\n", (cmd, build, output)
+        if mode == ["--cache"]:
+            stats = subprocess.check_output([compiler, "--cache=stats"], cwd=work, text=True)
+            assert "1 of 4 lookups" in stats, stats

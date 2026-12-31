@@ -262,6 +262,7 @@ inline String observe(const Track::Entry& e, Track::Directories& dirs) {
             String bytes;
             return read_regular_file(e.path, bytes) ? hash128(bytes).hex() : String("-");
         }
+        case Track::Env: return hash128(Track::env_value(e.path)).hex();
         case Track::Probe: return Track::probe_value(e.path.c_str());
         case Track::Identity: return Track::identity(e.path.c_str());
         case Track::Dir: return Track::dir_value(e.path.c_str());

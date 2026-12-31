@@ -14,7 +14,7 @@
 
 namespace Ftl::Track {
 
-enum Kind : char { Read = 'R', Probe = 'P', Identity = 'I', Canon = 'C', Dir = 'D', Folded = 'F' };
+enum Kind : char { Read = 'R', Probe = 'P', Identity = 'I', Canon = 'C', Dir = 'D', Folded = 'F', Env = 'E' };
 
 struct Entry {
     Kind kind;
@@ -67,6 +67,11 @@ inline void add(Kind k, StringView path, String value) {
     if (fresh) r->entries.push_back({k, String(path), std::move(value)});
     else if (r->entries[it->second].value != value && !r->uncacheable)
         r->uncacheable = "an input changed while it was read";
+}
+
+inline StringView env_value(const String& name) {
+    const char* value = std::getenv(name.c_str());
+    return value ? value : "";
 }
 
 inline String probe_value(const char* path) {
