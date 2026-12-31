@@ -991,7 +991,7 @@ void Compiler::setup() {
     setup_platform();
     // The runtime provides storage for these variables.
     system.vars.clear();
-    load("<system>", String(library_unit("system")));
+    load("<system>", library_unit("system"));
     b.vararg = system.local("tvarrec")->type;
     b.guid = system.local("tguid")->type;
     b.iinterface = system.local("iinterface")->type;

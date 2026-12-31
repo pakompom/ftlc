@@ -14,7 +14,7 @@ void Compiler::load_variants(Module* m) {
     auto mentions = [&](const Token& t) { return t.kind == TK::Id && contains(words, t.word->folded); };
     if (std::ranges::none_of(m->tokens, mentions)) return;
     auto it = units.find("variants");
-    m->dependencies.push_back(it != units.end() ? it->second : load("<variants>", String(library_unit("variants"))));
+    m->dependencies.push_back(it != units.end() ? it->second : load("<variants>", library_unit("variants")));
 }
 bool Compiler::uses_variants() const { return units.contains("variants"); }
 

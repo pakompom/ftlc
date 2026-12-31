@@ -821,7 +821,7 @@ struct Compiler : Context {
     static String start_variable(const Symbol* v);
     static String finish_variable(const Symbol* v);
     String import_scope(Scope* s, const Mentions& used);
-    Module* load(const String& path, const String& builtin = {});
+    Module* load(const String& path, StringView builtin = {});
     void load_variants(Module* m);
     bool uses_variants() const;
     void implementation(Module* m);

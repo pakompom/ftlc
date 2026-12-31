@@ -269,6 +269,24 @@ end.
 """, "16 8 4\n" if macos else "16 8 8\n")
 
 
+def test_runtime_target_symbols(compiler, work):
+    # Select portable code in application units without changing BaseUnix.Stat.
+    source = """
+program Portable;
+uses BaseUnix;
+var Info: Stat;
+begin
+  {$if defined(CPUX86_64) or defined(DARWIN)}
+  Halt(1);
+  {$endif}
+  if FpStat('.', Info) <> 0 then Halt(2);
+  WriteLn(FpS_ISDIR(Info.st_mode))
+end.
+"""
+    for mode in ((), ("--separate",)):
+        check(compiler, work, source, "TRUE\n", flags=(*mode, "-UCPUX86_64", "-UDarwin"))
+
+
 def test_unix_stat(compiler, work):
     (work / "link").symlink_to("data")
     check(compiler, work, """

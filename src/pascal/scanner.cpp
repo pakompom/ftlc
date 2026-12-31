@@ -1018,7 +1018,7 @@ struct State {
         defines.try_emplace(mode.delphi ? "fpc_delphi" : "fpc_" + name);
     }
 
-    State(Scanner& s, const Token& at, StringView initial_mode) : scanner(s), unit(*at.file) {
+    State(Scanner& s, const Token& at, bool builtin) : scanner(s), unit(*at.file) {
         for (auto* name : {"fpc", "ftlpas", "endian_little", "fpc_little_endian", "conditionalexpressions"})
             defines.try_emplace(name);
         // Predefined feature symbols.
@@ -1056,7 +1056,11 @@ struct State {
             defines.try_emplace("mswindows");
             defines.try_emplace("windows");
         }
-        dialect(at, fold(initial_mode));
+        // The embedded RTL has a fixed dialect and target ABI. A project can
+        // undefine a CPU symbol to select portable code in its own sources.
+        dialect(at, builtin ? "delphi" : fold(s.options.mode));
+        if (builtin) return;
+        mode.long_strings = s.options.long_strings;
         for (const String& sym : s.options.defines) defines.try_emplace(fold(sym));
         for (const String& sym : s.options.undefines) define(at, fold(sym), false);
     }
@@ -1591,7 +1595,7 @@ struct State {
         error(at, is_directive ? "unterminated compiler directive" : "unterminated Pascal comment");
     }
 
-    void file(const String& path, const String& source, unsigned depth) {
+    void file(const String& path, StringView source, unsigned depth) {
         Input input{scanner.words, arena().make<String>(path), source};
         input.lexical = &lexical;
         if (source.starts_with("\xef\xbb\xbf")) input.pos = 3;
@@ -1666,22 +1670,21 @@ String Scanner::find_unit(const String& name, const String& from, const Vec<Stri
     return {};
 }
 
-Scanned Scanner::scan_text(const String& path, const String& source, StringView dialect, bool long_strings) {
+Scanned Scanner::scan(const String& path, StringView builtin) {
+    String storage;
+    StringView source = builtin;
+    if (builtin.empty()) {
+        auto* bytes = scan_impl::source_file(path, storage);
+        if (!bytes && Quiet::discard) throw Error{};
+        if (!bytes) fatal_printf("cannot read Pascal file '%s'", path.c_str());
+        source = *bytes;
+    }
     Token start;
     start.file = &path;
     start.line = start.column = 1;
-    scan_impl::State state(*this, start, dialect);
-    state.mode.long_strings = long_strings;
+    scan_impl::State state(*this, start, !builtin.empty());
     state.file(path, source, 0);
     return std::move(state.result);
-}
-
-Scanned Scanner::scan(const String& path) {
-    String source;
-    auto* bytes = scan_impl::source_file(path, source);
-    if (!bytes && Quiet::discard) throw Error{};
-    if (!bytes) fatal_printf("cannot read Pascal file '%s'", path.c_str());
-    return scan_text(path, *bytes, options.mode, options.long_strings);
 }
 
 } // namespace Ftl::Pascal

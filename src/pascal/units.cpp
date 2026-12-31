@@ -67,7 +67,7 @@ class Preload {
             bool scanned = false;
             try {
                 Quiet discard(true);
-                unit = file.builtin.empty() ? scanner.scan(file.path) : scanner.scan_text(file.path, String(file.builtin), "delphi");
+                unit = scanner.scan(file.path, file.builtin);
                 follow(file, unit);
                 scanned = true;
             } catch (const Error&) {}
@@ -164,7 +164,7 @@ void Parser::uses() {
                 unit = it != c.units.end() && it->second->path == file ? it->second : c.load(file);
             } else {
                 name = library_name(name);
-                String source(library_unit(name));
+                StringView source = library_unit(name);
                 if (source.empty()) error(*at, "cannot find unit '" + name + "'");
                 it = c.units.find(name);
                 unit = it != c.units.end() ? it->second : c.load("<" + name + ">", source);
@@ -194,7 +194,7 @@ static String unit_prefix(const Module& m) {
 }
 
 // Register interfaces first because implementation dependencies can form cycles.
-Module* Compiler::load(const String& path, const String& builtin) {
+Module* Compiler::load(const String& path, StringView builtin) {
     if (options.verbose) std::fprintf(stderr, "Compiling %s\n", path.c_str());
     Module* m = new Module;
     Scoped restore(*this);
@@ -202,11 +202,8 @@ Module* Compiler::load(const String& path, const String& builtin) {
     modules.emplace_back(m);
     m->builtin = !builtin.empty();
     m->path = path;
-    // Embedded RTL declarations use Delphi syntax and managed strings.
-    // The user's -M switch must not change their types or layout.
     Scanned text;
-    if (!preload || !preload->take(path, text))
-        text = m->builtin ? scanner.scan_text(path, builtin, "delphi") : scanner.scan(path);
+    if (!preload || !preload->take(path, text)) text = scanner.scan(path, builtin);
     m->tokens = std::move(text.tokens);
     m->conditionals = std::move(text.conditionals);
     m->unit_dirs = std::move(text.unit_dirs);
