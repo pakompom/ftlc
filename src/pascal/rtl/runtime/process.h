@@ -17,7 +17,13 @@ PS_RTL int ps_spawn(const PsStr& path, const PsStr& dir, PsOpen<PsStr> args, boo
     posix_spawn_file_actions_t actions;
     int e = posix_spawn_file_actions_init(&actions);
     if (e) return -e;
-    if (dir.size()) e = posix_spawn_file_actions_addchdir_np(&actions, dir.data());
+    if (dir.size()) {
+#if defined(__APPLE__) && !defined(__FTLC__) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ >= 260000
+        e = posix_spawn_file_actions_addchdir(&actions, dir.data());
+#else
+        e = posix_spawn_file_actions_addchdir_np(&actions, dir.data());
+#endif
+    }
     int handles[] = {input, output, error};
     for (int i = 0; i < 3 && !e; ++i)
         if (handles[i] >= 0) e = posix_spawn_file_actions_adddup2(&actions, handles[i], i);
