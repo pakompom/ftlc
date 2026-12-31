@@ -581,7 +581,7 @@ function FileAge(const Name: string; out Value: TDateTime; FollowLink: Boolean =
 function FileExists(const Name: string): Boolean; external name 'ps_file_exists';
 function RenameFile(const OldName,NewName: string): Boolean; external name 'ps_rename_file';
 function DeleteFile(const Name: string): Boolean; external name 'ps_delete_file';
-function GetCurrentDir: string; external name 'ps_current_dir';
+function GetCurrentDir: string;
 function SetCurrentDir(const Path: string): Boolean; external name 'ps_set_current_dir';
 function CreateDir(const Path: string): Boolean; external name 'ps_create_dir';
 function RemoveDir(const Path: string): Boolean; external name 'ps_remove_dir';
@@ -2145,6 +2145,8 @@ begin
   end;
   Result := IncludeTrailingPathDelimiter(Result) + ApplicationName + '/'
 end;
+function GetCurrentDir: string;
+begin GetDir(0,Result) end;
 function FindFirst(const Pattern: string; Attr: Integer; out Entry: TSearchRec): Integer;
 begin
   Entry.FindHandle := OpenSearch(ToSingleByteFileSystemEncodedFileName(Pattern),Attr);

@@ -496,7 +496,10 @@ procedure Truncate(var F: file); iocheck; external name 'ps_truncate';
 procedure MkDir(const Path: AnsiString); iocheck; external name 'ps_mkdir';
 procedure RmDir(const Path: AnsiString); iocheck; external name 'ps_rmdir';
 procedure ChDir(const Path: AnsiString); iocheck; external name 'ps_chdir';
+procedure GetDir(Drive: Byte; var Path: RawByteString); overload;
 procedure GetDir(Drive: Byte; var Path: AnsiString); overload;
+procedure GetDir(Drive: Byte; var Path: UTF8String); overload;
+procedure GetDir(Drive: Byte; var Path: UnicodeString); overload;
 procedure GetDir(Drive: Byte; var Path: ShortString); overload;
 
 type
@@ -711,7 +714,7 @@ begin Result := IInterface(FController)._Release end;
 function TContainedObject.QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl;
 begin if GetInterface(IID,Obj) then Result := S_OK else Result := E_NOINTERFACE end;
 
-function CurrentDir: AnsiString; external name 'ps_current_dir';
+function NativeDir: RawByteString; external name 'ps_current_dir';
 procedure Terminate(Code: Word); external name 'ps_run_error'; noreturn;
 
 const
@@ -980,6 +983,28 @@ begin
   TextRec(F).UTF16Rest[0] := 0
 end;
 
-procedure GetDir(Drive: Byte; var Path: AnsiString); begin Path := CurrentDir end;
-procedure GetDir(Drive: Byte; var Path: ShortString); begin Path := CurrentDir end;
+function CurrentDir: RawByteString;
+begin
+  Result := NativeDir;
+  SetCodePage(Result,DefaultFileSystemCodePage,False)
+end;
+
+{ GetDir uses the RTL filename encoding for every byte string destination. }
+procedure GetDir(Drive: Byte; var Path: RawByteString);
+begin
+  Path := CurrentDir;
+  SetCodePage(Path,DefaultRTLFileSystemCodePage)
+end;
+procedure GetDir(Drive: Byte; var Path: AnsiString);
+begin GetDir(Drive,RawByteString(Path)) end;
+procedure GetDir(Drive: Byte; var Path: UTF8String);
+begin GetDir(Drive,RawByteString(Path)) end;
+procedure GetDir(Drive: Byte; var Path: UnicodeString);
+begin Path := UnicodeString(CurrentDir) end;
+procedure GetDir(Drive: Byte; var Path: ShortString);
+var S: RawByteString;
+begin
+  GetDir(Drive,S);
+  Path := S
+end;
 end.
