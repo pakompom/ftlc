@@ -349,6 +349,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     if (e.is_type && from->kind == Kind::Interface && !cast && t != from)
         return convert(c.interface_value(from, e.origin ? e.origin : pos), t);
     if (e.is_type) {
+        if (cast && from->kind == Kind::Class && t->kind == Kind::Pointer)
+            return result(cpp::cast(t, from->class_table()));
         if (from->kind == Kind::Class && (t->kind == Kind::ClassRef || t == b.ptr)) {
             if (!cast && t != b.ptr && !inherits(from, t->base, binding_limit)) invalid();
             return result(from->class_table());

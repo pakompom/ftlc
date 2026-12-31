@@ -21,6 +21,12 @@ type
   TThreadFunc = function(Parameter: Pointer): PtrInt;
   PRTLEvent = type Pointer;
   PMethod = ^TMethod;
+  PVmt = ^TVmt;
+  TVmt = record
+    vParent: PVmt;
+    function GetMethodTable: Pointer; external name 'ps_method_table';
+    property vMethodTable: Pointer read GetMethodTable;
+  end;
   TMethod = record
     Code: CodePointer;
     Data: Pointer

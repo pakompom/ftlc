@@ -431,3 +431,42 @@ I=20:77 20:77; S=256:12 256:12; K=256:kc 20:2; Ks=256:kb 20:2; D=5:4.5 5:4.5; C=
 8204
 3
 """)
+
+
+def test_published_method_table(compiler, work):
+    check(compiler, work, """
+program Methods;
+{$mode objfpc}{$M+}
+type
+  TBase = class
+  published
+    procedure First;
+  end;
+  TChild = class(TBase)
+  published
+    procedure Second;
+    procedure Third;
+  end;
+  PTable = ^TTable;
+  TTable = {$ifndef FPC_REQUIRES_PROPER_ALIGNMENT}packed{$endif} record
+    Count: Cardinal;
+    Methods: array[0..1] of record
+      Name: PShortString;
+      Code: CodePointer
+    end
+  end;
+procedure TBase.First; begin end;
+procedure TChild.Second; begin end;
+procedure TChild.Third; begin end;
+var C: PVmt; Table: PTable; I: Integer;
+begin
+  C := PVmt(TChild);
+  while C <> nil do begin
+    Table := PTable(C^.vMethodTable);
+    if Table <> nil then
+      for I := 0 to Table^.Count-1 do
+        WriteLn(Table^.Methods[I].Name^,' ',TChild.MethodName(Table^.Methods[I].Code));
+    C := C^.vParent
+  end
+end.
+""", "Second Second\nThird Third\nFirst First\n")

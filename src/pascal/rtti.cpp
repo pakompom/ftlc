@@ -319,13 +319,17 @@ bool Compiler::describes_classes() const { return units.contains("typinfo"); }
 String Compiler::class_info(Type* t, const String& linkage) {
     using namespace rtti;
     String methods, fields, list, out;
+    usize method_count = 0, field_count = 0;
     for (auto* s : t->published) {
         if (s->routine) {
             if (s->routine->constructor || s->routine->destructor || s->routine->class_init) continue;
             if (!s->routine->abstract) reference(s->routine);
-            methods += "{" + quoted(s->at->spelling()) + ",(intptr_t)&" + (s->routine->abstract ? "ps_abstract_error" : s->routine->cpp) + "},";
-        } else if (s->role == Role::Field)
-            fields += "{" + quoted(s->at->spelling()) + ",(intptr_t)__builtin_offsetof(" + t->tag + "," + s->cpp + ")},";
+            ++method_count;
+            methods += "{\"" + counted(s->at->spelling()) + "\",(intptr_t)&" + (s->routine->abstract ? "ps_abstract_error" : s->routine->cpp) + "},";
+        } else if (s->role == Role::Field) {
+            ++field_count;
+            fields += "{\"" + counted(s->at->spelling()) + "\",(intptr_t)__builtin_offsetof(" + t->tag + "," + s->cpp + ")},";
+        }
     }
     if (!describes_classes() && methods.empty() && fields.empty()) return {};
     const Vec<Symbol*> all = describes_classes() ? properties(t) : Vec<Symbol*>();
@@ -345,14 +349,19 @@ String Compiler::class_info(Type* t, const String& linkage) {
                "," + std::to_string(procs) + "," + std::to_string(name.size()) + "," + quoted(name) + "};\n";
         list += "&" + item + ",";
     }
-    auto table = [&](const char* type, const char* suffix, const String& items, const char* end) -> String {
-        if (items.empty()) return "nullptr";
-        out += linkage + type + " " + t->tag + suffix + "[]={" + items + end + "};\n";
-        return t->tag + suffix;
+    auto table = [&](const char* suffix, const String& items, usize count) -> String {
+        if (!count) return "nullptr";
+        String n = std::to_string(count);
+        out += linkage + "const PsPublishedTable<" + n + "> " + t->tag + suffix + "={{" + n + "},{" + items + "}};\n";
+        return "&" + t->tag + suffix;
     };
-    String props = table("const void* const", "_props", list, "");
-    String procs = table("const PsPublished", "_procs", methods, "{}");
-    String places = table("const PsPublished", "_places", fields, "{}");
+    String props = "nullptr";
+    if (!list.empty()) {
+        props = t->tag + "_props";
+        out += linkage + "const void* const " + props + "[]={" + list + "};\n";
+    }
+    String procs = table("_procs", methods, method_count);
+    String places = table("_places", fields, field_count);
     String name = t->at->spelling(), unit = unit_name(t);
     out += linkage + "PsType<" + std::to_string(name.size() + 1) + ",PsClassData<" + std::to_string(unit.size() / 4 + 1) + ">> " + t->tag +
            "_info={nullptr,{15," + std::to_string(name.size()) + "," + quoted(name) + ",{{" + t->vmt() + "," +

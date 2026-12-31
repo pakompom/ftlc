@@ -25,12 +25,22 @@ template<int N> struct PsProperty {
     uint8_t procs, length;
     char name[N];
 };
+// FPC exposes a count followed by name and code pointers. The x86-64
+// table is packed, while AArch64 aligns pointers after the count.
+#if defined(__x86_64__)
+#pragma pack(push,1)
+#endif
 struct PsPublished { const char* name; intptr_t place; };
+struct alignas(alignof(PsPublished)) PsPublishedHeader { uint32_t count; };
+template<int N> struct PsPublishedTable : PsPublishedHeader { PsPublished items[N]; };
+#if defined(__x86_64__)
+#pragma pack(pop)
+#endif
 struct PsClassHeader {
     PsVmt* type;
     PsTypeCell base;
     const void* const* properties;
-    const PsPublished *methods, *fields; // terminated by an empty name
+    const PsPublishedHeader *methods, *fields;
     int32_t own;
     int16_t reserved, count;
 };
@@ -67,11 +77,17 @@ PS_RTL bool ps_same_name(const char* a, const PsStr& b) {
     return !a[i] && i == b.size();
 }
 PS_RTL PsStr ps_unit_name(PsVmt* c) { return PsStr(c->name + strlen(c->name) + 1); }
-PS_RTL const PsPublished* ps_find_published(PsVmt* c, const PsPublished* PsClassHeader::* list, const PsStr& name, const void* place) {
+template<class T> void* ps_method_table(T* vmt) {
+    auto* c = (PsVmt*)vmt;
+    return c->info ? (void*)((PsClassHeader*)ps_type_data(c->info))->methods : nullptr;
+}
+PS_RTL const PsPublished* ps_find_published(PsVmt* c, const PsPublishedHeader* PsClassHeader::* list, const PsStr& name, const void* place) {
     for (; c; c = c->parent) {
-        auto* item = c->info ? ((PsClassHeader*)ps_type_data(c->info))->*list : nullptr;
-        for (; item && item->name; ++item)
-            if (place ? item->place == (intptr_t)place : ps_same_name(item->name, name)) return item;
+        auto* table = c->info ? ((PsClassHeader*)ps_type_data(c->info))->*list : nullptr;
+        if (!table) continue;
+        auto* item = (const PsPublished*)(table + 1);
+        for (uint32_t i = 0; i < table->count; ++i, ++item)
+            if (place ? item->place == (intptr_t)place : ps_same_name(item->name + 1, name)) return item;
     }
     return nullptr;
 }
@@ -81,7 +97,7 @@ template<class S> void* ps_method_address(PsVmt* c, const S& name) {
 }
 PS_RTL PsStr ps_method_name(PsVmt* c, const void* code) {
     auto* item = code ? ps_find_published(c, &PsClassHeader::methods, PsStr(), code) : nullptr;
-    return item ? PsStr(item->name) : PsStr();
+    return item ? PsStr(item->name + 1) : PsStr();
 }
 template<class S> void* ps_field_address(PsObject* obj, const S& name) {
     auto* item = obj ? ps_find_published(obj->vmt, &PsClassHeader::fields, PsStr(name), nullptr) : nullptr;
