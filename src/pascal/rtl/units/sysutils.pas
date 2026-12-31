@@ -84,6 +84,7 @@ type
   public
     class function Default: TEncoding; static;
     class function ANSI: TEncoding; static;
+    class function ASCII: TEncoding; static;
     class function UTF8: TEncoding; static;
     class function Unicode: TEncoding; static;
     class function BigEndianUnicode: TEncoding; static;
@@ -682,12 +683,12 @@ function NextSearch(Handle: Pointer; out Name: string; out Attr: Integer;
                     out Size,Modified: Int64): Integer; external name 'ps_find_next';
 procedure CloseSearch(Handle: Pointer); external name 'ps_find_close';
 var
-  StandardDefault, StandardANSI, StandardUTF8, StandardUnicode, StandardBE, Standard1251, Standard1252: Pointer;
+  StandardDefault, StandardANSI, StandardASCII, StandardUTF8, StandardUnicode, StandardBE, Standard1251, Standard1252: Pointer;
 class function TEncoding.GetEncoding(CodePage: Integer): TEncoding;
 begin
   if CodePage = 0 then CodePage := DefaultSystemCodePage;
   case CodePage of
-    65001, 1200, 1201, 1251, 1252: ;
+    65001, 1200, 1201, 1251, 1252, CP_ASCII: ;
     else raise EEncodingError.Create('Unsupported code page')
   end;
   Result := TEncoding.Create;
@@ -714,6 +715,7 @@ end;
 class function TEncoding.Default: TEncoding;
 begin
   case DefaultSystemCodePage of
+    CP_ASCII: Result := ASCII;
     1251: Result := StandardEncoding(Standard1251,1251);
     1252: Result := StandardEncoding(Standard1252,1252);
     0, 65001: Result := StandardEncoding(StandardDefault,65001);
@@ -722,6 +724,8 @@ begin
 end;
 class function TEncoding.ANSI: TEncoding;
 begin Result := StandardEncoding(StandardANSI,0) end;
+class function TEncoding.ASCII: TEncoding;
+begin Result := StandardEncoding(StandardASCII,CP_ASCII) end;
 class function TEncoding.UTF8: TEncoding;
 begin Result := StandardEncoding(StandardUTF8,65001) end;
 class function TEncoding.Unicode: TEncoding;
@@ -2604,6 +2608,7 @@ initialization
 finalization
   TEncoding(StandardDefault).Free;
   TEncoding(StandardANSI).Free;
+  TEncoding(StandardASCII).Free;
   TEncoding(StandardUTF8).Free;
   TEncoding(StandardUnicode).Free;
   TEncoding(StandardBE).Free;

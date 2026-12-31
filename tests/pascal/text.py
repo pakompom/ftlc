@@ -234,6 +234,27 @@ file:///caf%C3%A9.txt
 """)
 
 
+def test_ascii_encoding(compiler, work):
+    check(compiler, work, """
+program Encoding;
+{$mode objfpc}{$H+}
+uses cwstring, SysUtils;
+var A: TEncoding; W: UnicodeString; B: TBytes;
+begin
+  A := TEncoding.ASCII;
+  WriteLn(A.CodePage, ' ', TEncoding.IsStandardEncoding(A), ' ', Length(A.GetPreamble));
+  W := 'A'#0#127#128;
+  B := A.GetBytes(W);
+  WriteLn(Length(B), ' ', B[0], ' ', B[1], ' ', B[2], ' ', B[3]);
+  B[2] := 255;
+  WriteLn(A.GetString(B) = 'A'#0'??');
+  A := TEncoding.GetEncoding(CP_ASCII);
+  WriteLn(A.CodePage, ' ', TEncoding.IsStandardEncoding(A));
+  A.Free
+end.
+""", "20127 TRUE 0\n4 65 0 127 63\nTRUE\n20127 FALSE\n")
+
+
 def test_mixed_code_pages(compiler, work):
     check(compiler, work, """
 program CodePages;

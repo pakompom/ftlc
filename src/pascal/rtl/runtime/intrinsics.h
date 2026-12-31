@@ -359,7 +359,7 @@ template<class C> void ps_write_text(PsFile& file, const PsText<C>& text, int wi
         }
     }
     uint16_t cp = file.codepage == 65535 ? ps_default_codepage : file.codepage;
-    if (cp != 65001 && cp != 1251 && cp != 1252) { ps_io_fail(106, check); return; }
+    if (cp != 65001 && !ps_single_byte(cp)) { ps_io_fail(106, check); return; }
     PsStr bytes = ps_encode_text(PsWide(text), cp);
     ps_put(file, bytes.data(), bytes.size(), check);
 }
@@ -678,7 +678,7 @@ PS_RTL void ps_read_wide(PsFile& file, char16_t& out, bool multibyte, bool check
     char bytes[4];
     ps_read(file, bytes[0], check);
     unsigned first = (unsigned char)bytes[0];
-    if (file.codepage == 1251 || file.codepage == 1252) {
+    if (ps_single_byte(file.codepage)) {
         out = char16_t(ps_decode_byte(first, file.codepage));
         return;
     }

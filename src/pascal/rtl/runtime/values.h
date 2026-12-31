@@ -45,6 +45,8 @@ uint16_t ps_default_codepage = 65001, ps_unicode_codepage = 1200;
 static uint16_t ps_default_codepage = 65001, ps_unicode_codepage = 1200;
 #endif
 
+inline bool ps_single_byte(uint16_t cp) { return cp == 1251 || cp == 1252 || cp == 20127; }
+
 // Legacy single-byte text can be tagged explicitly while normal source and
 // UTF8Encode results remain UTF-8. Only the non-contiguous ranges need tables.
 PS_LOCAL unsigned ps_decode_byte(unsigned b, uint16_t cp) {
@@ -65,6 +67,7 @@ PS_LOCAL unsigned ps_decode_byte(unsigned b, uint16_t cp) {
         0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0xfffd, 0x017e, 0x0178
     };
     if (b < 128) return b;
+    if (cp == 20127) return '?';
     if (cp == 1251) return b < 192 ? cyrillic[b - 128] : 0x410 + (b - 192);
     return b < 160 ? western[b - 128] : b;
 }
@@ -86,7 +89,7 @@ PS_LOCAL void* ps_value_alloc(intptr_t count, size_t width, size_t overhead) {
 PS_LOCAL unsigned ps_decode(const char* p, intptr_t& i, intptr_t n, uint16_t cp) {
     unsigned first = (unsigned char)p[i++];
     if (first < 128) return first;
-    if (cp == 1251 || cp == 1252) return ps_decode_byte(first, cp);
+    if (ps_single_byte(cp)) return ps_decode_byte(first, cp);
     if (first < 194 || first > 244) return 0xfffd;
     int more = first < 224 ? 1 : first < 240 ? 2 : 3;
     unsigned value = first & (63 >> more);
@@ -412,12 +415,16 @@ PS_LOCAL PsWide ps_int_to_wide(int64_t n) { return ps_format_integer<char16_t>(p
 // Substitute '?' for unrepresentable characters.
 PS_LOCAL PsStr ps_encode_text(const PsWide& text, uint16_t cp) {
     PsStr out;
-    if (cp == 1251 || cp == 1252) {
+    if (ps_single_byte(cp)) {
         intptr_t i = 0, n = 0, size = text.size();
         out.resize(size);
         while (i < size) {
             unsigned c = ps_decode(text.ptr, i, size);
-            unsigned b = c < 128 ? c : 128;
+            if (c < 128 || cp == 20127) {
+                out.ptr[n++] = c < 128 ? char(c) : '?';
+                continue;
+            }
+            unsigned b = 128;
             while (b < 256 && ps_decode_byte(b, cp) != c) ++b;
             out.ptr[n++] = char(b == 256 || c == 0xfffd ? '?' : b);
         }
