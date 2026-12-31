@@ -284,6 +284,8 @@ const
   SecsPerDay = SecsPerHour * HoursPerDay;
   MSecsPerDay = MSecsPerSec * SecsPerDay;
   DateDelta = 693594;
+  MinDateTime: TDateTime = -693593.99999999;
+  MaxDateTime: TDateTime = 2958465.99999999;
   UnixDateDelta = 25569;
   UnixEpoch = 25569.0;
   JulianEpoch = -2415018.5;
@@ -2023,6 +2025,11 @@ begin
 end;
 function Shorter(A, B: Integer): Integer;
 begin if A < B then Result := A else Result := B end;
+procedure CheckDateTime(Value: TDateTime);
+begin
+  if not ((Value >= MinDateTime) and (Value <= MaxDateTime)) then
+    raise EConvertError.Create('Date and time out of range')
+end;
 { After an hour field, m denotes minutes. Separators preserve this context. }
 function DateText(const Fmt: string; Value: TDateTime; const Settings: TFormatSettings;
   Options: TFormatDateTimeOptions; ForceTime: Boolean): string;
@@ -2144,6 +2151,7 @@ var Year,Month,Day,Hour,Minute,Second,MS: Word;
   end;
 
 begin
+  CheckDateTime(Value);
   DecodeDate(Value,Year,Month,Day);
   DecodeTime(Value,Hour,Minute,Second,MS);
   Result := '';
@@ -2349,6 +2357,7 @@ function StrToDateTimeDef(const S: string; Default: TDateTime): TDateTime;
 begin if not TryStrToDateTime(S,Result) then Result := Default end;
 function DateTimeToTimeStamp(Value: TDateTime): TTimeStamp;
 begin
+  CheckDateTime(Value);
   Result.Date := Trunc(Value) + DateDelta;
   Result.Time := Round(Abs(Frac(Value))*MSecsPerDay)
 end;

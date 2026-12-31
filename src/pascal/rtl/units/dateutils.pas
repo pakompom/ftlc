@@ -861,12 +861,13 @@ begin
   if not ReadDigits(Text,I,4,Y) then Exit(False);
   M := 1; D := 1;
   if I<=Length(Text) then begin
-    ExtendedForm := Text[I]='-';
-    if ExtendedForm then Inc(I);
+    ExtendedForm := Text[I] in ['-','/','.'];
+    if ExtendedForm then Inc(I)
+    else if Length(Text)<>8 then Exit(False);
     if not ReadDigits(Text,I,2,M) then Exit(False);
     if I<=Length(Text) then begin
       if ExtendedForm then begin
-        if Text[I]<>'-' then Exit(False);
+        if not (Text[I] in ['-','/','.']) then Exit(False);
         Inc(I)
       end;
       if not ReadDigits(Text,I,2,D) then Exit(False)
@@ -890,7 +891,7 @@ begin
   end;
   if not ReadDigits(Text,I,2,S) or not TryEncodeTime(H,N,S,0,Value) then Exit(False);
   if I<=Length(Text) then begin
-    if (I=Length(Text)) or not (Text[I] in ['.',',']) then Exit(False);
+    if not (Text[I] in ['.',',']) then Exit(False);
     Inc(I);
     UnitSize := OneSecond;
     while I<=Length(Text) do begin
@@ -934,6 +935,7 @@ end;
 function TryISO8601ToDate(const Text: string; out Value: TDateTime; out OffsetHours: Double; ReturnUTC: Boolean): Boolean;
 var I,Offset: Integer; HasTime: Boolean;
 begin
+  OffsetHours := 0;
   HasTime := False;
   I := 1;
   while I<=Length(Text) do begin

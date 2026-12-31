@@ -140,6 +140,41 @@ TRUE FALSE
 """)
 
 
+def test_datetime_conversion_edges(compiler, work):
+    check(compiler, work, """
+program DateEdges;
+{$mode objfpc}{$H+}
+uses SysUtils, DateUtils;
+var
+  Value: TDateTime;
+  Offset: Double;
+  Stamp: TTimeStamp;
+begin
+  Offset := 19;
+  if TryISO8601ToDate('200002',Value,Offset) then Halt(1);
+  WriteLn(Offset:1:0);
+  WriteLn(DateToISO8601(ISO8601ToDate('2000/02/29T17:20:30.+01:30')));
+  WriteLn(DateToISO8601(ISO8601ToDate('2000.02')));
+  Stamp := DateTimeToTimeStamp(EncodeDateTime(1,1,1,18,0,0,0));
+  WriteLn(Stamp.Date,' ',Stamp.Time);
+  try
+    Stamp := DateTimeToTimeStamp(MinDateTime-1);
+    Halt(2)
+  except on E: EConvertError do WriteLn('before') end;
+  try
+    WriteLn(DateTimeToStr(MaxDateTime+1));
+    Halt(3)
+  except on E: EConvertError do WriteLn('after') end
+end.
+""", """0
+2000-02-29T15:50:30.000Z
+2000-02-01T00:00:00.000Z
+1 64800000
+before
+after
+""")
+
+
 def test_iso8601_conversion(compiler, work):
     check(compiler, work, """
 program Dates;
