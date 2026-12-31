@@ -75,6 +75,31 @@ end.
 """, "1 TRUE TRUE\nreleased\n1 TRUE\n")
 
 
+def test_buffered_input(compiler, work):
+    check(compiler, work, """
+program Buffered;
+{$mode objfpc}{$H+}
+uses Classes, BufStream;
+var M: TStringStream; B: TReadBufStream; Text: string;
+begin
+  M := TStringStream.Create('0123456789');
+  M.Position := 1;
+  B := TReadBufStream.Create(M,3);
+  WriteLn(B.ReadByte);
+  WriteLn(B.Position, ' ', B.Size, ' ', M.Position, ' ', B.BufferPos, ' ', B.BufferSize);
+  B.Seek(2,soBeginning);
+  B.Seek(2,soCurrent);
+  SetLength(Text,5);
+  B.ReadBuffer(Text[1],5);
+  WriteLn(Text, ' ', B.Position);
+  WriteLn(B.Read(Text[1],1));
+  try B.Seek(0,soBeginning) except on EStreamError do WriteLn('backwards') end;
+  B.Free;
+  M.Free
+end.
+""", "49\n1 10 4 1 3\n56789 9\n0\nbackwards\n")
+
+
 def test_buffered_output(compiler, work):
     check(compiler, work, """
 program Buffered;

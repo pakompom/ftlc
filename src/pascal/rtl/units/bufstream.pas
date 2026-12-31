@@ -1,26 +1,44 @@
 unit BufStream;
 interface
 uses Classes, SysUtils;
+const DefaultBufferCapacity: Integer = 16;
 type
-  TWriteBufStream = class(TOwnerStream)
+  TBufStream = class(TOwnerStream)
   private
     FData: TBytes;
-    FUsed, FSent: Integer;
+    FUsed, FOffset: Integer;
     FPosition: Int64;
     procedure SetCapacity(Value: Integer);
     function GetCapacity: Integer;
+    function GetBuffer: Pointer;
   protected
     function GetSize: Int64; override;
+    function GetPosition: Int64; override;
+    procedure FillBuffer; virtual;
     procedure FlushBuffer; virtual;
   public
-    constructor Create(ASource: TStream; ACapacity: Integer = 16384);
+    constructor Create(ASource: TStream); overload;
+    constructor Create(ASource: TStream; ACapacity: Integer); overload;
+    property Buffer: Pointer read GetBuffer;
+    property Capacity: Integer read GetCapacity write SetCapacity;
+    property BufferSize: Integer read FUsed;
+    property BufferPos: Integer read FOffset;
+  end;
+
+  TReadBufStream = class(TBufStream)
+  private
+    function Consume(Dest: PByte; Count: Int64): Int64;
+  public
+    function Read(var Buffer; Count: Integer): Integer; override; overload;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override; overload;
+  end;
+
+  TWriteBufStream = class(TBufStream)
+  public
     destructor Destroy; override;
     function Read(var Buffer; Count: Integer): Integer; override;
     function Write(const Buffer; Count: Integer): Integer; override;
     function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override; overload;
-    property Capacity: Integer read GetCapacity write SetCapacity;
-    property BufferSize: Integer read FUsed;
-    property BufferPos: Integer read FSent;
   end;
 
   TBufferedFileStream = class(TFileStream)
@@ -44,34 +62,77 @@ type
   end;
 
 implementation
-constructor TWriteBufStream.Create(ASource: TStream; ACapacity: Integer);
+constructor TBufStream.Create(ASource: TStream);
+begin Create(ASource,DefaultBufferCapacity * 1024) end;
+constructor TBufStream.Create(ASource: TStream; ACapacity: Integer);
 begin
   inherited Create(ASource);
-  if ASource = nil then raise EStreamError.Create('Missing output stream');
+  if ASource = nil then raise EStreamError.Create('Missing source stream');
   SetCapacity(ACapacity)
 end;
-destructor TWriteBufStream.Destroy;
-begin try FlushBuffer finally inherited Destroy end end;
-procedure TWriteBufStream.SetCapacity(Value: Integer);
+procedure TBufStream.SetCapacity(Value: Integer);
 begin
   if (Value <= 0) or (Value < FUsed) then raise EStreamError.Create('Buffer too small');
   SetLength(FData,Value)
 end;
-function TWriteBufStream.GetCapacity: Integer;
+function TBufStream.GetCapacity: Integer;
 begin Result := Length(FData) end;
-function TWriteBufStream.GetSize: Int64;
+function TBufStream.GetBuffer: Pointer;
+begin Result := Pointer(FData) end;
+function TBufStream.GetPosition: Int64;
+begin Result := FPosition end;
+function TBufStream.GetSize: Int64;
 begin Result := FSource.Size end;
-procedure TWriteBufStream.FlushBuffer;
+procedure TBufStream.FillBuffer;
 var N: Integer;
 begin
-  while FSent < FUsed do begin
-    N := FSource.Write(FData[FSent],FUsed-FSent);
+  N := FSource.Read(FData[0],Length(FData));
+  if N < 0 then raise EReadError.Create('Cannot fill input buffer');
+  FUsed := N;
+  FOffset := 0
+end;
+procedure TBufStream.FlushBuffer;
+var N: Integer;
+begin
+  while FOffset < FUsed do begin
+    N := FSource.Write(FData[FOffset],FUsed-FOffset);
     if N <= 0 then raise EWriteError.Create('Cannot flush output buffer');
-    Inc(FSent,N)
+    Inc(FOffset,N)
   end;
   FUsed := 0;
-  FSent := 0
+  FOffset := 0
 end;
+
+function TReadBufStream.Consume(Dest: PByte; Count: Int64): Int64;
+var N: Integer;
+begin
+  Result := 0;
+  while Result < Count do begin
+    if FOffset = FUsed then FillBuffer;
+    N := FUsed - FOffset;
+    if N = 0 then Break;
+    if N > Count - Result then N := Count - Result;
+    if Dest <> nil then Move(FData[FOffset],Dest[Result],N);
+    Inc(FOffset,N);
+    Inc(FPosition,N);
+    Inc(Result,N)
+  end
+end;
+function TReadBufStream.Read(var Buffer; Count: Integer): Integer;
+begin Result := Consume(@Buffer,Count) end;
+function TReadBufStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+var Skip: Int64;
+begin
+  if (Origin = soEnd) or (Offset < 0) then raise EStreamError.Create('Invalid seek');
+  Skip := Offset;
+  if Origin = soBeginning then Dec(Skip,FPosition);
+  if Skip < 0 then raise EStreamError.Create('Cannot seek backwards');
+  if Consume(nil,Skip) <> Skip then raise EReadError.Create('Unexpected end of stream');
+  Result := FPosition
+end;
+
+destructor TWriteBufStream.Destroy;
+begin try FlushBuffer finally inherited Destroy end end;
 function TWriteBufStream.Read(var Buffer; Count: Integer): Integer;
 begin raise EReadError.Create('Cannot read from output buffer') end;
 function TWriteBufStream.Write(const Buffer; Count: Integer): Integer;
