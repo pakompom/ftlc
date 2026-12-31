@@ -750,13 +750,14 @@ begin
 end;
 destructor TThread.Destroy;
 begin
+  if ActiveThread = Self then ActiveThread := nil;
   DisposeThread(FNative);
   inherited Destroy
 end;
 procedure TThread.Run;
 begin
   ActiveThread := Self;
-  try Execute finally ActiveThread := nil end
+  Execute
 end;
 procedure TThread.Start;
 var Pri: Integer;

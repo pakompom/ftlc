@@ -530,6 +530,7 @@ end;
 destructor TWorker.Destroy;
 begin
   if not FreeOnTerminate then Halt(1);
+  if TThread.CurrentThread <> Self then Halt(2);
   if FatalException <> nil then InterlockedIncrement(Errors);
   inherited Destroy;
   InterlockedIncrement(Released)
