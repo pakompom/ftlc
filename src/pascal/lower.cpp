@@ -302,7 +302,9 @@ struct Writer {
             if (s.store) store(*s.store);
             break;
         case Op::Raise:
-            // FPC evaluates the address before constructing the exception.
+            // Evaluate the frame and address before constructing the exception.
+            // The C++ unwinder already tracks the actual stack frames.
+            if (s.args.size() == 3) add("(void)(", cpp::assigned(s.args[2].code), ");");
             if (s.args.size() > 1) add("throw PsException{", cpp::assigned(s.args[1].code), ",", object(s.args[0]), "};");
             else add("throw PsException(", object(s.args[0]), ");");
             break;

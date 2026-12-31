@@ -541,11 +541,13 @@ function Failure: Exception;
 begin Write('exception '); Result := Exception.Create('caller') end;
 function Location: Pointer;
 begin Write('address '); Result := Site end;
+function Caller: Pointer;
+begin Write('frame '); Result := Get_Caller_Frame(Get_Frame) end;
 begin
   if (CaptureBacktrace(0,1,@Site) <> 1) or (Site = nil) then Halt(1);
   try
     try
-      raise Failure at Location
+      raise Failure at Location, Caller
     except
       if ExceptAddr <> Site then Halt(2);
       raise
@@ -554,4 +556,4 @@ begin
     on E: Exception do WriteLn(E.Message,' ',ExceptAddr = Site)
   end
 end.
-""", "address exception caller TRUE\n")
+""", "frame address exception caller TRUE\n")
