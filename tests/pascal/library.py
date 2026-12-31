@@ -358,6 +358,39 @@ end.
 """, "17 42\n")
 
 
+def test_suspended_thread(compiler, work):
+    source = """
+program Deferred;
+{$mode objfpc}
+uses CThreads;
+var A, B, ID, Seen: TThreadID; Runs: LongInt;
+function Worker(Param: Pointer): PtrInt;
+begin
+  Seen := GetCurrentThreadID;
+  InterlockedExchangeAdd(Runs, 1);
+  Result := PtrInt(Param)
+end;
+begin
+  A := BeginThread(@Worker, Pointer(11), ID, True);
+  if (PtrUInt(A) = 0) or (A <> ID) then Halt(1);
+  B := BeginThread(nil, 256*1024, @Worker, Pointer(17),
+                   CREATE_SUSPENDED or STACK_SIZE_PARAM_IS_A_RESERVATION, ID);
+  if (PtrUInt(B) = 0) or (B <> ID) or (A = B) then Halt(2);
+  if KillThread(B) <> 0 then Halt(3);
+  if ResumeThread(A) <> 1 then Halt(4);
+  if ResumeThread(A) = 1 then Halt(5);
+  if (WaitForThreadTerminate(A, 5000) <> 11) or (Seen <> A) then Halt(6);
+  CloseThread(A);
+  A := BeginThread(@Worker, Pointer(23), ID, DefaultStackSize);
+  if (PtrUInt(A) = 0) or (WaitForThreadTerminate(A, 0) <> 23) then Halt(7);
+  CloseThread(A);
+  WriteLn(Runs)
+end.
+"""
+    for flags in [(), ("--separate",)]:
+        check(compiler, work, source, "2\n", flags=flags)
+
+
 def test_raw_thread_exception(compiler, work):
     source = """
 program ThreadError;

@@ -322,6 +322,9 @@ const
   vtInt64 = 16;
   vtQWord = 17;
   vtUnicodeString = 18;
+  DefaultStackSize = 4*1024*1024;
+  CREATE_SUSPENDED = 4;
+  STACK_SIZE_PARAM_IS_A_RESERVATION = $10000;
   CP_ACP = 0;
   CP_OEMCP = 1;
   CP_UTF16 = 1200;
@@ -361,8 +364,15 @@ function Align(Addr: Pointer; Alignment: PtrUInt): Pointer; overload; inline;
 function InitMultiThreading: Boolean; inline;
 function BeginThread(Func: TThreadFunc; Param: Pointer = nil): TThreadHandle; overload;
 function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID): TThreadHandle; overload;
+function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID; const StackSize: SizeUInt): TThreadHandle; overload;
+function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID; Suspended: Boolean;
+  const StackSize: SizeUInt = DefaultStackSize): TThreadHandle; overload;
+function BeginThread(SA: Pointer; StackSize: SizeUInt; Func: TThreadFunc; Param: Pointer;
+  CreationFlags: DWord; var ID: TThreadID): TThreadHandle; overload;
 function WaitForThreadTerminate(Handle: TThreadHandle; TimeoutMs: LongInt): DWord; external name 'ps_join_thread';
+function ResumeThread(Handle: TThreadHandle): DWord; external name 'ps_resume_thread';
 function CloseThread(Handle: TThreadHandle): DWord; inline;
+function KillThread(Handle: TThreadHandle): DWord; external name 'ps_kill_thread';
 procedure ThreadSwitch; external name 'ps_thread_yield';
 function RTLEventCreate: PRTLEvent; external name 'ps_event_create';
 procedure RTLEventDestroy(Event: PRTLEvent); external name 'ps_event_destroy';
@@ -509,17 +519,25 @@ begin
   Result := IsMultiThread;
   if not Result then IsMultiThread := True
 end;
-function StartThread(Func: TThreadFunc; Param: Pointer): TThreadHandle; external name 'ps_begin_thread';
-function BeginThread(Func: TThreadFunc; Param: Pointer): TThreadHandle;
+function StartThread(Func: TThreadFunc; Param: Pointer; StackSize: SizeUInt;
+  Suspended: Boolean): TThreadHandle; external name 'ps_begin_thread';
+function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID; Suspended: Boolean;
+  const StackSize: SizeUInt): TThreadHandle;
 begin
   InitMultiThreading;
-  Result := StartThread(Func, Param)
-end;
-function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID): TThreadHandle;
-begin
-  ID := BeginThread(Func, Param);
+  ID := StartThread(Func, Param, StackSize, Suspended);
   Result := ID
 end;
+function BeginThread(Func: TThreadFunc; Param: Pointer): TThreadHandle;
+var ID: TThreadID;
+begin Result := BeginThread(Func, Param, ID, False) end;
+function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID): TThreadHandle;
+begin Result := BeginThread(Func, Param, ID, False) end;
+function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID; const StackSize: SizeUInt): TThreadHandle;
+begin Result := BeginThread(Func, Param, ID, False, StackSize) end;
+function BeginThread(SA: Pointer; StackSize: SizeUInt; Func: TThreadFunc; Param: Pointer;
+  CreationFlags: DWord; var ID: TThreadID): TThreadHandle;
+begin Result := BeginThread(Func, Param, ID, CreationFlags and CREATE_SUSPENDED <> 0, StackSize) end;
 function CloseThread(Handle: TThreadHandle): DWord;
 begin
   { On Unix, WaitForThreadTerminate joins the thread and releases the handle. }

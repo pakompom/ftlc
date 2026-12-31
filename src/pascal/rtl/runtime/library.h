@@ -685,23 +685,84 @@ void ps_report_exception(const PsException& ex);
 struct PsThreadCall {
     int64_t (*run)(void*);
     void* arg;
+    void* ready;
+    pthread_t id{};
+    PsThreadCall* next = nullptr;
 };
+// Keep native handles valid for joins and GetCurrentThreadID while a new
+// thread waits for ResumeThread. Running threads never enter this list.
+#if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
+extern std::mutex ps_paused_lock;
+extern PsThreadCall* ps_paused;
+#else
+std::mutex ps_paused_lock;
+PsThreadCall* ps_paused = nullptr;
+#endif
 PS_LOCAL void* ps_thread_call(void* p) {
-    auto call = *(PsThreadCall*)p;
-    delete (PsThreadCall*)p;
+    auto* task = (PsThreadCall*)p;
+    if (task->ready) {
+        ps_event_wait(task->ready, -1);
+        ps_event_destroy(task->ready);
+    }
+    auto run = task->run;
+    void* arg = task->arg;
+    delete task;
+    if (!run) return nullptr;
     try {
-        return (void*)(intptr_t)call.run(call.arg);
+        return (void*)(intptr_t)run(arg);
     } catch (const PsException& ex) {
         ps_report_exception(ex);
         ps_halt(217);
     }
 }
-PS_RTL uint64_t ps_begin_thread(int64_t (*run)(void*), void* arg) {
+// Instantiate the pthread_create calls only when used. Taking the entry
+// point's address otherwise retains its callback wrapper in every program.
+template<class F> uint64_t ps_begin_thread(F run, void* arg, uintptr_t stack, bool paused) {
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr)) return 0;
+    if (stack && pthread_attr_setstacksize(&attr, stack)) {
+        pthread_attr_destroy(&attr);
+        return 0;
+    }
+    auto* task = new PsThreadCall{run, arg, paused ? ps_event_create() : nullptr};
     pthread_t id;
-    auto* call = new PsThreadCall{run, arg};
-    if (pthread_create(&id, nullptr, ps_thread_call, call) == 0) return uintptr_t(id);
-    delete call;
-    return 0;
+    int status = pthread_create(&id, &attr, ps_thread_call, task);
+    pthread_attr_destroy(&attr);
+    if (status) {
+        if (task->ready) ps_event_destroy(task->ready);
+        delete task;
+        return 0;
+    }
+    if (paused) {
+        std::lock_guard<std::mutex> guard(ps_paused_lock);
+        task->id = id;
+        task->next = ps_paused;
+        ps_paused = task;
+    }
+    return uintptr_t(id);
+}
+PS_LOCAL bool ps_release_thread(uint64_t id, bool cancel) {
+    std::lock_guard<std::mutex> guard(ps_paused_lock);
+    for (auto** slot = &ps_paused; *slot; slot = &(*slot)->next) {
+        auto* task = *slot;
+        if (uintptr_t(task->id) != id) continue;
+        *slot = task->next;
+        if (cancel) {
+            pthread_detach(task->id);
+            task->run = nullptr;
+        }
+        ps_event_set(task->ready);
+        return true;
+    }
+    return false;
+}
+PS_RTL uint32_t ps_resume_thread(uint64_t id) { return ps_release_thread(id, false) ? 1 : uint32_t(-1); }
+PS_RTL uint32_t ps_kill_thread(uint64_t id) {
+    if (!id) return uint32_t(-1);
+    if (ps_release_thread(id, true)) return 0;
+    int status = pthread_cancel((pthread_t)id);
+    if (!status) pthread_detach((pthread_t)id);
+    return status;
 }
 PS_RTL void ps_thread_yield() { sched_yield(); }
 PS_RTL uint32_t ps_join_thread(uint64_t id, int timeout) {
@@ -780,7 +841,7 @@ PS_RTL void ps_thread_priority(void* state,int value) {
     param.sched_priority=lo+(hi-lo)*value/6;
     pthread_setschedparam(t->id,policy,&param);
 }
-PS_RTL bool ps_thread_start(void* state, PsMethod<void(*)(void*)> run, int priority) {
+template<class F> bool ps_thread_start(void* state, F run, int priority) {
     auto* t=(PsThread*)state;
     std::lock_guard<std::mutex> guard(t->startup);
     if (t->id) return false;
