@@ -746,7 +746,9 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
             Module* m = s->module;
             r->implementation_only = !r->owner && !r->nested && s == m->impl && !m->program && !m->builtin;
             if (r->nested) r->cpp = s->routine->cpp + "_n" + std::to_string(s->routine->children.size());
-            else if (r->owner) r->cpp = routine_name(r->owner->tag + "_f", r->sym);
+            // Generic methods use the specialization prefix even when their
+            // parameters do not mention the type argument.
+            else if (r->owner && !r->instance) r->cpp = routine_name(r->owner->tag + "_f", r->sym);
             else r->cpp = routine_name((names ? names->prefix : m->prefix) + (r->implementation_only ? "p" : "f"), r->sym);
         }
         r->specialization_depth = method_depth + specialization_depth;

@@ -512,6 +512,7 @@ type
   generic TBox<T: class> = class
     V: T;
     generic function Conv<U>(X: U): U;
+    generic function Width<U>: Integer;
   end;
   TO1 = class(TObject) end;
   TOB = specialize TBox<TO1>;
@@ -520,17 +521,20 @@ begin if A > B then Exit(A); Result := B end;
 generic procedure Show<T>(X: T); forward;
 generic procedure Show<T>(X: T);
 begin WriteLn(X) end;
+generic function TBox.Width<U>: Integer;
+begin Result := SizeOf(U) end;
 generic function TBox.Conv<U>(X: U): U;
 begin Result := X end;
 var B: TOB;
 begin
   WriteLn(specialize Max<Integer>(3, 4), MAX(7, 6));
   specialize Show<string>('s'); Show(True);
-  B := TOB.Create; WriteLn(B.specialize conv<Integer>(8)); B.Free
+  B := TOB.Create; WriteLn(B.specialize conv<Integer>(8));
+  WriteLn(B.specialize Width<Byte>, ' ', B.specialize Width<Int64>); B.Free
 end.
 """
     for flags in ((), ("--separate",)):
-        check(compiler, work, source, "47\ns\nTRUE\n8\n", flags=flags)
+        check(compiler, work, source, "47\ns\nTRUE\n8\n1 8\n", flags=flags)
 
 
 def test_specializations_requested_by_bodies(compiler, work):
