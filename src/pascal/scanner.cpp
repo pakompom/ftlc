@@ -1137,15 +1137,41 @@ struct State {
         read_resources(waiting() ? mark(at, Conditional::Resources).resources : result.resources, at, path, *bytes);
     }
 
+    const Lexeme* timestamp(const Token& at, bool date) {
+        std::time_t when = scanner.build_time;
+        std::tm parts;
+        // The driver includes SOURCE_DATE_EPOCH in its command key.
+        if (const char* epoch = std::getenv("SOURCE_DATE_EPOCH")) {
+            const char* end = epoch + std::strlen(epoch);
+            auto parsed = std::from_chars(epoch, end, when);
+            if (parsed.ec != std::errc() || parsed.ptr != end || when < 0 || when > 253402300799LL)
+                error(at, "SOURCE_DATE_EPOCH must be an integer between 0 and 253402300799");
+            gmtime_r(&when, &parts);
+        } else {
+            Track::uncacheable("%DATE% / %TIME%");
+            localtime_r(&when, &parts);
+        }
+        char buf[16];
+        std::strftime(buf, sizeof buf, date ? "%Y/%m/%d" : "%H:%M:%S", &parts);
+        return scanner.words.literal(buf);
+    }
+
     void include(Token at, const String& name, unsigned depth) {
         if (name.empty()) error(at, "expected include filename");
         if (name.front() == '%' && name.back() == '%') {
             String symbol = fold(name);
             at.kind = TK::Text;
             if (symbol == "%fpctargetcpu%" || symbol == "%fpctarget%") at.word = scanner.words.literal(cpu());
-            else if (symbol == "%fpctargetos%") at.word = scanner.words.literal(os());
-            else if (symbol == "%fpcversion%") at.word = scanner.words.literal("FTLPas");
-            else if (symbol == "%file%") at.word = scanner.words.literal(*at.file);
+            else if (symbol == "%fpctargetos%") at.word = scanner.words.literal(target_os_macos ? "Darwin" : "Linux");
+            else if (symbol == "%fpcversion%")
+                at.word = scanner.words.literal(std::to_string(fpc_version) + "." + std::to_string(fpc_release) +
+                                                "." + std::to_string(fpc_patch));
+            else if (symbol == "%date%" || symbol == "%time%") at.word = timestamp(at, symbol == "%date%");
+            else if (symbol == "%currentroutine%") {
+                at.kind = TK::RoutineName;
+                at.word = scanner.words.literal(symbol);
+            } else if (symbol == "%file%")
+                at.word = scanner.words.literal(StringView(*at.file).substr(at.file->rfind('/') + 1));
             else if (symbol == "%line%") at.word = scanner.words.literal(std::to_string(at.line));
             else error(at, "unsupported include variable " + name);
             tokens.push_back(std::move(at));

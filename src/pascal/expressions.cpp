@@ -867,15 +867,23 @@ Expr Parser::primary(Type* expected) {
         e.demand = {0, true, true};
         return e;
     }
+    if (at->kind == TK::RoutineName) {
+        ++pos;
+        if (proc && proc->sym) return c.text(proc->sym->at->spelling());
+        Module* unit = scope->module;
+        if (!unit || unit->program) return c.text("$PASCALMAIN");
+        String name = unit->name;
+        for (char& ch : name) if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
+        bool final = unit->finalization && at >= unit->finalization.begin && at < unit->finalization.end;
+        return c.text("$_" + name + (final ? "_$$_finalize$" : "_$$_init$"));
+    }
     if (at->kind == TK::Text) {
         ++pos;
-        {
         const String& s = at->text();
         if (s.size() != 1) return c.text(s);
         Expr e = ordinal_value(b.ch, u8(s[0]));
         e.text = s;
         return e;
-    }
     }
     if (at->kind == TK::Id) return lookup(next());
     fail("expected expression");

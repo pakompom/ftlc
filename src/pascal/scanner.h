@@ -5,6 +5,7 @@
 #include "support/diag.h"
 
 #include <atomic>
+#include <ctime>
 #include <mutex>
 
 namespace Ftl::Pascal {
@@ -71,7 +72,7 @@ public:
     bool has_identifier(StringView name) const;
 };
 
-enum class TK : u8 { End, Id, Integer, Real, Text, Symbol, Directive };
+enum class TK : u8 { End, Id, Integer, Real, Text, Symbol, Directive, RoutineName };
 struct Token {
     const Lexeme* word = &end_word;
     const String* file = nullptr;
@@ -150,6 +151,7 @@ struct Scanned {
 struct Scanner {
     const Options& options;
     Words words;
+    const std::time_t build_time = std::time(nullptr);
     // Cache directory listings across unit lookups.
     StringMap<StringMap<String>> directories;
     std::mutex directory_lock;

@@ -291,3 +291,27 @@ end.
 """
     check(compiler, work, source, "42\n")
     reject(compiler, work, source.replace("pointertoprocvar+", "pointertoprocvar-"), "incompatible types")
+
+
+def test_include_variables(compiler, work):
+    from unittest.mock import patch
+
+    source = """program Includes;
+const Version = {$i %FPCVERSION%};
+procedure Run;
+const Name = {$i %CurrentRoutine%};
+  procedure Nested;
+  begin WriteLn({$include %currentroutine%}, ' ', Name) end;
+begin Nested end;
+begin
+  WriteLn({$i %DATE%}, ' ', {$i %TIME%});
+  WriteLn({$i %currentroutine%}, ' ', Version);
+  Run;
+  {$i lib/place.inc}
+end.
+"""
+    files = {"lib/place.inc": "WriteLn({$i %file%}, ':', {$i %line%})"}
+    for epoch, stamp in (("0", "1970/01/01 00:00:00"), ("12345678", "1970/05/23 21:21:18")):
+        with patch.dict("os.environ", SOURCE_DATE_EPOCH=epoch):
+            check(compiler, work, source, stamp + "\n$PASCALMAIN 3.3.1\nNested Run\nplace.inc:1\n",
+                  flags=("--separate",), files=files)
