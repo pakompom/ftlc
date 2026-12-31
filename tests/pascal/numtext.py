@@ -447,3 +447,23 @@ begin
   end
 end.
 """, "2 -12 34\n1 8 34\n4 ok 4000000000 15.0!\nbad format\n")
+
+
+def test_strfmt(compiler, work):
+    check(compiler, work, """
+program FormatBuffer;
+{$mode objfpc}{$H+}
+uses SysUtils;
+var B: array[0..63] of AnsiChar; P: PAnsiChar; FS: TFormatSettings;
+begin
+  FS := DefaultFormatSettings;
+  FS.DecimalSeparator := ',';
+  P := StrFmt(@B[0],'%.2x %d',[10,20]);
+  WriteLn(P = PChar(@B[0]), ' ', P);
+  FillChar(B,SizeOf(B),$58);
+  P := StrLFmt(@B[0],3,'%.2f',[4.5],FS);
+  WriteLn(P = PChar(@B[0]), ' ', P, ' ', Ord(B[3]), ' ', B[4]);
+  P := StrLFmt(@B[0],0,'a',[]);
+  WriteLn(P = PChar(@B[0]), ' ', Ord(B[0]))
+end.
+""", "TRUE 0A 20\nTRUE 4,5 0 X\nTRUE 0\n")
