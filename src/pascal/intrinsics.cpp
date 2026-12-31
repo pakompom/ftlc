@@ -275,7 +275,7 @@ struct Builtin {
     Expr io(), halt(), end_of(), heap_status(), random(), str(), val(), close(), open(), text_buffer();
     Expr position(), seek(), transfer(), assertion(), assigned(), size_of(), bit_size_of(), type_info();
     Expr default_value(), bounds(), slice(), bit_scan(), arithmetic_shift(), step_variable(), odd();
-    Expr upcase(), ordinal(), byte_order(), magnitude(), nearest(), real_function();
+    Expr upcase(), ordinal(), half(), byte_order(), magnitude(), nearest(), real_function();
     Expr pointer_storage(), lifetime(), allocate(), free_memory(), reallocate(), move(), fill_or_index();
     Expr compare_memory(), critical_section(), interlocked(), set_member(), set_length();
     Expr set_string(), unique_string(), set_code_page(), copy(), delete_range(), insert();
@@ -617,6 +617,23 @@ Expr Builtin::ordinal() {
     if (step) v = cpp::infix(v, step == 1 ? "+" : "-", cpp::name("1"));
     else if (t->cpp == to->cpp) return pure(to, v);
     return pure(to, cpp::cast(to, v, to->kind != Kind::Bool));
+}
+
+Expr Builtin::half() {
+    if (t->kind == Kind::Proc) {
+        a = p.call(std::move(a), {});
+        t = a.type;
+    }
+    if (t->kind != Kind::Int) error(site(0), "expected an integer value");
+    // There is no ShortInt overload. Sign-extend it to SmallInt before splitting.
+    int bits = t->bytes == 1 && !t->uns ? 8 : t->bytes * 4;
+    Type* out = c.integer(max(1, bits / 8), true);
+    int shift = name == "hi" ? bits : 0;
+    if (a.constant) return ordinal_value(out, (u64(a.value) >> shift) & ((u64{1} << bits) - 1), false);
+    Code part = x;
+    if (shift) part = cpp::infix(x, ">>", cpp::number(cpp::literal_int, shift));
+    else if (bits == 4) part = cpp::infix(x, "&", cpp::name("15"));
+    return pure(out, cpp::cast(out, part));
 }
 
 Expr Builtin::byte_order() {
@@ -994,6 +1011,8 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"chr", {1, 1, PS_CALL(ordinal), unary}},
         {"succ", {1, 1, PS_CALL(ordinal), unary}},
         {"pred", {1, 1, PS_CALL(ordinal), unary}},
+        {"lo", {1, 1, PS_CALL(half), unary}},
+        {"hi", {1, 1, PS_CALL(half), unary}},
         {"ntole", {1, 1, PS_CALL(byte_order)}},
         {"leton", {1, 1, PS_CALL(byte_order)}},
         {"abs", {1, 1, PS_CALL(magnitude), unary_real}},

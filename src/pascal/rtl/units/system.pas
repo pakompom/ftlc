@@ -313,20 +313,6 @@ function BinStr(Value: Int64; Count: Byte): ShortString;
 function StrPas(P: PAnsiChar): ShortString;
 function Space(Count: Byte): ShortString;
 
-function Hi(B: Byte): Byte; overload; inline;
-function Hi(I: SmallInt): Byte; overload; inline;
-function Hi(W: Word): Byte; overload; inline;
-function Hi(L: LongInt): Word; overload; inline;
-function Hi(L: LongWord): Word; overload; inline;
-function Hi(L: Int64): LongWord; overload; inline;
-function Hi(L: QWord): LongWord; overload; inline;
-function Lo(B: Byte): Byte; overload; inline;
-function Lo(I: SmallInt): Byte; overload; inline;
-function Lo(W: Word): Byte; overload; inline;
-function Lo(L: LongInt): Word; overload; inline;
-function Lo(L: LongWord): Word; overload; inline;
-function Lo(L: Int64): LongWord; overload; inline;
-function Lo(L: QWord): LongWord; overload; inline;
 function Swap(X: Word): Word; overload; inline;
 function Swap(X: SmallInt): SmallInt; overload; inline;
 function Swap(X: LongWord): LongWord; overload; inline;
@@ -488,20 +474,6 @@ begin
   FillChar(Result[1], Count, ' ')
 end;
 
-function Hi(B: Byte): Byte; begin Result := B shr 4 end;
-function Hi(I: SmallInt): Byte; begin Result := Byte(Word(I) shr 8) end;
-function Hi(W: Word): Byte; begin Result := Byte(W shr 8) end;
-function Hi(L: LongInt): Word; begin Result := Word(LongWord(L) shr 16) end;
-function Hi(L: LongWord): Word; begin Result := Word(L shr 16) end;
-function Hi(L: Int64): LongWord; begin Result := LongWord(QWord(L) shr 32) end;
-function Hi(L: QWord): LongWord; begin Result := LongWord(L shr 32) end;
-function Lo(B: Byte): Byte; begin Result := B and 15 end;
-function Lo(I: SmallInt): Byte; begin Result := Byte(I) end;
-function Lo(W: Word): Byte; begin Result := Byte(W) end;
-function Lo(L: LongInt): Word; begin Result := Word(L) end;
-function Lo(L: LongWord): Word; begin Result := Word(L) end;
-function Lo(L: Int64): LongWord; begin Result := LongWord(L) end;
-function Lo(L: QWord): LongWord; begin Result := LongWord(L) end;
 function RolByte(X: Byte; Count: Byte): Byte;
 begin Result := Byte((LongWord(X) shl (Count and 7)) or (LongWord(X) shr (-Count and 7))) end;
 function RorByte(X: Byte; Count: Byte): Byte;

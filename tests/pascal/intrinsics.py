@@ -659,3 +659,23 @@ begin
 end;
 begin Run end.
 """, "TRUE14FALSETRUE\n", flags=("-Werror",))
+
+
+def test_integer_halves(compiler, work):
+    check(compiler, work, """
+program Halves;
+{$if not declared(Lo) or not declared(Hi)}{$fatal missing intrinsic}{$endif}
+const Tag = Lo($FFFA); A = Hi(Byte(25)); B = Lo(25);
+      C = Hi(LongWord($12345678)); D = Lo(QWord($123456789A));
+var X: Byte; Y: ShortInt; Z: Int64; N: Integer; F: function: Word;
+function ReadWord: Word;
+begin Inc(N); Result := $1234 end;
+begin
+  WriteLn(Tag, ' ', A, ' ', B, ' ', C, ' ', D);
+  X := $AB; Y := -2; Z := -4;
+  WriteLn(Lo(X), ' ', Hi(X), ' ', Lo(Y), ' ', Hi(Y), ' ', Lo(Z), ' ', Hi(Z));
+  F := ReadWord;
+  WriteLn(Lo(F), ' ', Hi(ReadWord), ' ', N)
+end.
+""", "250 1 25 4660 878082202\n11 10 254 255 4294967292 4294967295\n52 18 2\n")
+    reject(compiler, work, "program bad; begin writeln(Lo('A')) end.", "expected an integer value")

@@ -13,7 +13,8 @@ struct Operands : ConditionOperands {
     bool declared(const String& name) override {
         for (Scope* s = p.scope; s; s = s->parent)
             if (s->lookup(name, p.binding_limit)) return true;
-        return false;
+        // Intrinsics acquire symbols lazily on the first call.
+        return builtin_facts(name) != nullptr;
     }
     i64 value(Vec<Token> expression) override {
         // Preserve token addresses for symbols created during evaluation.
