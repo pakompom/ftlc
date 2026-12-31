@@ -524,7 +524,9 @@ Expr Parser::convert(Expr e, Type* t, bool cast, At site) {
         if (t->base->wide) return result(cpp::cast("char16_t*", cpp::text(wide_literal(utf16_literal(e.text)), Level::Primary)));
         return result(cpp::cast("char*", cpp::text(quoted(e.text), Level::Primary)));
     }
-    if (t->kind == Kind::Pointer && (from->str() || from->array())) {
+    bool handle = from->kind == Kind::String || from->kind == Kind::Dynamic;
+    if ((t->kind == Kind::Pointer && (from->str() || from->array())) ||
+        (cast && handle && t->kind == Kind::Int && t->bytes == type_bytes(b.ptr))) {
         if (!cast && !(from->kind == Kind::Array && from->low == 0 && same_storage(from->base, t->base)) &&
             !(from->kind == Kind::Dynamic && t == b.ptr)) invalid();
         bool chars = from->str() && convert_impl::character_pointer(t) && from->wide == t->base->wide;
@@ -536,7 +538,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast, At site) {
         // Only a matching character pointer needs a terminator for an empty string.
         if (chars) return result(cpp::query(e.code, "data"));
         Code value = cpp::cast(t, cpp::query(e.code, "raw"));
-        if (from->kind == Kind::String || from->kind == Kind::Dynamic) return hard_cast(value);
+        if (handle) return hard_cast(value);
         return result(value);
     }
     // Reinterpret lvalues in place and bit-copy temporaries.

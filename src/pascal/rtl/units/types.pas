@@ -70,6 +70,7 @@ type
   end;
   PRectF = ^TRectF;
   TIntegerDynArray = array of Integer;
+  TSingleDynArray = array of Single;
   TDoubleDynArray = array of Double;
   TByteDynArray = array of Byte;
   TStringDynArray = array of string;

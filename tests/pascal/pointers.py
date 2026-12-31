@@ -515,6 +515,30 @@ end.
     reject(compiler, work, source.replace("Shared := P", "Shared := PByte(P)"), "incompatible types")
 
 
+def test_integer_handle_casts(compiler, work):
+    source = """
+program HandleBits;
+{$mode objfpc}{$H+}
+uses Types;
+var A: TSingleDynArray; S: AnsiString; Saved: PtrUInt;
+function Get: TSingleDynArray;
+begin Result := A end;
+begin
+  S := 'hello';
+  SetLength(A, 1);
+  A[0] := 2.5;
+  Saved := PtrUInt(A);
+  WriteLn(PtrUInt(S) = PtrUInt(@S[1]), ' ', PtrInt(Get) = PtrInt(@A[0]));
+  PtrUInt(A) := 0;
+  WriteLn(Length(A));
+  PtrUInt(A) := Saved;
+  WriteLn(SizeOf(A[0]), ' ', A[0] * 2:0:0)
+end.
+"""
+    check(compiler, work, source, "TRUE TRUE\n0\n4 5\n")
+    reject(compiler, work, source.replace("Saved := PtrUInt(A)", "Saved := DWord(A)"), "incompatible types")
+
+
 def test_string_alias_storage(compiler, work):
     check(compiler, work, """
 program TextAliases;
