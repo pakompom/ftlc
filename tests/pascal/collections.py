@@ -34,7 +34,8 @@ begin
   O.Delete(0); O.Extract(O[0]).Free; O.Free; WriteLn
 end;
 procedure Maps;
-var D: TDictionary<string, Integer>; P: TPair<string, Integer>; K: string; V, Sum, I: Integer; R: TDictionary<TPoint3, string>;
+type TCounts = TDictionary<string, Integer>;
+var D: TCounts; P: TCounts.TDictionaryPair; K: string; V, Sum, I: Integer; R: TDictionary<TPoint3, string>;
   T: TPoint3; OD: TObjectDictionary<Integer, TThing>; H: THashSet<Integer>; N: TDictionary<Integer, Integer>;
 begin
   D := TDictionary<string, Integer>.Create; D.Add('one', 1); D.Add('two', 2); D.AddOrSetValue('one', 11); D['two'] := 22;

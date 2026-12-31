@@ -148,7 +148,8 @@ type
       Hash: Integer;
     end;
   public type
-    TPairEnumerator = class(TEnumerator<TPair<TKey, TValue>>)
+    TDictionaryPair = TPair<TKey, TValue>;
+    TPairEnumerator = class(TEnumerator<TDictionaryPair>)
     private
       FOwner: TDictionary<TKey, TValue>;
       FIndex: Integer;
