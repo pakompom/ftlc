@@ -501,9 +501,11 @@ type
     procedure AddCommaText(const Value: string);
     procedure AddDelimitedText(const Value: string); overload;
     procedure AddDelimitedText(const Value: string; Sep: Char; Strict: Boolean); overload;
-    procedure LoadFromStream(Stream: TStream);
+    procedure LoadFromStream(Stream: TStream); overload; virtual;
+    procedure LoadFromStream(Stream: TStream; AEncoding: TEncoding); overload; virtual;
     procedure SaveToStream(Stream: TStream);
-    procedure LoadFromFile(const FileName: string);
+    procedure LoadFromFile(const FileName: string); overload; virtual;
+    procedure LoadFromFile(const FileName: string; AEncoding: TEncoding); overload; virtual;
     procedure SaveToFile(const FileName: string);
     property Capacity: Integer read GetCapacity write SetCapacity;
     property Count: Integer read GetCount;
@@ -2283,7 +2285,35 @@ procedure TStringList.CustomSort(CompareFn: TStringListSortCompare);
 begin if FSortStyle <> sslAuto then SortItems(CompareFn) end;
 procedure TStringList.Sort;
 begin CustomSort(nil) end;
+procedure DecodeText(var S: string; Encoding: TEncoding);
+var BOM: TEncoding; Skip,N: Integer; Bytes: TBytes;
+begin
+  BOM := nil;
+  if (Length(S) >= 3) and (Ord(S[1]) = $EF) and (Ord(S[2]) = $BB) and (Ord(S[3]) = $BF) then
+    BOM := TEncoding.UTF8
+  else if Length(S) >= 2 then begin
+    if (Ord(S[1]) = $FF) and (Ord(S[2]) = $FE) then BOM := TEncoding.Unicode
+    else if (Ord(S[1]) = $FE) and (Ord(S[2]) = $FF) then BOM := TEncoding.BigEndianUnicode
+  end;
+  if Encoding = nil then Encoding := BOM;
+  if Encoding = nil then Exit;
+  Skip := 0;
+  if (BOM <> nil) and (Encoding.CodePage = BOM.CodePage) then
+    if BOM.CodePage = 65001 then Skip := 3 else Skip := 2;
+  if (Encoding.CodePage = 0) or (Encoding.CodePage = DefaultSystemCodePage) then begin
+    if Skip > 0 then Delete(S,1,Skip);
+    Exit
+  end;
+  N := Length(S)-Skip;
+  SetLength(Bytes,N);
+  if N > 0 then Move(S[Skip+1],Bytes[0],N);
+  S := Encoding.GetAnsiString(Bytes)
+end;
+
 procedure TStrings.LoadFromStream(Stream: TStream);
+begin LoadFromStream(Stream,nil) end;
+
+procedure TStrings.LoadFromStream(Stream: TStream; AEncoding: TEncoding);
 var S: string; Remaining,Used: Int64; N: Integer;
 begin
   try Remaining := Stream.Size - Stream.Position
@@ -2305,6 +2335,7 @@ begin
     SetLength(S,Remaining);
     Stream.ReadBuffer(S[1],Length(S))
   end;
+  DecodeText(S,AEncoding);
   SetTextStr(S)
 end;
 procedure TStrings.SaveToStream(Stream: TStream);
@@ -2314,10 +2345,12 @@ begin
   if Length(S) > 0 then Stream.WriteBuffer(S[1],Length(S))
 end;
 procedure TStrings.LoadFromFile(const FileName: string);
+begin LoadFromFile(FileName,nil) end;
+procedure TStrings.LoadFromFile(const FileName: string; AEncoding: TEncoding);
 var Stream: TFileStream;
 begin
   Stream := TFileStream.Create(FileName,fmOpenRead or fmShareDenyNone);
-  try LoadFromStream(Stream) finally Stream.Free end
+  try LoadFromStream(Stream,AEncoding) finally Stream.Free end
 end;
 procedure TStrings.SaveToFile(const FileName: string);
 var Stream: TFileStream;

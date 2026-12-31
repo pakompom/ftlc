@@ -80,6 +80,7 @@ type
     function Decode(const B: TBytes; Index, Count: Integer): AnsiString;
   public
     class function Default: TEncoding; static;
+    class function ANSI: TEncoding; static;
     class function UTF8: TEncoding; static;
     class function Unicode: TEncoding; static;
     class function BigEndianUnicode: TEncoding; static;
@@ -635,7 +636,7 @@ function NextSearch(Handle: Pointer; out Name: string; out Attr: Integer;
                     out Size,Modified: Int64): Integer; external name 'ps_find_next';
 procedure CloseSearch(Handle: Pointer); external name 'ps_find_close';
 var
-  StandardDefault, StandardUTF8, StandardUnicode, StandardBE, Standard1251, Standard1252: Pointer;
+  StandardDefault, StandardANSI, StandardUTF8, StandardUnicode, StandardBE, Standard1251, Standard1252: Pointer;
 class function TEncoding.GetEncoding(CodePage: Integer): TEncoding;
 begin
   if CodePage = 0 then CodePage := DefaultSystemCodePage;
@@ -655,7 +656,8 @@ var Existing: Pointer;
 begin
   Result := TEncoding(InterlockedCompareExchange(Slot,nil,nil));
   if Result <> nil then Exit;
-  Result := TEncoding.GetEncoding(Code);
+  Result := TEncoding.Create;
+  Result.FCodePage := Code;
   Result.FStandard := True;
   Existing := InterlockedCompareExchange(Slot,Pointer(Result),nil);
   if Existing <> nil then begin
@@ -672,6 +674,8 @@ begin
     else raise EEncodingError.Create('Unsupported default code page')
   end
 end;
+class function TEncoding.ANSI: TEncoding;
+begin Result := StandardEncoding(StandardANSI,0) end;
 class function TEncoding.UTF8: TEncoding;
 begin Result := StandardEncoding(StandardUTF8,65001) end;
 class function TEncoding.Unicode: TEncoding;
@@ -2385,6 +2389,7 @@ initialization
   BackTraceStrFunc := @SysBackTraceStr;
 finalization
   TEncoding(StandardDefault).Free;
+  TEncoding(StandardANSI).Free;
   TEncoding(StandardUTF8).Free;
   TEncoding(StandardUnicode).Free;
   TEncoding(StandardBE).Free;

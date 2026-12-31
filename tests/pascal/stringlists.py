@@ -250,3 +250,34 @@ end.
      "comment Key\n"
      "No name=value pair at position 2\n"
      "Key:replaced,comment,id:7\n")
+
+
+def test_strings_encoding(compiler, work):
+    for flags in ((), ("--separate",)):
+        check(compiler, work, """
+program LoadStrings;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes;
+var S: TStringList; M: TMemoryStream; Data: string;
+begin
+  S := TStringList.Create;
+  M := TMemoryStream.Create;
+  Data := #$EF#$BB#$BF'abc';
+  M.WriteBuffer(Data[1],Length(Data));
+  M.SaveToFile('text.txt');
+  S.LoadFromFile('text.txt',TEncoding.ANSI);
+  WriteLn(Length(S[0]),' ',Ord(S[0][1]));
+  S.LoadFromFile('text.txt',TEncoding.UTF8);
+  WriteLn(S[0]);
+  M.Clear;
+  Data := #$FF#$FE'a'#0#10#0'b'#0;
+  M.WriteBuffer(Data[1],Length(Data));
+  M.Position := 0;
+  S.LoadFromStream(M);
+  WriteLn(S.Count,' ',S[0],S[1]);
+  M.Position := 2;
+  S.LoadFromStream(M,TEncoding.Unicode);
+  WriteLn(S.Count,' ',S[0],S[1]);
+  S.Free; M.Free
+end.
+""", "6 239\nabc\n2 ab\n2 ab\n", flags=flags)
