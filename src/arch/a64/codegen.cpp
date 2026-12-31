@@ -923,7 +923,15 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 return b->cold || (b->hint_cold && b->loop_depth > 0) || (!b->insts.empty() && b->insts.back()->op == Op::Unreachable);
             };
             std::stable_partition(f_.blocks.begin() + 1, f_.blocks.end(), [&](const Block* b) {
-                return !rare(b) && !(b->insts.size() == 1 && b->preds.size() == 1 && b->insts[0]->op == Op::Br && rare(b->preds[0]));
+                if (rare(b)) return false;
+                if (b->insts.size() != 1 || b->preds.size() != 1 || b->insts[0]->op != Op::Br) return true;
+                const Block* p = b->preds[0];
+                if (rare(p)) return false;
+                // Move split side exits and their register restores past the
+                // loop so the forward path can fall through after a call.
+                if (b->count || p->succs.size() != 2 || p->loop_depth <= b->loop_depth) return true;
+                const Block* next = p->succs[0] == b ? p->succs[1] : p->succs[0];
+                return next->insts.size() <= 1 || next->rpo <= p->rpo || next->loop_depth < p->loop_depth;
             });
         }
         number_blocks(f_);

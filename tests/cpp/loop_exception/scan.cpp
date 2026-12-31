@@ -35,7 +35,25 @@ extern "C" __attribute__((noinline)) int count(Span* s, int n) {
     return total;
 }
 
+int partial_sum(int limit) {
+    int result = 0;
+    struct Save {
+        int& out;
+        int total = 0;
+        ~Save() { out = total; }
+    };
+    try {
+        Save s{result};
+        for (int i = 1; i <= 8; i += 2) {
+            s.total += check(limit - i);
+            s.total += check(limit - i - 1);
+        }
+    } catch (int) {}
+    return result;
+}
+
 int main(int argc, char**) {
+    if (partial_sum(8) != 28 || partial_sum(4) != 6 || partial_sum(5) != 10) return 6;
     int a[] = {2, 3, 7, -4};
     Span s{a, 4};
     Node last{nullptr, 4}, first{&last, 0};
