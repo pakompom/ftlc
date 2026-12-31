@@ -63,7 +63,7 @@ begin
   Q := TQueue<string>.Create; for I := 1 to 5 do Q.Enqueue(IntToStr(I)); Write(Q.Dequeue, Q.Dequeue);
   for I := 6 to 12 do Q.Enqueue(IntToStr(I)); for T in Q do Write(' ', T); WriteLn(' ', Q.Peek, Q.Count); Q.Free;
   S := TStack<Integer>.Create; S.Push(1); S.Push(2); Write(S.Pop, S.Peek, S.Pop);
-  try S.Pop except on E: EListError do WriteLn(E.Message) end; S.Free;
+  try S.Pop except on E: EArgumentOutOfRangeException do WriteLn(E.Message) end; S.Free;
   A := TArray<string>.Create('c', 'b', 'a'); TArray.Sort<string>(A); WriteLn(A[0], A[1], A[2], TArray.BinarySearch<string>(A, 'b', I), I)
 end;
 begin Lists; Maps; Queues end.
@@ -87,7 +87,7 @@ p
 TRUEFALSETRUE1
 3334 3334
 12 3 4 5 6 7 8 9 10 11 12 310
-211Unbalanced stack or queue operation
+211Argument out of range
 abcTRUE1
 """
     for flags in BOTH:
@@ -382,3 +382,46 @@ end.
 1TRUETRUE
 000
 """, flags=flags)
+
+
+def test_object_queues_and_stacks(compiler, work):
+    source = """
+program Ownership;
+{$mode delphi}
+uses SysUtils, Generics.Collections;
+type
+  TItem = class
+    Id: Integer;
+    constructor Create(N: Integer);
+    destructor Destroy; override;
+  end;
+constructor TItem.Create(N: Integer); begin Id := N end;
+destructor TItem.Destroy; begin Write('~', Id); inherited end;
+var Q: TObjectQueue<TItem>; S: TObjectStack<TItem>; V: TItem;
+begin
+  Q := TObjectQueue<TItem>.Create;
+  Q.Enqueue(TItem.Create(1));
+  Q.Enqueue(TItem.Create(2));
+  Q.Enqueue(TItem.Create(3));
+  Q.Dequeue;
+  Q.Enqueue(TItem.Create(4));
+  Q.Enqueue(TItem.Create(5));
+  S := TObjectStack<TItem>.Create(Q, False);
+  WriteLn(':', S.Peek.Id, Q.Peek.Id);
+  S.Pop;
+  S.Free;
+  V := Q.Extract;
+  Q.Free;
+  WriteLn(':', V.Id);
+  S := TObjectStack<TItem>.Create;
+  S.Push(V);
+  S.Push(TItem.Create(6));
+  S.Push(TItem.Create(7));
+  S.Pop;
+  S.Clear;
+  S.Free;
+  WriteLn
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "~1:52\n~3~4~5:2\n~7~6~2\n", flags=flags)

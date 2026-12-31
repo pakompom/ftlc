@@ -44,6 +44,7 @@ type
   private
     FItems: TArray<T>;
     FHead, FCount: Integer; // circular buffer for queues
+    FOwnsObjects: Boolean; // only the object containers expose this flag
     FOnNotify: TCollectionNotifyEvent<T>;
     function GetCapacity: Integer;
     procedure SetCapacity(Value: Integer);
@@ -53,8 +54,11 @@ type
     function DoGetEnumerator: TEnumerator<T>; override;
     procedure Notify(const Item: T; Action: TCollectionNotification); virtual;
   public
+    constructor Create; overload;
+    constructor Create(Collection: TEnumerable<T>); overload;
+    function ToArray: TArray<T>; override;
     destructor Destroy; override;
-    procedure Clear;
+    procedure Clear; virtual;
     procedure TrimExcess;
     property Count: Integer read FCount;
     property Capacity: Integer read GetCapacity write SetCapacity;
@@ -109,13 +113,10 @@ type
     property List: TArray<T> read FItems;
   end;
   TObjectList<T: class> = class(TList<T>)
-  private
-    FOwnsObjects: Boolean;
-  protected
-    procedure Notify(const Item: T; Action: TCollectionNotification); override;
   public
     constructor Create(AOwnsObjects: Boolean = True); overload;
     constructor Create(const AComparer: IComparer<T>; AOwnsObjects: Boolean = True); overload;
+    constructor Create(Collection: TEnumerable<T>; AOwnsObjects: Boolean = True); overload;
     property OwnsObjects: Boolean read FOwnsObjects write FOwnsObjects;
   end;
 
@@ -128,14 +129,28 @@ type
     function Extract: T;
     function Peek: T;
   end;
+  TObjectQueue<T: class> = class(TQueue<T>)
+  public
+    constructor Create(AOwnsObjects: Boolean = True); overload;
+    constructor Create(Collection: TEnumerable<T>; AOwnsObjects: Boolean = True); overload;
+    procedure Dequeue;
+    property OwnsObjects: Boolean read FOwnsObjects write FOwnsObjects;
+  end;
   TStack<T> = class(TItems<T>)
   private
     function Take(Action: TCollectionNotification): T;
   public
+    procedure Clear; override;
     procedure Push(const Value: T);
     function Pop: T;
     function Extract: T;
     function Peek: T;
+  end;
+  TObjectStack<T: class> = class(TStack<T>)
+  public
+    constructor Create(AOwnsObjects: Boolean = True); overload;
+    constructor Create(Collection: TEnumerable<T>; AOwnsObjects: Boolean = True); overload;
+    property OwnsObjects: Boolean read FOwnsObjects write FOwnsObjects;
   end;
 
   TEmptyRecord = record end;
@@ -291,8 +306,6 @@ implementation
 procedure MoveItems(Items: Pointer; Size, Source, Dest, Count: NativeInt); external name 'ps_move_items';
 procedure IndexError;
 begin raise EArgumentOutOfRangeException.Create('Argument out of range') end;
-procedure EmptyError;
-begin raise EListError.Create('Unbalanced stack or queue operation') end;
 procedure DuplicateError;
 begin raise EListError.Create('Duplicates not allowed') end;
 procedure MissingError;
@@ -392,6 +405,21 @@ begin
   SetLength(Result, Used)
 end;
 
+constructor TItems<T>.Create;
+begin inherited Create end;
+constructor TItems<T>.Create(Collection: TEnumerable<T>);
+begin
+  inherited Create;
+  FItems := Collection.ToArray;
+  FCount := Length(FItems)
+end;
+function TItems<T>.ToArray: TArray<T>;
+var I: Integer;
+begin
+  if FHead = 0 then Exit(Copy(FItems, 0, FCount));
+  SetLength(Result, FCount);
+  for I := 0 to FCount - 1 do Result[I] := FItems[Slot(I)]
+end;
 destructor TItems<T>.Destroy;
 begin
   Clear;
@@ -426,7 +454,8 @@ begin
 end;
 procedure TItems<T>.Notify(const Item: T; Action: TCollectionNotification);
 begin
-  if Assigned(FOnNotify) then FOnNotify(Self, Item, Action)
+  if Assigned(FOnNotify) then FOnNotify(Self, Item, Action);
+  if (Action = cnRemoved) and FOwnsObjects then FreeItem(Item)
 end;
 procedure TItems<T>.Clear;
 var Old: TArray<T>; I, Next, Total: Integer;
@@ -469,10 +498,7 @@ begin
   FComparer := AComparer
 end;
 constructor TList<T>.Create(Collection: TEnumerable<T>);
-begin
-  inherited Create;
-  AddRange(Collection)
-end;
+begin inherited Create(Collection) end;
 procedure TList<T>.CheckIndex(Index: Integer);
 begin
   if (Index < 0) or (Index >= FCount) then IndexError
@@ -636,11 +662,25 @@ begin
   inherited Create(AComparer);
   FOwnsObjects := AOwnsObjects
 end;
-procedure TObjectList<T>.Notify(const Item: T; Action: TCollectionNotification);
+constructor TObjectList<T>.Create(Collection: TEnumerable<T>; AOwnsObjects: Boolean);
 begin
-  inherited Notify(Item, Action);
-  if FOwnsObjects and (Action = cnRemoved) then TObject(Item).Free
+  inherited Create(Collection);
+  FOwnsObjects := AOwnsObjects
 end;
+
+constructor TObjectQueue<T>.Create(AOwnsObjects: Boolean);
+begin
+  inherited Create;
+  FOwnsObjects := AOwnsObjects
+end;
+constructor TObjectQueue<T>.Create(Collection: TEnumerable<T>; AOwnsObjects: Boolean);
+begin
+  inherited Create(Collection);
+  FOwnsObjects := AOwnsObjects
+end;
+
+procedure TObjectQueue<T>.Dequeue;
+begin inherited Dequeue end;
 
 procedure TQueue<T>.Enqueue(const Value: T);
 begin
@@ -663,8 +703,31 @@ function TQueue<T>.Extract: T;
 begin Result := Take(cnExtracted) end;
 function TQueue<T>.Peek: T;
 begin
-  if FCount = 0 then EmptyError;
+  if FCount = 0 then IndexError;
   Result := FItems[FHead]
+end;
+constructor TObjectStack<T>.Create(AOwnsObjects: Boolean);
+begin
+  inherited Create;
+  FOwnsObjects := AOwnsObjects
+end;
+constructor TObjectStack<T>.Create(Collection: TEnumerable<T>; AOwnsObjects: Boolean);
+begin
+  inherited Create(Collection);
+  FOwnsObjects := AOwnsObjects
+end;
+
+procedure TStack<T>.Clear;
+var Old: TArray<T>; I: Integer;
+begin
+  Old := FItems;
+  FItems := nil;
+  I := FCount;
+  FCount := 0;
+  while I > 0 do begin
+    Dec(I);
+    Notify(Old[I], cnRemoved)
+  end
 end;
 procedure TStack<T>.Push(const Value: T);
 begin
@@ -686,7 +749,7 @@ function TStack<T>.Extract: T;
 begin Result := Take(cnExtracted) end;
 function TStack<T>.Peek: T;
 begin
-  if FCount = 0 then EmptyError;
+  if FCount = 0 then IndexError;
   Result := FItems[FCount - 1]
 end;
 
