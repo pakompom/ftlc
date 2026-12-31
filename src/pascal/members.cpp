@@ -277,6 +277,11 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
     }
     if (!type) {
         type = p.c.type(k, id);
+        // Array and pointer types can capture the representation before an interface is complete.
+        if (k == Kind::Interface && keyword->mode.raw_interfaces) {
+            type->raw_interface = true;
+            type->cpp = "PsRawInterface";
+        }
         if (named) {
             type->name = named->text();
             Symbol* binding = p.scope->local(type->name);
@@ -323,10 +328,7 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         p.scope->helpers.push_back({type, p.c.binding_limit()});
     }
     if (k == Kind::Class && type != p.b.object) type->base = p.b.object;
-    if (k == Kind::Interface && keyword->mode.raw_interfaces) {
-        type->raw_interface = true;
-        type->cpp = "PsRawInterface";
-    } else if (k == Kind::Interface) {
+    if (k == Kind::Interface && !type->raw_interface) {
         type->base = p.b.iinterface; // null when declaring IInterface itself
     }
     if (keyword->text() == "objcclass") {

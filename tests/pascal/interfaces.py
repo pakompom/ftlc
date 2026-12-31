@@ -528,3 +528,31 @@ var A: IUnknown;
           "".join(f"  V{i} := {i}; A := Make(V{i}); A := nil; Write({i}, ' ');\n" for i in count) +
           "end;\nbegin Run end.\n",
           "".join(f"{-i} {i} " for i in count))
+
+
+def test_corba_forward_array(compiler, work):
+    check(compiler, work, """
+program CorbaForward;
+{$mode objfpc}{$interfaces corba}
+type
+  IEntry = interface;
+  TEntries = array of IEntry;
+  IEntry = interface
+    function Number: Integer;
+  end;
+  TEntry = class(TObject,IEntry)
+    function Number: Integer;
+  end;
+function TEntry.Number: Integer;
+begin Result := 31 end;
+procedure AssignEntry(out V: IEntry; E: TEntry);
+begin V := E end;
+var A: TEntries; Entry:TEntry;
+begin
+  Entry := TEntry.Create;
+  SetLength(A,1);
+  AssignEntry(A[0],Entry);
+  WriteLn(A[0].Number);
+  Entry.Free
+end.
+""", "31\n", flags=("--separate",))
