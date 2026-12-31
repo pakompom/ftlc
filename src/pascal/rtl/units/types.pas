@@ -33,6 +33,7 @@ type
     constructor Create(ALeft,ATop,ARight,ABottom: Integer); overload;
     constructor Create(P1,P2: TPoint; Normalize: Boolean = False); overload;
     function IsEmpty: Boolean;
+    function IntersectsWith(const R: TRect): Boolean;
     function CenterPoint: TPoint;
     procedure NormalizeRect;
     procedure Intersect(const R: TRect); overload;
@@ -55,6 +56,7 @@ type
   PRect = ^TRect;
   TRectF = record
     class operator Implicit(const R: TRect): TRectF; inline;
+    procedure Offset(DX,DY: Single);
     function GetWidth: Single;
     function GetHeight: Single;
     procedure SetWidth(V: Single);
@@ -123,6 +125,13 @@ class operator TRect.Equal(const A,B: TRect): Boolean;
 begin Result := (A.TopLeft = B.TopLeft) and (A.BottomRight = B.BottomRight) end;
 function TRect.IsEmpty: Boolean;
 begin Result := (Right<=Left) or (Bottom<=Top) end;
+function TRect.IntersectsWith(const R: TRect): Boolean;
+begin Result := IntersectRect(Self,R) end;
+procedure TRectF.Offset(DX,DY: Single);
+begin
+  Left := Left + DX; Top := Top + DY;
+  Right := Right + DX; Bottom := Bottom + DY
+end;
 procedure TRect.NormalizeRect;
 var V: Integer;
 begin

@@ -527,7 +527,10 @@ begin
   S := TRect.Intersect(R, TRect.Create(0, 0, 10, 10));
   S.Union(Rect(2, 7, 11, 12));
   WriteLn(S.Left, ' ', S.Top, ' ', S.Right, ' ', S.Bottom);
+  if not R.IntersectsWith(S) or R.IntersectsWith(Rect(15, 5, 16, 8)) then Halt(1);
   F := S;
+  F.Offset(1.5, 2);
+  if (F.Left <> 2.5) or (F.Bottom <> 14) then Halt(2);
   F.Width := 6;
   D := Size(Round(F.Width), Round(F.Height));
   WriteLn(D.cx, ' ', D.cy)
