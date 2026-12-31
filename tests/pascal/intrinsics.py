@@ -680,6 +680,32 @@ end.
 """, "TRUE FALSE\ntkFloat TDistinct\nTPoint LongInt\ntkPointer\ntkInteger $void 0\n")
 
 
+def test_utf8_codepoint_length(compiler, work):
+    check(compiler, work, """
+program PointLen;
+{$mode objfpc}{$H+}
+procedure Check(const S: RawByteString);
+var P: PAnsiChar;
+begin
+  P := PAnsiChar(S);
+  WriteLn(Utf8CodePointLen(P,Length(S),False), ' ', Utf8CodePointLen(P,Length(S),True))
+end;
+begin
+  Check('');
+  Check(#0);
+  Check('e'#$cc#$81#$e2#$83#$a3'!');
+  Check(#$e0#$a4#$95#$e0#$a4#$be);
+  Check(#$f0#$9f#$91#$8d'B');
+  Check(#$c2#$a2#$cc);
+  Check(#$f0#$90);
+  Check(#$f0#$90'x');
+  Check(#$e0#$80#$80);
+  Check(#$f4#$90#$80#$80);
+  Check(#$80)
+end.
+""", "0 0\n1 1\n1 6\n3 6\n4 4\n2 0\n0 0\n-3 -3\n-3 -3\n-4 -4\n-1 -1\n")
+
+
 def test_utf8_pointer_conversions(compiler, work):
     check(compiler, work, """
 program Convert;

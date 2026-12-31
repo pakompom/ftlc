@@ -472,6 +472,7 @@ function LowerCase(C: AnsiChar): AnsiChar; overload;
 function LowerCase(C: WideChar): WideChar; overload; external name 'ps_wide_lower_char';
 function ShortCompareText(const A, B: ShortString): SizeInt;
 function LowerCase(const S: UnicodeString): UnicodeString; overload; external name 'ps_wide_lower';
+function Utf8CodePointLen(P: PAnsiChar; MaxLookAhead: SizeInt; IncludeCombiningDiacriticalMarks: Boolean): SizeInt;
 function UTF8ToString(const S: AnsiString): UnicodeString;
 function UTF8ToAnsi(const S: AnsiString): AnsiString;
 function AnsiToUtf8(const S: AnsiString): AnsiString;
@@ -892,6 +893,109 @@ begin
       if Result <> 0 then Exit
     end;
   Result := Length(A) - Length(B)
+end;
+function Utf8CodePointLen(P: PAnsiChar; MaxLookAhead: SizeInt; IncludeCombiningDiacriticalMarks: Boolean): SizeInt;
+const
+  { Alternating start and end offsets of Unicode 16.0.0 Mark ranges (Mn, Mc, Me). }
+  MarkEdges: array[0..641] of Cardinal = (
+    $300,$370,$483,$48A,$591,$5BE,$5BF,$5C0,$5C1,$5C3,$5C4,$5C6,
+    $5C7,$5C8,$610,$61B,$64B,$660,$670,$671,$6D6,$6DD,$6DF,$6E5,
+    $6E7,$6E9,$6EA,$6EE,$711,$712,$730,$74B,$7A6,$7B1,$7EB,$7F4,
+    $7FD,$7FE,$816,$81A,$81B,$824,$825,$828,$829,$82E,$859,$85C,
+    $897,$8A0,$8CA,$8E2,$8E3,$904,$93A,$93D,$93E,$950,$951,$958,
+    $962,$964,$981,$984,$9BC,$9BD,$9BE,$9C5,$9C7,$9C9,$9CB,$9CE,
+    $9D7,$9D8,$9E2,$9E4,$9FE,$9FF,$A01,$A04,$A3C,$A3D,$A3E,$A43,
+    $A47,$A49,$A4B,$A4E,$A51,$A52,$A70,$A72,$A75,$A76,$A81,$A84,
+    $ABC,$ABD,$ABE,$AC6,$AC7,$ACA,$ACB,$ACE,$AE2,$AE4,$AFA,$B00,
+    $B01,$B04,$B3C,$B3D,$B3E,$B45,$B47,$B49,$B4B,$B4E,$B55,$B58,
+    $B62,$B64,$B82,$B83,$BBE,$BC3,$BC6,$BC9,$BCA,$BCE,$BD7,$BD8,
+    $C00,$C05,$C3C,$C3D,$C3E,$C45,$C46,$C49,$C4A,$C4E,$C55,$C57,
+    $C62,$C64,$C81,$C84,$CBC,$CBD,$CBE,$CC5,$CC6,$CC9,$CCA,$CCE,
+    $CD5,$CD7,$CE2,$CE4,$CF3,$CF4,$D00,$D04,$D3B,$D3D,$D3E,$D45,
+    $D46,$D49,$D4A,$D4E,$D57,$D58,$D62,$D64,$D81,$D84,$DCA,$DCB,
+    $DCF,$DD5,$DD6,$DD7,$DD8,$DE0,$DF2,$DF4,$E31,$E32,$E34,$E3B,
+    $E47,$E4F,$EB1,$EB2,$EB4,$EBD,$EC8,$ECF,$F18,$F1A,$F35,$F36,
+    $F37,$F38,$F39,$F3A,$F3E,$F40,$F71,$F85,$F86,$F88,$F8D,$F98,
+    $F99,$FBD,$FC6,$FC7,$102B,$103F,$1056,$105A,$105E,$1061,$1062,$1065,
+    $1067,$106E,$1071,$1075,$1082,$108E,$108F,$1090,$109A,$109E,$135D,$1360,
+    $1712,$1716,$1732,$1735,$1752,$1754,$1772,$1774,$17B4,$17D4,$17DD,$17DE,
+    $180B,$180E,$180F,$1810,$1885,$1887,$18A9,$18AA,$1920,$192C,$1930,$193C,
+    $1A17,$1A1C,$1A55,$1A5F,$1A60,$1A7D,$1A7F,$1A80,$1AB0,$1ACF,$1B00,$1B05,
+    $1B34,$1B45,$1B6B,$1B74,$1B80,$1B83,$1BA1,$1BAE,$1BE6,$1BF4,$1C24,$1C38,
+    $1CD0,$1CD3,$1CD4,$1CE9,$1CED,$1CEE,$1CF4,$1CF5,$1CF7,$1CFA,$1DC0,$1E00,
+    $20D0,$20F1,$2CEF,$2CF2,$2D7F,$2D80,$2DE0,$2E00,$302A,$3030,$3099,$309B,
+    $A66F,$A673,$A674,$A67E,$A69E,$A6A0,$A6F0,$A6F2,$A802,$A803,$A806,$A807,
+    $A80B,$A80C,$A823,$A828,$A82C,$A82D,$A880,$A882,$A8B4,$A8C6,$A8E0,$A8F2,
+    $A8FF,$A900,$A926,$A92E,$A947,$A954,$A980,$A984,$A9B3,$A9C1,$A9E5,$A9E6,
+    $AA29,$AA37,$AA43,$AA44,$AA4C,$AA4E,$AA7B,$AA7E,$AAB0,$AAB1,$AAB2,$AAB5,
+    $AAB7,$AAB9,$AABE,$AAC0,$AAC1,$AAC2,$AAEB,$AAF0,$AAF5,$AAF7,$ABE3,$ABEB,
+    $ABEC,$ABEE,$FB1E,$FB1F,$FE00,$FE10,$FE20,$FE30,$101FD,$101FE,$102E0,$102E1,
+    $10376,$1037B,$10A01,$10A04,$10A05,$10A07,$10A0C,$10A10,$10A38,$10A3B,$10A3F,$10A40,
+    $10AE5,$10AE7,$10D24,$10D28,$10D69,$10D6E,$10EAB,$10EAD,$10EFC,$10F00,$10F46,$10F51,
+    $10F82,$10F86,$11000,$11003,$11038,$11047,$11070,$11071,$11073,$11075,$1107F,$11083,
+    $110B0,$110BB,$110C2,$110C3,$11100,$11103,$11127,$11135,$11145,$11147,$11173,$11174,
+    $11180,$11183,$111B3,$111C1,$111C9,$111CD,$111CE,$111D0,$1122C,$11238,$1123E,$1123F,
+    $11241,$11242,$112DF,$112EB,$11300,$11304,$1133B,$1133D,$1133E,$11345,$11347,$11349,
+    $1134B,$1134E,$11357,$11358,$11362,$11364,$11366,$1136D,$11370,$11375,$113B8,$113C1,
+    $113C2,$113C3,$113C5,$113C6,$113C7,$113CB,$113CC,$113D1,$113D2,$113D3,$113E1,$113E3,
+    $11435,$11447,$1145E,$1145F,$114B0,$114C4,$115AF,$115B6,$115B8,$115C1,$115DC,$115DE,
+    $11630,$11641,$116AB,$116B8,$1171D,$1172C,$1182C,$1183B,$11930,$11936,$11937,$11939,
+    $1193B,$1193F,$11940,$11941,$11942,$11944,$119D1,$119D8,$119DA,$119E1,$119E4,$119E5,
+    $11A01,$11A0B,$11A33,$11A3A,$11A3B,$11A3F,$11A47,$11A48,$11A51,$11A5C,$11A8A,$11A9A,
+    $11C2F,$11C37,$11C38,$11C40,$11C92,$11CA8,$11CA9,$11CB7,$11D31,$11D37,$11D3A,$11D3B,
+    $11D3C,$11D3E,$11D3F,$11D46,$11D47,$11D48,$11D8A,$11D8F,$11D90,$11D92,$11D93,$11D98,
+    $11EF3,$11EF7,$11F00,$11F02,$11F03,$11F04,$11F34,$11F3B,$11F3E,$11F43,$11F5A,$11F5B,
+    $13440,$13441,$13447,$13456,$1611E,$16130,$16AF0,$16AF5,$16B30,$16B37,$16F4F,$16F50,
+    $16F51,$16F88,$16F8F,$16F93,$16FE4,$16FE5,$16FF0,$16FF2,$1BC9D,$1BC9F,$1CF00,$1CF2E,
+    $1CF30,$1CF47,$1D165,$1D16A,$1D16D,$1D173,$1D17B,$1D183,$1D185,$1D18C,$1D1AA,$1D1AE,
+    $1D242,$1D245,$1DA00,$1DA37,$1DA3B,$1DA6D,$1DA75,$1DA76,$1DA84,$1DA85,$1DA9B,$1DAA0,
+    $1DAA1,$1DAB0,$1E000,$1E007,$1E008,$1E019,$1E01B,$1E022,$1E023,$1E025,$1E026,$1E02B,
+    $1E08F,$1E090,$1E130,$1E137,$1E2AE,$1E2AF,$1E2EC,$1E2F0,$1E4EC,$1E4F0,$1E5EE,$1E5F0,
+    $1E8D0,$1E8D7,$1E944,$1E94B,$E0100,$E01F0
+  );
+var Code, Lead, B: Cardinal; Size, I, L, R, Mid: SizeInt;
+begin
+  Result := 0;
+  while Result < MaxLookAhead do begin
+    Lead := Ord(P[Result]);
+    if Lead < $80 then begin
+      if Result <> 0 then Exit;
+      Size := 1
+    end else if (Lead < $C2) or (Lead > $F4) then begin
+      if Result = 0 then Result := -1;
+      Exit
+    end else begin
+      if Lead < $E0 then Size := 2
+      else if Lead < $F0 then Size := 3
+      else Size := 4;
+      Code := Lead and ($7F shr Size);
+      for I := 1 to Size-1 do begin
+        if I >= MaxLookAhead-Result then Exit(0);
+        B := Ord(P[Result+I]);
+        if B and $C0 <> $80 then begin
+          if Result = 0 then Result := -I-1;
+          Exit
+        end;
+        Code := (Code shl 6) or (B and $3F)
+      end;
+      if ((Size = 3) and (Code < $800)) or
+         ((Size = 4) and ((Code < $10000) or (Code > $10FFFF))) then begin
+        if Result = 0 then Result := -Size;
+        Exit
+      end;
+      if Result > 0 then begin
+        L := 0;
+        R := Length(MarkEdges);
+        while L < R do begin
+          Mid := (L+R) shr 1;
+          if MarkEdges[Mid] <= Code then L := Mid+1 else R := Mid
+        end;
+        if not Odd(L) then Exit
+      end
+    end;
+    Inc(Result,Size);
+    if not IncludeCombiningDiacriticalMarks then Exit
+  end
 end;
 function UTF8ToString(const S: AnsiString): UnicodeString; begin Result := UTF8Decode(S) end;
 function UTF8ToAnsi(const S: AnsiString): AnsiString; begin Result := S end;
