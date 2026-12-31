@@ -42,8 +42,18 @@ triac -Wall -Werror -fsyntax-only main.pas
 The [optional packages](../packages) are ordinary source units. From the
 repository root, use `-Fupackages/fcl-image` for `FPImage` and `FPWriteJPEG`,
 `-Fupackages/zlib` for native zlib, `-Fupackages/vorbis -lvorbisfile` for
-Vorbis bindings, or
-`-Fupackages/darwin` for the Cocoa and Core Foundation bindings on macOS.
+Vorbis, or `-Fupackages/darwin` for the macOS framework bindings.
+
+You can also use package sources from a Free Pascal checkout. For example,
+to use the Pascal implementation of zlib, pass its source directory for
+both unit and include lookup.
+
+```sh
+triac -Mobjfpc -Fu"$FPCSRC/packages/paszlib/src" -Fi"$FPCSRC/packages/paszlib/src" main.pas
+```
+
+Choose one implementation of each unit. A source on the unit path takes
+precedence over a built-in unit with the same name.
 
 ## Mixing Pascal, C and C++
 
