@@ -45,7 +45,7 @@ String unit_title(const Type* t);
 
 namespace Ftl::Pascal::objects {
 
-bool same_signature(Routine* r, Routine* parent);
+bool same_signature(Routine* r, Routine* parent, bool covariant = false);
 String interface_tables(Compiler& c, Type* t, const String& linkage);
 String counting_table(Type* t, Type* root);
 

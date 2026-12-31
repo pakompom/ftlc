@@ -131,10 +131,12 @@ static Layout layout(Type* t, int depth, bool delphi) {
     }
 }
 
-bool same_signature(Routine* r, Routine* parent) {
-    return r->class_method == parent->class_method &&
-           r->constructor == parent->constructor && r->destructor == parent->destructor &&
-           same_storage(r->result, parent->result) && matching(r->params, parent->params);
+bool same_signature(Routine* r, Routine* parent, bool covariant) {
+    if (r->class_method != parent->class_method || r->constructor != parent->constructor ||
+        r->destructor != parent->destructor || !matching(r->params, parent->params)) return false;
+    return same_storage(r->result, parent->result) ||
+           (covariant && r->result->kind == Kind::Class && parent->result->kind == Kind::Class &&
+            inherits(r->result, parent->result));
 }
 
 static void prepare_class(Type* t) {
@@ -150,7 +152,7 @@ static void prepare_class(Type* t) {
         if (method->is_override || t->object_type) {
             for (auto i = t->slots.size(); i;) {
                 Routine* parent = t->slots[--i];
-                if (method->name != parent->name || !same_signature(method, parent) || !t->members->accessible(parent->sym, t)) continue;
+                if (method->name != parent->name || !same_signature(method, parent, method->is_override) || !t->members->accessible(parent->sym, t)) continue;
                 if (method->convention == Convention::Default && method->sym->at->mode.delphi)
                     method->convention = parent->convention;
                 if (procedure_abi(method->convention) != procedure_abi(parent->convention))

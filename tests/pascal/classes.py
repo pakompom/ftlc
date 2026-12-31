@@ -218,6 +218,45 @@ end.
 """, "5 131077 1\n")
 
 
+def test_covariant_override(compiler, work):
+    check(compiler, work, """
+program Narrower;
+{$mode objfpc}{$H+}
+type
+  TBase = class
+    function Identity: TBase; virtual;
+  end;
+  TLeaf = class(TBase)
+    FValue: LongInt;
+    function Identity: TLeaf; override;
+  end;
+function TBase.Identity: TBase;
+begin Result := nil end;
+function TLeaf.Identity: TLeaf;
+begin Result := Self end;
+var A: TBase; B: TLeaf;
+begin
+  B := TLeaf.Create;
+  B.FValue := 42;
+  A := B;
+  WriteLn(A.Identity = B, ' ', B.Identity.FValue);
+  B.Free
+end.
+""", "TRUE 42\n")
+    reject(compiler, work, """
+program Widen;
+{$mode objfpc}
+type
+  TBase = class
+    function Identity: TBase; virtual; abstract;
+  end;
+  TLeaf = class(TBase)
+    function Identity: TObject; override; abstract;
+  end;
+begin end.
+""", "no matching virtual method")
+
+
 def test_bad_override(compiler, work):
     reject(compiler, work, """
 program NoBase;
