@@ -231,8 +231,12 @@ static bool part_of(const Type* part, const Type* t) {
     return part->low >= t->low && part->high <= t->high;
 }
 
-static bool untyped_pointer(Compiler& c, const Type* a, const Type* t) {
-    return a->kind == Kind::Pointer && t->kind == Kind::Pointer && (a == c.b.ptr || t == c.b.ptr);
+static bool aliasable(Parser& p, const Type* a, const Type* t) {
+    if (a->kind != t->kind) return false;
+    if (a->kind == Kind::Pointer) return a == p.b.ptr || t == p.b.ptr;
+    // With {$V-} the caller supplies the storage for a var short string.
+    // The callee still sees its declared capacity, even for shorter buffers.
+    return a->kind == Kind::ShortString && !p.pos->mode.var_string_checks;
 }
 
 // Penalize lists that require element conversions or dynamic allocation.
@@ -301,7 +305,7 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
     if (!ref && a == c.b.variant) return fit_boxed(t);
     if (!ref && t == c.b.variant) return variant::from_value(p, arg) ? Fit(Conversion{Boxed}) : Fit();
     if (ref && t == c.b.binary_file && a->kind == Kind::BinaryFile) return Conversion{Adapted};
-    if (ref) return untyped_pointer(c, a, t) ? Fit(Conversion{Adapted}) : Fit();
+    if (ref) return aliasable(p, a, t) ? Fit(Conversion{Adapted}) : Fit();
     if ((a->kind == Kind::Int || a->real()) && (t->kind == Kind::Int || t->real())) return fit_number(a, t);
     if (Fit text = fit_text(arg, a, t)) return text;
     if (a->kind == Kind::Bool && t->kind == Kind::Bool)
@@ -522,7 +526,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
         if (same_storage(e.type, t) || (e.type->cpp == t->cpp && renamed(e.type, t)) || (t->object_type && object_upcast(e.type, t)) ||
             (t == p.b.binary_file && e.type->kind == Kind::BinaryFile))
             return {e, t, pass, Actual::Variable};
-        if (e.type->kind == Kind::Untyped || untyped_pointer(p.c, e.type, t) || part_of(e.type, t) || renamed(e.type, t)) return {e, t, pass, Actual::Reinterpret};
+        if (e.type->kind == Kind::Untyped || aliasable(p, e.type, t) || part_of(e.type, t) || renamed(e.type, t)) return {e, t, pass, Actual::Reinterpret};
         error(*at, "wrong variable type for '" + param->name + "', expected '" + display_type(t) +
               "' but got '" + display_type(e.type) + "'", param->at, "parameter declared here");
     }

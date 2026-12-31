@@ -284,3 +284,42 @@ program WrongSize;
 var A: array[0..3] of Byte;
 begin WriteLn(Word(A)) end.
 """, "incompatible types")
+
+
+def test_var_short_string_checks(compiler, work):
+    source = """
+program ShortVar;
+{$mode objfpc}
+type
+  TData = packed record
+    Name: string[4];
+    Guard: Byte
+  end;
+procedure Change(var S: ShortString); overload;
+begin
+  WriteLn(High(S), ' ', S);
+  S[1] := 'B';
+  S := Copy(S,1,2)
+end;
+procedure Change(var I: LongInt); overload;
+begin Halt(5) end;
+var X: TData;
+begin
+  X.Name := 'abcd';
+  X.Guard := 42;
+  {$ifopt V+}Halt(1);{$endif}
+  Change(X.Name);
+  WriteLn(X.Name, ' ', X.Guard);
+  {$push}{$varstringchecks on}{$ifopt V-}Halt(2);{$endif}{$pop}
+  Change(X.Name)
+end.
+"""
+    check(compiler, work, source, "255 abcd\nBb 42\n255 Bb\n")
+    reject(compiler, work, """
+program Strict;
+{$mode objfpc}{$V+}
+procedure Change(var S: ShortString);
+begin S := 'x' end;
+var X: string[4];
+begin Change(X) end.
+""", "wrong variable type")

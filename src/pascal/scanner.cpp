@@ -380,6 +380,7 @@ static Optional<bool> switch_flag(Mode& m, StringView key, const Token* at = nul
     OPTION(key == "q" || key == "overflowchecks", overflow_check)
     OPTION(key == "r" || key == "rangechecks", range_check)
     OPTION(key == "t" || key == "typedaddress", typed_address)
+    OPTION(key == "v" || key == "varstringchecks", var_string_checks)
     // Keep $IFOPT in sync with the source hint. The native backend
     // selects frame pointers for the target as a whole.
     OPTION(key == "w" || key == "stackframes", stack_frames)
@@ -993,7 +994,7 @@ struct State {
         mode.type_helpers = mode.objective_c = false;
         mode.implicit_generics = mode.anonymous = mode.references = mode.array_operators = mode.delphi;
         mode.record_composition = false;
-        mode.long_strings = mode.delphi;
+        mode.long_strings = mode.var_string_checks = mode.delphi;
         mode.pointer_math = !mode.delphi;
         mode.auto_deref = mode.duplicate_locals = mode.delphi;
         mode.pointer_to_procvar = mode.classic_procvars = mode.delphi;
@@ -1240,7 +1241,7 @@ struct State {
             "setpeuserversion", "setpesubsysversion", "optimization",
             "warn", "warnings", "notes", "hints", "note", "hint", "o", "d", "debuginfo", "l", "localsymbols", "y",
             "referenceinfo", "definitioninfo", "region", "endregion", "description", "copyright", "version",
-            "screenname", "appid", "appname", "threadname", "smartlink", "s", "stackchecking", "v", "varstringchecks",
+            "screenname", "appid", "appname", "threadname", "smartlink", "s", "stackchecking",
             "p", "openstrings", "f", "farcalls", "g", "importeddata", "k", "n", "e", "u", "floatingpointemulation",
             "fputype", "mmx", "saturation", "maxfpuregisters", "minfpconstprec", "profile", "pic",
             "externalsym", "nodefine", "hppemit", "weakpackageunit", "denypackageunit", "libexport",
