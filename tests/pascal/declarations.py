@@ -22,6 +22,28 @@ end.
 """, "52\n")
 
 
+def test_record_pointer_cycle(compiler, work):
+    source = """
+program Family;
+type
+  PNode = ^TNode;
+  TLinks = record Children: array of PNode end;
+  TNode = record
+    Links: array[0..1] of TLinks;
+    Name: AnsiString
+  end;
+var A, B: TNode;
+begin
+  SetLength(A.Links[0].Children, 1);
+  A.Links[0].Children[0] := @B;
+  B.Name := 'child';
+  WriteLn(A.Links[0].Children[0]^.Name)
+end.
+"""
+    check(compiler, work, source, "child\n")
+    check(compiler, work, source, "child\n", flags=['--separate'])
+
+
 def test_forward_pointer_shadows_import(compiler, work):
     check(compiler, work, """
 program ForwardReference;

@@ -410,8 +410,14 @@ String Compiler::emit_types(const UnorderedSet<Type*>* selected, usize known, Wr
             self(self, t->base);
             for (auto* f : t->fields) {
                 Type* base = f->type;
-                while (base->array() || (base->kind == Kind::Pointer && base->base)) base = base->base;
-                if (base->kind == Kind::Proc || base->kind == Kind::Record) self(self, base);
+                bool embedded = true;
+                while (base->array() || (base->kind == Kind::Pointer && base->base)) {
+                    // Only fixed arrays embed their elements. A procedure
+                    // alias still needs a definition behind a pointer.
+                    embedded &= base->kind == Kind::Array;
+                    base = base->base;
+                }
+                if (base->kind == Kind::Proc || (embedded && base->kind == Kind::Record)) self(self, base);
             }
             if (t->custom_lifetime && t->kind == Kind::Record)
                 for (auto* name : {"initialize", "finalize", "addref", "copy"})
