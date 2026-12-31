@@ -79,7 +79,7 @@ Code Actual::lower(Parser& p, Steps* steps, u32 flags, Code length) const {
     }
     case Variable: return target();
     case Reinterpret: return cpp::prefix('*', cpp::pointer_cast(formal, cpp::address(target())));
-    case Address: return cpp::cast(writable() ? StringView("void*") : StringView("const void*"), cpp::address(target()));
+    case Address: return cpp::cast(writable() ? StringView("void*") : StringView("const void*"), cpp::address(e.type, target()));
     case Temporary: return cpp::compute("ps_const_address", {slot(e, e.code, 0, "arg")});
     case TextData: return cpp::query(slot(e, e.code, 0, "arg"), "data");
     case Element: return cpp::make(formal, {cpp::pointer_cast(formal->base, cpp::address(target())), "1"});

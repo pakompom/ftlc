@@ -228,9 +228,9 @@ struct Builtin {
             error(site(i), "'" + name + "' requires a variable");
         return args[i].target();
     }
-    Code address_of(usize i) const { return cpp::address(var(i)); }
+    Code address_of(usize i) const { return cpp::address(args[i].type, var(i)); }
     static Code address(const Expr& e) {
-        if (e.lvalue) return cpp::address(e.code);
+        if (e.lvalue) return cpp::address(e.type, e.code);
         if (e.literal && e.type->str()) return cpp::query(e.code, "data");
         return cpp::compute("ps_const_address", {e.code});
     }

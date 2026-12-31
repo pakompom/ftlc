@@ -264,6 +264,11 @@ Code address(Code x) {
     return n;
 }
 
+Code address(const Type* type, Code x) {
+    // The open-array descriptor holds the address of the caller's data.
+    return type->kind == Kind::Open ? query(x, "data") : address(x);
+}
+
 Code receiver(Code x) {
     expose(x);
     Code place = x;

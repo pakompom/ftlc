@@ -177,6 +177,7 @@ Code infix(Code x, StringView op, Code y);
 ExprKind binary_kind(Code x);
 Code deref(Code x);
 Code address(Code x);
+Code address(const Type* type, Code x);
 Code receiver(Code x); // the address of a record for its method, even if it is a const parameter
 Code field(Code x, bool pointer, const Symbol* s);
 Code field(Code x, bool pointer, Fragment name);

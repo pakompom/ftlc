@@ -764,7 +764,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
             outputs[i] = temp;
             clears.push_back(clear);
         } else append(steps, {temp, clear});
-        actuals[i] = untyped ? cpp::cast("void*", cpp::address(temp)) : temp;
+        actuals[i] = untyped ? cpp::cast("void*", cpp::address(args[i].type, temp)) : temp;
     }
     // Only a declared parameter supplies the destination conversion. Keep
     // casts for C varargs and for runtime helpers that deduce argument types.

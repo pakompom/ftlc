@@ -639,7 +639,7 @@ void variables(Parser& p, bool threadvar, bool member) {
             Expr e = p.expression();
             if (e.storage == sym) error(*target, "absolute variable cannot refer to itself");
             Code address = nullptr;
-            if (e.lvalue && e.storage) address = cpp::address(e.code);
+            if (e.lvalue && e.storage) address = cpp::address(e.type, e.code);
             else if (e.constant && e.type->kind == Kind::Int) address = cpp::cast("uintptr_t", e.code);
             else error(*target, "expected a fixed storage location for absolute");
             sym->absolute = true;

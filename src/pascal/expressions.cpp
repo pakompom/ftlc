@@ -1083,7 +1083,7 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             Type* ptr = c.pointer(e.type, pos->mode.pointer_math);
             access(e, Access::Address);
             // The address of a string element doesn't detach a shared buffer.
-            Expr ref(ptr, cpp::cast(ptr, cpp::address(e.readonly || cpp::detaches(e.code) ? e.code : e.target())));
+            Expr ref(ptr, cpp::cast(ptr, cpp::address(e.type, e.readonly || cpp::detaches(e.code) ? e.code : e.target())));
             ref.storage = e.storage;
             ref.untyped_address = !pos->mode.typed_address;
             ref.demand.score = e.demand.score;

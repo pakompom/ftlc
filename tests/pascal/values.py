@@ -577,3 +577,42 @@ end.
 1 TRUE TRUE
 no
 """)
+
+
+def test_open_array_storage(compiler, work):
+    source = """
+program OpenArrayStorage;
+{$mode objfpc}{$H+}
+uses Classes;
+function Same(const A; P: Pointer): Boolean;
+begin Result := @A = P end;
+procedure SetFirst(var A);
+begin PByte(@A)^ := 99 end;
+procedure ReadData(const Data: array of Byte);
+var M: TMemoryStream; B: array[0..3] of Byte;
+begin
+  WriteLn(@Data = @Data[0], ' ', Same(Data,@Data[0]));
+  M := TMemoryStream.Create;
+  M.WriteBuffer(Data,Length(Data));
+  M.Position := 0;
+  M.ReadBuffer(B,4);
+  WriteLn(B[0], ' ', B[3]);
+  M.Free
+end;
+procedure Change(var A: array of Byte);
+var B: array[0..3] of Byte; First: Byte absolute A;
+begin
+  Move(A,B,4);
+  FillChar(A,2,7);
+  WriteLn(B[0], ' ', First, ' ', A[1]);
+  SetFirst(A)
+end;
+var Data: array[1..4] of Byte = (1,2,3,4);
+begin
+  ReadData(Data);
+  Change(Data);
+  WriteLn(Data[1])
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "TRUE TRUE\n1 4\n1 7 7\n99\n", flags=flags)
