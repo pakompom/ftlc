@@ -217,7 +217,13 @@ type
     procedure WriteBuffer(const Buffer: TBytes; Count: NativeInt); overload;
     procedure WriteBuffer(const Buffer: TBytes; Offset, Count: NativeInt); overload;
     function ReadByte: Byte;
+    function ReadWord: Word;
+    function ReadDWord: DWord;
+    function ReadQWord: QWord;
     procedure WriteByte(B: Byte);
+    procedure WriteWord(V: Word);
+    procedure WriteDWord(V: DWord);
+    procedure WriteQWord(V: QWord);
     function ReadAnsiString: AnsiString; overload;
     procedure WriteAnsiString(const S: AnsiString); virtual;
     function CopyFrom(Source: TStream; Count: Int64): Int64;
@@ -1061,8 +1067,20 @@ begin
 end;
 function TStream.ReadByte: Byte;
 begin ReadBuffer(Result,1) end;
+function TStream.ReadWord: Word;
+begin ReadBuffer(Result,SizeOf(Result)) end;
+function TStream.ReadDWord: DWord;
+begin ReadBuffer(Result,SizeOf(Result)) end;
+function TStream.ReadQWord: QWord;
+begin ReadBuffer(Result,SizeOf(Result)) end;
 procedure TStream.WriteByte(B: Byte);
 begin WriteBuffer(B,1) end;
+procedure TStream.WriteWord(V: Word);
+begin WriteBuffer(V,SizeOf(V)) end;
+procedure TStream.WriteDWord(V: DWord);
+begin WriteBuffer(V,SizeOf(V)) end;
+procedure TStream.WriteQWord(V: QWord);
+begin WriteBuffer(V,SizeOf(V)) end;
 function TStream.CopyFrom(Source: TStream; Count: Int64): Int64;
 var Buffer: array[0..8191] of Byte; Chunk: Integer;
 begin

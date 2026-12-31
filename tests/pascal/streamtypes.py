@@ -186,3 +186,44 @@ TRUE a TRUE
 """
     for flags in ([], ["--separate"]):
         check(compiler, work, source, expected, flags=flags)
+
+
+def test_stream_words(compiler, work):
+    check(compiler, work, """
+program StreamWords;
+{$mode objfpc}{$H+}
+uses Classes, StreamEx;
+type
+  TSigned = class helper(StreamEx.TStreamHelper) for TStream
+    function ReadSigned: SmallInt;
+  end;
+function TSigned.ReadSigned: SmallInt;
+begin Result := SmallInt(ReadWordBE) end;
+var S: TMemoryStream;
+begin
+  S := TMemoryStream.Create;
+  try
+    S.WriteWord($3412);
+    S.WriteDWord($87654321);
+    S.WriteQWord(QWord($FEDCBA9876543210));
+    S.WriteWordLE($80FF);
+    S.WriteDWordBE($01020304);
+    S.WriteQWordBE($1112131415161718);
+    S.WriteWordBE($8081);
+    S.WriteDWordLE($11121314);
+    S.WriteQWordLE($0102030405060708);
+    S.WriteSingle(-1.5);
+    S.WriteDouble(0.125);
+    S.Position := 0;
+    WriteLn(S.ReadWord,' ',S.ReadDWord,' ',S.ReadQWord);
+    WriteLn(S.ReadSigned,' ',S.ReadDWordLE,' ',S.ReadQWordLE);
+    WriteLn(S.ReadWordLE,' ',S.ReadDWordBE,' ',S.ReadQWordBE);
+    WriteLn(S.ReadSingle:0:1,' ',S.ReadDouble:0:3,' ',S.Position);
+    S.Position := S.Size - 1;
+    try S.ReadWord except on EReadError do WriteLn('short read') end
+  finally S.Free end
+end.
+""", "13330 2271560481 18364758544493064720\n"
+     "-128 67305985 1735880461161533969\n"
+     "33152 336794129 578437695752307201\n"
+     "-1.5 0.125 54\nshort read\n")
