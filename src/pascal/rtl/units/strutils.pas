@@ -133,14 +133,9 @@ begin Result := Pos(SubStr,S,Offset) end;
 
 // Offset bounds the end of the match, not its first character.
 function RPosEx(const SubStr, S: AnsiString; Offset: SizeInt): SizeInt;
-var I,N: SizeInt;
 begin
-  N := Length(SubStr);
-  if Offset > Length(S) then Offset := Length(S);
-  if (N = 0) or (N > Offset) then Exit(0);
-  for I := Offset-N+1 downto 1 do
-    if (S[I] = SubStr[1]) and (CompareByte(S[I],SubStr[1],N) = 0) then Exit(I);
-  Result := 0
+  if Offset < 1 then Exit(0);
+  Result := S.LastIndexOf(SubStr,Offset-1)+1
 end;
 function RPosEx(const SubStr, S: UnicodeString; Offset: SizeInt): SizeInt;
 var I,N: SizeInt;

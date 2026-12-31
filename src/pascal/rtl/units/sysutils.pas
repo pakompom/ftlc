@@ -125,6 +125,10 @@ type
     Time, Date: LongInt
   end;
   TStringHelper = record helper for string
+    function IndexOf(const Value: string; StartIndex: SizeInt = 0; Count: SizeInt = High(SizeInt)): SizeInt;
+    function LastIndexOf(const Value: string; StartIndex: SizeInt = High(SizeInt); Count: SizeInt = High(SizeInt)): SizeInt;
+    function StartsWith(const Value: string; IgnoreCase: Boolean = False): Boolean;
+    function EndsWith(const Value: string; IgnoreCase: Boolean = False): Boolean;
     class function Join(const Separator: string; const Values: array of string): string; static; overload;
     class function Join(const Separator: string; const Values: array of string; StartIndex, Count: SizeInt): string; static; overload;
   end;
@@ -1075,6 +1079,42 @@ function UnicodeFormat(const Fmt: UnicodeString; const Args: array of const): Un
 begin Result := UnicodeString(Format(string(Fmt),Args)) end;
 function WideFormat(const Fmt: WideString; const Args: array of const): WideString;
 begin Result := UnicodeFormat(Fmt,Args) end;
+function TStringHelper.IndexOf(const Value: string; StartIndex, Count: SizeInt): SizeInt;
+var I, N: SizeInt;
+begin
+  N := Length(Value);
+  if StartIndex < 0 then StartIndex := 0;
+  if (N = 0) or (N > Count) or (StartIndex > Length(Self)-N) then Exit(-1);
+  if Count > Length(Self)-StartIndex then Count := Length(Self)-StartIndex;
+  for I := StartIndex+1 to StartIndex+Count-N+1 do
+    if (Self[I] = Value[1]) and (CompareByte(Self[I],Value[1],N) = 0) then Exit(I-1);
+  Result := -1
+end;
+function TStringHelper.LastIndexOf(const Value: string; StartIndex, Count: SizeInt): SizeInt;
+var I, N, First: SizeInt;
+begin
+  N := Length(Value);
+  if (N = 0) or (N > Count) or (StartIndex < 0) then Exit(-1);
+  First := 0;
+  if (Count <> High(SizeInt)) and (Count <= StartIndex) then First := StartIndex-Count+1;
+  if First >= Length(Self) then Exit(-1);
+  if StartIndex >= Length(Self) then StartIndex := Length(Self)-1;
+  for I := StartIndex-N+2 downto First+1 do
+    if (Self[I] = Value[1]) and (CompareByte(Self[I],Value[1],N) = 0) then Exit(I-1);
+  Result := -1
+end;
+function MatchesAt(const S,Value: string; I: SizeInt; IgnoreCase: Boolean): Boolean;
+begin
+  if Length(Value) = 0 then Exit(True);
+  if Length(Value) > Length(S) then Exit(False);
+  if IgnoreCase then Exit(CompareText(Copy(S,I,Length(Value)),Value) = 0);
+  Result := CompareByte(S[I],Value[1],Length(Value)) = 0
+end;
+function TStringHelper.StartsWith(const Value: string; IgnoreCase: Boolean): Boolean;
+begin Result := MatchesAt(Self,Value,1,IgnoreCase) end;
+function TStringHelper.EndsWith(const Value: string; IgnoreCase: Boolean): Boolean;
+begin Result := MatchesAt(Self,Value,Length(Self)-Length(Value)+1,IgnoreCase) end;
+
 class function TStringHelper.Join(const Separator: string; const Values: array of string): string;
 begin Result := Join(Separator,Values,0,Length(Values)) end;
 class function TStringHelper.Join(const Separator: string; const Values: array of string; StartIndex, Count: SizeInt): string;

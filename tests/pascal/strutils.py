@@ -121,3 +121,20 @@ begin
   WriteLn(StuffString('ABCDE',4,8,'?'), ' ', ReverseString(DupeString('ab',3)))
 end.
 """, "dogCATdog\nxYZXYZ\nZaa\nbxa rrrrrrB\n[ab] [ lots of data ]\n[   abc  ] [0007] [a  b]\nABC? bababa\n")
+
+
+def test_string_search(compiler, work):
+    check(compiler, work, """
+{$mode delphi}
+uses SysUtils;
+var S: string;
+begin
+  S := 'ababa';
+  WriteLn(S.IndexOf('ab'), ' ', S.IndexOf('ab', 1, 2), ' ', S.IndexOf('ab', 1, 3));
+  WriteLn(S.LastIndexOf('a'), ' ', S.LastIndexOf('ab', 2), ' ', S.LastIndexOf('ab', 4, 2));
+  WriteLn(S.IndexOf(''), ' ', S.LastIndexOf(''), ' ', S.StartsWith(''), ' ', S.EndsWith(''));
+  WriteLn(S.StartsWith('AB'), ' ', S.StartsWith('AB', True), ' ', S.EndsWith('BA', True));
+  S := 'x'#0'y';
+  WriteLn(S.LastIndexOf(#0), ' ', S.EndsWith(#0'y'), ' ', S.EndsWith('xx'#0'y'))
+end.
+""", "0 -1 2\n4 0 -1\n-1 -1 TRUE TRUE\nFALSE TRUE TRUE\n1 TRUE FALSE\n")
