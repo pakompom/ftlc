@@ -471,7 +471,7 @@ String Compiler::emit_vtables(usize begin, usize end) {
         out += t->base && (t->base->has_vmt || !t->object_type) ? t->base->vmt() + "," : "nullptr,";
         // The owner of an old-style object manages its storage.
         out += quoted(t->at->spelling()) + "\"\\0\"" + quoted(rtti::unit_title(t)) + ",sizeof(" + tag + ")," +
-               (t->object_type ? "nullptr" : "&ps_instance_ops<" + tag + ">")
+               (t->object_type ? "nullptr,nullptr" : "ps_initialize<" + tag + ">,ps_finalize<" + tag + ">")
             + "," + (t->interfaces.empty() ? "nullptr" : tag + "_interfaces") + "," + (counting.empty() ? "nullptr" : tag + "_counting")
             + "," + (info.empty() ? String("nullptr") : "&" + tag + "_info.info")
             + "," + (late ? "PS_UNNUMBERED" : std::to_string(t->class_id)) + "," + std::to_string(t->class_count) + "},{";

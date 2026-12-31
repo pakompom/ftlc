@@ -16,18 +16,12 @@ struct PsInterfaceTable {
     void (*supply)(PsObject*, void*);
     bool listed; // explicitly listed interfaces support queries
 };
-struct PsVmt;
-// Keep allocation helpers separate so the linker can place the virtual
-// methods of related classes together.
-struct PsInstanceOps {
-    PsObject* (*initialize)(PsVmt*, void*);
-    void (*finalize)(PsObject*);
-};
 struct PsVmt {
     PsVmt* parent;
     const char* name;
     long long size;
-    const PsInstanceOps* instance;
+    PsObject* (*initialize)(PsVmt*, void*);
+    void (*finalize)(PsObject*);
     const PsInterfaceTable* interfaces;
     // Custom QueryInterface, _AddRef and _Release slots.
     const PsInterfaceSlot* counting;
@@ -76,18 +70,17 @@ template<class T> PsObject* ps_initialize(PsVmt* c, void* memory) {
     return p;
 }
 template<class T> void ps_finalize(PsObject* p) { ((T*)p)->ps_cleanup(); }
-template<class T> inline constexpr PsInstanceOps ps_instance_ops = {ps_initialize<T>, ps_finalize<T>};
 
 // InitInstance and CleanupInstance also operate on storage owned by a pool.
 inline PsObject* ps_init_instance(PsVmt* c, void* memory) {
     memset(memory, 0, c->size);
-    return c->instance->initialize(c, memory);
+    return c->initialize(c, memory);
 }
-inline void ps_cleanup_instance(PsObject* p) { p->vmt->instance->finalize(p); }
+inline void ps_cleanup_instance(PsObject* p) { p->vmt->finalize(p); }
 inline PsObject* ps_new_instance(PsVmt* c) {
     void* memory = ps_calloc(1, c->size);
     if (!memory) throw std::bad_alloc();
-    try { return c->instance->initialize(c, memory); }
+    try { return c->initialize(c, memory); }
     catch (...) { ps_dealloc(memory); throw; }
 }
 inline void ps_free_instance(PsObject* p) {
