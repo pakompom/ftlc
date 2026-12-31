@@ -358,3 +358,35 @@ begin
   A := 4; Q(A); WriteLn(A)
 end.
 """, "new old new old new old new old new old \nvar 5\n")
+
+
+def test_direct_callback_overload(compiler, work):
+    check(compiler, work, """
+program Choice;
+{$mode objfpc}{$modeswitch functionreferences}
+type TCode = procedure;
+     TMethod = procedure of object;
+     TClosure = reference to procedure;
+     TObj = class
+       procedure Fire;
+     end;
+procedure Accept(F:TClosure); overload;
+begin Write('closure '); F end;
+procedure Accept(F:TMethod); overload;
+begin Write('method '); F end;
+procedure Accept(F:TCode); overload;
+begin Write('plain '); F end;
+procedure TObj.Fire;
+begin WriteLn('event') end;
+procedure FreeProc;
+begin WriteLn('proc') end;
+var A: TObj; C:TClosure;
+begin
+  A := TObj.Create;
+  Accept(@A.Fire);
+  Accept(@FreeProc);
+  C:=@A.Fire;
+  Accept(C);
+  A.Free
+end.
+""", "method event\nplain proc\nclosure event\n")

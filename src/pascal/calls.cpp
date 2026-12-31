@@ -262,9 +262,12 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
     // Delphi treats a var ShortString parameter as an open string.
     if (ref && delphi && a == t && a->kind == Kind::ShortString) return Conversion{None, 1};
     if (ref && a != t && part_of(a, t)) return Conversion{None, u128(u64(a->low) - u64(t->low)) + (u64(t->high) - u64(a->high))};
-    if (t->kind == Kind::Proc && arg.sym && arg.sym->routine &&
-        (arg.sym->routine->result->kind != Kind::Proc || callback_target(arg, t)))
-        return callback_target(arg, t) ? Fit(Conversion{arg.untyped_address ? Adapted : Widened}) : Fit();
+    if (t->kind == Kind::Proc && arg.sym && arg.sym->routine) {
+        // Prefer a direct callback over wrapping it in a function reference.
+        if (callback_target(arg, t))
+            return Conversion{arg.untyped_address ? Adapted : Widened, t->reference ? 1u : 0u};
+        if (arg.sym->routine->result->kind != Kind::Proc) return {};
+    }
     if (arg.bare_routine()) {
         // Try the result type of an implicit zero-argument call.
         Overloads choices(arg);
