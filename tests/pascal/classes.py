@@ -690,3 +690,26 @@ function Call(const R: TRow; Get: TGet): Integer; begin Get := R.Twice; Result :
 var R: TRow; Get: TGet;
 begin R.X := 4; WriteLn(Call(R, Get)) end.
 """, "16\n")
+
+
+def test_inherited_without_ancestor_method(compiler, work):
+    source = """
+program InheritedCall;
+{$mode objfpc}
+type
+  TBase = class
+    procedure Add(X: Integer); virtual;
+  end;
+  TChild = class(TBase)
+    procedure Add(X: Integer); override;
+  end;
+procedure TBase.Add(X: Integer);
+begin inherited; WriteLn(X) end;
+procedure TChild.Add(X: Integer);
+begin Inc(X); inherited end;
+var C: TChild;
+begin C := TChild.Create; C.Add(41); C.Free end.
+"""
+    check(compiler, work, source, "42\n")
+    reject(compiler, work, source.replace("inherited; WriteLn", "inherited Add(X); WriteLn"),
+           "unknown inherited method")

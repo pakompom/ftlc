@@ -849,6 +849,12 @@ Expr Parser::primary(Type* expected, Designator context) {
         // The extended type takes precedence over a parent helper.
         Symbol* s = helper ? scope->visible_member(owner, id) : scope->member(owner, id, binding_limit);
         if (!s && helper && frame->owner->parent_helper) s = scope->visible_member(frame->owner->parent_helper, id);
+        if (!s && !named && !helper) {
+            // A bare inherited in the first declaration of a method has no target.
+            Expr empty(b.nothing, "(void)0");
+            empty.invoked = true;
+            return empty;
+        }
         if (!s) error(*at, "unknown inherited method '" + id + "'");
         if (s->role == Role::Field) error(*at, "inherited requires a method or property");
         Expr e = expr::member(*this, expr::symbol(*this, frame->local("self"), at), s, at);
