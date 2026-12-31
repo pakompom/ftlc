@@ -777,6 +777,34 @@ begin A.Value := 42; B := A; WriteLn(B.Value, ' ', SizeOf(TOld)) end.
             (4, "error", "'TOld' is deprecated (Use TItem)")], errors
 
 
+def test_property_hints(compiler, work):
+    source = """program PropertyHints;
+{$mode objfpc}
+type TBox = class
+  Value: Integer;
+  function Get(Index: Integer): Integer;
+  property Current: Integer read Value write Value; platform;
+  property Old: Integer read Value; deprecated 'Use Current';
+  property Items[Index: Integer]: Integer read Get; default; deprecated;
+end;
+function TBox.Get(Index: Integer): Integer;
+begin Result := Value + Index end;
+var B: TBox;
+begin
+  B := TBox.Create;
+  B.Current := 40;
+  WriteLn(B.Old, ' ', B[2]);
+  B.Free
+end.
+"""
+    check(compiler, work, source, "40 42\n", flags=("-Wno-deprecated-declarations",))
+    result = subprocess.run([compiler, "-Werror", "--diagnostics-format=json", "main.pas"],
+                            cwd=work, text=True, capture_output=True)
+    assert result.returncode == 1, result
+    assert [json.loads(line)["message"] for line in result.stderr.splitlines()] == [
+        "'Old' is deprecated (Use Current)", "'Items' is deprecated"]
+
+
 def test_pascal_message_directives(compiler, work):
     source = """program Messages;
 {$info This is informational}

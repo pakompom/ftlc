@@ -245,6 +245,10 @@ static void property(Parser& p, Type* t, bool class_member) {
         prop->default_property = true;
         t->default_prop = prop;
     }
+    while (hint(p, prop)) {
+        while (hint(p, prop)) {}
+        p.expect(";");
+    }
 }
 
 bool visibility(Parser& p) {

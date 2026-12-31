@@ -140,11 +140,7 @@ static void refresh_reference(Type* t, At id, int depth = 0) {
 }
 
 static void end_type(Parser& p, Symbol* binding) {
-    while (!p.is(";")) {
-        At at = p.pos;
-        if (!hint(p)) break;
-        if (at->text() == "deprecated") binding->deprecated = p.pos[-1].kind == TK::Text ? p.pos - 1 : at;
-    }
+    while (hint(p, binding)) {}
     p.expect(";");
 }
 
@@ -306,9 +302,10 @@ void complete_types(Scope* scope) {
 }
 
 // Hint directives document a declaration without changing its meaning.
-bool hint(Parser& p) {
+bool hint(Parser& p, Symbol* binding) {
     if (p.take("deprecated")) {
         if (p.pos->kind == TK::Text) ++p.pos;
+        if (binding) binding->deprecated = p.pos - 1;
         return true;
     }
     return p.take("platform") || p.take("experimental") || p.take("unimplemented") || p.take("library");
