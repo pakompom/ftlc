@@ -24,3 +24,58 @@ end.
 """
     for flags in BOTH:
         check(compiler, work, source, "7\n7\n127\n", flags=flags)
+
+
+def test_process_pipes(compiler, work):
+    source = """
+program PipeChildren;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes, Process, Pipes;
+var P: TProcess; S,Exe,Arg: string; L: TStringList; I: Integer;
+begin
+  if ParamCount > 0 then begin
+    if ParamStr(1) = 'echo' then begin
+      ReadLn(S);
+      WriteLn(S,' ',ParamStr(2));
+      Halt(7)
+    end;
+    if ParamStr(1) = 'flood' then begin
+      S := StringOfChar('x',4096);
+      for I := 1 to 64 do begin Write(S); Write(StdErr,S) end;
+      Halt(0)
+    end;
+    WriteLn(ParamStr(1));
+    Halt(0)
+  end;
+  Exe := ParamStr(0);
+  P := TProcess.Create(nil);
+  P.Executable := Exe;
+  P.Options := [poUsePipes];
+  P.Parameters.Add('echo');
+  P.Parameters.Add('a b');
+  P.Execute;
+  S := 'input' + LineEnding;
+  P.Input.WriteBuffer(S[1],Length(S));
+  P.CloseInput;
+  L := TStringList.Create;
+  L.LoadFromStream(P.Output);
+  WriteLn(L.Count,' ',L[0]);
+  P.WaitOnExit;
+  WriteLn(P.Active,' ',P.ExitCode,' ',P.ExitStatus);
+  P.Options := [poUsePipes,poWaitOnExit,poStderrToOutput];
+  P.Parameters.Clear;
+  P.Parameters.Add('$HOME');
+  P.Execute;
+  L.LoadFromStream(P.Output);
+  WriteLn(P.Stderr=nil,' ',L[0]);
+  P.Free; L.Free;
+  Arg := 'literal *';
+  if RunCommand(Exe,Arg,S) then Write(S);
+  WriteLn(RunCommand('./missing',[],S));
+  WriteLn(RunCommand(Exe,['flood'],S));
+  WriteLn(Length(S),' ',S[1],S[Length(S)])
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "1 input a b\nFALSE 7 1792\nTRUE $HOME\nliteral *\n"
+              "FALSE\nTRUE\n262144 xx\n", flags=flags)

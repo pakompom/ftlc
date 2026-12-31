@@ -2283,11 +2283,24 @@ begin if FSortStyle <> sslAuto then SortItems(CompareFn) end;
 procedure TStringList.Sort;
 begin CustomSort(nil) end;
 procedure TStrings.LoadFromStream(Stream: TStream);
-var S: string; Remaining: Int64;
+var S: string; Remaining,Used: Int64; N: Integer;
 begin
-  Remaining := Stream.Size - Stream.Position;
+  try Remaining := Stream.Size - Stream.Position
+  except on EStreamError do Remaining := -1 end;
   if Remaining > High(Integer) then raise EStreamError.Create('String data too large');
-  if Remaining > 0 then begin
+  if Remaining < 0 then begin
+    Used := 0;
+    repeat
+      if Used = Length(S) then begin
+        if Used > (High(Integer)-4096) div 2 then raise EStreamError.Create('String data too large');
+        SetLength(S,Used*2+4096)
+      end;
+      N := Stream.Read(S[Used+1],Length(S)-Used);
+      if N < 0 then raise EReadError.Create('Stream read error');
+      Inc(Used,N)
+    until N = 0;
+    SetLength(S,Used)
+  end else if Remaining > 0 then begin
     SetLength(S,Remaining);
     Stream.ReadBuffer(S[1],Length(S))
   end;
