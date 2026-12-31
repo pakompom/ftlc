@@ -17,6 +17,21 @@ end.
 """, "0 0 58 46 4\n")
 
 
+def test_temp_file_name(compiler, work):
+    check(compiler, work, """
+program NameOnly;
+uses SysUtils;
+var S: string;
+begin
+  if not CreateDir('test00000.tmp') then Halt(1);
+  FileClose(FileCreate('test00001.tmp'));
+  S := GetTempFileName('.', 'test');
+  WriteLn(S, ' ', FileExists(S));
+  WriteLn(ExtractFilePath(GetTempFileName) = GetTempDir)
+end.
+""", "./test00002.tmp FALSE\nTRUE\n")
+
+
 def test_file_name_code_page(compiler, work):
     check(compiler, work, """
 program FSPage;

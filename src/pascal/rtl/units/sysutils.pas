@@ -619,6 +619,8 @@ function ChangeFileExt(const Path,Extension: string): string;
 function ChangeFilePath(const Name,Path: string): string;
 function ForceDirectories(const Path: string): Boolean;
 function GetTempDir(Global: Boolean = False): string;
+function GetTempFileName: string; overload;
+function GetTempFileName(const Dir, Prefix: string): string; overload;
 function GetUserDir: string;
 function ApplicationName: string;
 function GetAppConfigDir(Global: Boolean): string;
@@ -2173,6 +2175,20 @@ begin
   if not Global then Result := GetEnvironmentVariable('TMPDIR');
   if Result = '' then Result := '/tmp';
   Result := IncludeTrailingPathDelimiter(Result)
+end;
+function GetTempFileName: string;
+begin Result := GetTempFileName('','') end;
+function GetTempFileName(const Dir, Prefix: string): string;
+var Base, Digits: string; I: Int64;
+begin
+  if Dir = '' then Base := GetTempDir else Base := IncludeTrailingPathDelimiter(Dir);
+  if Prefix = '' then Base := Base + 'TMP' else Base := Base + Prefix;
+  I := 0;
+  repeat
+    Digits := IntToStr(I);
+    Result := Base + Copy('00000',1,5-Length(Digits)) + Digits + '.tmp';
+    Inc(I)
+  until FileGetAttr(Result) = -1
 end;
 function GetUserDir: string;
 begin Result := IncludeTrailingPathDelimiter(GetEnvironmentVariable('HOME')) end;
