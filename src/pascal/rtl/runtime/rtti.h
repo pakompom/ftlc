@@ -132,6 +132,9 @@ template<class T> void ps_dynarray_change(void*& raw, void* src, const intptr_t*
     value.ptr = nullptr;
 }
 inline intptr_t ps_dynarray_size(void* a) { return a ? ((PsDynHeader*)a)[-1].high + 1 : 0; }
+template<class T, class N> inline T& ps_checked_dynamic_at(T* a, N i) {
+    return a[ps_checked_index(i, 0, ps_dynarray_size(a) - 1)];
+}
 inline intptr_t ps_dynarray_ref_count(void* a) {
     return a ? __atomic_load_n(&((PsDynHeader*)a)[-1].refs, __ATOMIC_RELAXED) : 0;
 }

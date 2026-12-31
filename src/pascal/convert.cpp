@@ -451,7 +451,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     }
     if (t->kind == Kind::Dynamic && from->kind == Kind::Pointer && (cast || from == b.ptr)) {
         if (e.lvalue) return storage_view();
-        return result(cpp::make(t, {cpp::cast("void*", e.code)}));
+        return result(cpp::array_from_pointer(t, cpp::cast("void*", e.code)));
     }
     if (t->kind == Kind::Dynamic && e.array_constructor) {
         convert_elements(e, t->base);

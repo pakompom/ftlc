@@ -196,6 +196,7 @@ Code method(Code object, Fragment name, InitList<Piece> args = {});
 Code method(Code object, Fragment name, const Vec<Code>& args);
 Code query(Code object, Fragment name, InitList<Piece> args = {});
 Code make(const Type* type, InitList<Piece> args = {});
+Code array_from_pointer(const Type* type, Code ptr);
 Code braces(const Type* type, InitList<Piece> args = {});
 Code braces(const Type* type, const Vec<Code>& args);
 Code list(const Vec<Code>& items);

@@ -343,8 +343,16 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         index = p.convert(std::move(index), p.b.u8, true);
     bool fixed = t->kind == Kind::Array && e.sym && e.sym->role == Role::Var;
     e = p.hold(std::move(e));
-    // A caller can take the address of an element of a returned dynamic array.
-    if (t->kind == Kind::Dynamic) p.keep(e, at);
+    // Indexing a cast pointer borrows its buffer. Retaining it would
+    // delay finalizers and force a copy on the next SetLength.
+    bool borrowed = t->kind == Kind::Dynamic && e.code->op == Op::Make && (e.code->detail & Node::Pointer);
+    if (borrowed) {
+        e.type = p.c.pointer(elem);
+        e.code = cpp::pointer_cast(elem, (*e.code)[0]);
+    } else if (t->kind == Kind::Dynamic) {
+        // An element address may outlive the array expression.
+        p.keep(e, at);
+    }
     Steps steps;
     if (p.pos->mode.delphi_order && !index.constant && t->kind != Kind::Open) {
         if (t->array()) {
@@ -393,11 +401,11 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         auto checked = [&](cpp::Fragment helper) {
             return cpp::checked(helper, {e.code, index.code, t->str() ? String("1") : std::to_string(t->low)});
         };
-        r.code = cpp::stored(checked("ps_checked_at"));
+        r.code = cpp::stored(borrowed ? cpp::checked("ps_checked_dynamic_at", {e.code, index.code}) : checked("ps_checked_at"));
         if (!location) r.code = cpp::make(elem, {r.code});
         else if (t->str()) r.code = cpp::place(r.code, cpp::stored(checked("ps_checked_write")), true);
     } else {
-        r.code = cpp::index(e.code, sub, t->kind == Kind::Pointer);
+        r.code = cpp::index(e.code, sub, borrowed || t->kind == Kind::Pointer);
         // Writing detaches a shared buffer.
         if (t->str() && location) r.code = cpp::place(r.code, cpp::stored(cpp::query(e.code, "write", {sub})), true);
     }

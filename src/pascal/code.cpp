@@ -360,6 +360,7 @@ template<class Args> static Code construct(const Type* type, const Args& args, u
     return n;
 }
 Code make(const Type* type, InitList<Piece> args) { return construct(type, args, 0); }
+Code array_from_pointer(const Type* type, Code ptr) { return construct(type, InitList<Piece>{ptr}, Node::Pointer); }
 Code braces(const Type* type, InitList<Piece> args) { return construct(type, args, Node::Braces); }
 Code braces(const Type* type, const Vec<Code>& args) { return construct(type, args, Node::Braces); }
 Code list(const Vec<Code>& items) { return apply(Op::List, Level::Loose, nullptr, items); }

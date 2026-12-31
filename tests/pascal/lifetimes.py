@@ -254,6 +254,52 @@ end.
 """, "TRUE5 64 16\n")
 
 
+def test_borrowed_array_elements(compiler, work):
+    source = """
+program DynCast;
+{$mode objfpc}{$modeswitch advancedrecords}
+uses SysUtils;
+type
+  TItem = record
+    X: Integer;
+    class operator Finalize(var Item: TItem);
+  end;
+  TItems = array of TItem;
+var Items: TItems;
+class operator TItem.Finalize(var Item: TItem);
+begin WriteLn('finalize ',Item.X) end;
+function Borrow: Pointer;
+begin Result := Pointer(Items) end;
+function MakeItems: TItems;
+begin SetLength(Result,1); Result[0].X := 99 end;
+procedure ReadItems;
+var Alias: TItems; P: ^TItem;
+begin
+  SetLength(Items,1);
+  Alias := Items;
+  TItems(Borrow)[0].X := 42;
+  WriteLn(Alias[0].X,' ',DynArrayRefCount(Pointer(Items)));
+  Alias := nil;
+  {$R+}
+  WriteLn(TItems(Borrow)[0].X);
+  try
+    TItems(Borrow)[1].X := 0
+  except
+    on ERangeError do WriteLn('range')
+  end;
+  Items := nil;
+  WriteLn('released');
+  P := @MakeItems()[0];
+  WriteLn(P^.X)
+end;
+begin
+  ReadItems
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "42 2\n42\nrange\nfinalize 42\nreleased\n99\nfinalize 99\n", flags=flags)
+
+
 def test_kept_temporaries(compiler, work):
     # A temporary lives at least as long as what points into it, and releasing
     # one never changes a result that depends on it.
