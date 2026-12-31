@@ -138,3 +138,24 @@ begin
   WriteLn(S.LastIndexOf(#0), ' ', S.EndsWith(#0'y'), ' ', S.EndsWith('xx'#0'y'))
 end.
 """, "0 -1 2\n4 0 -1\n-1 -1 TRUE TRUE\nFALSE TRUE TRUE\n1 TRUE FALSE\n")
+
+
+def test_split_command_line(compiler, work):
+    check(compiler, work, """
+{$mode objfpc}{$H+}
+uses StrUtils;
+var
+  Args: TRawByteStringArray;
+  Wide: TUnicodeStringArray;
+  S: RawByteString;
+  U: UnicodeString;
+  I: Integer;
+begin
+  S := ' -u'#9'"two words" abc''x y'' "" "unfinished';
+  Args := SplitCommandLine(S);
+  for I := 0 to High(Args) do Write('[',Args[I],']');
+  WriteLn(' ', Length(SplitCommandLine(RawByteString(''))), ' ', S[5]);
+  U := 'a "'#$03B1' b"'; Wide := SplitCommandLine(U);
+  WriteLn(Length(Wide), ' ', Length(Wide[1]), ' ', Ord(Wide[1][1]))
+end.
+""", '[-u][two words][abcx y][unfinished] 0 "\n2 3 945\n')

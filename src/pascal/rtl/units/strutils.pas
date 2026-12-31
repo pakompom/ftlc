@@ -2,12 +2,18 @@ unit StrUtils;
 interface
 uses SysUtils, Types;
 
+type
+  TRawByteStringArray = array of RawByteString;
+  TUnicodeStringArray = array of UnicodeString;
+
 const
   DigitChars = ['0'..'9'];
   Brackets = ['(',')','[',']','{','}'];
   StdWordDelims = [#0..' ',',','.',';','/',#92,':',#39,#34,#96] + Brackets;
   StdSwitchChars = ['-','/'];
 
+function SplitCommandLine(S: RawByteString): TRawByteStringArray; overload;
+function SplitCommandLine(S: UnicodeString): TUnicodeStringArray; overload;
 function PosEx(const SubStr, S: AnsiString; Offset: SizeInt = 1): SizeInt; overload;
 function PosEx(const SubStr, S: UnicodeString; Offset: SizeInt = 1): SizeInt; overload;
 function PosEx(C: AnsiChar; const S: AnsiString; Offset: SizeInt): SizeInt; overload;
@@ -121,6 +127,41 @@ function ExtractSubstr(const S: string; var P: Integer; const Delims: TSysCharSe
 function ExtractSubstr(const S: string; var P: SizeInt; const Delims: TSysCharSet): string; overload;
 
 implementation
+
+function ParseCommandLine<TText,TArgs>(S: TText): TArgs;
+var I,First,P,N: SizeInt; Ch,Quote: Word;
+begin
+  Result := nil;
+  I := 1;
+  N := 0;
+  while I <= Length(S) do begin
+    First := I;
+    P := I;
+    Quote := 0;
+    while I <= Length(S) do begin
+      Ch := Ord(S[I]);
+      if (Quote = 0) and (Ch in [9,10,13,32]) then Break;
+      if (Quote = 0) and (Ch in [34,39]) then Quote := Ch
+      else if (Quote <> 0) and (Ch = Quote) then Quote := 0
+      else begin
+        if P <> I then S[P] := S[I];
+        Inc(P)
+      end;
+      Inc(I)
+    end;
+    if P > First then begin
+      if N = Length(Result) then SetLength(Result,2*N+4);
+      Result[N] := Copy(S,First,P-First);
+      Inc(N)
+    end;
+    Inc(I)
+  end;
+  SetLength(Result,N)
+end;
+function SplitCommandLine(S: RawByteString): TRawByteStringArray;
+begin Result := ParseCommandLine<RawByteString,TRawByteStringArray>(S) end;
+function SplitCommandLine(S: UnicodeString): TUnicodeStringArray;
+begin Result := ParseCommandLine<UnicodeString,TUnicodeStringArray>(S) end;
 
 function PosEx(C: AnsiChar; const S: AnsiString; Offset: SizeInt): SizeInt;
 begin Result := Pos(C,S,Offset) end;
