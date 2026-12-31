@@ -242,6 +242,7 @@ const
   DefaultTextLineBreakStyle: TTextLineBreakStyle = tlbsLF;
   AllowDirectorySeparators: set of AnsiChar = ['/','\'];
   ExtensionSeparator = '.';
+  DriveSeparator = '';
   AllFilesMask = '*';
   LFNSupport = True;
   CtrlZMarksEOF: Boolean = False;

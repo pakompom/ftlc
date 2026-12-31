@@ -255,6 +255,8 @@ const
   fsFromBeginning = 0;
   fsFromCurrent = 1;
   fsFromEnd = 2;
+  DriveDelim = DriveSeparator;
+  PathSep = PathSeparator;
   faReadOnly = $01;
   faHidden = $02;
   faSysFile = $04;

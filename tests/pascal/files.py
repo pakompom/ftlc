@@ -1,6 +1,18 @@
 from pascal.support import check, reject
 
 
+def test_path_delimiters(compiler, work):
+    check(compiler, work, """
+program PathDelimiters;
+uses SysUtils;
+const Delims = '/'+DriveDelim;
+begin
+  WriteLn(Length(System.DriveSeparator),' ',Length(SysUtils.DriveDelim),
+          ' ',Ord(SysUtils.PathSep),' ',Ord(System.ExtensionSeparator),' ',LastDelimiter(Delims,'foo/bar'))
+end.
+""", "0 0 58 46 4\n")
+
+
 def test_output_driver(compiler, work):
     check(compiler, work, """
 program Redirect;
