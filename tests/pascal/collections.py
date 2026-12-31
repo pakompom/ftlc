@@ -1,4 +1,4 @@
-"""Generics.Collections and the namespaced names of library units."""
+"""Object lists, generic collections and namespaced library units."""
 from pascal.support import check
 
 BOTH = ((), ("--separate",))
@@ -189,3 +189,58 @@ begin
 end.
 """, "-4 -3 -2 2\n2\n-5 \na x y z b c d \nd x y z b a c \nd b a c d \n"
      "d b a d b a c d d b a c d c d d b a c d \nE5 D4 new0 C3 B2 \n-1 ")
+
+
+def test_owned_lists(compiler, work):
+    source = """
+program OwnedLists;
+{$mode objfpc}{$H+}
+uses Classes, Contnrs;
+type
+  TEntry = class
+    ID: Integer;
+    constructor Create(N: Integer);
+    destructor Destroy; override;
+  end;
+var A: TObjectList;
+    B: TFPObjectList;
+    X,Y: TEntry;
+constructor TEntry.Create(N: Integer);
+begin ID := N end;
+destructor TEntry.Destroy;
+var I: Integer;
+begin
+  Write('-',ID);
+  if A <> nil then A.Extract(Self);
+  if B <> nil then begin
+    I := B.IndexOf(Self);
+    if I >= 0 then B.List[I] := nil
+  end;
+  inherited Destroy
+end;
+begin
+  A := TObjectList.Create;
+  X := TEntry.Create(1);
+  A.Add(X); A.Add(nil); A.Insert(1,TEntry.Create(2));
+  A[1] := TEntry.Create(3);
+  A.Exchange(1,0); A.Pack; A.Move(0,1);
+  WriteLn(' ',A.Count,' ',A.First=X,' ',A.Extract(X)=X);
+  A.Add(TEntry.Create(4));
+  TList(A).Count := 1;
+  A.Free; A := nil; X.Free; WriteLn;
+  B := TFPObjectList.Create(True);
+  Y := TEntry.Create(5);
+  B.Add(Y); B.Add(TEntry.Create(6));
+  B[1] := TEntry.Create(7);
+  B.Add(TEntry.Create(8));
+  B.Move(2,0); B[0] := nil; B.Pack;
+  WriteLn(' ',B.Count,' ',B.First=Y,' ',B.IndexOf(B.Last));
+  B.OwnsObjects := False;
+  B.Delete(0); B.OwnsObjects := True; Y.Free;
+  X := TEntry.Create(9); B.Add(X);
+  B.List[1] := nil;
+  B.Free; B := nil; X.Free; WriteLn
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "-2 2 TRUE TRUE\n-4-3-1\n-6-8 2 TRUE 1\n-5-7-9\n", flags=flags)

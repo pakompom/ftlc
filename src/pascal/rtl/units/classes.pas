@@ -53,11 +53,15 @@ type
   EListError = SysUtils.EListError;
   TPointerList = array[0..268435454] of Pointer;
   PPointerList = ^TPointerList;
+  TListNotification = (lnAdded, lnExtracted, lnDeleted);
   TListEnumerator = class;
   TList = class(TObject)
   private
     FItems: array of Pointer;
     FCount: Integer;
+    procedure Take(Index: Integer; Action: TListNotification);
+  protected
+    procedure Notify(Item: Pointer; Action: TListNotification); virtual;
     function Get(Index: Integer): Pointer; inline;
     procedure Put(Index: Integer; Item: Pointer); inline;
     function GetCapacity: Integer;
@@ -65,12 +69,18 @@ type
     procedure SetCount(V: Integer);
     function GetList: PPointerList; inline;
   public
+    destructor Destroy; override;
     function Add(Item: Pointer): Integer;
+    function Expand: TList;
     procedure Insert(Index: Integer; Item: Pointer);
     procedure Delete(Index: Integer);
     function IndexOf(Item: Pointer): Integer;
+    function Contains(Item: Pointer): Boolean;
     function Remove(Item: Pointer): Integer;
-    procedure Clear;
+    function Extract(Item: Pointer): Pointer;
+    procedure Clear; virtual;
+    procedure Move(CurIndex,NewIndex: Integer);
+    procedure Pack;
     procedure Exchange(A,B: Integer);
     function First: Pointer;
     function Last: Pointer;
@@ -618,6 +628,10 @@ procedure ListIndexError;
 begin
   raise EListError.Create('List index out of bounds')
 end;
+destructor TList.Destroy;
+begin Clear; inherited Destroy end;
+procedure TList.Notify(Item: Pointer; Action: TListNotification);
+begin end;
 function TList.Get(Index: Integer): Pointer;
 begin
   // FCount is nonnegative, so negative indices fail this comparison too.
@@ -625,9 +639,13 @@ begin
   Result := FItems[Index]
 end;
 procedure TList.Put(Index: Integer; Item: Pointer);
+var Old: Pointer;
 begin
-  if Cardinal(Index) >= Cardinal(FCount) then ListIndexError;
-  FItems[Index] := Item
+  Old := Get(Index);
+  FItems[Index] := Item;
+  if Old = Item then Exit;
+  if Old <> nil then Notify(Old,lnDeleted);
+  if Item <> nil then Notify(Item,lnAdded)
 end;
 function TList.GetCapacity: Integer;
 begin Result := Length(FItems) end;
@@ -640,6 +658,9 @@ procedure TList.SetCount(V: Integer);
 begin
   if V < 0 then raise EListError.Create('Invalid list count');
   if V > Length(FItems) then SetCapacity(V);
+  { Only descendants can observe removals. A plain list can shrink in constant time. }
+  if ClassType <> TList then
+    while FCount > V do Delete(FCount-1);
   while FCount < V do begin FItems[FCount] := nil; Inc(FCount) end;
   FCount := V
 end;
@@ -648,32 +669,53 @@ begin
   if Length(FItems)=0 then Exit(nil);
   Result := PPointerList(@FItems[0])
 end;
-function TList.Add(Item: Pointer): Integer;
+function TList.Expand: TList;
 begin
   if FCount = Length(FItems) then SetCapacity(FCount + FCount div 2 + 4);
+  Result := Self
+end;
+function TList.Add(Item: Pointer): Integer;
+begin
+  Expand;
   Result := FCount;
   FItems[FCount] := Item;
-  Inc(FCount)
+  Inc(FCount);
+  if Item <> nil then Notify(Item,lnAdded)
 end;
 procedure TList.Insert(Index: Integer; Item: Pointer);
 begin
   if (Index < 0) or (Index > FCount) then ListIndexError;
   Add(nil);
   MoveItems(Pointer(FItems),SizeOf(Pointer),FCount-1,Index,1);
-  FItems[Index] := Item
+  FItems[Index] := Item;
+  if Item <> nil then Notify(Item,lnAdded)
 end;
-procedure TList.Delete(Index: Integer);
+procedure TList.Take(Index: Integer; Action: TListNotification);
+var Item: Pointer;
 begin
-  if (Index < 0) or (Index >= FCount) then ListIndexError;
+  Item := Get(Index);
   Dec(FCount);
   MoveItems(Pointer(FItems),SizeOf(Pointer),Index,FCount,1);
-  FItems[FCount] := nil
+  FItems[FCount] := nil;
+  if (Item <> nil) or (Action = lnExtracted) then Notify(Item,Action)
 end;
+procedure TList.Delete(Index: Integer);
+begin Take(Index,lnDeleted) end;
 function TList.IndexOf(Item: Pointer): Integer;
 var I: Integer;
 begin
   for I := 0 to FCount-1 do if FItems[I] = Item then Exit(I);
   Result := -1
+end;
+function TList.Contains(Item: Pointer): Boolean;
+begin Result := IndexOf(Item) >= 0 end;
+function TList.Extract(Item: Pointer): Pointer;
+var I: Integer;
+begin
+  I := IndexOf(Item);
+  if I < 0 then Exit(nil);
+  Take(I,lnExtracted);
+  Result := Item
 end;
 function TList.Remove(Item: Pointer): Integer;
 begin
@@ -681,10 +723,30 @@ begin
   if Result >= 0 then Delete(Result)
 end;
 procedure TList.Clear;
-begin FCount := 0; SetLength(FItems,0) end;
+begin SetCount(0); SetLength(FItems,0) end;
 procedure TList.Exchange(A,B: Integer);
 var Temp: Pointer;
-begin Temp := Get(A); Put(A,Get(B)); Put(B,Temp) end;
+begin
+  Temp := Get(A);
+  FItems[A] := Get(B);
+  FItems[B] := Temp
+end;
+procedure TList.Move(CurIndex,NewIndex: Integer);
+begin
+  if (Cardinal(CurIndex) >= Cardinal(FCount)) or (Cardinal(NewIndex) >= Cardinal(FCount)) then ListIndexError;
+  MoveItems(Pointer(FItems),SizeOf(Pointer),CurIndex,NewIndex,1)
+end;
+procedure TList.Pack;
+var I,N: Integer;
+begin
+  N := 0;
+  for I := 0 to FCount-1 do
+    if FItems[I] <> nil then begin
+      FItems[N] := FItems[I];
+      Inc(N)
+    end;
+  FCount := N
+end;
 function TList.First: Pointer;
 begin if FCount=0 then Result := nil else Result := FItems[0] end;
 function TList.Last: Pointer;
