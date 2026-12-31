@@ -460,6 +460,40 @@ begin Run; WriteLn end.
         check(compiler, work, text, "12\n")
 
 
+def test_boolean_storage_casts(compiler, work):
+    check(compiler, work, """
+program BooleanCasts;
+{$mode objfpc}{$H+}
+type TFlag = type Boolean;
+const Stored: Boolean = True;
+function Flag: Boolean;
+begin Result := ParamCount = 0 end;
+procedure Dump(A: TFlag; B: Boolean16; C: Boolean32; D: Boolean64);
+var Assigned: ByteBool; Bits: Byte; Mask: WordBool;
+begin
+  Assigned := A;
+  Bits := Ord(ByteBool(A));
+  WriteLn(Bits,' ',Ord(WordBool(B)),' ',Ord(LongBool(C)),' ',Ord(QWordBool(D)));
+  WriteLn(Ord(Assigned),' ',Ord(WordBool(A)),' ',Ord(ByteBool(B)),' ',Ord(LongBool(D)));
+  WriteLn(Ord(Boolean(Assigned)),' ',Ord(ByteBool(Stored)),' ',Ord(ByteBool(True)),' ',Ord(ByteBool(Flag)));
+  Mask := WordBool(2);
+  WriteLn(Ord(Boolean16(Mask)),' ',Ord(Boolean32(Mask)))
+end;
+begin
+  Dump(Flag,Flag,Flag,Flag);
+  Dump(not Flag,not Flag,not Flag,not Flag)
+end.
+""", """1 1 1 1
+-1 -1 -1 -1
+255 1 -1 1
+2 1
+0 0 0 0
+0 0 0 0
+0 1 -1 1
+2 1
+""", levels=("-O0", "-O3"))
+
+
 def test_wide_booleans(compiler, work):
     # Wide Booleans accept any nonzero value as true. Converting True sets
     # all bits, while integer casts preserve the bit pattern.
