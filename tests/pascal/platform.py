@@ -189,6 +189,7 @@ begin
   if (FpLStat(AnsiString('link'), Info) <> 0) or not FpS_ISLNK(Info.st_mode) then Halt(3);
   WriteLn(Info.st_size, ' ', FpReadLink('link'));
   if (FpStat(AnsiString('.'), Info) <> 0) or not FpS_ISDIR(Info.st_mode) then Halt(4);
+  if (FpLStat(AnsiString('link'), @Info) <> 0) or not FpS_ISLNK(Info.st_mode) then Halt(6);
   Fd := FpOpen('data', O_RDONLY);
   if (Fd < 0) or (FpFStat(Fd,Info) <> 0) or (Info.st_size <> 3) then Halt(5);
   FpClose(Fd)

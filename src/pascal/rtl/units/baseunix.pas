@@ -86,7 +86,8 @@ function FpGetErrno: Integer; external name 'ps_os_error';
 function FpGetPid: Integer; external name 'ps_fp_pid';
 function FpUname(var Info: utsname): Integer; external name 'ps_fp_uname';
 function FpStat(const Path: RawByteString; var Info: Stat): Integer; external name 'ps_fp_stat';
-function FpLStat(const Path: RawByteString; var Info: Stat): Integer; external name 'ps_fp_lstat';
+function FpLStat(const Path: RawByteString; Info: PStat): Integer; overload; external name 'ps_fp_lstat';
+function FpLStat(const Path: RawByteString; var Info: Stat): Integer; overload; inline;
 function FpFStat(Fd: Integer; var Info: Stat): Integer; external name 'ps_fp_fstat';
 function FpS_ISREG(Mode: TMode): Boolean; inline;
 function FpS_ISDIR(Mode: TMode): Boolean; inline;
@@ -99,6 +100,10 @@ function FpFD_SET(Fd: Integer; var Fds: TFDSet): Integer; inline;
 function FpFD_CLR(Fd: Integer; var Fds: TFDSet): Integer; inline;
 function FpFD_ISSET(Fd: Integer; const Fds: TFDSet): Integer; inline;
 implementation
+function FpLStat(const Path: RawByteString; var Info: Stat): Integer;
+begin
+  Result := FpLStat(Path, @Info)
+end;
 function FpFD_ZERO(out Fds: TFDSet): Integer;
 begin
   FillChar(Fds, SizeOf(Fds), 0);

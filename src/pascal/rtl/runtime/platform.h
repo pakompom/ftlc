@@ -43,20 +43,23 @@ template<class T> int ps_fp_uname(T& out) {
 PS_RTL int ps_fp_readlink(const char* path, char* buffer, size_t count) {
     return (int)readlink(path, buffer, count);
 }
-template<class T> int ps_fp_stat(const PsStr& path, T& out, bool link = false) {
+template<class T> int ps_fp_stat_path(const PsStr& path, T* out, bool link) {
 #if defined(__APPLE__) && defined(__FTLC__)
     // Pascal exposes the Darwin layout, while FTLC's stat uses the Linux ABI.
     static_assert(sizeof(T) == sizeof(struct __ftl_mac_stat));
     constexpr int darwin_cwd = -2, darwin_nofollow = 0x20;
-    int rc = __darwin_fstatat(darwin_cwd, path.data(), &out, link ? darwin_nofollow : 0);
+    int rc = __darwin_fstatat(darwin_cwd, path.data(), out, link ? darwin_nofollow : 0);
     return (int)__ftl_sysret(__ftl_mac_ret(rc));
 #else
     static_assert(sizeof(T) == sizeof(struct stat));
-    return link ? lstat(path.data(), (struct stat*)&out) : stat(path.data(), (struct stat*)&out);
+    return link ? lstat(path.data(), (struct stat*)out) : stat(path.data(), (struct stat*)out);
 #endif
 }
-template<class T> int ps_fp_lstat(const PsStr& path, T& out) {
-    return ps_fp_stat(path, out, true);
+template<class T> int ps_fp_stat(const PsStr& path, T& out) {
+    return ps_fp_stat_path(path, &out, false);
+}
+template<class T> int ps_fp_lstat(const PsStr& path, T* out) {
+    return ps_fp_stat_path(path, out, true);
 }
 template<class T> int ps_fp_fstat(int fd, T& out) {
 #if defined(__APPLE__) && defined(__FTLC__)
