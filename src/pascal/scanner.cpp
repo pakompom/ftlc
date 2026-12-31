@@ -2,6 +2,7 @@
 #include "pascal/scanner.h"
 #include "pascal/order.h"
 #include "front/lexer.h"
+#include "plugin/plugin.h"
 #include "support/diag.h"
 #include "support/track.h"
 
@@ -403,6 +404,7 @@ static Optional<bool> switch_flag(Mode& m, StringView key, const Token* at = nul
 struct Lexical {
     static constexpr u16 trim_all = 0xffff;
     bool multiline = true, macros = false, goto_labels = true;
+    bool strict_utf8 = false;
     bool legacy_ifend = false; // require $IFEND for $IF and $ENDIF otherwise
     bool trim_auto = false; // strip continuation lines to the opening quote's column
     u16 trim = 0; // leading blanks to drop from each continuation line
@@ -553,6 +555,7 @@ struct Input {
     void text(Token& tok) {
         tok.kind = TK::Text;
         String value;
+        bool utf8 = false, bytes = false;
         while (peek() == '\'' || peek() == '#' || peek() == '^' || (peek() == '`' && lexical && lexical->multiline)) {
             // Adjacent components share a token but each can fail separately.
             Token part = here(tok.mode);
@@ -564,15 +567,8 @@ struct Input {
                 value += char(c ^ 64);
                 continue;
             }
-            if (peek() == '`') {
-                backtick(part, value);
-                continue;
-            }
-            if (usize quotes = lexical && lexical->multiline ? block_quotes() : 0) {
-                block(part, quotes, value);
-                continue;
-            }
-            if (take() == '#') {
+            if (peek() == '#') {
+                take();
                 if (!number_start(peek())) error(part, "expected character code after '#'");
                 u64 code = number(part, true);
                 if (code > 0x10ffff) error(part, "invalid character code");
@@ -596,7 +592,13 @@ struct Input {
                     tok.wide_text = true;
                     put_utf8(value, u32(code));
                 }
-            } else {
+                continue;
+            }
+            usize start = value.size();
+            if (peek() == '`') backtick(part, value);
+            else if (usize quotes = lexical && lexical->multiline ? block_quotes() : 0) block(part, quotes, value);
+            else {
+                take();
                 for (;;) {
                     if (done() || peek() == '\r' || peek() == '\n') error(part, "unterminated Pascal string");
                     char c = take();
@@ -604,11 +606,20 @@ struct Input {
                         if (peek() != '\'') break;
                         take();
                     }
-                    if (u8(c) >= 128) tok.wide_text = true;
                     value += c;
                 }
             }
+            // Validate each quoted part separately. #nnn can spell arbitrary bytes.
+            auto* p = reinterpret_cast<const u8*>(value.data() + start);
+            auto* end = p + (value.size() - start);
+            while (p < end && *p < 128) ++p;
+            if (p == end) continue;
+            if (Plugin::utf8_invalid(p, end) == usize(end - p)) utf8 = true;
+            else if (lexical && lexical->strict_utf8) error(part, "invalid UTF-8 in string literal");
+            else bytes = true;
         }
+        // Keep legacy source bytes intact unless a character code requires wide text.
+        if (utf8 && !bytes) tok.wide_text = true;
         tok.word = words.literal(value);
     }
     void token(Token& tok) {
@@ -1061,6 +1072,7 @@ struct State {
         dialect(at, builtin ? "delphi" : fold(s.options.mode));
         if (builtin) return;
         mode.long_strings = s.options.long_strings;
+        lexical.strict_utf8 = s.options.strict_utf8;
         for (const String& sym : s.options.defines) defines.try_emplace(fold(sym));
         for (const String& sym : s.options.undefines) define(at, fold(sym), false);
     }
@@ -1075,7 +1087,7 @@ struct State {
             }
             error(at, "unsupported $IFOPT switch '" + arg + "'");
         }
-        Condition condition{at, defines, {scanner.words, at.file, source, 0, at.line, at.column}};
+        Condition condition{at, defines, {scanner.words, at.file, source, 0, at.line, at.column, &lexical}};
         bool result = false;
         if (cmd == "ifdef" || cmd == "ifndef") {
             String name = fold(conditional_symbol(at, source));
@@ -1264,7 +1276,7 @@ struct State {
     // Accepted for compatibility. These settings have no effect.
     static bool ignored(StringView cmd) {
         static const UnorderedSet<StringView> names = {
-            "codepage", "apptype", "imagebase", "asmmode", "setpeflags", "setpeosversion",
+            "apptype", "imagebase", "asmmode", "setpeflags", "setpeosversion",
             "setpeuserversion", "setpesubsysversion", "optimization",
             "warn", "warnings", "notes", "hints", "note", "hint", "o", "d", "debuginfo", "l", "localsymbols", "y",
             "referenceinfo", "definitioninfo", "region", "endregion", "description", "copyright", "version",
@@ -1521,9 +1533,10 @@ struct State {
         else if ((cmd == "x" || cmd == "extendedsyntax") && !module_header())
             warn_at(Warn::Cpp, at, "extended syntax is a module switch and must precede declarations");
         else if (switch_flag(mode, cmd, &at, arg)) return;
-        else if (cmd == "codepage" && arg != "utf8" && arg != "utf-8" && arg != "65001")
-            error(at, "only UTF-8 source is supported");
-        else if (cmd == "modeswitch") {
+        else if (cmd == "codepage") {
+            if (arg != "utf8" && arg != "utf-8" && arg != "65001") error(at, "only UTF-8 source is supported");
+            lexical.strict_utf8 = true;
+        } else if (cmd == "modeswitch") {
             bool enabled = !arg.ends_with('-');
             if (!enabled || arg.ends_with('+')) arg.pop_back();
             if (arg == "typeinquiry") mode.type_inquiry = enabled;

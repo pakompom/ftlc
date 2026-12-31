@@ -28,5 +28,6 @@ def reject(compiler, work, source, message, *, name="main.pas", files=None, flag
     """Reject a bad input with a diagnostic instead of crashing the compiler."""
     _sources(work, name, source, files)
     cmd = [compiler, *flags, name]
-    build = subprocess.run(cmd, cwd=work, capture_output=True, text=True)
+    # A diagnostic can quote source bytes that aren't valid UTF-8.
+    build = subprocess.run(cmd, cwd=work, capture_output=True, text=True, errors="backslashreplace")
     assert build.returncode == 1 and message in build.stderr, (cmd, build)

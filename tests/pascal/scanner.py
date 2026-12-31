@@ -44,6 +44,37 @@ end.
 """, "42 4\nDon't К!\n3\n")
 
 
+def test_legacy_string_bytes(compiler, work):
+    (work / "labels.inc").write_bytes("('ПРИВЕТ', 'ёж', 'Я')".encode("cp1251"))
+    source = """
+program Labels;
+{$mode objfpc}{$H+}
+const Names: array[0..2] of AnsiString = {$I labels.inc};
+      Bytes = #$D0#$B0#$CD;
+var I, J: Integer;
+begin
+  for I := Low(Names) to High(Names) do begin
+    for J := 1 to Length(Names[I]) do Write(Ord(Names[I][J]), ' ');
+    WriteLn
+  end;
+  WriteLn(Ord('Я'), ' ', Ord(#$FF));
+  WriteLn(Length(Bytes), ' ', Low(Bytes), ' ', High(Bytes), ' ', SizeOf(Bytes));
+  WriteLn(Low(''), ' ', High(''), ' ', SizeOf(''))
+end.
+"""
+    expected = "207 208 200 194 197 210 \n184 230 \n223 \n1071 255\n3 0 2 3\n0 -1 0\n"
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, expected, flags=flags)
+    reject(compiler, work, source, "invalid UTF-8", flags=("-FcUTF8",))
+    reject(compiler, work, "{$codepage utf8}" + source, "invalid UTF-8")
+    check(compiler, work, """program Strict;
+{$mode objfpc}{$codepage utf8}
+begin
+  WriteLn(Ord(`Я`), ' ', Length('A'#$FF'B'))
+end.
+""", "1071 3\n")
+
+
 def test_utf16_code_units(compiler, work):
     source = """
 program CodeUnits;

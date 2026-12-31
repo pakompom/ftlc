@@ -435,11 +435,8 @@ Expr Builtin::size_of() {
         if (stride != 1) size = cpp::infix(size, "*", promoted_number(b.i64, stride));
         return pure(b.i64, size);
     }
-    if (a.literal && !a.typed_text && t->str()) {
-        auto units = utf16_literal(a.text);
-        i64 size = units.size() == a.text.size() ? max<i64>(1, i64(a.text.size())) : units.size() == 1 ? 2 : 8;
-        return ordinal_value(b.i64, size, false);
-    }
+    if (a.literal && !a.typed_text && t->byte_string())
+        return ordinal_value(b.i64, i64(a.text.size()), false);
     i64 bytes = type_bytes(t);
     if (bytes > 0 || t->kind == Kind::Record || t->kind == Kind::Array)
         return ordinal_value(b.i64, bytes, false);
@@ -503,7 +500,10 @@ Expr Builtin::bounds() {
     if (t->kind == Kind::ShortString && !length) return ordinal_value(b.u8, low ? 0 : t->high, false);
     if (length && t->kind == Kind::Char) return ordinal_value(b.i64, 1, false);
     if (a.literal && t->str()) {
-        i64 size = t->wide || !a.typed_text ? utf16_literal(a.text).size() : a.text.size();
+        i64 size = t->wide ? utf16_literal(a.text).size() : a.text.size();
+        // FPC treats an untyped byte literal as a zero-based array for Low and High.
+        if (!length && !a.typed_text && t->byte_string())
+            return ordinal_value(b.i32, low ? 0 : size - 1, false);
         Type* index = !a.typed_text ? b.i32 : low ? b.u8 : b.i64;
         return ordinal_value(length ? (t->kind == Kind::ShortString ? b.u8 : b.i64) : index, low ? 1 : size, false);
     }

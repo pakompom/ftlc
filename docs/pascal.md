@@ -30,7 +30,11 @@ triac -Wall -Werror -fsyntax-only main.pas
   `-Sh` selects long strings and `-Sh-` selects `ShortString`. Long strings
   use `AnsiString` by default. DelphiUnicode and `{$modeswitch unicodestrings}`
   select `UnicodeString`, `WideChar` and `PWideChar` for long strings, `Char`
-  and `PChar`. Source files use UTF-8 (`-FcUTF8`).
+  and `PChar`.
+- Triac reads quoted text as UTF-8. If a literal contains invalid UTF-8,
+  Triac preserves its bytes unless a character code above 255 requires
+  wide text. Use `-FcUTF8` or `{$codepage utf8}` to reject invalid UTF-8.
+  Numeric escapes such as `#$FF` can still specify individual bytes.
 - `-Fu` adds a unit directory, `-Fi` an include directory and `-I` both.
   Supply package sources with `-Fu` and their include files with `-Fi`.
   Triac reads Pascal sources directly. It cannot load FPC's compiled `.ppu` files.

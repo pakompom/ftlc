@@ -539,7 +539,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-I<dir>\tsearch for Pascal units, includes and C/C++ headers\n"
      "-d<name>\tdefine a Pascal conditional symbol\n"
      "-D<name>, -U<name>\tdefine or undefine a symbol in Pascal and C/C++\n"
-     "-FcUTF8\tread UTF-8 sources (default)\n"
+     "-FcUTF8\trequire valid UTF-8 in quoted Pascal strings\n"
      "--separate\tcache each Pascal unit group and each C/C++ source\n"
      "--emit-cpp\twrite the Pascal translation to stdout or -o <file>\n"},
 #endif
@@ -967,6 +967,7 @@ bool pascal_option(Options& o, const String& a, int& i, int argc, char** argv) {
     else if (a.starts_with("-Fc")) {
         String cp = Ftl::Pascal::fold(a.substr(3));
         if (cp != "utf8" && cp != "utf-8") option_error("'%s': expected -FcUTF8", a.c_str());
+        p.strict_utf8 = true;
     } else if (a == "-Sh" || a == "-Sh+" || a == "-Sh-") {
         p.long_strings = a != "-Sh-";
     } else if (a.starts_with("-M") || a == "-S2") {
