@@ -255,3 +255,32 @@ begin
 end.
 """
     check(compiler, work, source, "-9223372036854775808 20\n18446744073709551615\na-5b0 5\nn<1,2>\n3 233\n5 5\n")
+
+
+def test_fixed_array_scalar_cast(compiler, work):
+    check(compiler, work, """
+program HardCasts;
+type TBytes = packed array[1..4] of Byte;
+function Bytes: TBytes;
+begin
+  Result[1] := 12;
+  Result[2] := 1;
+  Result[3] := 0;
+  Result[4] := 0
+end;
+procedure Bump(var Value: Cardinal);
+begin Inc(Value) end;
+var A: TBytes;
+begin
+  A := Bytes;
+  Bump(Cardinal(A));
+  WriteLn(Cardinal(A), ' ', Cardinal(Bytes));
+  Cardinal(A) := $3F800000;
+  WriteLn(A[4], ' ', A[3], ' ', Single(A):0:1)
+end.
+""", "269 268\n63 128 1.0\n")
+    reject(compiler, work, """
+program WrongSize;
+var A: array[0..3] of Byte;
+begin WriteLn(Word(A)) end.
+""", "incompatible types")

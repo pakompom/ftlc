@@ -476,7 +476,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     }
     // Reinterpret lvalues in place and bit-copy temporaries.
     if (cast && (from == b.untyped || t->kind == Kind::Record || from->kind == Kind::Record ||
-                 t->kind == Kind::Array || t->kind == Kind::Set || from->kind == Kind::Set)) {
+                 t->kind == Kind::Array || t->kind == Kind::Set || from->kind == Kind::Set ||
+                 (from->kind == Kind::Array && (t->ordinal() || t->real())))) {
         if (from != b.untyped && type_bytes(t) != type_bytes(from)) invalid();
         if (!e.lvalue) return result(cpp::compute("std::bit_cast<" + t->cpp + ">", {e.code}));
         Expr r = result(reinterpret(e.code));
