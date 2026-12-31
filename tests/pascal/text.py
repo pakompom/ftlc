@@ -51,7 +51,7 @@ begin
   for I := 0 to High(Parts) do Write('[',Parts[I],']');
   WriteLn
 end;
-var S: string; Seps: TStringArray;
+var S: string; Seps: TStringArray; Which: SizeInt;
 begin
   S := 'x,"foo,bar",y,,z';
   Show(S.Split(',', '"', '"'));
@@ -65,6 +65,10 @@ begin
   Show(S.Split(Seps));
   S := 'x={a+b}=c+d';
   Show(S.Split(['+','='], '{', '}'));
+  S := '{a{b}+c}++';
+  Show(S.Split(['+'],'{','}'));
+  WriteLn(S.IndexOfAnyUnquoted(['+'],'{','}',0,9),' ',S.IndexOfUnquoted('++','{','}'));
+  WriteLn(S.IndexOfAny(['aa','++'],0,10,Which),' ',Which);
   S := 'aa#a##b';
   Show(S.Split(['##','#']))
 end.
@@ -75,6 +79,9 @@ end.
 [][a][][b][c][]
 [x][y][z][]
 [x][{a+b}][c][d]
+[{a{b}+c}][][]
+8 8
+8 1
 [aa][a][b]
 """)
 

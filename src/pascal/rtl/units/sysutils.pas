@@ -137,6 +137,12 @@ type
   end;
   TStringHelper = record helper for string
     function IndexOf(const Value: string; StartIndex: SizeInt = 0; Count: SizeInt = High(SizeInt)): SizeInt;
+    function IndexOfAny(const Values: array of Char; StartIndex: SizeInt = 0; Count: SizeInt = High(SizeInt)): SizeInt; overload;
+    function IndexOfAny(const Values: array of string; StartIndex: SizeInt = 0; Count: SizeInt = High(SizeInt)): SizeInt; overload;
+    function IndexOfAny(const Values: array of string; StartIndex, Count: SizeInt; out Match: SizeInt): SizeInt; overload;
+    function IndexOfUnquoted(const Value: string; QuoteStart, QuoteEnd: Char; StartIndex: SizeInt = 0): SizeInt;
+    function IndexOfAnyUnquoted(const Values: array of Char; QuoteStart, QuoteEnd: Char; StartIndex: SizeInt = 0; Count: SizeInt = High(SizeInt)): SizeInt; overload;
+    function IndexOfAnyUnquoted(const Values: array of string; QuoteStart, QuoteEnd: Char; StartIndex: SizeInt; out Match: SizeInt): SizeInt; overload;
     function LastIndexOf(const Value: string; StartIndex: SizeInt = High(SizeInt); Count: SizeInt = High(SizeInt)): SizeInt;
     function StartsWith(const Value: string; IgnoreCase: Boolean = False): Boolean;
     function EndsWith(const Value: string; IgnoreCase: Boolean = False): Boolean;
@@ -1490,49 +1496,82 @@ begin
     if Self[I] = C then Inc(Result)
 end;
 
+function DelimiterSet(const Chars: array of Char): TSysCharSet;
+var I: SizeInt;
+begin
+  Result := [];
+  for I := 0 to High(Chars) do Include(Result,Chars[I])
+end;
+
+// String helpers use zero-based offsets. Match identifies the separator for string arrays.
+function FindDelimiter(const S: string; const Chars: TSysCharSet; const Strings: array of string;
+                       QuoteStart, QuoteEnd: Char; Start, Count: SizeInt; out Match: SizeInt): SizeInt;
+var I, J, Last, Depth, L: SizeInt;
+begin
+  Match := -1;
+  if Start < 0 then Start := 0;
+  if (Count <= 0) or (Start >= Length(S)) then Exit(-1);
+  Last := Length(S);
+  if Count < Last-Start then Last := Start+Count;
+  Depth := 0;
+  for I := Start+1 to Last do begin
+    if (Depth > 0) and (S[I] = QuoteEnd) then Dec(Depth)
+    else if (QuoteStart <> #0) and (S[I] = QuoteStart) then Inc(Depth)
+    else if Depth = 0 then begin
+      if S[I] in Chars then Exit(I-1);
+      for J := 0 to High(Strings) do begin
+        L := Length(Strings[J]);
+        if (L > 0) and (L <= Last-I+1) and (S[I] = Strings[J][1]) and
+           (CompareByte(S[I],Strings[J][1],L) = 0) then begin
+          Match := J;
+          Exit(I-1)
+        end
+      end
+    end
+  end;
+  Result := -1
+end;
+
+function TStringHelper.IndexOfAny(const Values: array of Char; StartIndex, Count: SizeInt): SizeInt;
+var Match: SizeInt;
+begin Result := FindDelimiter(Self,DelimiterSet(Values),[],#0,#0,StartIndex,Count,Match) end;
+function TStringHelper.IndexOfAny(const Values: array of string; StartIndex, Count: SizeInt): SizeInt;
+var Match: SizeInt;
+begin Result := FindDelimiter(Self,[],Values,#0,#0,StartIndex,Count,Match) end;
+function TStringHelper.IndexOfAny(const Values: array of string; StartIndex, Count: SizeInt; out Match: SizeInt): SizeInt;
+begin Result := FindDelimiter(Self,[],Values,#0,#0,StartIndex,Count,Match) end;
+function TStringHelper.IndexOfUnquoted(const Value: string; QuoteStart, QuoteEnd: Char; StartIndex: SizeInt): SizeInt;
+var Match: SizeInt;
+begin Result := FindDelimiter(Self,[],[Value],QuoteStart,QuoteEnd,StartIndex,Length(Self),Match) end;
+function TStringHelper.IndexOfAnyUnquoted(const Values: array of Char; QuoteStart, QuoteEnd: Char; StartIndex, Count: SizeInt): SizeInt;
+var Match: SizeInt;
+begin Result := FindDelimiter(Self,DelimiterSet(Values),[],QuoteStart,QuoteEnd,StartIndex,Count,Match) end;
+function TStringHelper.IndexOfAnyUnquoted(const Values: array of string; QuoteStart, QuoteEnd: Char; StartIndex: SizeInt; out Match: SizeInt): SizeInt;
+begin Result := FindDelimiter(Self,[],Values,QuoteStart,QuoteEnd,StartIndex,Length(Self),Match) end;
+
 function SplitText(const S: string; const Chars: array of Char; const Strings: array of string;
                    QuoteStart, QuoteEnd: Char; Count: SizeInt; Options: TStringSplitOptions): TStringArray;
 var
   Delimiters: TSysCharSet;
-  I, J, Start, N, Skip, L: SizeInt;
+  I, Match, Start, N: SizeInt;
 begin
   Result := nil;
   if Count < 0 then Exit;
-  Delimiters := [];
-  for J := 0 to High(Chars) do Include(Delimiters,Chars[J]);
+  Delimiters := DelimiterSet(Chars);
   N := 0;
-  Start := 1;
-  I := 1;
-  while I <= Length(S)+1 do begin
-    Skip := 0;
-    if I <= Length(S) then begin
-      if (QuoteStart <> #0) and (S[I] = QuoteStart) then begin
-        Inc(I);
-        while (I <= Length(S)) and (S[I] <> QuoteEnd) do Inc(I);
-        if I <= Length(S) then Inc(I);
-        Continue
-      end;
-      if S[I] in Delimiters then Skip := 1
-      else for J := 0 to High(Strings) do begin
-        L := Length(Strings[J]);
-        if (L > 0) and (L <= Length(S)-I+1) and (S[I] = Strings[J][1]) and
-           CompareMem(@S[I],@Strings[J][1],L) then begin
-          Skip := L;
-          Break
-        end
-      end;
-      if Skip = 0 then begin Inc(I); Continue end
-    end;
+  Start := 0;
+  repeat
+    I := FindDelimiter(S,Delimiters,Strings,QuoteStart,QuoteEnd,Start,Length(S),Match);
+    if I < 0 then I := Length(S);
     if (I > Start) or (Options <> TStringSplitOptions.ExcludeEmpty) then begin
       if N = Length(Result) then SetLength(Result,N*2+4);
-      Result[N] := Copy(S,Start,I-Start);
+      Result[N] := Copy(S,Start+1,I-Start);
       Inc(N);
       if N = Count then Break
     end;
-    if Skip = 0 then Break;
-    Inc(I,Skip);
-    Start := I
-  end;
+    if I = Length(S) then Break;
+    if Match < 0 then Start := I+1 else Start := I+Length(Strings[Match])
+  until False;
   if (Options = TStringSplitOptions.ExcludeLastEmpty) and (N > 0) and (Result[N-1] = '') then Dec(N);
   SetLength(Result,N)
 end;
