@@ -296,10 +296,15 @@ type
   private
     FRedirectingSeek: Boolean;
   protected
+    procedure InvalidSeek; virtual;
+    procedure Discard(const Count: Int64);
+    procedure FakeSeekForward(Offset: Int64; const Origin: TSeekOrigin; const Pos: Int64);
     function GetPosition: Int64; virtual;
-    procedure SetPosition(V: Int64);
+    procedure SetPosition(const V: Int64); virtual;
     function GetSize: Int64; virtual;
-    procedure SetSize(const NewSize: Int64); virtual;
+    procedure SetSize64(const NewSize: Int64); virtual;
+    procedure SetSize(NewSize: LongInt); overload; virtual;
+    procedure SetSize(const NewSize: Int64); overload; virtual;
   public
     function Read(var Buffer; Count: Integer): Integer; virtual; overload;
     function Read(var Buffer: TBytes; Count: Integer): Integer; overload;
@@ -327,7 +332,7 @@ type
     procedure WriteAnsiString(const S: AnsiString); virtual;
     function CopyFrom(Source: TStream; Count: Int64): Int64;
     property Position: Int64 read GetPosition write SetPosition;
-    property Size: Int64 read GetSize write SetSize;
+    property Size: Int64 read GetSize write SetSize64;
   end;
   TOwnerStream = class(TStream)
   protected
@@ -1413,9 +1418,28 @@ procedure TThreadList.Remove(Item: Pointer);
 begin LockList; try FList.Remove(Item) finally UnlockList end end;
 procedure TThreadList.Clear;
 begin LockList; try FList.Clear finally UnlockList end end;
+procedure TStream.InvalidSeek;
+begin raise EStreamError.Create('Invalid seek on ' + ClassName) end;
+procedure TStream.Discard(const Count: Int64);
+var Buffer: array[0..4095] of Byte; Left: Int64;
+begin
+  Left := Count;
+  while Left >= SizeOf(Buffer) do begin
+    ReadBuffer(Buffer,SizeOf(Buffer));
+    Dec(Left,SizeOf(Buffer))
+  end;
+  if Left > 0 then ReadBuffer(Buffer,Left)
+end;
+procedure TStream.FakeSeekForward(Offset: Int64; const Origin: TSeekOrigin; const Pos: Int64);
+begin
+  if (Origin = soEnd) or (Offset < 0) or ((Origin = soBeginning) and (Offset < Pos)) then
+    InvalidSeek
+  else if Origin = soBeginning then Discard(Offset-Pos)
+  else Discard(Offset)
+end;
 function TStream.GetPosition: Int64;
 begin Result := Seek(0,soCurrent) end;
-procedure TStream.SetPosition(V: Int64);
+procedure TStream.SetPosition(const V: Int64);
 begin Seek(V,soBeginning) end;
 function TStream.GetSize: Int64;
 var Old: Int64;
@@ -1424,8 +1448,17 @@ begin
   Result := Seek(0,soEnd);
   SetPosition(Old)
 end;
+procedure TStream.SetSize64(const NewSize: Int64);
+begin SetSize(NewSize) end;
 procedure TStream.SetSize(const NewSize: Int64);
-begin raise EStreamError.Create('Cannot resize stream') end;
+begin
+  if (NewSize < Low(LongInt)) or (NewSize > High(LongInt)) then
+    raise ERangeError.Create('Stream size out of range');
+  SetSize(LongInt(NewSize))
+end;
+{ FPC ignores size changes on streams without a resize implementation. }
+procedure TStream.SetSize(NewSize: LongInt);
+begin end;
 
 { Descendants may implement either Seek signature. Break the fallback
   cycle when neither is implemented. }

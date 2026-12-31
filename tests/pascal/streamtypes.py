@@ -293,3 +293,55 @@ end.
     for flags in ((), ("--separate",)):
         check(compiler, work, source, "100 100\n84 255 255 87 96\n96 100\n101 0\n"
               "6 95 97 64\n0 101\n", flags=flags)
+
+
+def test_stream_position_hooks(compiler, work):
+    check(compiler, work, """
+program StreamProperties;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes;
+type
+  TSmall = class(TStream)
+    procedure SetSize(Value: LongInt); override;
+  end;
+  TLarge = class(TStream)
+    procedure SetSize(const Value: Int64); override;
+    procedure SetPosition(const Value: Int64); override;
+  end;
+  TDirect = class(TLarge)
+    procedure SetSize64(const Value: Int64); override;
+  end;
+  TInput = class(TStringStream)
+    procedure Skip(Offset: Int64; Origin: TSeekOrigin);
+  end;
+procedure TSmall.SetSize(Value: LongInt);
+begin WriteLn('small ',Value) end;
+procedure TLarge.SetSize(const Value: Int64);
+begin WriteLn('large ',Value) end;
+procedure TLarge.SetPosition(const Value: Int64);
+begin WriteLn('position ',Value) end;
+procedure TDirect.SetSize64(const Value: Int64);
+begin WriteLn('direct ',Value) end;
+procedure TInput.Skip(Offset: Int64; Origin: TSeekOrigin);
+begin FakeSeekForward(Offset,Origin,Position) end;
+var S: TStream; InputStream: TInput;
+begin
+  S := TSmall.Create;
+  S.Size := 11;
+  try S.Size := Int64(1) shl 33 except on E: ERangeError do WriteLn('range') end;
+  S.Free;
+  S := TLarge.Create;
+  S.Position := 14;
+  S.Size := Int64(1) shl 33;
+  S.Free;
+  S := TDirect.Create;
+  S.Size := 16;
+  S.Free;
+  InputStream := TInput.Create('abcde');
+  InputStream.Skip(1,soCurrent);
+  InputStream.Skip(3,soBeginning);
+  WriteLn(Chr(InputStream.ReadByte));
+  try InputStream.Skip(0,soBeginning) except on E: EStreamError do WriteLn('back') end;
+  InputStream.Free
+end.
+""", "small 11\nrange\nposition 14\nlarge 8589934592\ndirect 16\nd\nback\n")
