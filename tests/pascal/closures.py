@@ -166,19 +166,30 @@ anon plain 3
 def test_anonymous_callbacks(compiler, work):
     source = """
 program Callbacks;
-{$mode objfpc}{$modeswitch anonymousfunctions}{$modeswitch nestedprocvars}
+{$mode objfpc}{$modeswitch anonymousfunctions}{$modeswitch nestedprocvars}{$modeswitch functionreferences}
 uses Classes;
 type TGet = function: Integer is nested;
+     TRef = reference to procedure(Sender: TObject);
 var Notify: TNotifyEvent; Get: TGet;
+procedure Use(P: TNotifyEvent); overload;
+begin Write('method '); P(nil) end;
+procedure Use(P: TRef); overload;
+begin Write('reference '); P(nil) end;
+procedure Run(Value: Integer);
+begin
+  Use(procedure(Sender: TObject) begin WriteLn(Sender = nil) end);
+  Use(procedure(Sender: TObject) begin WriteLn(Value) end)
+end;
 begin
   Notify := procedure(Sender: TObject) begin WriteLn(Sender = nil) end;
   Get := function: Integer begin Result := 42 end;
   Notify(nil);
-  WriteLn(TMethod(Notify).Data = nil, ' ', Get())
+  WriteLn(TMethod(Notify).Data = nil, ' ', Get());
+  Run(15)
 end.
 """
     for flags in BOTH:
-        check(compiler, work, source, "TRUE\nTRUE 42\n", flags=flags)
+        check(compiler, work, source, "TRUE\nTRUE 42\nmethod TRUE\nreference 15\n", flags=flags)
 
 
 def test_nested_callbacks(compiler, work):

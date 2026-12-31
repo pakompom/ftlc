@@ -278,7 +278,12 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
     }
     if (t->kind == Kind::Proc && a->kind == Kind::Proc && (arg.closure || t->reference)) {
         if (!matching(t->params, a->params) || !same_storage(t->result, a->result)) return {};
-        if (arg.closure) return t->of_object || t->nested ? Fit() : Fit(Conversion{Widened});
+        if (arg.closure) {
+            if (procedure_abi(t->convention) != procedure_abi(a->convention)) return {};
+            if (!t->reference && !arg.closure->outer.empty()) return {};
+            // A captureless routine can also supply a nil receiver or frame.
+            return Conversion{Widened, t->nested ? 3u : t->reference ? 2u : t->of_object ? 1u : 0u};
+        }
         if (a != t) return Conversion{a->reference ? Widened : Adapted};
     }
     if (a == t) return Conversion{};
