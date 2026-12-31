@@ -6,7 +6,9 @@ type
   TExecuteFlags = set of (ExecInheritsHandles);
   Exception = class(TObject)
     Message: string;
+    HelpContext: LongInt;
     constructor Create(const Msg: string);
+    constructor CreateHelp(const Msg: string; Context: LongInt);
     constructor CreateFmt(const Fmt: string; const Args: array of const);
   end;
   ExceptClass = class of Exception;
@@ -416,6 +418,8 @@ function StrToCurrDef(const S: string; Default: Currency): Currency; overload;
 function StrToCurrDef(const S: string; Default: Currency; const Settings: TFormatSettings): Currency; overload;
 
 function SScanf(const S, Fmt: string; const Pointers: array of Pointer): SizeInt;
+function SafeFormat(const Fmt: string; const Args: array of const): string; overload;
+function SafeFormat(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string; overload;
 function Format(const Fmt: string; const Args: array of const): string; overload;
 function Format(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string; overload;
 procedure FmtStr(var S: string; const Fmt: string; const Args: array of const);
@@ -764,6 +768,12 @@ constructor Exception.Create(const Msg: string);
 begin
   inherited Create;
   Message := Msg
+end;
+constructor Exception.CreateHelp(const Msg: string; Context: LongInt);
+begin
+  inherited Create;
+  Message := Msg;
+  HelpContext := Context
 end;
 constructor Exception.CreateFmt(const Fmt: string; const Args: array of const);
 begin
@@ -1311,6 +1321,36 @@ begin
 end;
 function Format(const Fmt: string; const Args: array of const): string;
 begin Result := Format(Fmt,Args,DefaultFormatSettings) end;
+function SafeFormat(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string;
+var I: Integer; S: string;
+begin
+  try
+    Result := Format(Fmt,Args,Settings)
+  except
+    on E: Exception do begin
+      Result := 'Error "' + E.ClassName + '" during format(' + QuotedStr(Fmt) + ',[';
+      for I := 0 to High(Args) do begin
+        case Args[I].VType of
+          vtInteger: S := IntToStr(Args[I].VInteger);
+          vtInt64: S := IntToStr(Args[I].VInt64^);
+          vtQWord: S := UIntToStr(Args[I].VQWord^);
+          vtBoolean: S := IntToStr(-Ord(Args[I].VBoolean));
+          vtPointer: S := '0x' + IntToHex(PtrUInt(Args[I].VPointer),8);
+          vtExtended: S := FloatToStr(Args[I].VExtended^,Settings);
+          vtCurrency: S := CurrToStr(Args[I].VCurrency^,Settings);
+          vtChar, vtString, vtPChar, vtAnsiString, vtWideChar, vtPWideChar,
+          vtWideString, vtUnicodeString: S := Format('%'+IntToStr(I)+':s',Args,Settings);
+          else S := '?'
+        end;
+        if I <> 0 then Result := Result + ',';
+        Result := Result + '{' + S + '}'
+      end;
+      Result := Result + ']) : ' + E.Message
+    end
+  end
+end;
+function SafeFormat(const Fmt: string; const Args: array of const): string;
+begin Result := SafeFormat(Fmt,Args,DefaultFormatSettings) end;
 procedure FmtStr(var S: string; const Fmt: string; const Args: array of const);
 begin S := Format(Fmt,Args) end;
 function UnicodeFormat(const Fmt: UnicodeString; const Args: array of const): UnicodeString;

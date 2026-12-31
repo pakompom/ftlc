@@ -515,3 +515,22 @@ begin
   B.Free
 end.
 """, "1 1 TRUE\n2\n0\n")
+
+
+def test_safe_format(compiler, work):
+    check(compiler, work, """
+program Diagnostics;
+uses SysUtils;
+begin
+  WriteLn(SafeFormat('n=%d',[12]));
+  WriteLn(SafeFormat('n=%d',['xyz']));
+  try
+    raise Exception.CreateHelp('Failed',42)
+  except
+    on E: Exception do WriteLn(E.Message, ' ', E.HelpContext)
+  end
+end.
+""", """n=12
+Error "EConvertError" during format('n=%d',[{xyz}]) : Invalid argument index in format "n=%d"
+Failed 42
+""")
