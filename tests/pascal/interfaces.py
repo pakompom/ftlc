@@ -436,6 +436,8 @@ begin
   ID := IOne;
   Check('same', IsEqualGUID(ID, OneID) and IsEqualGUID(AlsoOne, StringToGUID(GUIDToString(OneID))));
   WriteLn(GUIDToString(ID), ' ', Named);
+  if not TGUID.FromString(LowerCase(GUIDToString(OneID)),ID) or not IsEqualGUID(ID,OneID) then Halt(1);
+  if TGUID.FromString('{0B0A3A3 -7A52-4B0F-9C57-3E8C1D1B7A32}',ID) then Halt(2);
   Check('bad', TryStringToGUID('{0B0A3A38}', ID));
   Plain := TInterfacedObject.Create;
   try

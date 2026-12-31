@@ -3,6 +3,7 @@ unit System;
 interface
 type
   TGUID = packed record
+    class function FromString(const S: ShortString; out Id: TGUID): Boolean; static;
     case Integer of
       0: (D1: LongWord; D2, D3: Word; D4: array[0..7] of Byte);
       1: (Data1: LongWord; Data2, Data3: Word; Data4: array[0..7] of Byte);
@@ -518,6 +519,37 @@ procedure SetResourceStrings(Translate: TResourceIterator; Arg: Pointer);
 procedure SetUnitResourceStrings(const UnitName: AnsiString; Translate: TResourceIterator; Arg: Pointer);
 
 implementation
+class function TGUID.FromString(const S: ShortString; out Id: TGUID): Boolean;
+var I: Integer; Valid: Boolean;
+  function Field(Start, Count: Integer): LongWord;
+  var J: Integer; C: AnsiChar; Digit: LongWord;
+  begin
+    Result := 0;
+    for J := Start to Start+Count-1 do begin
+      C := S[J];
+      case C of
+        '0'..'9': Digit := Ord(C)-Ord('0');
+        'a'..'f': Digit := Ord(C)-Ord('a')+10;
+        'A'..'F': Digit := Ord(C)-Ord('A')+10
+      else
+        Valid := False;
+        Exit
+      end;
+      Result := (Result shl 4) or Digit
+    end
+  end;
+begin
+  Id := Default(TGUID);
+  if (Length(S) <> 38) or (S[1] <> '{') or (S[38] <> '}') or
+     (S[10] <> '-') or (S[15] <> '-') or (S[20] <> '-') or (S[25] <> '-') then Exit(False);
+  Valid := True;
+  Id.D1 := Field(2,8);
+  Id.D2 := Field(11,4);
+  Id.D3 := Field(16,4);
+  for I := 0 to 7 do Id.D4[I] := Field(21+2*I+Ord(I > 1),2);
+  Result := Valid
+end;
+
 function Align(Addr, Alignment: PtrUInt): PtrUInt;
 begin
   if Alignment = 0 then Exit(0);

@@ -2634,21 +2634,7 @@ begin
   Result := Result + '}'
 end;
 function TryStringToGUID(const S: string; out Id: TGUID): Boolean;
-
-  function Field(At,Count: Integer): Cardinal;
-  begin if not TryStrToUInt('$' + Copy(S,At,Count),Result) then TryStringToGUID := False end;
-
-var I: Integer;
-begin
-  Id := Default(TGUID);
-  Result := (Length(S) = 38) and (S[1] = '{') and (S[38] = '}');
-  for I := 10 to 25 do if I mod 5 = 0 then Result := Result and (S[I] = '-');
-  if not Result then Exit;
-  Id.D1 := Field(2,8);
-  Id.D2 := Field(11,4);
-  Id.D3 := Field(16,4);
-  for I := 0 to 7 do Id.D4[I] := Field(21+2*I+Ord(I > 1),2)
-end;
+begin Result := TGUID.FromString(S,Id) end;
 function StringToGUID(const S: string): TGUID;
 begin if not TryStringToGUID(S,Result) then raise EConvertError.CreateFmt('"%s" is not a valid GUID value',[S]) end;
 function SysBackTraceStr(Address: Pointer): ShortString;
