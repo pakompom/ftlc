@@ -8,7 +8,7 @@ struct PsOrdinal { uint8_t type; alignas(8) int32_t low; int32_t high; PsTypeCel
 struct PsWideOrdinal { int64_t low, high; };
 struct PsSmallData { uint16_t value; };
 template<int N> struct PsEnumeration { PsOrdinal range; char names[N]; };
-struct PsSetData { uint8_t type; int64_t size; PsTypeCell base; };
+struct PsSetData { uint8_t type, first; int64_t size; PsTypeCell base; };
 struct PsPointerData { PsTypeCell base; };
 template<int N> struct PsMethodData { uint8_t kind, count; char params[N]; };
 struct PsProcData { uint8_t flags, convention; PsTypeCell result; int32_t count; };

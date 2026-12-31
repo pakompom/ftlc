@@ -95,6 +95,7 @@ type
     case TTypeKind of
       tkInteger, tkChar, tkEnumeration, tkBool, tkWChar, tkSet: (
         OrdType: TOrdType;
+        SetBase: Byte; { first ordinal stored in a packed set }
         case TTypeKind of
           tkInteger, tkChar, tkEnumeration, tkBool, tkWChar: (
             MinValue, MaxValue: LongInt;
@@ -139,6 +140,14 @@ function GetTypeName(Info: PTypeInfo): string;
 function GetEnumName(Info: PTypeInfo; Value: Integer): string;
 function GetEnumValue(Info: PTypeInfo; const Name: string): Integer;
 function GetEnumNameCount(Info: PTypeInfo): SizeInt;
+function SetToArray(Info: PTypeInfo; Value: Pointer): TBytes; overload;
+function SetToArray(Info: PTypeInfo; Value: LongInt): TBytes; overload;
+function SetToArray(PropInfo: PPropInfo; Value: Pointer): TBytes; overload;
+function SetToArray(PropInfo: PPropInfo; Value: LongInt): TBytes; overload;
+procedure ArrayToSet(Info: PTypeInfo; const Value: array of Byte; Dest: Pointer); overload;
+function ArrayToSet(Info: PTypeInfo; const Value: array of Byte): LongInt; overload;
+procedure ArrayToSet(PropInfo: PPropInfo; const Value: array of Byte; Dest: Pointer); overload;
+function ArrayToSet(PropInfo: PPropInfo; const Value: array of Byte): LongInt; overload;
 function SetToString(Info: PTypeInfo; Value: LongInt; Brackets: Boolean): string; overload;
 function SetToString(Info: PTypeInfo; const Value: Pointer; Brackets: Boolean = False): string; overload;
 function SetToString(PropInfo: PPropInfo; Value: LongInt; Brackets: Boolean): string; overload;
@@ -317,6 +326,59 @@ begin
   Result := Data^.MaxValue-Data^.MinValue+1
 end;
 
+function SetElements(Data: PTypeData; Value: Pointer; Size: SizeInt): TBytes;
+var I,Count: Integer;
+begin
+  Count := 0;
+  SetLength(Result,Size*8);
+  for I := 0 to Size*8-1 do
+    if PByte(Value)[I div 8] and (1 shl (I mod 8)) <> 0 then begin
+      Result[Count] := Data^.SetBase + I;
+      Inc(Count)
+    end;
+  SetLength(Result,Count)
+end;
+function SetToArray(Info: PTypeInfo; Value: Pointer): TBytes;
+var Data: PTypeData;
+begin
+  Data := GetTypeData(Info);
+  Result := SetElements(Data,Value,Data^.SetSize)
+end;
+function SetToArray(Info: PTypeInfo; Value: LongInt): TBytes;
+var Data: PTypeData; Size: SizeInt;
+begin
+  Data := GetTypeData(Info);
+  Size := Data^.SetSize;
+  if Size > SizeOf(Value) then Size := SizeOf(Value);
+  Result := SetElements(Data,@Value,Size)
+end;
+function SetToArray(PropInfo: PPropInfo; Value: Pointer): TBytes;
+begin Result := SetToArray(PropInfo^.PropType,Value) end;
+function SetToArray(PropInfo: PPropInfo; Value: LongInt): TBytes;
+begin Result := SetToArray(PropInfo^.PropType,Value) end;
+procedure ArrayToSet(Info: PTypeInfo; const Value: array of Byte; Dest: Pointer);
+var Data: PTypeData; Element: Byte; I: Integer;
+begin
+  Data := GetTypeData(Info);
+  FillChar(Dest^,Data^.SetSize,0);
+  for Element in Value do begin
+    I := Integer(Element)-Data^.SetBase;
+    if (I >= 0) and (I < 8*Data^.SetSize) then
+      PByte(Dest)[I div 8] := PByte(Dest)[I div 8] or (1 shl (I mod 8))
+  end
+end;
+function ArrayToSet(Info: PTypeInfo; const Value: array of Byte): LongInt;
+var Bits: array[0..31] of Byte;
+begin
+  PLongInt(@Bits)^ := 0;
+  ArrayToSet(Info,Value,@Bits);
+  Result := PLongInt(@Bits)^
+end;
+procedure ArrayToSet(PropInfo: PPropInfo; const Value: array of Byte; Dest: Pointer);
+begin ArrayToSet(PropInfo^.PropType,Value,Dest) end;
+function ArrayToSet(PropInfo: PPropInfo; const Value: array of Byte): LongInt;
+begin Result := ArrayToSet(PropInfo^.PropType,Value) end;
+
 function SetToString(Info: PTypeInfo; const Value: Pointer; Brackets: Boolean): string;
 var Data: PTypeData; I: Integer; Element: PTypeInfo;
 begin
@@ -326,7 +388,7 @@ begin
   for I := 0 to 8*Data^.SetSize-1 do
     if PByte(Value)[I div 8] and (1 shl (I mod 8)) <> 0 then begin
       if Result <> '' then Result := Result + ',';
-      Result := Result + GetEnumName(Element,I)
+      Result := Result + GetEnumName(Element,Data^.SetBase+I)
     end;
   if Brackets then Result := '[' + Result + ']'
 end;
@@ -355,6 +417,7 @@ begin
     Name := Copy(Value,Start,I-Start);
     Item := GetEnumValue(Data^.CompType,Name);
     if Item < 0 then Item := StrToIntDef(Name,-1);
+    Dec(Item,Data^.SetBase);
     if (Item < 0) or (Item >= 8*Data^.SetSize) then
       raise EPropertyConvertError.CreateFmt('Unknown enumeration value: "%s"',[Name]);
     PByte(Result)[Item div 8] := PByte(Result)[Item div 8] or (1 shl (Item mod 8))

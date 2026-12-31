@@ -1,6 +1,33 @@
 from pascal.support import check, reject
 
 
+def test_set_elements(compiler, work):
+    check(compiler, work, """
+program Sets;
+{$mode objfpc}{$packset 1}
+uses TypInfo, SysUtils;
+type TCount = set of 4..11;
+     THigh = set of 12..20;
+     TBig = set of Byte;
+var A: TCount; H: THigh; B: TBig; V: TBytes; X: Byte;
+begin
+  A := [5,10];
+  V := SetToArray(PTypeInfo(TypeInfo(TCount)),@A);
+  for X in V do Write(X,' ');
+  WriteLn(ArrayToSet(PTypeInfo(TypeInfo(TCount)),V));
+  H := [13,20];
+  V := SetToArray(PTypeInfo(TypeInfo(THigh)),@H);
+  for X in V do Write(X,' ');
+  WriteLn(ArrayToSet(PTypeInfo(TypeInfo(THigh)),V));
+  B := [8];
+  ArrayToSet(PTypeInfo(TypeInfo(TBig)),[0,43,255],@B);
+  V := SetToArray(PTypeInfo(TypeInfo(TBig)),@B);
+  for X in V do Write(X,' ');
+  WriteLn
+end.
+""", "5 10 1056\n13 20 4128\n0 43 255 \n")
+
+
 def test_property_access(compiler, work):
     check(compiler, work, """{$mode objfpc}{$H+}
 uses TypInfo, SysUtils, Classes;

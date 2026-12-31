@@ -157,7 +157,7 @@ struct Describer {
             case Kind::String: return {"PsSmallData", "{" + number(t->code_page) + "}"};
             case Kind::Set:
                 return {"PsSetData", "{" + number(t->bytes == 1 || t->bytes == 2 || t->bytes == 4 ? ordinal(t->bytes, true) : 1) + "," +
-                                     number(t->bytes) + "," + (t->base ? cell(t->base) : String("nullptr")) + "}"};
+                                     number(t->first_bit) + "," + number(t->bytes) + "," + (t->base ? cell(t->base) : String("nullptr")) + "}"};
             case Kind::Proc:
                 if (t->of_object) {
                     String text = parameters(t);
