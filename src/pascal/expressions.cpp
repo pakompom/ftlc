@@ -910,7 +910,11 @@ Expr Parser::primary(Type* expected, Designator context) {
             e.text = s;
             return e;
         }
-        if (s.size() != 1) return c.text(s);
+        if (s.size() != 1) {
+            Expr e = c.text(s);
+            e.byte_literal = true;
+            return e;
+        }
         Expr e = ordinal_value(b.ch, u8(s[0]));
         e.text = s;
         return e;

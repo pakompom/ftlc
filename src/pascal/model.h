@@ -148,6 +148,7 @@ struct ExprInfo {
     bool explicit_ordinal : 1 = false; // force the full range of the cast type in Delphi integer arithmetic
     bool terminates : 1 = false; // a direct call with no normal continuation
     bool literal : 1 = false, nonnegative : 1 = false, typed_text : 1 = false;
+    bool byte_literal : 1 = false; // a string token, distinct from a folded concatenation
     bool is_type : 1 = false;
     bool kept : 1 = false; // part of a temporary that lives until the routine returns
     bool receiver_value : 1 = false; // the receiver is a temporary that is passed by address

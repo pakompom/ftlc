@@ -377,6 +377,14 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     if (cast && t->ordinal()) {
         if (e.numeric_address && t->kind == Kind::Int && (from == b.nil || from->kind == Kind::Pointer))
             return convert(ordinal_value(b.u64, e.value, false), t, true);
+        // A byte string constant can be read as an ordinal of the same size.
+        // Both supported targets put the first byte in the low bits.
+        if (!constant_context && from->byte_string() && e.literal && !e.typed_text &&
+            (e.byte_literal || e.readonly) && e.text.size() == usize(t->bytes)) {
+            u64 bits = 0;
+            for (usize i = 0; i < e.text.size(); ++i) bits |= u64(u8(e.text[i])) << (8 * i);
+            return convert(ordinal_value(b.u64, i64(bits), false), t, true);
+        }
         if (e.constant) {
             e.literal = false;
             e.unsigned_bits = t->uns;

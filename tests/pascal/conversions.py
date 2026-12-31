@@ -354,6 +354,22 @@ end.
     check(compiler, work, source, "-9223372036854775808 20\n18446744073709551615\na-5b0 5\nn<1,2>\n3 233\n5 5\n")
 
 
+def test_byte_string_ordinal_cast(compiler, work):
+    source = """
+program FileTags;
+{$mode objfpc}{$H+}{$R+}
+const Magic = 'BM';
+begin
+  WriteLn(Word(Magic),' ',LongWord('RIFF'),' ',LongInt('A'#0'X'#$80));
+  WriteLn(SmallInt('A'#$FF),' ',QWord('ABCDEFGH'),' ',Ord(WideChar('BM')));
+  WriteLn(Word(#$FF#$FF),' ',Word('é'))
+end.
+"""
+    check(compiler, work, source, "19778 1179011410 -2141716415\n-191 5208208757389214273 19778\n65535 233\n")
+    for expr in ("Word('ABC')", "Word(AnsiString('BM'))", "Word('B'+'M')", "Cardinal(#$100#$114)"):
+        reject(compiler, work, source.replace("Word(Magic)", expr), "incompatible types")
+
+
 def test_fixed_array_scalar_cast(compiler, work):
     check(compiler, work, """
 program HardCasts;
