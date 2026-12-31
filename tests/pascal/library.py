@@ -18,11 +18,16 @@ var
   P: PMethod;
   Mask: TMask;
   Flags: TReplaceFlags;
+  S: string;
 begin
   Method.Data := @D;
   P := @Method;
   WriteLn(P^.Data = @D,' ',Align(PtrUInt(17),16),' ',PtrUInt(Align(Pointer(33),8)));
   WriteLn(WideCompareText('Hello','HELLO'),' ',WideSameStr('AB','ab'),' ',WideSameText('AB','ab'));
+  S := 'ab';
+  AppendStr(S,S);
+  WriteLn(S,' ',UnicodeSameText(UTF8Decode('ÉCOLE'),UTF8Decode('école')),' ',
+          UnicodeSameStr('AB','ab'),' ',UnicodeCompareText('B','aa') > 0);
   Mask := both;
   Flags := TReplaceFlags(Mask);
   WriteLn(SizeOf(Flags),' ',rfReplaceAll in Flags,' ',rfIgnoreCase in Flags);
@@ -34,6 +39,7 @@ begin
 end.
 """, """TRUE 32 40
 0 FALSE TRUE
+abab TRUE FALSE TRUE
 4 FALSE TRUE
 TRUE 2024 2 29 5
 FALSE 2023 2 28 3

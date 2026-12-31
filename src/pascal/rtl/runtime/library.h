@@ -208,6 +208,16 @@ PS_RTL char16_t ps_wide_lower_char(char16_t c) { return ps_wide_case(c,false); }
 PS_RTL PsWide ps_wide_lower(const PsWide& s) { return ps_wide_case_copy(s,false); }
 PS_RTL PsWide ps_wide_upper(const PsWide& s) { return ps_wide_case_copy(s,true); }
 PS_RTL int ps_wide_compare(const PsWide& a,const PsWide& b) { return a.compare(b); }
+PS_RTL int ps_wide_compare_text(const PsWide& a,const PsWide& b) {
+    if (a.data() == b.data()) return 0;
+    intptr_t n = a.size(), m = b.size();
+    for (intptr_t i = 0; i < ps_min(n,m); ++i) {
+        if (a[i] == b[i]) continue;
+        char16_t x = ps_wide_case(a[i],true), y = ps_wide_case(b[i],true);
+        if (x != y) return x < y ? -1 : 1;
+    }
+    return (n > m) - (n < m);
+}
 PS_RTL char* ps_strplcopy(char* dest,const PsStr& s,intptr_t limit) {
     intptr_t bytes=ps_min(s.size(),ps_max(limit,intptr_t(0)));
     if (bytes) memmove(dest,s.data(),bytes);
