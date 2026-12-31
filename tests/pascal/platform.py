@@ -111,6 +111,7 @@ def test_dynlibs(compiler, work):
     subprocess.run(["cc", *flags, "probe.c", "-o", lib], cwd=work, check=True)
     check(compiler, work, """
 program Loader;
+{$mode delphi}
 uses DynLibs, CTypes;
 type TOperation = function(Value: cint): cint; cdecl;
 var Handle: TLibHandle;
@@ -121,9 +122,17 @@ begin
   Twice := TOperation(GetProcedureAddress(Handle, 'twice'));
   if not Assigned(Twice) then Halt(2);
   Writeln(Twice(21));
-  if not UnloadLibrary(Handle) then Halt(3)
+  if not UnloadLibrary(Handle) then Halt(3);
+  Handle := LoadLibrary(ParamStr(1));
+  if Handle = NilHandle then Halt(4);
+  @Twice := nil;
+  if Assigned(Twice) then Halt(5);
+  @Twice := GetProcAddress(Handle, 'twice');
+  if not Assigned(Twice) then Halt(6);
+  Writeln(Twice(12));
+  if not FreeLibrary(Handle) then Halt(7)
 end.
-""", "42\n", args=("./" + lib,), flags=() if macos else ("-ldl",))
+""", "42\n24\n", args=("./" + lib,), flags=() if macos else ("-ldl",))
 
 
 def test_vorbis_layout(compiler, work):

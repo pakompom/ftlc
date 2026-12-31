@@ -1049,12 +1049,14 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
         }
         if (address) {
             if (!e.lvalue) fail("expected addressable expression");
-            if (e.type->kind == Kind::Proc && pos->mode.classic_procvars) {
-                // With CLASSICPROCVARS, @ProcVar reads the code pointer, including nil.
-                Expr ref(b.ptr, cpp::cast("void*", e.type->of_object ? cpp::field(e.code, false, "code") : e.code));
-                ref.demand = e.demand;
-                ref.untyped_address = true;
-                return ref;
+            if (e.type->kind == Kind::Proc && !e.type->reference && pos->mode.classic_procvars) {
+                // @ProcVar names the code pointer. Writing it preserves a bound receiver.
+                Code slot = e.type->plain_code() ? e.code : cpp::field(e.code, false, "code");
+                Code write = cpp::prefix('*', cpp::pointer_cast(b.ptr, cpp::address(slot)));
+                e.code = cpp::place(cpp::cast("void*", slot), write);
+                e.type = b.ptr;
+                e.untyped_address = true;
+                return e;
             }
             // Taking the address of a const parameter still yields a mutable pointer.
             Type* ptr = c.pointer(e.type, pos->mode.pointer_math);

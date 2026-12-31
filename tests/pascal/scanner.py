@@ -414,3 +414,44 @@ end.
 """
     check(compiler, work, source, "42\n")
     reject(compiler, work, source.replace("TUpdate(@Update)", "@Update"), "incompatible signature")
+
+
+def test_procvar_code_slot(compiler, work):
+    source = """
+program Callbacks;
+{$mode delphi}
+type
+  TCallback = function(N: Integer): Integer;
+  TBound = function(N: Integer): Integer of object;
+  TCalc = class
+    Base: Integer;
+    function Add(N: Integer): Integer;
+    function Sub(N: Integer): Integer;
+  end;
+function Twice(N: Integer): Integer;
+begin Result := N * 2 end;
+function TCalc.Add(N: Integer): Integer;
+begin Result := Base + N end;
+function TCalc.Sub(N: Integer): Integer;
+begin Result := Base - N end;
+var A, B: TCallback; F, G: TBound; X, Y: TCalc;
+begin
+  @A := @Twice;
+  @B := @A;
+  @A := nil;
+  WriteLn(Assigned(A), ' ', B(21), ' ', @@A <> @@B);
+  X := TCalc.Create;
+  Y := TCalc.Create;
+  X.Base := 100;
+  Y.Base := 10;
+  F := X.Add;
+  G := Y.Sub;
+  @F := @G;
+  WriteLn(F(2), ' ', G(2));
+  X.Free;
+  Y.Free
+end.
+"""
+    check(compiler, work, source, "FALSE 42 TRUE\n98 8\n")
+    reject(compiler, work, source.replace("mode delphi", "mode objfpc"), "expected writable assignment target")
+    reject(compiler, work, source.replace("@A := nil", "@@A := nil"), "expected writable assignment target")
