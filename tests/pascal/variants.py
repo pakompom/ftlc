@@ -1,6 +1,23 @@
 from pascal.support import check, reject
 
 
+def test_variant_encoding(compiler, work):
+    check(compiler, work, """
+program VString;
+{$mode objfpc}{$H+}{$codepage utf8}
+uses CWString, Variants;
+var U: UTF8String; S: AnsiString; R: RawByteString; V: Variant;
+begin
+  U:='π'; S:='ABC'; R:='ABC';
+  V:=U; WriteLn(VarType(V), ' ', Ord(UnicodeString(V)[1]));
+  V:=S; WriteLn(VarType(V));
+  V:=R; WriteLn(VarType(V));
+  V:='ABC'; WriteLn(VarType(V));
+  V:=UTF8String('ABC'); WriteLn(VarType(V))
+end.
+""", "8 960\n256\n256\n256\n8\n")
+
+
 def test_variant_copy(compiler, work):
     check(compiler, work, """
 program VariantCopy;

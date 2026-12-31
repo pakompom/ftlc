@@ -87,7 +87,10 @@ Optional<Expr> from_value(Parser& p, Expr e) {
         return make("real", {cpp::number(cpp::literal_int, date(t) ? holds::Date : holds::Double), e.code});
     }
     if (t->text()) {
-        bool wide = t->wide || (t->base && t->base->wide);
+        // Variants preserve explicitly encoded text as UTF-16. AnsiString
+        // and RawByteString keep the byte-string variant kind.
+        bool encoded = t->byte_string() && t->code_page && t->code_page != cp_none;
+        bool wide = t->wide || encoded || (t->base && t->base->wide);
         return make(wide ? "wide" : "text", {p.convert(e, wide ? p.b.wide : p.b.str).code});
     }
     if (t == p.b.nil) return make("wide", {cpp::compute("PsWide")});
