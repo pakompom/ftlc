@@ -678,8 +678,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     // Inline expansion depends on source order. Binding order varies by build mode.
     bool expands = delphi && r && !r->nested && r->body && r->saves_selector() && c.follows(r);
     if (expands) c.groups->prepare(r);
-    bool selector = r && ((expands && r->saved_selector) ||
-        (unit && unit->builtin && unit->name == "math" && (r->name == "min" || r->name == "max")));
+    bool selector = expands && r->saved_selector;
     unsigned reserved = r && r->owner && !r->is_static ? (r->constructor ? 2 : 1) : 0;
     bool bound = !r && (callee.type->of_object || callee.type->nested);
     if (bound) reserved = 1;

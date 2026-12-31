@@ -348,6 +348,8 @@ begin
   Reset;
   Show(ReadNext(1), Smaller(ReadNext(2), ReadNext(3)));
   Reset;
+  Show(ReadNext(1), Math.Max(ReadNext(2),ReadNext(3)));
+  Reset;
   Show(ReadNext(1), -Byte(Min(ReadNext(2),ReadNext(3))));
   Reset;
   Four(ReadNext(1), Stamp(Min(ReadNext(2),ReadNext(3))), ReadNext(4), ReadNext(5));
@@ -356,7 +358,7 @@ begin
   Reset;
   Show(ReadNext(1), Ord((Count = -1) and (Min(ReadNext(2),ReadNext(3)) > 0)))
 end.
-""", "21 1\n123 1 2\n123 1 -2\n123549 1254\n12354 1454\n1 1 0\n")
+""", "21 1\n123 1 2\n123 1 3\n123 1 -2\n123549 1254\n12354 1454\n1 1 0\n")
 
 
 def test_pc24_literals(compiler, work):
