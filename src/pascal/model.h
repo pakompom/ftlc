@@ -710,7 +710,7 @@ struct Compiler : Context {
     Code literal(const Vec<u16>& units);
     Expr text(const String& s);
     Expr integer_literal(At at, __int128 value, bool unsigned_bits = false);
-    Type* array(Kind k, Type* base, i64 lo = 0, i64 hi = -1);
+    Type* array(Kind k, Type* base, i64 lo = 0, i64 hi = -1, At named = nullptr);
     Type* set_type(Type* base, i64 lo, i64 hi, At at);
     Routine* routine(At at);
     void open_routine(Scope* enclosing, Routine* r);

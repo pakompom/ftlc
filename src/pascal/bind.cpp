@@ -526,8 +526,8 @@ Expr Compiler::text(const String& s) {
     return e;
 }
 
-Type* Compiler::array(Kind k, Type* base, i64 lo, i64 hi) {
-    Type* t = type(k);
+Type* Compiler::array(Kind k, Type* base, i64 lo, i64 hi, At named) {
+    Type* t = type(k, named);
     t->low = lo;
     t->high = hi;
     t->base = base;
@@ -574,17 +574,23 @@ bool renamed(const Type* a, const Type* b) {
     return a == b;
 }
 
+// Independently declared dynamic arrays can share storage, but they
+// identify distinct overloads and must match by name in a repeated header.
+static bool same_parameter_type(Type* a, Type* b) {
+    return a->kind == Kind::Dynamic ? a == b : same_storage(a, b);
+}
+
 bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b) {
     if (a.size() != b.size()) return false;
     for (usize i = 0; i < a.size(); ++i)
-        if (!same_storage(a[i].type, b[i].type) || renamed(a[i].type, b[i].type)) return false;
+        if (!same_parameter_type(a[i].type, b[i].type) || renamed(a[i].type, b[i].type)) return false;
     return true;
 }
 
 bool matching(const Vec<Param>& a, const Vec<Param>& b) {
     if (a.size() != b.size()) return false;
     for (usize i = 0; i < a.size(); ++i)
-        if (a[i].pass != b[i].pass || !same_storage(a[i].type, b[i].type)) return false;
+        if (a[i].pass != b[i].pass || !same_parameter_type(a[i].type, b[i].type)) return false;
     return true;
 }
 

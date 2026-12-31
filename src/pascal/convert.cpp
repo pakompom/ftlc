@@ -12,7 +12,8 @@ bool same_storage(Type* a, Type* b) {
         return a->of_object == b->of_object && a->nested == b->nested && a->reference == b->reference && procedure_abi(a->convention) == procedure_abi(b->convention) &&
                matching(a->params, b->params) && same_storage(a->result, b->result);
     if (a->kind == Kind::Pointer || a->kind == Kind::ClassRef) return a->base == b->base;
-    if (a->kind == Kind::Open || a->kind == Kind::Dynamic) return a->base == b->base;
+    if (a->kind == Kind::Open) return a->base == b->base;
+    if (a->kind == Kind::Dynamic) return same_storage(a->base, b->base) || renamed(a->base, b->base);
     if (a->kind == Kind::Set)
         return a->low == b->low && a->high == b->high && a->cpp == b->cpp && compatible_ordinal(a->base, b->base);
     if (a->kind == Kind::ShortString) return a->bytes == b->bytes;

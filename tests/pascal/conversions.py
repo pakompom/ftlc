@@ -73,6 +73,47 @@ begin x := y end.
 """, "incompatible types")
 
 
+def test_dynamic_array_identity(compiler, work):
+    for flags in ((), ("--separate",)):
+        check(compiler, work, """
+program Matrices;
+{$mode objfpc}{$H+}
+type
+  TRows = array of array of Integer;
+  TTable = array of array of Integer;
+  TNames = array of string[8];
+  generic TState<T> = class class var N: Integer; end;
+procedure SetFirst(var A: TRows);
+begin A[0,0] := 12 end;
+var X: array of array of Integer;
+    Y: TRows;
+    Z: TTable;
+    A: TNames;
+    B: array of string[8];
+begin
+  SetLength(X, 1, 1);
+  Y := X;
+  Z := Y;
+  SetFirst(Z);
+  A := ['abc', 'xyz'];
+  B := A;
+  WriteLn(X[0,0], ' ', B[1]);
+  specialize TState<TRows>.N := 1;
+  specialize TState<TTable>.N := 2;
+  WriteLn(specialize TState<TRows>.N, ' ', specialize TState<TTable>.N)
+end.
+""", "12 xyz\n1 2\n", flags=flags)
+    for left, right in [("string[8]", "string[9]"), ("array of Integer", "array of Cardinal"),
+                        ("TFirst", "TSecond")]:
+        reject(compiler, work, f"""
+program Incompatible;
+type TFirst = record X: Integer end;
+     TSecond = record X: Integer end;
+var A: array of {left}; B: array of {right};
+begin A := B end.
+""", "incompatible types")
+
+
 def test_pointer_and_method_types(compiler, work):
     source = """program Pointers;
 type TFirst = class end; TSecond = class end;

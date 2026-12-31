@@ -427,7 +427,7 @@ Type* Parser::parse_type(At named) {
         if (!take("[")) {
             expect("of");
             Type* base = take("const") ? b.vararg : parse_type();
-            return c.array(Kind::Dynamic, base);
+            return c.array(Kind::Dynamic, base, 0, -1, named);
         }
         Vec<Type*> bounds;
         do {
