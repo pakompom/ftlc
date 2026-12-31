@@ -339,7 +339,9 @@ const
   E_NOTIMPL = HRESULT($80004001);
   E_UNEXPECTED = HRESULT($8000FFFF);
 var
+  DefaultFileSystemCodePage: TSystemCodePage = CP_UTF8;
   DefaultRTLFileSystemCodePage: TSystemCodePage = CP_UTF8;
+  UTF8CompareLocale: TSystemCodePage;
   ErrorAddr: CodePointer;
   ErrorCode: Word;
   IsLibrary: Boolean = False;
@@ -464,6 +466,10 @@ procedure Assign(out F: Text; const Name: AnsiString); overload;
 procedure Assign(out F: File; const Name: AnsiString); overload; external name 'ps_assign';
 procedure AssignFile(out F: Text; const Name: AnsiString); overload; inline;
 procedure AssignFile(out F: File; const Name: AnsiString); overload; external name 'ps_assign';
+procedure SetMultiByteFileSystemCodePage(Page: TSystemCodePage); inline;
+procedure SetMultiByteRTLFileSystemCodePage(Page: TSystemCodePage); inline;
+function ToSingleByteFileSystemEncodedFileName(const S: RawByteString): RawByteString; overload;
+function ToSingleByteFileSystemEncodedFileName(const S: UnicodeString): RawByteString; overload;
 function GetTextCodePage(var F: Text): TSystemCodePage; inline;
 procedure SetTextCodePage(var F: Text; Page: TSystemCodePage);
 procedure SetTextLineEnding(var F: Text; Ending: ShortString);
@@ -824,6 +830,18 @@ begin
   Terminate(Code)
 end;
 procedure RunError; begin RunError(0) end;
+
+procedure SetMultiByteFileSystemCodePage(Page: TSystemCodePage);
+begin DefaultFileSystemCodePage := Page end;
+procedure SetMultiByteRTLFileSystemCodePage(Page: TSystemCodePage);
+begin DefaultRTLFileSystemCodePage := Page end;
+function ToSingleByteFileSystemEncodedFileName(const S: RawByteString): RawByteString;
+begin
+  Result := S;
+  SetCodePage(Result,DefaultFileSystemCodePage)
+end;
+function ToSingleByteFileSystemEncodedFileName(const S: UnicodeString): RawByteString;
+begin Result := ToSingleByteFileSystemEncodedFileName(UTF8Encode(S)) end;
 
 procedure InitText(out F: Text; const Name: AnsiString); external name 'ps_assign';
 procedure Assign(out F: Text; const Name: AnsiString);

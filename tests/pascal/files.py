@@ -13,6 +13,27 @@ end.
 """, "0 0 58 46 4\n")
 
 
+def test_file_name_code_page(compiler, work):
+    check(compiler, work, """
+program FSPage;
+{$mode objfpc}{$H+}
+uses cwstring, SysUtils;
+var W: UnicodeString; S: RawByteString; T: TSearchRec;
+begin
+  SetMultiByteFileSystemCodePage(1251); SetMultiByteRTLFileSystemCodePage(1251);
+  W := WideChar(1040);
+  S := ToSingleByteFileSystemEncodedFileName(W);
+  WriteLn(StringCodePage(S), ' ', Ord(S[1]));
+  SetMultiByteFileSystemCodePage(65001);
+  S := ToSingleByteFileSystemEncodedFileName(S);
+  WriteLn(StringCodePage(S), ' ', Length(S), ' ', Ord(S[1]), ' ', Ord(S[2]));
+  if FindFirst(S, faAnyFile, T) <> 0 then Halt(1);
+  WriteLn(StringCodePage(T.Name), ' ', Length(T.Name), ' ', Ord(T.Name[1]));
+  FindClose(T)
+end.
+""", "1251 192\n65001 2 208 144\n1251 1 192\n", files={"А": ""})
+
+
 def test_archive_metadata(compiler, work):
     check(compiler, work, """
 program ArchiveMetadata;

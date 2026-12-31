@@ -1948,20 +1948,24 @@ begin
 end;
 function FindFirst(const Pattern: string; Attr: Integer; out Entry: TSearchRec): Integer;
 begin
-  Entry.FindHandle := OpenSearch(Pattern,Attr);
+  Entry.FindHandle := OpenSearch(ToSingleByteFileSystemEncodedFileName(Pattern),Attr);
   Result := FindNext(Entry);
   if Result <> 0 then FindClose(Entry)
 end;
 function FindNext(var Entry: TSearchRec): Integer;
 begin
   Result := NextSearch(Entry.FindHandle,Entry.Name,Entry.Attr,Entry.Size,Entry.Time);
-  if Result=0 then Entry.TimeStamp := LocalTimestamp(Entry.Time,False)
+  if Result=0 then begin
+    SetCodePage(Entry.Name,DefaultFileSystemCodePage,False);
+    SetCodePage(Entry.Name,DefaultRTLFileSystemCodePage);
+    Entry.TimeStamp := LocalTimestamp(Entry.Time,False)
+  end
 end;
 procedure FindClose(var Entry: TSearchRec);
 begin CloseSearch(Entry.FindHandle); Entry.FindHandle := nil end;
 function FindFirst(const Pattern: UnicodeString; Attr: Integer; out Entry: TUnicodeSearchRec): Integer;
 begin
-  Entry.FindHandle := OpenSearch(UTF8Encode(Pattern),Attr);
+  Entry.FindHandle := OpenSearch(ToSingleByteFileSystemEncodedFileName(Pattern),Attr);
   Result := FindNext(Entry);
   if Result <> 0 then FindClose(Entry)
 end;
@@ -1970,7 +1974,8 @@ var Name: AnsiString;
 begin
   Result := NextSearch(Entry.FindHandle,Name,Entry.Attr,Entry.Size,Entry.Time);
   if Result=0 then begin
-    Entry.Name := UTF8Decode(Name);
+    SetCodePage(Name,DefaultFileSystemCodePage,False);
+    Entry.Name := UnicodeString(Name);
     Entry.TimeStamp := LocalTimestamp(Entry.Time,False)
   end
 end;
