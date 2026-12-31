@@ -106,6 +106,7 @@ begin Pt.X := 5; Pt.Y := 3; Writeln(ForwardPoint(Pt)) end.
 def test_outer_result_storage(compiler, work):
     check(compiler, work, """
 program Cells;
+{$mode objfpc}{$H+}
 function Join: string;
   function Append(const Value: string): Boolean;
   begin
@@ -118,3 +119,26 @@ begin
 end;
 begin Writeln(Join) end.
 """, "abcd\n")
+
+
+def test_outer_function_name(compiler, work):
+    source = """
+{$mode delphi}
+var Calls: Integer;
+function Collect: string;
+  procedure Append(const S: string);
+  begin
+    Collect := Collect + S
+  end;
+begin
+  Inc(Calls);
+  if Calls > 1 then Exit('recalled');
+  Append('a');
+  Append('b')
+end;
+begin
+  WriteLn(Collect, ' ', Calls)
+end.
+"""
+    check(compiler, work, source, "recalledb 3\n")
+    check(compiler, work, source.replace("mode delphi", "mode objfpc}{$H+"), "ab 1\n")

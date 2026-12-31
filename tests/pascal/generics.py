@@ -624,7 +624,7 @@ procedure Second;
 begin
   var B: TBuf<Byte, 7, 'first'>;
   var C: TBuf<TShade, 9, 'second'>;
-  WriteLn(B.Text, ' ', B.Twice, ' ', Ord(B.Small), ' ', B.Has(7), B.Has(8));
+  WriteLn(B.Text, ' ', B.Twice, ' ', Ord(B.TSize.Small), ' ', B.Has(7), B.Has(8));
   WriteLn(C.Text(1), ' ', C.Twice, ' ', C.Has(12));
 end;
 begin First; Filler(3, 4, 11); Second end.
