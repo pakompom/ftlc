@@ -447,14 +447,22 @@ function StrToCurr(const S: string; const Settings: TFormatSettings): Currency; 
 function StrToCurrDef(const S: string; Default: Currency): Currency; overload;
 function StrToCurrDef(const S: string; Default: Currency; const Settings: TFormatSettings): Currency; overload;
 
+type
+  TStringDisplayWidthFunc = function(const Text: UnicodeString; MaxWidth: SizeInt; out Width: SizeInt): SizeInt;
+function CodePointDisplayWidth(const Text: UnicodeString; MaxWidth: SizeInt; out Width: SizeInt): SizeInt;
+var
+  StringDisplayWidthFunc: TStringDisplayWidthFunc = @CodePointDisplayWidth;
+
 function SScanf(const S, Fmt: string; const Pointers: array of Pointer): SizeInt;
 function SafeFormat(const Fmt: string; const Args: array of const): string; overload;
 function SafeFormat(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string; overload;
 function Format(const Fmt: string; const Args: array of const): string; overload;
 function Format(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string; overload;
 procedure FmtStr(var S: string; const Fmt: string; const Args: array of const);
-function UnicodeFormat(const Fmt: UnicodeString; const Args: array of const): UnicodeString;
-function WideFormat(const Fmt: WideString; const Args: array of const): WideString;
+function UnicodeFormat(const Fmt: UnicodeString; const Args: array of const): UnicodeString; overload;
+function UnicodeFormat(const Fmt: UnicodeString; const Args: array of const; const Settings: TFormatSettings): UnicodeString; overload;
+function WideFormat(const Fmt: WideString; const Args: array of const): WideString; overload;
+function WideFormat(const Fmt: WideString; const Args: array of const; const Settings: TFormatSettings): WideString; overload;
 function Trim(const S: string): string; external name 'ps_trim';
 function TrimLeft(const S: string): string; external name 'ps_trim_left';
 function TrimRight(const S: string): string; external name 'ps_trim_right';
@@ -1300,13 +1308,26 @@ begin
   end
 end;
 
+function CodePointDisplayWidth(const Text: UnicodeString; MaxWidth: SizeInt; out Width: SizeInt): SizeInt;
+begin
+  Result := 0;
+  Width := 0;
+  while (Result < Length(Text)) and ((MaxWidth < 0) or (Width < MaxWidth)) do begin
+    Inc(Result);
+    if (Result < Length(Text)) and (Ord(Text[Result]) and $FC00 = $D800) and
+       (Ord(Text[Result+1]) and $FC00 = $DC00) then Inc(Result);
+    Inc(Width)
+  end
+end;
+
 { An explicit index in %[index:][-][width][.precision]type resets the argument cursor. }
-function Format(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string;
+function FormatText<T>(const Fmt: T; const Args: array of const; const Settings: TFormatSettings): T;
 var
   P, Start, Next, Width, Precision: Integer;
   Left, Given: Boolean;
   Kind: Char;
-  Item: string;
+  Item: T;
+  Columns: SizeInt;
 
   procedure BadArgument;
   begin raise EConvertError.Create('Invalid argument index in format "' + Fmt + '"') end;
@@ -1382,20 +1403,29 @@ var
     end
   end;
 
-  function StringText(const Arg: TVarRec): string;
+  procedure MeasureText;
+  var Text: UnicodeString; Units: SizeInt;
+  begin
+    Text := UnicodeString(Item);
+    if Assigned(StringDisplayWidthFunc) then Units := StringDisplayWidthFunc(Text,Precision,Columns)
+    else Units := CodePointDisplayWidth(Text,Precision,Columns);
+    if Units < Length(Text) then Item := Copy(Text,1,Units)
+  end;
+
+  function StringText(const Arg: TVarRec): T;
   begin
     case Arg.VType of
       vtChar: Result := Arg.VChar;
       vtString: Result := Arg.VString^;
       vtPChar: Result := Arg.VPChar;
       vtAnsiString: Result := AnsiString(Arg.VAnsiString);
-      vtWideChar: Result := string(UnicodeString(Arg.VWideChar));
-      vtPWideChar: Result := string(UnicodeString(Arg.VPWideChar));
-      vtWideString: Result := string(WideString(Arg.VWideString));
-      vtUnicodeString: Result := string(UnicodeString(Arg.VUnicodeString));
+      vtWideChar: Result := UnicodeString(Arg.VWideChar);
+      vtPWideChar: Result := UnicodeString(Arg.VPWideChar);
+      vtWideString: Result := WideString(Arg.VWideString);
+      vtUnicodeString: Result := UnicodeString(Arg.VUnicodeString);
       else BadArgument
     end;
-    if (Precision >= 0) and (Length(Result) > Precision) then SetLength(Result,Precision)
+    if (Kind = 'S') and (Precision >= 0) and (Length(Result) > Precision) then SetLength(Result,Precision)
   end;
 
 begin
@@ -1427,13 +1457,13 @@ begin
       Number(Precision)
     end;
     if P > Length(Fmt) then raise EConvertError.Create('Invalid format specifier : "' + Fmt + '"');
-    Kind := UpCase(Fmt[P]);
+    Kind := UpCase(Char(Fmt[P]));
     Inc(P);
-    if not (Kind in ['D','U','X','E','F','G','N','M','S','P']) then Continue;
+    if not (Kind in ['D','U','X','E','F','G','N','M','S','T','P']) then Continue;
     if (Next < 0) or (Next > High(Args)) then BadArgument;
     case Kind of
       'D','U','X': Item := IntegerText(Args[Next]);
-      'S': Item := StringText(Args[Next]);
+      'S','T': Item := StringText(Args[Next]);
       'P': begin
         if Args[Next].VType <> vtPointer then BadArgument;
         Item := IntToHex(PtrUInt(Args[Next].VPointer),2*SizeOf(Pointer))
@@ -1441,11 +1471,14 @@ begin
       else Item := FloatText(Args[Next])
     end;
     Inc(Next);
-    if Length(Item) >= Width then Result := Result + Item
-    else if Left then Result := Result + Item + StringOfChar(' ',Width-Length(Item))
-    else Result := Result + StringOfChar(' ',Width-Length(Item)) + Item
+    if Kind = 'T' then MeasureText else Columns := Length(Item);
+    if Columns >= Width then Result := Result + Item
+    else if Left then Result := Result + Item + StringOfChar(' ',Width-Columns)
+    else Result := Result + StringOfChar(' ',Width-Columns) + Item
   end
 end;
+function Format(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string;
+begin Result := FormatText<string>(Fmt,Args,Settings) end;
 function Format(const Fmt: string; const Args: array of const): string;
 begin Result := Format(Fmt,Args,DefaultFormatSettings) end;
 function SafeFormat(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string;
@@ -1489,9 +1522,13 @@ begin Result := StrLFmt(Buffer,MaxLen,Fmt,Args,DefaultFormatSettings) end;
 function StrLFmt(Buffer: PAnsiChar; MaxLen: Cardinal; Fmt: PAnsiChar; const Args: array of const; const Settings: TFormatSettings): PAnsiChar;
 begin Result := StrPLCopy(Buffer,Format(Fmt,Args,Settings),MaxLen) end;
 function UnicodeFormat(const Fmt: UnicodeString; const Args: array of const): UnicodeString;
-begin Result := UnicodeString(Format(string(Fmt),Args)) end;
+begin Result := UnicodeFormat(Fmt,Args,DefaultFormatSettings) end;
+function UnicodeFormat(const Fmt: UnicodeString; const Args: array of const; const Settings: TFormatSettings): UnicodeString;
+begin Result := FormatText<UnicodeString>(Fmt,Args,Settings) end;
 function WideFormat(const Fmt: WideString; const Args: array of const): WideString;
-begin Result := UnicodeFormat(Fmt,Args) end;
+begin Result := UnicodeFormat(Fmt,Args,DefaultFormatSettings) end;
+function WideFormat(const Fmt: WideString; const Args: array of const; const Settings: TFormatSettings): WideString;
+begin Result := FormatText<UnicodeString>(Fmt,Args,Settings) end;
 function TStringHelper.Substring(StartIndex, Count: SizeInt): string;
 begin
   if StartIndex >= Length(Self) then Exit('');

@@ -499,3 +499,19 @@ begin
   WriteLn(P = PChar(@B[0]), ' ', Ord(B[0]))
 end.
 """, "TRUE 0A 20\nTRUE 4,5 0 X\nTRUE 0\n")
+
+
+def test_display_width(compiler, work):
+    check(compiler, work, """
+{$mode objfpc}{$H+}
+uses SysUtils;
+var Note: UnicodeString; F: TFormatSettings;
+begin
+  Note := UnicodeString(#$D834#$DD1E);
+  F := DefaultFormatSettings;
+  F.DecimalSeparator := ',';
+  WriteLn(UTF8Encode(UnicodeFormat('%3s/%3.1t/%.1f',[Note,Note+'!',2.5],F)));
+  StringDisplayWidthFunc := nil;
+  WriteLn(Format('%.2t!',['éclair']))
+end.
+""", " 𝄞/  𝄞/2,5\néc!\n", flags=("--separate",))
