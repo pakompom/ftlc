@@ -435,6 +435,40 @@ end.
         check(compiler, work, source, status=217, stderr="Unhandled exception Exception: worker failed\n", flags=flags)
 
 
+def test_current_thread_wrappers(compiler, work):
+    source = """
+program ThreadWrappers;
+{$mode objfpc}{$H+}
+uses cthreads, Classes, SysUtils;
+var ParentThread: TThread; Failures,I: Integer; Before: PtrUInt;
+    Workers: array[1..16] of TThreadID;
+function Worker(Arg: Pointer): PtrInt;
+var Me: TThread;
+begin
+  Me := TThread.CurrentThread;
+  if (Me <> TThread.CurrentThread) or (Me.ThreadID <> GetCurrentThreadID) or
+     (Me = ParentThread) or (ParentThread.ThreadID <> MainThreadID) then
+    InterlockedIncrement(Failures);
+  Result := 0
+end;
+begin
+  ParentThread := TThread.CurrentThread;
+  Before := GetFPCHeapStatus.CurrHeapUsed;
+  for I := Low(Workers) to High(Workers) do begin
+    Workers[I] := BeginThread(@Worker);
+    if PtrUInt(Workers[I]) = 0 then Halt(1)
+  end;
+  for I := Low(Workers) to High(Workers) do begin
+    if WaitForThreadTerminate(Workers[I], 5000) <> 0 then Halt(2);
+    CloseThread(Workers[I])
+  end;
+  WriteLn(Failures,' ',GetFPCHeapStatus.CurrHeapUsed = Before)
+end.
+"""
+    for flags in [(), ("--separate",)]:
+        check(compiler, work, source, "0 TRUE\n", flags=flags)
+
+
 def test_worker(compiler, work):
     check(compiler, work, """
 program Workers;

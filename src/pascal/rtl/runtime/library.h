@@ -865,6 +865,19 @@ PS_LOCAL void* ps_thread_entry(void* arg) {
     return nullptr;
 }
 PS_RTL void* ps_thread_new() { return new PsThread{}; }
+// CurrentThread also wraps the main thread and foreign pthreads. The
+// creating thread owns that wrapper and must never try to join itself.
+struct PsExternalThread {
+    PsObject* object;
+    ~PsExternalThread() { ps_free(object); }
+};
+PS_RTL void ps_thread_attach(void* state, PsObject* object) {
+    auto* t = (PsThread*)state;
+    t->id = pthread_self();
+    t->joined = true;
+    static thread_local PsExternalThread owner;
+    owner.object = object;
+}
 PS_RTL void ps_thread_stop(void* state) {
     __atomic_store_n(&((PsThread*)state)->stopped,true,__ATOMIC_RELEASE);
 }

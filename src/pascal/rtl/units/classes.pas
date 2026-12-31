@@ -686,6 +686,7 @@ threadvar
   ActiveThread: TThread;
 procedure MoveItems(Items: Pointer; Size, Source, Dest, Count: NativeInt); external name 'ps_move_items';
 function NewThread: Pointer; external name 'ps_thread_new';
+procedure AttachThread(State: Pointer; Obj: TObject); external name 'ps_thread_attach';
 procedure DisposeThread(State: Pointer); external name 'ps_thread_dispose';
 function StartThread(State: Pointer; RunMethod: TThreadMethod; Priority: Integer): Boolean; external name 'ps_thread_start';
 function ThreadAutoFree(State: Pointer): Boolean; external name 'ps_thread_auto_free';
@@ -756,14 +757,16 @@ function TThread.GetFatalException: TObject;
 begin Result := ThreadFailure(FNative) end;
 function TThread.GetThreadID: PtrUInt;
 begin
-  if ActiveThread = Self then Result := GetCurrentThreadID
-  else Result := NativeThreadID(FNative)
+  Result := NativeThreadID(FNative)
 end;
 procedure TThread.SetPriority(Value: TThreadPriority);
 begin FPriority := Value; SetNativePriority(FNative,Ord(Value)) end;
 class function TThread.CurrentThread: TThread;
 begin
-  if ActiveThread = nil then ActiveThread := TThread.CreateCurrent;
+  if ActiveThread = nil then begin
+    ActiveThread := TThread.CreateCurrent;
+    AttachThread(ActiveThread.FNative,ActiveThread)
+  end;
   Result := ActiveThread
 end;
 class procedure TThread.Sleep(Milliseconds: Cardinal);
@@ -2624,5 +2627,4 @@ initialization
   MainThreadID := GetCurrentThreadID;
 finalization
   RegisteredClasses.Free;
-  ActiveThread.Free;
 end.
