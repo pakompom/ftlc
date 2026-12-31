@@ -920,11 +920,8 @@ void Compiler::setup() {
     var("filemode", b.u8, "ps_filemode");
     var("defaultunicodecodepage", b.u16, "ps_unicode_codepage");
     var("defaultsystemcodepage", b.u16, "ps_default_codepage");
-    for (auto* name : {"input","stdin"}) var(name, b.text_file, "ps_input");
-    var("output", b.text_file, "ps_output");
-    var("erroutput", b.text_file, "ps_erroutput");
-    var("stdout", b.text_file, "ps_stdout");
-    var("stderr", b.text_file, "ps_stderr");
+    for (const auto& file : standard_files) var(file.name, b.text_file, file.cpp);
+    system.names.emplace("stdin", system.local("input"));
     var("inoutres", b.u16, "ps_ioerror");
     auto constant = [&](const char* name, Expr value) -> Expr& {
         auto* sym = define(&system, nullptr, Role::Const, value.type, name);

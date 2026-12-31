@@ -138,6 +138,35 @@ end.
 """, "abcd\n3\n")
 
 
+def test_redirected_standard_files(compiler, work):
+    files = {"source.txt": "line\n", "redirect.pas": """
+unit Redirect;
+interface
+implementation
+initialization
+  Assign(StdIn, 'source.txt');
+  Reset(StdIn);
+  Assign(Output, 'sink.txt');
+  Rewrite(Output);
+finalization
+  Write('end');
+  Close(StdIn)
+end.
+"""}
+    for flags in ((), ("--separate",)):
+        check(compiler, work, """
+program Redirected;
+uses Redirect;
+var S: string;
+begin
+  ReadLn(S);
+  Write(S, ' ');
+  WriteLn(StdOut, Eof)
+end.
+""", "TRUE\n", files=files, flags=flags)
+        assert (work / "sink.txt").read_text() == "line end"
+
+
 def test_output_driver(compiler, work):
     check(compiler, work, """
 program Redirect;

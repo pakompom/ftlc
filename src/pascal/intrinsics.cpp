@@ -128,9 +128,15 @@ static Code format(Parser& p, const Expr& e, Steps& steps, Code& width, bool str
     error(*at, "cannot write value of type '" + display_type(t) + "'");
 }
 
+static Code standard_file(Compiler& c, const String& name) {
+    auto* sym = c.system.local(name);
+    sym->referenced = true;
+    return cpp::name(sym);
+}
+
 static Code io(Parser& p, const String& name, const Vec<Expr>& args, Code ck) {
     bool write = name.starts_with("write");
-    Code file = write ? cpp::name("ps_output") : cpp::name("ps_input");
+    Code file;
     Steps steps;
     auto run = [&](Code action) { steps.push_back(cpp::run(action)); };
     usize i = 0;
@@ -139,7 +145,7 @@ static Code io(Parser& p, const String& name, const Vec<Expr>& args, Code ck) {
         file = p.fresh("pf");
         steps.push_back(cpp::bind(Node::Reference, file, args[0].code));
         ++i;
-    }
+    } else file = standard_file(p.c, write ? "output" : "input");
     for (; i < args.size(); ++i) {
         const Expr& e = args[i];
         Type* t = e.type;
@@ -309,7 +315,7 @@ Expr Builtin::halt() {
 }
 
 Expr Builtin::end_of() {
-    Vec<Code> list{n ? file(name == "eof" ? Any : Text) : cpp::name("ps_input"), cpp::flag(name.ends_with("eoln")), ck};
+    Vec<Code> list{n ? file(name == "eof" ? Any : Text) : intr::standard_file(c, "input"), cpp::flag(name.ends_with("eoln")), ck};
     if (name.starts_with("seek")) list.push_back(cpp::flag(true));
     return result(b.boolean, cpp::call("ps_eof", list));
 }

@@ -642,6 +642,16 @@ struct Module : Names {
     usize place = 0; // unit initialization order
 };
 
+struct StandardFile {
+    const char* name;
+    const char* cpp;
+    int fd;
+};
+inline constexpr StandardFile standard_files[] = {
+    {"input", "ps_input", 0}, {"output", "ps_output", 1}, {"erroutput", "ps_erroutput", 2},
+    {"stdout", "ps_stdout", 1}, {"stderr", "ps_stderr", 2}
+};
+
 struct Builtins {
     Type *nothing, *untyped, *nil, *boolean, *ch, *wch, *str, *utf8, *raw, *shortstr, *wide, *ptr, *pchar, *pwide;
     Type *i8, *u8, *i16, *u16, *i32, *u32, *i64, *u64, *single, *dbl, *extended, *currency;

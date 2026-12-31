@@ -42,7 +42,7 @@ PS_RTL void ps_run_late_classes(uint64_t unit, bool finish) {
     for (; p; p = finish ? p->next : p->after)
         if (p->unit == unit && p->finish == finish) p->run();
 }
-PS_RTL void ps_finish_stdio();
+void ps_finish_stdio();
 // Pop each finalizer before calling it so a nested Halt resumes with the next unit.
 PS_RTL void ps_shutdown() {
     while (void* p = ps_exitproc) {
@@ -274,11 +274,7 @@ inline PsFile::PsFile(int handle) {
     mode = fd ? ps_fm_output : ps_fm_input;
     ps_text_device(*this);
 }
-#if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
 extern PsFile ps_input, ps_output, ps_erroutput, ps_stdout, ps_stderr;
-#else
-PsFile ps_input(0), ps_output(1), ps_erroutput(2), ps_stdout(1), ps_stderr(2);
-#endif
 PS_RTL void ps_assign(PsFile& file, const PsStr& path) {
     file = PsFile{};
     file.setup();
@@ -326,9 +322,8 @@ PS_RTL void ps_flush(PsFile& file, bool check) {
     else ps_io_fail(101, check);
     if (check) ps_io_check();
 }
-PS_RTL void ps_finish_stdio() {
-    for (auto* f : {&ps_output, &ps_erroutput, &ps_stdout, &ps_stderr})
-        if (f->mode == ps_fm_output && f->io_fn) f->io_fn(*f);
+PS_LOCAL void ps_finish_text(PsFile& file) {
+    if (file.mode == ps_fm_output && file.io_fn) file.io_fn(file);
 }
 
 PS_LOCAL void ps_put(PsFile& file, const char* text, intptr_t n, bool check) {

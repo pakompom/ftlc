@@ -438,7 +438,17 @@ static void* ps_resource_data(const PsStr& type, const PsStr& name, int64_t& siz
 }
 
 void Compiler::emit_startup(String& out, const String& run) {
-    out += "\n#line 1 \"<Pascal startup>\"\nvoid ps_report_exception(const PsException& ex){\n";
+    out += "\n#line 1 \"<Pascal startup>\"\n";
+    // Standard TextRecs install file drivers and inspect descriptors at startup.
+    // Other objects can reference any of them in a separate build.
+    String flush;
+    for (const auto& file : standard_files) {
+        if (!split_units && !system.local(file.name)->referenced) continue;
+        out += "PsFile " + String(file.cpp) + "(" + std::to_string(file.fd) + ");\n";
+        if (file.fd) flush += "ps_finish_text(" + String(file.cpp) + ");\n";
+    }
+    out += "void ps_finish_stdio(){\n" + flush + "}\n";
+    out += "void ps_report_exception(const PsException& ex){\n";
     out += "fprintf(stderr,\"Unhandled exception %s\",ex.object->vmt->name);\n";
     if (auto it = units.find("sysutils"); it != units.end()) {
         auto* exc = it->second->exports->local("exception");
