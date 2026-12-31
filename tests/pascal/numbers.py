@@ -760,6 +760,23 @@ end.
 """, "9007199254740993 9007199254740993 -9007199254740993 -7 -4 9007199254740993\n")
 
 
+def test_mixed_masks(compiler, work):
+    check(compiler, work, """
+program MaskWidth;
+{$mode objfpc}
+var S: ShortInt; B: Byte; W: Word; L: SmallInt; I: Int64; U: QWord;
+begin
+  S := -1; B := 255; W := 65535; L := -2; I := -3; U := High(QWord);
+  WriteLn(S and B, ' ', W and S, ' ', L and W, ' ', I and U);
+  WriteLn(SizeOf(B and S), ' ', SizeOf(S and W), ' ', SizeOf(L and W), ' ', U and I);
+  WriteLn(S and 255, ' ', S and 65535, ' ', S and 127)
+end.
+""", """255 65535 65534 18446744073709551613
+2 4 4 18446744073709551613
+255 65535 127
+""")
+
+
 def test_mixed_division(compiler, work):
     # With a QWord operand, a signed Integer forces signed div and mod
     # unless it's a nonnegative constant.

@@ -122,6 +122,15 @@ struct IntType {
 inline IntType integer_result(StringView op, IntType a, IntType b, bool integer32) {
     if (op == "shl" || op == "shr")
         return {u8(max<int>(a.bytes, 4)), a.uns};
+    if (op == "and" && a.uns != b.uns) {
+        // A mask must preserve every bit of the unsigned operand. With a
+        // narrow mask FPC uses the next signed type, then Cardinal or QWord.
+        u8 mask = a.uns ? a.bytes : b.bytes;
+        if (mask >= (a.uns ? b.bytes : a.bytes)) {
+            if (mask >= 4) return {mask, true};
+            if (!integer32) return {u8(2 * mask), false};
+        }
+    }
     if (a.bytes == 8 || b.bytes == 8) {
         bool signed64 = (a.bytes == 8 && !a.uns) || (b.bytes == 8 && !b.uns);
         // For div and mod, signed operands narrower than Int64 also force
@@ -130,8 +139,6 @@ inline IntType integer_result(StringView op, IntType a, IntType b, bool integer3
         if (op == "div" || op == "mod") signed64 |= negative(a) || negative(b);
         return {8, !signed64};
     }
-    if (op == "and" && ((a.bytes == 4 && a.uns) || (b.bytes == 4 && b.uns)))
-        return {4, true};
     if (!integer32) {
         if (op == "and" || ((op == "or" || op == "xor") && a.uns == b.uns))
             return {u8(max<int>(a.bytes, b.bytes)), a.uns && b.uns};

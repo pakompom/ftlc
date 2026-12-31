@@ -117,7 +117,7 @@ Expr fold_integer(Compiler& c, At at, Type* t, const Expr& left, const Expr& rig
     }
     if (op == "or" || op == "and" || op == "xor") {
         u64 bits = op == "or" ? a | b : op == "and" ? a & b : a ^ b;
-        bool uns = t->uns || (op == "and" && (left.type == c.b.u64 || right.type == c.b.u64));
+        bool uns = t->uns;
         return c.integer_literal(at, uns ? __int128(bits) : __int128(i64(bits)), uns);
     }
     bool divide = op == "div" || op == "mod";
