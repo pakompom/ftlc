@@ -210,7 +210,8 @@ inline Hash128 result_key(const Hash128& m, const Vec<Track::Entry>& deps) {
     h.add_u64(m.lo).add_u64(m.hi);
     for (const Track::Entry& e : deps) {
         StringView v = e.value;
-        if (e.kind == Track::Read) v = v.substr(0, v.find('@'));
+        // A linked library has only a stamp. Keep it when there is no content hash.
+        if (e.kind == Track::Read && !v.starts_with('@')) v = v.substr(0, v.find('@'));
         h.field(StringView(reinterpret_cast<const char*>(&e.kind), 1)).field(e.path).field(v);
     }
     return h.finish();

@@ -1,7 +1,22 @@
 import json
 import subprocess
 
-from separate_support import long_case
+from separate_support import launch, long_case
+
+
+def test_cached_library(compiler, work):
+    # The linker copies the install name into the executable. Rewriting
+    # the link input in place keeps its inode but changes this name.
+    (work / "main.c").write_text("int answer(void); int main(void) { return answer(); }\n")
+    for value in (1, 2):
+        lib = f"lib{value}.dylib"
+        (work / "answer.c").write_text(f"int answer(void) {{ return {value}; }}\n")
+        subprocess.run(["clang", "-dynamiclib", "answer.c", "-install_name", "@loader_path/" + lib,
+                        "-o", lib], cwd=work, check=True)
+        (work / "libchoice.dylib").write_bytes((work / lib).read_bytes())
+        for _ in range(2):
+            subprocess.run([compiler, "--cache", "main.c", "libchoice.dylib", "-o", "app"], cwd=work, check=True)
+            launch(work, "app", (value, "", ""))
 
 
 @long_case
