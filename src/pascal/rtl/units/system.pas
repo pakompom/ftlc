@@ -429,8 +429,10 @@ function LowerCase(const S: UnicodeString): UnicodeString; overload; external na
 function UTF8ToString(const S: AnsiString): UnicodeString;
 function UTF8ToAnsi(const S: AnsiString): AnsiString;
 function AnsiToUtf8(const S: AnsiString): AnsiString;
-function UnicodeToUtf8(Dest: PAnsiChar; Size: SizeUInt; Source: PWideChar; Count: SizeUInt): SizeUInt;
-function Utf8ToUnicode(Dest: PWideChar; Size: SizeUInt; Source: PAnsiChar; Count: SizeUInt): SizeUInt;
+function UnicodeToUtf8(Dest: PAnsiChar; Size: SizeUInt; Source: PWideChar; Count: SizeUInt): SizeUInt; overload;
+function UnicodeToUtf8(Dest: PAnsiChar; Source: PWideChar; Size: SizeInt): SizeInt; overload;
+function Utf8ToUnicode(Dest: PWideChar; Size: SizeUInt; Source: PAnsiChar; Count: SizeUInt): SizeUInt; overload;
+function Utf8ToUnicode(Dest: PWideChar; Source: PAnsiChar; Size: SizeInt): SizeInt; overload;
 function StringToWideChar(const S: AnsiString; Dest: PWideChar; Size: SizeInt): PWideChar;
 function WideCharLenToString(S: PWideChar; Count: SizeInt): UnicodeString;
 
@@ -766,6 +768,14 @@ begin
   if N > 0 then Move(U[1], Dest^, N * 2);
   Dest[N] := #0;
   Result := N + 1
+end;
+function Utf8ToUnicode(Dest: PWideChar; Source: PAnsiChar; Size: SizeInt): SizeInt;
+begin
+  Result := Utf8ToUnicode(Dest, Size, Source, Length(Source))
+end;
+function UnicodeToUtf8(Dest: PAnsiChar; Source: PWideChar; Size: SizeInt): SizeInt;
+begin
+  Result := UnicodeToUtf8(Dest, Size, Source, Length(Source))
 end;
 function StringToWideChar(const S: AnsiString; Dest: PWideChar; Size: SizeInt): PWideChar;
 begin

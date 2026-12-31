@@ -629,6 +629,28 @@ end.
 """, "TRUE FALSE\ntkFloat TDistinct\nTPoint LongInt\ntkPointer\ntkInteger $void 0\n")
 
 
+def test_utf8_pointer_conversions(compiler, work):
+    check(compiler, work, """
+program Convert;
+{$mode objfpc}
+var
+  Buf: array[0..3] of WideChar;
+  Text: array[0..7] of AnsiChar;
+  S: PAnsiChar;
+  N: SizeInt;
+begin
+  S := 'A'#$C3#$A9#0'Z';
+  WriteLn(Utf8ToUnicode(nil, S, 0), ' ', Utf8ToUnicode(@Buf[0], nil, 1));
+  N := Utf8ToUnicode(@Buf[0], S, 1);
+  WriteLn(N, ' ', Ord(Buf[0]));
+  N := Utf8ToUnicode(@Buf[0], S, Length(Buf));
+  WriteLn(N, ' ', Ord(Buf[1]), ' ', Ord(Buf[2]));
+  N := UnicodeToUtf8(@Text[0], @Buf[0], Length(Text));
+  WriteLn(N, ' ', Ord(Text[1]), ' ', Ord(Text[2]), ' ', Ord(Text[3]))
+end.
+""", "3 0\n1 0\n3 233 0\n4 195 169 0\n")
+
+
 def test_character_pointers(compiler, work):
     check(compiler, work, """
 program CharacterPointers;
