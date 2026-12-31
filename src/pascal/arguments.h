@@ -36,7 +36,7 @@ struct Actual {
     Code lower(Parser& p, Steps* steps = nullptr, u32 flags = 0, Code length = nullptr) const;
 };
 
-// Retain a const string or dynamic array if a var argument may alias it.
+// Retain a const string or dynamic array if a writable argument may alias it.
 bool overwritten(const Vec<Actual>& args, usize index);
 
 struct Step {

@@ -30,9 +30,17 @@ bool overwritten(const Vec<Actual>& args, usize index) {
     };
     const Symbol* source = variable(text.operand);
     for (const Actual& x : args) {
-        if (x.pass != Pass::Var || (x.formal != text.formal && x.formal->kind != Kind::Untyped)) continue;
+        if (!x.writable()) continue;
         const Symbol* target = variable(x.operand);
-        if (!source || !target || source == target) return true;
+        if (source && target) {
+            if (source == target) return true;
+            continue;
+        }
+        // Distinct Pascal types can share a handle. A Pointer hard cast
+        // can also expose that slot on either side of the call.
+        if (x.formal->kind == Kind::Untyped || x.formal->cpp == text.formal->cpp) return true;
+        if (x.formal->kind == Kind::Pointer &&
+            ((x.operand.code->facts & Fact::Split) || cpp::dereferenced(text.operand.code))) return true;
     }
     return false;
 }

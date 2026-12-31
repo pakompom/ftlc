@@ -296,6 +296,37 @@ begin Pick(nil) end.
     reject(compiler, work, source % "objfpc", "ambiguous call to 'Pick' matches")
 
 
+def test_aliased_handle_arguments(compiler, work):
+    source = """
+program Snapshots;
+{$mode objfpc}{$H+}
+type TText = type AnsiString;
+     TList = array of Integer;
+     TVector = array of Integer;
+var S: AnsiString; V, Keep: TList; P: Pointer;
+procedure Change(const Before: TText; var After: AnsiString);
+begin After := 'B'; WriteLn(Before, After) end;
+procedure Take(const Before: AnsiString; var After: Pointer);
+begin P := After; After := nil; WriteLn(Before) end;
+procedure Resize(const Before: TList; var After: TVector);
+begin SetLength(After,3); WriteLn(Length(Before), ' ', Length(After)) end;
+procedure ResetList(const Before: TList; out After: TList);
+begin SetLength(After,2); WriteLn(Length(Before), ' ', Length(After)) end;
+begin
+  S := 'A';
+  Change(S,S);
+  Take(S,Pointer(S));
+  Pointer(S) := P;
+  SetLength(V,1);
+  Keep := V;
+  Resize(V,V);
+  ResetList(V,V);
+  WriteLn(Length(Keep))
+end.
+"""
+    check(compiler, work, source, "AB\nB\n1 3\n0 2\n1\n")
+
+
 def test_storage_arguments(compiler, work):
     # Pointers, characters and subranges that supply storage of another type.
     check(compiler, work, """
