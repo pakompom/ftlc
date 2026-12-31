@@ -1,4 +1,4 @@
-// TValue and Rtti share a private prefix for storage operations and reflection.
+// TValue, Rtti and FinalizeArray share storage and reflection metadata.
 // Keep this descriptor immediately before the public TTypeInfo.
 #ifdef PS_TVALUE
 struct PsValueOps {
@@ -6,12 +6,14 @@ struct PsValueOps {
     void (*manage)(void*, void*);
     const void* extra;
 };
-template<class T> void ps_manage_value(void* dst, void* src) {
+template<bool Custom, class T> void ps_manage_value(void* dst, void* src) {
     if (!src) ::new(dst) T{};
-    else if (!dst) ((T*)src)->~T();
-    else if (dst != src) *(T*)dst = *(const T*)src;
+    else if (dst) {
+        if (dst != src) *(T*)dst = *(const T*)src;
+    } else if constexpr (Custom) ((T*)src)->ps_finish();
+    else if constexpr (!std::is_trivially_copyable_v<T>) ((T*)src)->ps_clear();
 }
-#define PS_VALUE_TYPE(extra, ...) {sizeof(__VA_ARGS__),std::is_trivially_copyable_v<__VA_ARGS__> ? nullptr : ps_manage_value<__VA_ARGS__>,extra},
+#define PS_VALUE_TYPE(extra, custom, ...) {sizeof(__VA_ARGS__),std::is_trivially_copyable_v<__VA_ARGS__> ? nullptr : ps_manage_value<custom,__VA_ARGS__>,extra},
 #define PS_EMPTY_VALUE {0,nullptr,nullptr},
 inline const PsValueOps& ps_value_ops(void* info) {
     return *(const PsValueOps*)((const char*)info - sizeof(PsValueOps));
@@ -22,6 +24,11 @@ PS_RTL void ps_raw_copy(void* info, void* dst, void* src) {
     const auto& ops = ps_value_ops(info);
     if (ops.manage) ops.manage(dst, src);
     else if (dst && src) memmove(dst, src, ops.size);
+}
+PS_RTL void ps_finalize_array(void* data, void* info, intptr_t count) {
+    const auto& ops = ps_value_ops(info);
+    if (!ops.manage) return;
+    for (intptr_t i = 0; i < count; ++i) ops.manage(nullptr, (char*)data + i * ops.size);
 }
 #else
 #define PS_VALUE_TYPE(...)

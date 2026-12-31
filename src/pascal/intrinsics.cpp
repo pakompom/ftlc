@@ -1051,6 +1051,8 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"sqrt", {1, 1, PS_CALL(real_function), unary_real}},
         {"initialize", {1, 2, PS_CALL(lifetime)}},
         {"finalize", {1, 2, PS_CALL(lifetime)}},
+        {"finalizearray", {3, 3, PS_VALUE(f.action(cpp::call("ps_finalize_array",
+            {f.as(0, f.b.ptr), f.as(1, f.b.ptr), f.integer(2)})))}},
         {"new", {1, 2, PS_CALL(pointer_storage), {.takes_type = true, .writes = 1}}},
         {"dispose", {1, 2, PS_CALL(pointer_storage)}},
         {"getmem", {1, 2, PS_CALL(allocate), first}},

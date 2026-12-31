@@ -568,6 +568,44 @@ end.
 """, "Second Second\nThird Third\nFirst First\n")
 
 
+def test_finalize_array(compiler, work):
+    check(compiler, work, """
+program FinalizeRows;
+{$mode objfpc}{$H+}
+type
+  TMarker = class(TInterfacedObject)
+    ID: Integer;
+    destructor Destroy; override;
+  end;
+  TRow = record
+    N: Integer;
+    Name: String;
+    Marker: IInterface;
+  end;
+destructor TMarker.Destroy;
+begin
+  WriteLn(ID);
+  inherited Destroy;
+end;
+var
+  Rows: array[0..1] of TRow;
+  M: TMarker;
+  I: Integer;
+begin
+  for I := 0 to 1 do begin
+    M := TMarker.Create;
+    M.ID := I + 5;
+    Rows[I].Marker := M;
+    Rows[I].N := I + 7;
+    Rows[I].Name := 'row' + Chr(65 + I);
+  end;
+  System.FinalizeArray(@Rows[0], TypeInfo(TRow), 2);
+  FinalizeArray(@Rows[0].N, TypeInfo(Integer), 1);
+  WriteLn(Rows[0].N, ' ', Rows[1].N, ' ', Length(Rows[0].Name), ' ', Rows[1].Marker = nil);
+end.
+""", "5\n6\n7 8 0 TRUE\n")
+
+
 def test_tvalue_accessors(compiler, work):
     check(compiler, work, """
 program ValueMethods;

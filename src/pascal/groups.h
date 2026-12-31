@@ -99,6 +99,7 @@ private:
     Hash128 own(Module* m) const;
     void add_specializations(Hasher& h, usize group);
     bool reads_heap_status() const;
+    bool needs_value_ops() const;
     String result(Routine* r) const;
     bool unchanged(const String& imports);
 };
