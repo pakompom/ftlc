@@ -97,6 +97,10 @@ type
   TByteArray = array[0..32767] of Byte;
   PByteArray = ^TByteArray;
   TStringArray = array of string;
+  TAnsiStringArray = TStringArray;
+  {$push}{$scopedenums on}
+  TStringSplitOptions = (None,ExcludeEmpty,ExcludeLastEmpty);
+  {$pop}
   TSysCharSet = set of AnsiChar;
   TWordArray = array[0..16383] of Word;
   PWordArray = ^TWordArray;
@@ -131,6 +135,17 @@ type
     function EndsWith(const Value: string; IgnoreCase: Boolean = False): Boolean;
     class function Join(const Separator: string; const Values: array of string): string; static; overload;
     class function Join(const Separator: string; const Values: array of string; StartIndex, Count: SizeInt): string; static; overload;
+    function CountChar(const C: Char): SizeInt;
+    function Split(const Separators: array of Char; Count: SizeInt = 0; Options: TStringSplitOptions = TStringSplitOptions.None): TStringArray; overload;
+    function Split(const Separators: array of Char; Options: TStringSplitOptions): TStringArray; overload;
+    function Split(const Separators: array of Char; Quote: Char): TStringArray; overload;
+    function Split(const Separators: array of Char; QuoteStart, QuoteEnd: Char; Count: SizeInt = 0; Options: TStringSplitOptions = TStringSplitOptions.None): TStringArray; overload;
+    function Split(const Separators: array of Char; QuoteStart, QuoteEnd: Char; Options: TStringSplitOptions): TStringArray; overload;
+    function Split(const Separators: array of string; Count: SizeInt = 0; Options: TStringSplitOptions = TStringSplitOptions.None): TStringArray; overload;
+    function Split(const Separators: array of string; Options: TStringSplitOptions): TStringArray; overload;
+    function Split(const Separators: array of string; Quote: Char): TStringArray; overload;
+    function Split(const Separators: array of string; QuoteStart, QuoteEnd: Char; Count: SizeInt = 0; Options: TStringSplitOptions = TStringSplitOptions.None): TStringArray; overload;
+    function Split(const Separators: array of string; QuoteStart, QuoteEnd: Char; Options: TStringSplitOptions): TStringArray; overload;
   end;
   TEventType = (etCustom,etInfo,etWarning,etError,etDebug);
   TEventTypes = set of TEventType;
@@ -1286,6 +1301,83 @@ begin
     end
   end
 end;
+
+function TStringHelper.CountChar(const C: Char): SizeInt;
+var I: SizeInt;
+begin
+  Result := 0;
+  for I := 1 to Length(Self) do
+    if Self[I] = C then Inc(Result)
+end;
+
+function SplitText(const S: string; const Chars: array of Char; const Strings: array of string;
+                   QuoteStart, QuoteEnd: Char; Count: SizeInt; Options: TStringSplitOptions): TStringArray;
+var
+  Delimiters: TSysCharSet;
+  I, J, Start, N, Skip, L: SizeInt;
+begin
+  Result := nil;
+  if Count < 0 then Exit;
+  Delimiters := [];
+  for J := 0 to High(Chars) do Include(Delimiters,Chars[J]);
+  N := 0;
+  Start := 1;
+  I := 1;
+  while I <= Length(S)+1 do begin
+    Skip := 0;
+    if I <= Length(S) then begin
+      if (QuoteStart <> #0) and (S[I] = QuoteStart) then begin
+        Inc(I);
+        while (I <= Length(S)) and (S[I] <> QuoteEnd) do Inc(I);
+        if I <= Length(S) then Inc(I);
+        Continue
+      end;
+      if S[I] in Delimiters then Skip := 1
+      else for J := 0 to High(Strings) do begin
+        L := Length(Strings[J]);
+        if (L > 0) and (L <= Length(S)-I+1) and (S[I] = Strings[J][1]) and
+           CompareMem(@S[I],@Strings[J][1],L) then begin
+          Skip := L;
+          Break
+        end
+      end;
+      if Skip = 0 then begin Inc(I); Continue end
+    end;
+    if (I > Start) or (Options <> TStringSplitOptions.ExcludeEmpty) then begin
+      if N = Length(Result) then SetLength(Result,N*2+4);
+      Result[N] := Copy(S,Start,I-Start);
+      Inc(N);
+      if N = Count then Break
+    end;
+    if Skip = 0 then Break;
+    Inc(I,Skip);
+    Start := I
+  end;
+  if (Options = TStringSplitOptions.ExcludeLastEmpty) and (N > 0) and (Result[N-1] = '') then Dec(N);
+  SetLength(Result,N)
+end;
+
+function TStringHelper.Split(const Separators: array of Char; Count: SizeInt; Options: TStringSplitOptions): TStringArray;
+begin Result := SplitText(Self,Separators,[],#0,#0,Count,Options) end;
+function TStringHelper.Split(const Separators: array of Char; Options: TStringSplitOptions): TStringArray;
+begin Result := SplitText(Self,Separators,[],#0,#0,0,Options) end;
+function TStringHelper.Split(const Separators: array of Char; Quote: Char): TStringArray;
+begin Result := SplitText(Self,Separators,[],Quote,Quote,0,TStringSplitOptions.None) end;
+function TStringHelper.Split(const Separators: array of Char; QuoteStart, QuoteEnd: Char; Count: SizeInt; Options: TStringSplitOptions): TStringArray;
+begin Result := SplitText(Self,Separators,[],QuoteStart,QuoteEnd,Count,Options) end;
+function TStringHelper.Split(const Separators: array of Char; QuoteStart, QuoteEnd: Char; Options: TStringSplitOptions): TStringArray;
+begin Result := SplitText(Self,Separators,[],QuoteStart,QuoteEnd,0,Options) end;
+function TStringHelper.Split(const Separators: array of string; Count: SizeInt; Options: TStringSplitOptions): TStringArray;
+begin Result := SplitText(Self,[],Separators,#0,#0,Count,Options) end;
+function TStringHelper.Split(const Separators: array of string; Options: TStringSplitOptions): TStringArray;
+begin Result := SplitText(Self,[],Separators,#0,#0,0,Options) end;
+function TStringHelper.Split(const Separators: array of string; Quote: Char): TStringArray;
+begin Result := SplitText(Self,[],Separators,Quote,Quote,0,TStringSplitOptions.None) end;
+function TStringHelper.Split(const Separators: array of string; QuoteStart, QuoteEnd: Char; Count: SizeInt; Options: TStringSplitOptions): TStringArray;
+begin Result := SplitText(Self,[],Separators,QuoteStart,QuoteEnd,Count,Options) end;
+function TStringHelper.Split(const Separators: array of string; QuoteStart, QuoteEnd: Char; Options: TStringSplitOptions): TStringArray;
+begin Result := SplitText(Self,[],Separators,QuoteStart,QuoteEnd,0,Options) end;
+
 function StrPas(P: PAnsiChar): AnsiString;
 begin Result := P end;
 function StrPas(P: PWideChar): UnicodeString;

@@ -40,6 +40,61 @@ end.
 """, "[][x][y][][foo][]\n1\n")
 
 
+def test_split_overloads(compiler, work):
+    check(compiler, work, """
+program SplitCases;
+{$mode objfpc}{$H+}
+uses SysUtils;
+procedure Show(const Parts: TStringArray);
+var I: Integer;
+begin
+  for I := 0 to High(Parts) do Write('[',Parts[I],']');
+  WriteLn
+end;
+var S: string; Seps: TStringArray;
+begin
+  S := 'x,"foo,bar",y,,z';
+  Show(S.Split(',', '"', '"'));
+  Show(S.Split(',', '"'));
+  WriteLn(S.CountChar(','));
+  S := ',a,,b,c,,';
+  Show(S.Split([','],2,TStringSplitOptions.ExcludeEmpty));
+  Show(S.Split(',',TStringSplitOptions.ExcludeLastEmpty));
+  S := 'x{div}y+z*';
+  Seps := TStringArray.Create('+','*','{div}');
+  Show(S.Split(Seps));
+  S := 'x={a+b}=c+d';
+  Show(S.Split(['+','='], '{', '}'));
+  S := 'aa#a##b';
+  Show(S.Split(['##','#']))
+end.
+""", """[x]["foo,bar"][y][][z]
+[x]["foo,bar"][y][][z]
+5
+[a][b]
+[][a][][b][c][]
+[x][y][z][]
+[x][{a+b}][c][d]
+[aa][a][b]
+""")
+
+
+def test_split_helper_scope(compiler, work):
+    check(compiler, work, """
+program Shadow;
+{$mode delphi}
+uses SysUtils;
+type TCustomHelper = record helper for string
+  function Split(C: Char): string;
+end;
+function TCustomHelper.Split(C: Char): string;
+begin Result := C + Self end;
+var S: string;
+begin S := 'abc'; WriteLn(S.Split('!')) end.
+""", """!abc
+""")
+
+
 def test_sysutils_slices(compiler, work):
     check(compiler, work, """
 program Slices;

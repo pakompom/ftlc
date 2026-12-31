@@ -706,20 +706,6 @@ Expr Parser::lookup(At at) {
 }
 
 Expr Parser::field(Expr base, At name, bool type_query) {
-    if (!base.is_type && base.type == b.str && name->text() == "split") {
-        expect("(");
-        Expr sep = expression(0, b.ch);
-        expect(")");
-        if (sep.type->kind == Kind::Set && sep.rest->items.size() == 1) {
-            Expr item = std::move(sep.rest.edit().items.front());
-            sep = std::move(item);
-        }
-        if (sep.type != b.ch) error(*name, "Split requires a single AnsiChar separator");
-        Expr result(c.array(Kind::Dynamic, b.str), cpp::call("ps_split", {base.code, sep.code}));
-        result.invoked = true;
-        result.demand = call_demand({{base.demand}, {sep.demand}});
-        return result;
-    }
     if (base.is_type && base.type->kind == Kind::Dynamic && name->text() == "create") {
         Expr elements(b.set, Code());
         elements.array_constructor = true;
