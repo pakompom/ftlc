@@ -165,9 +165,9 @@ end.
     source = """program ImportedOperators;
 uses Numbers;
 var A, B: TNumber;
-begin A.Value := 30; B := 12 + A; WriteLn(B.Value, ' ', A = B) end.
+begin A.Value := 30; B := 12 + A; WriteLn(B.Value, ' ', A = B, ' ', A <> B) end.
 """
-    check(compiler, work, source, "42 FALSE\n", files=files, flags=("--separate",))
+    check(compiler, work, source, "42 FALSE TRUE\n", files=files, flags=("--separate",))
     private = files["numbers.pas"].replace("  class operator Equal", "private\n  class operator Equal")
     reject(compiler, work, source, "cannot access private member", files={"numbers.pas": private})
     reject(compiler, work, """program PrivateOperator;
@@ -191,7 +191,7 @@ var A, B: TNumber; I: Integer;
 begin
   A.Value := 12; B.Value := 30;
   A := A + B; I := A;
-  WriteLn(I, ' ', A = B)
+  WriteLn(I, ' ', A = B, ' ', A <> A)
 end.
 """
     files = {"numbers.pas": """unit Numbers;
@@ -211,7 +211,7 @@ begin Result := A.Value end;
 end.
 """}
     for flags in ((), ("--separate",)):
-        check(compiler, work, source, "42 FALSE\n", files=files, flags=flags)
+        check(compiler, work, source, "42 FALSE FALSE\n", files=files, flags=flags)
 
 
 def test_fixed_array_operators(compiler, work):

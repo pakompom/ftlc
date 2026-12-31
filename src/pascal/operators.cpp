@@ -742,8 +742,12 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     Type *l = left.type, *r = right.type;
     if (!l || !r) error(*at, "missing operand for '" + op + "'");
     bool variant = l == b.variant || r == b.variant;
-    if (op == "**" || overloadable(op, l, r))
+    if (op == "**" || overloadable(op, l, r)) {
         if (auto overloaded = operator_call(at, op, {left, right})) return std::move(*overloaded);
+        // FPC uses not (A = B) if no overload of <> matches.
+        if (op == "<>")
+            if (auto eq = operator_call(at, "=", {left, right})) return unary(c.synthetic("not"), std::move(*eq));
+    }
     if (op == "**" && !variant) error(*at, "no matching '**' operator for '" + display_type(l) + "' and '" + display_type(r) + "'");
     if (op == "+" && mode.array_operators && !variant && (l->kind == Kind::Dynamic || r->kind == Kind::Dynamic)) {
         Expr parts[]{std::move(left), std::move(right)};
