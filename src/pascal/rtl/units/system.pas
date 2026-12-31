@@ -455,6 +455,7 @@ function WideCharLenToString(S: PWideChar; Count: SizeInt): UnicodeString;
 function AcquireExceptionObject: Pointer; external name 'ps_acquire_exception';
 procedure ReleaseExceptionObject; external name 'ps_release_exception';
 function Get_Caller_Addr(Frame: Pointer; Addr: CodePointer = nil): CodePointer;
+function CaptureBacktrace(SkipFrames, Count: SizeInt; Frames: PCodePointer): SizeInt; external name 'ps_capture_backtrace';
 procedure Error(Reason: TRuntimeError); noreturn;
 procedure RunError(Code: Word); overload; noreturn;
 procedure RunError; overload; noreturn;

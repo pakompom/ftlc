@@ -530,3 +530,28 @@ begin
   {statement}
 end.
 """, f"main.pas:4:{column}: error: duplicate set element")
+
+
+def test_raise_address(compiler, work):
+    check(compiler, work, """
+program CallSite;
+uses SysUtils;
+var Site: CodePointer;
+function Failure: Exception;
+begin Write('exception '); Result := Exception.Create('caller') end;
+function Location: Pointer;
+begin Write('address '); Result := Site end;
+begin
+  if (CaptureBacktrace(0,1,@Site) <> 1) or (Site = nil) then Halt(1);
+  try
+    try
+      raise Failure at Location
+    except
+      if ExceptAddr <> Site then Halt(2);
+      raise
+    end
+  except
+    on E: Exception do WriteLn(E.Message,' ',ExceptAddr = Site)
+  end
+end.
+""", "address exception caller TRUE\n")

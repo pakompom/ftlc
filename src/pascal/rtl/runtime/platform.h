@@ -14,6 +14,38 @@ PS_RTL int ps_fp_gettimeofday(void* tv, void* tz) {
     return gettimeofday((struct timeval*)tv, (struct timezone*)tz);
 }
 
+// Follow frame records on the current thread's stack. Linux builds can
+// use the standalone runtime, which has no libc backtrace entry point.
+PS_RTL __attribute__((noinline)) intptr_t ps_capture_backtrace(intptr_t skip, intptr_t count, void** frames) {
+    if (!frames || skip < 0 || count <= 0) return 0;
+#if defined(__APPLE__)
+    auto top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+#else
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr)) return 0;
+    void* base;
+    size_t size;
+    int status = pthread_attr_getstack(&attr, &base, &size);
+    pthread_attr_destroy(&attr);
+    if (status) return 0;
+    auto top = (uintptr_t)base + size;
+#endif
+    intptr_t n = 0;
+    auto frame = (uintptr_t)__builtin_frame_address(0);
+    while (frame < top && top - frame >= 2*sizeof(void*) && frame % alignof(void*) == 0) {
+        auto* record = (uintptr_t*)frame;
+        if (!record[1]) break;
+        if (skip) --skip;
+        else {
+            frames[n++] = (void*)record[1];
+            if (n == count) break;
+        }
+        if (record[0] <= frame) break;
+        frame = record[0];
+    }
+    return n;
+}
+
 PS_RTL void ps_tty_size(int32_t& width, int32_t& height) {
     winsize size{};
     if (!ioctl(1, TIOCGWINSZ, &size) && size.ws_col && size.ws_row) {

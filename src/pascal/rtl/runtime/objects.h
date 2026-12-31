@@ -105,7 +105,7 @@ struct PsException {
     // Capture the raise site even when optimization is enabled.
     __attribute__((noinline)) explicit PsException(PsObject* p)
         : object(p), address(__builtin_return_address(0)) {}
-    PsException(PsObject* p, void* site) : object(p), address(site) {}
+    PsException(void* site, PsObject* p) : object(p), address(site) {}
     PsException(const PsException&) = delete;
     ~PsException() { if (!acquired) ps_free(object); }
 };

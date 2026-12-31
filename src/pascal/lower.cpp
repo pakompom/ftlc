@@ -302,9 +302,9 @@ struct Writer {
             if (s.store) store(*s.store);
             break;
         case Op::Raise:
-            add("throw PsException(", object(s.args[0]));
-            if (s.args.size() > 1) add(",", cpp::assigned(s.args[1].code));
-            out += ");";
+            // FPC evaluates the address before constructing the exception.
+            if (s.args.size() > 1) add("throw PsException{", cpp::assigned(s.args[1].code), ",", object(s.args[0]), "};");
+            else add("throw PsException(", object(s.args[0]), ");");
             break;
         case Op::Reraise: out += "throw;"; break;
         case Op::Goto: out += "goto " + s.target->symbol->cpp + ";"; break;
