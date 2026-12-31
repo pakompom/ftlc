@@ -190,6 +190,8 @@ function UniversalTimeToLocal(Value: TDateTime): TDateTime; overload;
 function LocalTimeToUniversal(Value: TDateTime; Offset: Integer): TDateTime; overload;
 function LocalTimeToUniversal(Value: TDateTime): TDateTime; overload;
 
+function ScanDateTime(const Pattern,Text: string; StartPos: Integer = 1): TDateTime; overload;
+function ScanDateTime(const Pattern,Text: string; const Settings: TFormatSettings; StartPos: Integer = 1): TDateTime; overload;
 function DateToISO8601(const Value: TDateTime; InputIsUTC: Boolean = True): string;
 function TryISOStrToDate(const Text: string; out Value: TDateTime): Boolean;
 function TryISOStrToTime(const Text: string; out Value: TDateTime): Boolean;
@@ -686,6 +688,146 @@ function LocalTimeToUniversal(Value: TDateTime; Offset: Integer): TDateTime;
 begin Result := IncMinute(Value,-Int64(Offset)) end;
 function LocalTimeToUniversal(Value: TDateTime): TDateTime;
 begin Result := IncMilliSecond(UnixToDateTime(DateTimeToUnix(Value,False)),MilliSecondOf(Value)) end;
+
+function ScanDateTime(const Pattern,Text: string; StartPos: Integer): TDateTime;
+begin Result := ScanDateTime(Pattern,Text,DefaultFormatSettings,StartPos) end;
+
+function ScanDateTime(const Pattern,Text: string; const Settings: TFormatSettings; StartPos: Integer): TDateTime;
+var
+  P,Y,M,D,H,N,S,MS,HalfDay: Integer;
+  HasDate: Boolean;
+
+  procedure Mismatch;
+  begin raise EConvertError.CreateFmt('Invalid date or time at position %d',[P]) end;
+
+  procedure Literal(C: Char);
+  begin
+    if (P > Length(Text)) or (Text[P] <> C) then Mismatch;
+    Inc(P)
+  end;
+
+  function Number(Width: Integer): Integer;
+  var First: Integer;
+  begin
+    First := P;
+    Result := 0;
+    while (P-First < Width) and (P <= Length(Text)) and (Text[P] in ['0'..'9']) do begin
+      Result := Result * 10 + Ord(Text[P]) - Ord('0');
+      Inc(P)
+    end;
+    if P = First then Mismatch
+  end;
+
+  function Named(const Names: array of string): Integer;
+  var I: Integer;
+  begin
+    for I := 0 to High(Names) do
+      if (Names[I] <> '') and SameText(Copy(Text,P,Length(Names[I])),Names[I]) then begin
+        Inc(P,Length(Names[I]));
+        Exit(I+1)
+      end;
+    Mismatch
+  end;
+
+  procedure Scan(const Fmt: string; Depth: Integer);
+  var I,First,Width,Base: Integer; Key,Quote: Char; AfterHour: Boolean;
+  begin
+    if Depth > 8 then Mismatch;
+    I := 1;
+    AfterHour := False;
+    while I <= Length(Fmt) do begin
+      First := I;
+      Key := UpCase(Fmt[I]);
+      Inc(I);
+      if Key in ['Y','D','M','H','N','S','Z','T'] then
+        while (I <= Length(Fmt)) and (UpCase(Fmt[I]) = Key) do Inc(I);
+      Width := I-First;
+      if (Key = 'M') and AfterHour and (Width <= 2) then Key := 'N';
+      if Key <> ':' then AfterHour := Key = 'H';
+      case Key of
+        'Y': begin
+          HasDate := True;
+          if Width <= 2 then begin
+            Base := YearOf(Date) - Settings.TwoDigitYearCenturyWindow;
+            Y := Base div 100 * 100 + Number(2);
+            if (Settings.TwoDigitYearCenturyWindow > 0) and (Y < Base) then Inc(Y,100)
+          end else if Width = 3 then Y := Number(3)
+          else Y := Number(4)
+        end;
+        'M': begin
+          HasDate := True;
+          if Width < 3 then M := Number(2)
+          else if Width = 3 then M := Named(Settings.ShortMonthNames)
+          else M := Named(Settings.LongMonthNames)
+        end;
+        'D': case Width of
+          1,2: begin HasDate := True; D := Number(2) end;
+          3: Named(Settings.ShortDayNames);
+          4: Named(Settings.LongDayNames);
+          5: Scan(Settings.ShortDateFormat,Depth+1)
+          else Scan(Settings.LongDateFormat,Depth+1)
+        end;
+        'H': H := Number(2);
+        'N': N := Number(2);
+        'S': S := Number(2);
+        'Z': MS := Number(3);
+        'A': begin
+          if SameText(Copy(Fmt,First,5),'am/pm') then begin
+            HalfDay := Named(['AM','PM']);
+            Inc(I,4)
+          end else if SameText(Copy(Fmt,First,4),'ampm') then begin
+            HalfDay := Named([Settings.TimeAMString,Settings.TimePMString]);
+            Inc(I,3)
+          end else if SameText(Copy(Fmt,First,3),'a/p') then begin
+            HalfDay := Named(['A','P']);
+            Inc(I,2)
+          end else Literal(Fmt[First])
+        end;
+        'T': if Width = 1 then Scan(Settings.ShortTimeFormat,Depth+1)
+             else Scan(Settings.LongTimeFormat,Depth+1);
+        'C': begin
+          Scan(Settings.ShortDateFormat,Depth+1);
+          while (P <= Length(Text)) and (Text[P] = ' ') do Inc(P);
+          if P <= Length(Text) then Scan(Settings.LongTimeFormat,Depth+1)
+        end;
+        '/': Literal(Settings.DateSeparator);
+        ':': Literal(Settings.TimeSeparator);
+        '?': begin if P > Length(Text) then Mismatch; Inc(P) end;
+        #9: while (P <= Length(Text)) and (Text[P] = ' ') do Inc(P);
+        '"','''': begin
+          Quote := Key;
+          while (I <= Length(Fmt)) and (Fmt[I] <> Quote) do begin
+            Literal(Fmt[I]);
+            Inc(I)
+          end;
+          if I > Length(Fmt) then Mismatch;
+          Inc(I)
+        end
+        else Literal(Fmt[First])
+      end
+    end
+  end;
+
+begin
+  P := StartPos;
+  if P < 1 then Mismatch;
+  HasDate := False;
+  Y := -1; M := 1; D := 1;
+  H := 0; N := 0; S := 0; MS := 0; HalfDay := 0;
+  Scan(Pattern,0);
+  if HalfDay <> 0 then begin
+    if H > 12 then Mismatch;
+    if (HalfDay = 1) and (H = 12) then H := 0;
+    if (HalfDay = 2) and (H > 0) and (H < 12) then Inc(H,12)
+  end;
+  Result := 0;
+  if HasDate then begin
+    if Y < 0 then Y := YearOf(Date);
+    Result := EncodeDate(Y,M,D)
+  end;
+  { ScanDateTime accepts elapsed hours and normalizes overflowing time fields. }
+  Result := Result + (((H*60+N)*60+S)*1000+MS)/MSecsPerDay
+end;
 
 function DateToISO8601(const Value: TDateTime; InputIsUTC: Boolean): string;
 var Offset: Integer;

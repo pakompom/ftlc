@@ -3,6 +3,31 @@
 from pascal.support import check
 
 
+def test_scan_date_time(compiler, work):
+    check(compiler, work, """
+program Dates;
+uses DateUtils, SysUtils;
+var F: TFormatSettings; D: TDateTime;
+begin
+  F := DefaultFormatSettings;
+  F.ShortMonthNames[3] := 'Mar';
+  F.DateSeparator := '-';
+  F.TimeSeparator := ':';
+  F.ShortDateFormat := 'yyyy/mm/dd';
+  F.LongTimeFormat := 'hh:mm:ss.zzz';
+  D := ScanDateTime('dd?mmm?yyyy "at" h:nn am/pm','x3.MAR.2024 at 4:05 pm',F,2);
+  WriteLn(FormatDateTime('yyyy-mm-dd hh:nn',D,F));
+  D := ScanDateTime('ddddd tt','2000-02-29 12:34:56.007',F);
+  WriteLn(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz',D,F));
+  D := ScanDateTime('yy','24');
+  WriteLn(YearOf(D) mod 100);
+  try
+    D := ScanDateTime('yyyy-mm-dd','2023-02-29')
+  except on EConvertError do WriteLn('invalid') end
+end.
+""", "2024-03-03 16:05\n2000-02-29 12:34:56.007\n24\ninvalid\n")
+
+
 def test_calendar_boundaries(compiler, work):
     check(compiler, work, """
 program Dates;
