@@ -54,6 +54,8 @@ type
   TListAssignOp = (laCopy, laAnd, laOr, laXor, laSrcUnique, laDestUnique);
   TPointerList = array[0..268435454] of Pointer;
   PPointerList = ^TPointerList;
+  TListCallback = Types.TListCallback;
+  TListStaticCallback = Types.TListStaticCallback;
   TListSortCompare = function(Item1,Item2: Pointer): Integer;
   TListNotification = (lnAdded, lnExtracted, lnDeleted);
   TListEnumerator = class;
@@ -84,6 +86,9 @@ type
     procedure Move(CurIndex,NewIndex: Integer);
     procedure Pack;
     procedure Sort(Compare: TListSortCompare);
+    procedure ForEachCall(Callback: TListCallback; Arg: Pointer); overload;
+    procedure ForEachCall(Callback: TListStaticCallback; Arg: Pointer); overload;
+    class procedure Error(const Msg: string; Data: PtrInt); static;
     procedure Exchange(A,B: Integer);
     function First: Pointer;
     function Last: Pointer;
@@ -861,6 +866,20 @@ begin
       Inc(N)
     end;
   FCount := N
+end;
+class procedure TList.Error(const Msg: string; Data: PtrInt);
+begin raise EListError.CreateFmt(Msg,[Data]) at Get_Caller_Addr(Get_Frame), Get_Caller_Frame(Get_Frame) end;
+procedure TList.ForEachCall(Callback: TListCallback; Arg: Pointer);
+var I: Integer;
+begin
+  for I := 0 to FCount-1 do
+    if FItems[I] <> nil then Callback(FItems[I],Arg)
+end;
+procedure TList.ForEachCall(Callback: TListStaticCallback; Arg: Pointer);
+var I: Integer;
+begin
+  for I := 0 to FCount-1 do
+    if FItems[I] <> nil then Callback(FItems[I],Arg)
 end;
 procedure TList.Sort(Compare: TListSortCompare);
 var I: Integer;

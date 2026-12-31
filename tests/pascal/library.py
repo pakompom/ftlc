@@ -603,3 +603,47 @@ end.
 Error "EConvertError" during format('n=%d',[{xyz}]) : Invalid argument index in format "n=%d"
 Failed 42
 """)
+
+
+def test_list_callbacks(compiler, work):
+    check(compiler, work, """
+program Callbacks;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes, RTLConsts;
+type TCounter = class
+    Sum: PtrInt;
+    procedure Count(Data, Arg: Pointer);
+  end;
+procedure TCounter.Count(Data, Arg: Pointer);
+begin Inc(Sum,PtrInt(Data)*PtrInt(Arg)) end;
+procedure Echo(Data, Arg: Pointer);
+begin Write(PtrUInt(Data)+PtrUInt(Arg),' ') end;
+var L: TFPList; C: TCounter;
+begin
+  L := TFPList.Create;
+  C := TCounter.Create;
+  L.Add(Pointer(12)); L.Add(nil); L.Add(Pointer(33));
+  L.ForEachCall(@Echo,Pointer(2));
+  L.ForEachCall(@C.Count,Pointer(3));
+  WriteLn(C.Sum);
+  try TFPList.Error(SListIndexError,42)
+  except on E: EListError do WriteLn(E.Message) end;
+  C.Free;
+  L.Free
+end.
+""", "14 35 135\nList index (42) out of bounds\n")
+
+
+def test_sysutils_scalar_helpers(compiler, work):
+    check(compiler, work, """
+program ScalarHelpers;
+{$mode objfpc}{$H+}
+uses SysUtils;
+var X: Double;
+begin
+  X := Double.Epsilon;
+  WriteLn(X > 0, ' ', X < 1E-308, ' ', Double.MinValue = -Double.MaxValue);
+  WriteLn(StrToTimeDef('13-20',-1,'-') = EncodeTime(13,20,0,0), ' ',
+          StrToTimeDef('invalid',-1,'-') = -1)
+end.
+""", "TRUE TRUE TRUE\nTRUE TRUE\n")

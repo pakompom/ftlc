@@ -158,6 +158,12 @@ type
   {$push}{$packset 4}
   TReplaceFlags = set of TReplaceFlag;
   {$pop}
+  TDoubleHelper = record helper for Double
+    const
+      MaxValue = 1.7976931348623157E+308;
+      MinValue = -1.7976931348623157E+308;
+      Epsilon = 4.9406564584124654E-324;
+  end;
   TShortIntHelper = record helper for ShortInt
     function ToString: string; overload;
     class function ToString(const Value: ShortInt): string; static; overload;
@@ -631,7 +637,7 @@ function StrToTime(const S: string; const Settings: TFormatSettings): TDateTime;
 function StrToDateTime(const S: string): TDateTime; overload;
 function StrToDateTime(const S: string; const Settings: TFormatSettings): TDateTime; overload;
 function StrToDateDef(const S: string; Default: TDateTime): TDateTime;
-function StrToTimeDef(const S: string; Default: TDateTime): TDateTime;
+function StrToTimeDef(const S: string; Default: TDateTime; Separator: Char = #0): TDateTime;
 function StrToDateTimeDef(const S: string; Default: TDateTime): TDateTime;
 function DateTimeToTimeStamp(Value: TDateTime): TTimeStamp;
 function TimeStampToDateTime(const Value: TTimeStamp): TDateTime;
@@ -2423,8 +2429,8 @@ function StrToDateTime(const S: string): TDateTime;
 begin Result := StrToDateTime(S,DefaultFormatSettings) end;
 function StrToDateDef(const S: string; Default: TDateTime): TDateTime;
 begin if not TryStrToDate(S,Result) then Result := Default end;
-function StrToTimeDef(const S: string; Default: TDateTime): TDateTime;
-begin if not TryStrToTime(S,Result) then Result := Default end;
+function StrToTimeDef(const S: string; Default: TDateTime; Separator: Char): TDateTime;
+begin if not TryStrToTime(S,Result,Separator) then Result := Default end;
 function StrToDateTimeDef(const S: string; Default: TDateTime): TDateTime;
 begin if not TryStrToDateTime(S,Result) then Result := Default end;
 function DateTimeToTimeStamp(Value: TDateTime): TTimeStamp;

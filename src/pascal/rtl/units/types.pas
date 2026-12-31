@@ -1,6 +1,8 @@
 unit Types;
 interface
 type
+  TListCallback = procedure(Data, Arg: Pointer) of object;
+  TListStaticCallback = procedure(Data, Arg: Pointer);
   {$push}{$packenum 4}
   TDuplicates = (dupIgnore, dupAccept, dupError);
   {$pop}
