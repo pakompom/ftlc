@@ -4,6 +4,7 @@ interface
 uses TypInfo, SysUtils;
 
 type
+  ERtti = class(Exception);
   TValue = record
   private
     FInfo: PTypeInfo;
@@ -13,10 +14,20 @@ type
     function GetKind: TTypeKind;
     function GetData: PTypeData;
     function GetEmpty: Boolean;
+    procedure ConvertTo(Target: PTypeInfo; Buffer: Pointer);
   public
     class function Empty: TValue; static;
     class procedure Make(Buffer: Pointer; Info: PTypeInfo; out Value: TValue); static;
     class function From<T>(constref AValue: T): TValue; static;
+    function AsOrdinal: Int64;
+    function AsInteger: Integer;
+    function AsInt64: Int64;
+    function AsBoolean: Boolean;
+    function AsAnsiString: AnsiString;
+    function AsString: string;
+    function AsUnicodeString: UnicodeString;
+    function AsObject: TObject;
+    function AsType<T>(const EmptyAsAnyType: Boolean = True): T;
     function GetReferenceToRawData: Pointer;
     procedure ExtractRawData(Buffer: Pointer);
     property DataSize: SizeInt read GetSize;
@@ -83,6 +94,82 @@ begin
   if (FInfo <> nil) and (Buffer <> nil) then RawCopy(FInfo,Buffer,GetReferenceToRawData)
 end;
 
+procedure BadCast;
+begin raise EInvalidCast.Create('Invalid type cast') end;
+
+function TValue.AsOrdinal: Int64;
+var P: Pointer;
+begin
+  P := GetReferenceToRawData;
+  if Kind in [tkInt64,tkQWord] then Exit(PInt64(P)^);
+  if not (Kind in [tkInteger,tkChar,tkWChar,tkBool,tkEnumeration]) then BadCast;
+  case TypeData^.OrdType of
+    otSByte: Result := PShortInt(P)^;
+    otUByte: Result := PByte(P)^;
+    otSWord: Result := PSmallInt(P)^;
+    otUWord: Result := PWord(P)^;
+    otSLong: Result := PLongInt(P)^;
+    otULong: Result := PCardinal(P)^;
+    else Result := PInt64(P)^
+  end
+end;
+function TValue.AsInteger: Integer;
+begin Result := Integer(AsInt64) end;
+function TValue.AsInt64: Int64;
+begin
+  if not (Kind in [tkInteger,tkInt64,tkQWord]) then BadCast;
+  Result := AsOrdinal
+end;
+function TValue.AsBoolean: Boolean;
+begin
+  if Kind <> tkBool then BadCast;
+  Result := AsOrdinal <> 0
+end;
+function TValue.AsAnsiString: AnsiString;
+var P: Pointer;
+begin
+  P := GetReferenceToRawData;
+  case Kind of
+    tkAString: Result := PAnsiString(P)^;
+    tkUString,tkWString: Result := AnsiString(PUnicodeString(P)^);
+    tkSString: Result := PShortString(P)^;
+    else BadCast
+  end
+end;
+function TValue.AsString: string;
+begin Result := AsAnsiString end;
+function TValue.AsUnicodeString: UnicodeString;
+begin
+  if Kind in [tkUString,tkWString] then Result := PUnicodeString(GetReferenceToRawData)^
+  else Result := UnicodeString(AsAnsiString)
+end;
+function TValue.AsObject: TObject;
+begin
+  if FInfo = nil then Exit(nil);
+  if Kind <> tkClass then BadCast;
+  Result := TObject(Pointer(FValue))
+end;
+procedure TValue.ConvertTo(Target: PTypeInfo; Buffer: Pointer);
+var N: Int64;
+begin
+  if Target = nil then BadCast;
+  if Target = FInfo then ExtractRawData(Buffer)
+  else case Target^.Kind of
+    tkInteger,tkInt64,tkQWord: begin
+      N := AsInt64;
+      Move(N,Buffer^,RawSize(Target))
+    end;
+    tkAString: PAnsiString(Buffer)^ := AsAnsiString;
+    tkUString,tkWString: PUnicodeString(Buffer)^ := AsUnicodeString;
+    else BadCast
+  end
+end;
+function TValue.AsType<T>(const EmptyAsAnyType: Boolean = True): T;
+begin
+  if EmptyAsAnyType and IsEmpty then Exit(Default(T));
+  ConvertTo(System.TypeInfo(T),@Result)
+end;
+
 function TValue.GetSize: SizeInt;
 begin if FInfo = nil then Result := 0 else Result := RawSize(FInfo) end;
 function TValue.GetKind: TTypeKind;
@@ -90,6 +177,10 @@ begin if FInfo = nil then Result := tkUnknown else Result := FInfo^.Kind end;
 function TValue.GetData: PTypeData;
 begin if FInfo = nil then Result := nil else Result := GetTypeData(FInfo) end;
 function TValue.GetEmpty: Boolean;
-begin Result := FInfo = nil end;
+begin
+  if FInfo = nil then Exit(True);
+  Result := (Kind in [tkClass,tkClassRef,tkPointer,tkInterface,tkInterfaceRaw,tkDynArray]) and
+            (PPointer(GetReferenceToRawData)^ = nil)
+end;
 
 end.

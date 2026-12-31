@@ -526,6 +526,24 @@ end.
 """, "Second Second\nThird Third\nFirst First\n")
 
 
+def test_tvalue_accessors(compiler, work):
+    check(compiler, work, """
+program ValueMethods;
+{$mode delphi}{$H+}
+uses SysUtils, TypInfo, RttiValue;
+var V:TValue; N:Cardinal; S:UnicodeString; B:Boolean; R:ShortString;
+begin
+  N:=4000000000; TValue.Make(@N,TypeInfo(Cardinal),V);
+  WriteLn(V.AsInteger,' ',V.AsInt64,' ',V.AsType<Int64>);
+  S:='hello'; V:=TValue.From<UnicodeString>(S); WriteLn(V.AsString,' ',V.AsUnicodeString);
+  R:='short'; V:=TValue.From<ShortString>(R); WriteLn(V.AsAnsiString);
+  B:=True; TValue.Make(@B,TypeInfo(Boolean),V); WriteLn(V.AsBoolean,' ',V.AsOrdinal);
+  try WriteLn(V.AsInteger) except on E:EInvalidCast do WriteLn('cast') end;
+  V:=TValue.Empty; WriteLn(V.AsType<Integer>)
+end.
+""", "-294967296 4000000000 4000000000\nhello hello\nshort\nTRUE 1\ncast\n0\n")
+
+
 def test_tvalue_storage(compiler, work):
     for flags in ((), ("--separate",)):
         check(compiler, work, """
