@@ -332,6 +332,9 @@ String Compiler::emit_routine(Routine* r, Lines& lines) {
         if (r->external || r->abstract || (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface))) return {};
         error(*r->at, "missing body of '" + r->name + "'");
     }
+    // A cache check can bind this body before its owning unit emits it.
+    // Temporary names are local to each binding, including nested routines.
+    r->held.clear();
     // Bind nested routines and the body before allocating captured variables.
     String methods, body;
     Lines end; // after the nested routines

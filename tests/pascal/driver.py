@@ -1048,6 +1048,28 @@ end.
     build(3, "5 8 9 11 3 10 9")
 
 
+def test_accessor_rebinding(compiler, work):
+    # Rechecking a changed accessor must not allocate its temporaries twice.
+    (work / "main.pas").write_text("program Main; uses Values; begin WriteLn(ReadValue) end.")
+    unit = work / "Values.pas"
+    unit.write_text("""unit Values;
+{$mode objfpc}
+interface
+function ReadValue: Integer;
+implementation
+type TNumbers = array of Integer;
+function ValuesOf: TNumbers;
+begin SetLength(Result,1); Result[0] := 40 end;
+function ReadValue: Integer;
+begin Result := ValuesOf[0]+1 end;
+end.
+""")
+    build = _track_objects(compiler, work, 2)
+    build(2, "41\n")
+    unit.write_text(unit.read_text().replace("+1", "+2"))
+    build(1, "42\n")
+
+
 def test_accessor_import_order(compiler, work):
     check(compiler, work, """
 program Main;
