@@ -976,6 +976,7 @@ struct State {
         mode.delphi = name == "delphi";
         mode.statement_expressions = mode.delphi;
         mode.type_inquiry = name == "objfpc";
+        mode.implicit_result = name != "fpc";
         mode.type_helpers = false;
         mode.implicit_generics = mode.anonymous = mode.references = mode.array_operators = mode.delphi;
         mode.record_composition = false;
@@ -1415,6 +1416,10 @@ struct State {
             bool enabled = !arg.ends_with('-');
             if (!enabled || arg.ends_with('+')) arg.pop_back();
             if (arg == "typeinquiry") mode.type_inquiry = enabled;
+            else if (arg == "result") {
+                if (module_header()) mode.implicit_result = enabled;
+                else warn_at(Warn::Cpp, at, "the result mode switch must precede declarations");
+            }
             else if (arg == "typehelpers") mode.type_helpers = enabled;
             else if (arg == "anonymousfunctions") mode.anonymous = enabled;
             else if (arg == "functionreferences") mode.references = enabled;
@@ -1433,7 +1438,7 @@ struct State {
             else if (arg == "recordcomposition") mode.record_composition = enabled;
             else if (arg == "multilinestrings") lexical.multiline = enabled;
             // The parser supports these extensions in all dialects.
-            else if (enabled && (arg == "out" || arg == "result" || arg == "exceptions" ||
+            else if (enabled && (arg == "out" || arg == "exceptions" ||
                      arg == "allowinline" || arg == "class" || arg == "classicprocvars" ||
                      arg == "defaultparameters" || arg == "hintdirective" || arg == "initfinal" ||
                      arg == "objpas" || arg == "pchartostring" || arg == "properties")) return;

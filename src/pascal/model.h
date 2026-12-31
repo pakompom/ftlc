@@ -493,6 +493,7 @@ struct Routine {
     Vec<Param> params;
     Scope* scope = nullptr;
     Symbol* sym = nullptr;
+    Symbol* result_var = nullptr; // storage exists even when Result is an ordinary identifier
     Range body;
     // Separate cache inputs for the signature and the full definition.
     Range header, source;

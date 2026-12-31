@@ -126,7 +126,7 @@ struct Binder {
         if (!t || t->kind == Kind::Void) error(*s.at, "Exit with a value requires a function");
         Expr value = p.expression(0, t);
         p.expect(")");
-        auto* result = p.proc->scope->local("result");
+        auto* result = p.proc->result_var;
         Expr cell(t, cpp::name(result), true);
         cell.sym = cell.storage = result;
         cell.origin = s.at;

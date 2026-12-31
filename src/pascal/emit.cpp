@@ -290,7 +290,6 @@ String Compiler::emit_routine(Routine* r, Lines& lines) {
         lines = p.lines;
     }
     String out = unbox(r);
-    String cell = r->result != b.nothing ? r->scope->local("result")->cpp : String();
     if (!r->boxed.empty()) {
         out += boxes(r);
         String shadow;
@@ -305,10 +304,8 @@ String Compiler::emit_routine(Routine* r, Lines& lines) {
         // References to boxed parameters hide the originals.
         out += "{\n" + shadow;
     }
-    if (r->result != b.nothing) {
-        auto* result = r->scope->local("result");
-        out += result && result->boxed ? result->box_reference() : r->result->cpp + " " + cell + "{};";
-    }
+    if (auto* result = r->result_var)
+        out += result->boxed ? result->box_reference() : r->result->cpp + " " + result->cpp + "{};";
     for (auto& p : r->params) {
         auto name = r->scope->local(p.name)->cpp;
         if (p.type->kind == Kind::Open && p.pass == Pass::Value) {
@@ -359,7 +356,7 @@ String Compiler::emit_routine(Routine* r, Lines& lines) {
     // Trap on return because the caller may omit code after a noreturn call.
     if (never_returns(r))
         text += "fprintf(stderr,\"noreturn routine %s returned\\n\"," + quoted(r->at->spelling()) + ");exit(255);}";
-    else text += r->result == b.nothing ? "}" : "return " + cell + ";}";
+    else text += r->result_var ? "return " + r->result_var->cpp + ";}" : "}";
     if (!r->boxed.empty()) text += "}";
     return text;
 }

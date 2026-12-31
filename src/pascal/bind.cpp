@@ -300,8 +300,9 @@ Scope* Compiler::scope(Scope* parent, Module* m) {
 
 Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     if (!at) at = synthetic(as);
-    String name = as.empty() ? at->text() : fold(as);
-    Symbol* prev = s->local(name);
+    // A function can have a return value without declaring an implicit Result.
+    String name = as.empty() && role != Role::Result ? at->text() : fold(as);
+    Symbol* prev = name.empty() ? nullptr : s->local(name);
     // Check duplicates against the unit interface, keeping private and
     // exported overload chains separate.
     if (!prev && s->module && s == s->module->impl) {
@@ -349,7 +350,7 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     sym->scope = s;
     sym->visibility = s->visibility;
     sym->overload = prev;
-    s->names[name] = sym;
+    if (!name.empty()) s->names[name] = sym;
     if (role == Role::Var || role == Role::Const) s->vars.push_back(sym);
     return sym;
 }
@@ -758,13 +759,14 @@ void Compiler::open_routine(Scope* s, Routine* r) {
         if (p.type == b.untyped) param->value = std::make_unique<Stored>(Expr(b.untyped, cpp::prefix('*', cpp::cast("unsigned char*", cpp::name(param))), true));
     }
     if (r->result != b.nothing) {
-        if (auto* param = body->local("result"))
+        bool implicit = r->at->mode.implicit_result;
+        if (auto* param = implicit ? body->local("result") : nullptr)
             error(*param->at, "duplicate identifier '" + param->at->spelling() + "'",
                   r->at, "function implicitly declares Result");
-        auto* result = define(body, r->at, Role::Result, r->result, "result");
-        if (!r->operator_result.empty() && r->operator_result != "result") {
+        r->result_var = define(body, r->at, Role::Result, r->result, implicit ? "result" : "");
+        if (!r->operator_result.empty() && r->operator_result != r->result_var->name) {
             if (body->local(r->operator_result)) error(*r->at, "duplicate operator result identifier");
-            body->names.emplace(r->operator_result, result);
+            body->names.emplace(r->operator_result, r->result_var);
         }
     }
     if (r->owner && !r->is_static) {

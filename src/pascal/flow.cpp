@@ -320,9 +320,8 @@ struct Initialization {
         };
         if (reads) for (auto* v : proc->scope->vars)
             if (v->role == Role::Var && v->referenced) add(v);
-        result = proc->scope->local("result");
-        if (result && result->role == Role::Result && !proc->no_return) add(result);
-        else result = nullptr;
+        result = proc->no_return ? nullptr : proc->result_var;
+        add(result);
         if (locals.empty()) return;
         for (auto* v : proc->scope->vars) if (v->absolute) index.erase(v->absolute_target);
         block(); // ordinary return
@@ -363,7 +362,7 @@ bool accessor(const Statement& root, Routine* proc) {
             !std::ranges::any_of(proc->params, [&](const Param& p) { return p.name == v->name; })) return false;
     const auto* s = single(root);
     if ((s->op != Op::Store && s->op != Op::Exit) || !s->store ||
-        s->store->place.sym != proc->scope->local("result")) return false;
+        s->store->place.sym != proc->result_var) return false;
     const auto& value = s->store->value;
     return !value.acts() && !value.is_constant() && value.scalar_cost() <= 6 &&
         (proc->params.empty() || value.accessor_projection);
@@ -375,7 +374,7 @@ void analyze(Statement& root, Routine* proc) {
     control.resolve_gotos();
     Initialization{}.run(root, proc);
     if (proc && proc->saves_selector())
-        proc->saved_selector = selector(root, proc->scope->local("result"));
+        proc->saved_selector = selector(root, proc->result_var);
 }
 
 } // namespace Ftl::Pascal::body

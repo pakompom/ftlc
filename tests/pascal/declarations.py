@@ -522,6 +522,29 @@ begin end.
         reject(compiler, work, template % declaration, diagnostic)
 
 
+def test_result_identifier(compiler, work):
+    source = """
+program Storage;
+type T = record N: Integer end;
+operator + (A, B: T) Result: T;
+begin Result.N := A.N + B.N end;
+function F(Result: Integer): Integer;
+  procedure Add;
+  begin Inc(F, Result) end;
+begin F := 1; Add end;
+function G(X: Integer): Integer;
+var Result: Integer;
+begin Result := X * 2; Exit(Result + 1) end;
+var A, B: T;
+begin A.N := F(4); B.N := G(3); WriteLn(A.N, ' ', B.N, ' ', (A + B).N) end.
+"""
+    check(compiler, work, source, "5 7 12\n", flags=("-Mfpc",))
+    check(compiler, work, "{$mode objfpc}{$modeswitch result-}" + source, "5 7 12\n", flags=("--separate",))
+    implicit = "function F: Integer; begin Result := 3 end; begin Write(F) end."
+    check(compiler, work, "{$mode fpc}{$modeswitch result+}" + implicit, "3")
+    reject(compiler, work, "{$mode fpc}" + implicit, "unknown identifier 'Result'")
+
+
 def test_variable_and_parameter_scope(compiler, work):
     check(compiler, work, """
 program Binding;

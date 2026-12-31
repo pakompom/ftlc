@@ -647,8 +647,8 @@ Expr Parser::lookup(At at) {
         // Inside a function, its unqualified name can refer to Result.
         if (!is("(")) {
             for (auto* s = scope; s && s->routine; s = s->parent) {
-                if (s->routine->scope == s && s->routine->name == id && s->local("result"))
-                    return expr::symbol(*this, s->local("result"), at);
+                if (s->routine->scope == s && s->routine->name == id && s->routine->result_var)
+                    return expr::symbol(*this, s->routine->result_var, at);
                 if (s->local(id, binding_limit)) break;
             }
         }
