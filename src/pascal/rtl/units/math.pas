@@ -2,6 +2,7 @@ unit Math;
 interface
 uses SysUtils;
 type
+  Float = Extended;
   EInvalidArgument = class(EMathError) end;
   TFPUException = (exInvalidOp, exDenormalized, exZeroDivide, exOverflow,
                    exUnderflow, exPrecision);

@@ -286,7 +286,7 @@ lazy dog
 def test_math_statistics(compiler, work):
     check(compiler, work, """{$mode objfpc}{$H+}
 uses math,sysutils;
-var a: array[0..4] of double=(1.5,2.5,-3,8,0.25); f: array[0..2] of single=(1.1,2.2,3.3); b: array[0..3] of integer=(5,3,9,-1); i: integer; q,r: integer; m,s: double; e: double; w1,w2: word; sg: single; c: currency;
+var a: array[0..4] of double=(1.5,2.5,-3,8,0.25); f: array[0..2] of single=(1.1,2.2,3.3); b: array[0..3] of integer=(5,3,9,-1); i: integer; q,r: integer; m,s: Math.Float; e: double; w1,w2: word; sg: single; c: currency;
 begin
   writeln(comparevalue(1,2),comparevalue(int64(3),2),comparevalue(1.0,1.0000001),comparevalue(1.0,1.2,0.5),' ',sign(-3),sign(2.5),sign(0));
   e:=1; for i:=1 to 18 do begin e:=e/10; write(samevalue(1.0,1.0+e),samevalue(1000.0,1000.0+e*1000),iszero(e),samevalue(double(0),e),' '); sg:=e; write(samevalue(single(1.0),single(1.0)+sg),iszero(sg),samevalue(single(0),sg),samevalue(single(1000),single(1000)+sg*1000)) end; writeln;
