@@ -15,10 +15,16 @@ type
     function GetData: PTypeData;
     function GetEmpty: Boolean;
     procedure ConvertTo(Target: PTypeInfo; Buffer: Pointer);
+    function Element(Index: SizeInt; out Info: PTypeInfo): Pointer;
   public
     class function Empty: TValue; static;
     class procedure Make(Buffer: Pointer; Info: PTypeInfo; out Value: TValue); static;
     class function From<T>(constref AValue: T): TValue; static;
+    class function FromArray(ArrayInfo: PTypeInfo; const Values: array of TValue): TValue; static;
+    function GetArrayLength: SizeInt;
+    function GetArrayElement(Index: SizeInt): TValue;
+    procedure SetArrayElement(Index: SizeInt; constref Value: TValue);
+    function GetReferenceToRawArrayElement(Index: SizeInt): Pointer;
     function AsOrdinal: Int64;
     function AsInteger: Integer;
     function AsInt64: Int64;
@@ -96,6 +102,63 @@ end;
 
 procedure BadCast;
 begin raise EInvalidCast.Create('Invalid type cast') end;
+
+function TValue.GetArrayLength: SizeInt;
+begin
+  case Kind of
+    tkArray: Result := TypeData^.ArrayData.ElCount;
+    tkDynArray: Result := DynArraySize(PPointer(GetReferenceToRawData)^);
+    else BadCast
+  end
+end;
+
+function TValue.Element(Index: SizeInt; out Info: PTypeInfo): Pointer;
+var Base: Pointer; Stride: SizeInt;
+begin
+  if (Index < 0) or (Index >= GetArrayLength) then raise ERangeError.Create('Array index out of bounds');
+  Base := GetReferenceToRawData;
+  if Kind = tkDynArray then begin
+    Info := TypeData^.ElType2;
+    Base := PPointer(Base)^;
+    Stride := TypeData^.ElSize
+  end else begin
+    Info := TypeData^.ArrayData.ElType;
+    Stride := RawSize(Info);
+    if Stride * GetArrayLength <> DataSize then raise ERtti.Create('Array elements are not byte-addressable')
+  end;
+  Result := Pointer(PtrUInt(Base) + PtrUInt(Index * Stride))
+end;
+
+function TValue.GetReferenceToRawArrayElement(Index: SizeInt): Pointer;
+var Info: PTypeInfo;
+begin Result := Element(Index,Info) end;
+
+function TValue.GetArrayElement(Index: SizeInt): TValue;
+var Info: PTypeInfo; P: Pointer;
+begin
+  P := Element(Index,Info);
+  Make(P,Info,Result)
+end;
+
+procedure TValue.SetArrayElement(Index: SizeInt; constref Value: TValue);
+var Info: PTypeInfo; P: Pointer;
+begin
+  P := Element(Index,Info);
+  Value.ConvertTo(Info,P)
+end;
+
+class function TValue.FromArray(ArrayInfo: PTypeInfo; const Values: array of TValue): TValue;
+var I, N: SizeInt;
+begin
+  if (ArrayInfo = nil) or not (ArrayInfo^.Kind in [tkArray,tkDynArray]) then BadCast;
+  Make(nil,ArrayInfo,Result);
+  N := Length(Values);
+  if ArrayInfo^.Kind = tkDynArray then
+    DynArraySetLength(PPointer(Result.GetReferenceToRawData)^,ArrayInfo,1,@N)
+  else if Result.GetArrayLength <> N then
+    raise ERtti.Create('Array length mismatch');
+  for I := 0 to N-1 do Result.SetArrayElement(I,Values[I])
+end;
 
 function TValue.AsOrdinal: Int64;
 var P: Pointer;

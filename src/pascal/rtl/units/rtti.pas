@@ -72,6 +72,15 @@ type
     property Handle: PTypeInfo read FInfo;
   end;
 
+  TRttiDynamicArrayType = class(TRttiType)
+  private
+    function GetElementType: TRttiType;
+    function GetElementSize: SizeUInt;
+  public
+    property ElementType: TRttiType read GetElementType;
+    property ElementSize: SizeUInt read GetElementSize;
+  end;
+
   TRttiMember = class(TRttiNamedObject)
   private
     FParent: TRttiType;
@@ -178,7 +187,8 @@ begin
   EnterCriticalSection(Lock);
   try
     for Item in Types do if Item.Handle = Info then Exit(Item);
-    Result := TRttiType.Create;
+    if Info^.Kind = tkDynArray then Result := TRttiDynamicArrayType.Create
+    else Result := TRttiType.Create;
     try
       Result.FPool := Self;
       Result.Load(Info, PublishedOnly);
@@ -333,6 +343,12 @@ begin
   if TypeKind = tkClass then Result := TPool(FPool).Find(GetTypeData(FInfo)^.ParentInfo)
   else Result := nil
 end;
+
+function TRttiDynamicArrayType.GetElementType: TRttiType;
+begin Result := TPool(FPool).Find(GetTypeData(Handle)^.ElType2) end;
+
+function TRttiDynamicArrayType.GetElementSize: SizeUInt;
+begin Result := GetTypeData(Handle)^.ElSize end;
 
 function TRttiType.GetDeclaredFields: TRttiFieldArray;
 begin Result := FFields end;

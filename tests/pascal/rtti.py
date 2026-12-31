@@ -609,6 +609,45 @@ end.
 """, "5\n6\n7 8 0 TRUE\n")
 
 
+def test_tvalue_arrays(compiler, work):
+    check(compiler, work, """
+program ArrayValues;
+{$mode objfpc}{$H+}
+uses Rtti, SysUtils;
+type TNames = array of String;
+     TFixed = array[3..4] of String;
+var
+  Ctx: TRttiContext;
+  Arr: TRttiDynamicArrayType;
+  First, Second, V: TValue;
+  Names: TNames;
+  Pair: TFixed;
+  S: String;
+begin
+  Ctx := TRttiContext.Create;
+  Arr := Ctx.GetType(TypeInfo(TNames)) as TRttiDynamicArrayType;
+  WriteLn(Arr.ElementSize = SizeOf(String), ' ', Arr.ElementType.Handle = TypeInfo(String));
+  S := 'name' + Chr(65);
+  TValue.Make(@S,TypeInfo(String),First);
+  S := 'name' + Chr(66);
+  TValue.Make(@S,TypeInfo(String),Second);
+  V := TValue.FromArray(TypeInfo(TNames),[First,Second]);
+  V.ExtractRawData(@Names);
+  V.SetArrayElement(1,First);
+  PString(V.GetReferenceToRawArrayElement(0))^ := 'zero';
+  WriteLn(V.GetArrayLength, ' ', V.GetArrayElement(0).AsString, ' ', Names[1]);
+  V := TValue.FromArray(TypeInfo(TFixed),[First,Second]);
+  V.ExtractRawData(@Pair);
+  V.SetArrayElement(0,Second);
+  WriteLn(Pair[3], ' ', V.GetArrayElement(0).AsString, ' ', Pair[4]);
+  try V := TValue.FromArray(TypeInfo(TFixed),[First]) except on ERtti do WriteLn('mismatch') end;
+  V := TValue.FromArray(TypeInfo(TNames),[]);
+  WriteLn(V.GetArrayLength);
+  Ctx.Free
+end.
+""", "TRUE TRUE\n2 zero nameA\nnameA nameB nameB\nmismatch\n0\n")
+
+
 def test_tvalue_accessors(compiler, work):
     check(compiler, work, """
 program ValueMethods;
