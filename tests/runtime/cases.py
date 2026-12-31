@@ -155,3 +155,17 @@ def test_runtime_bindings(compiler, work):
     for x, compiled in ((17, 2), (23, 1)):
         (work / "item.c").write_text(f"int value(void) {{ return {x}; }}\n")
         check(compiler, work, ["print.c", "item.c"], compiled, f"item {x:04d} (9)\n")
+
+
+def test_runtime_asm_names(compiler, work):
+    (work / "client.cpp").write_text(r"""
+#include <stdio.h>
+extern "C" int report(char *, ...) asm("printf");
+int main() {
+    char format[] = "%d %d\n";
+    return report(format, 20, 42) < 0;
+}
+""")
+    check(compiler, work, ["client.cpp", system_library], 1, "20 42\n")
+    (work / "custom.c").write_text("int printf(const char *fmt, ...) { return 6; }\n")
+    check(compiler, work, ["client.cpp", "custom.c", system_library], 1, "")

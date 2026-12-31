@@ -62,6 +62,11 @@ bool Parser::read_more() {
     return true;
 }
 
+// Assembly labels and object output use the public C names of these hooks.
+static constexpr Pair<HookId, StringView> runtime_wrappers[] = {
+    {HookId::rt_printf, "printf"}, {HookId::rt_scanf, "scanf"}
+};
+
 Program Parser::run() {
     // Even a file without a throw or catch can have an exceptional edge
     // through a call into another unit. Keep its cleanup paths available.
@@ -121,16 +126,32 @@ Program Parser::run() {
             for (auto& [g, off, f] : prog_.weak_inits)
                 if (f == wf) std::memcpy(g->data().data() + off, &id, target_ptr_size);
         }
-    for (usize i = 0; i < prog_.funcs.size(); ++i)
-        if (Func* f = prog_.funcs[i]; !f->body && !f->runtime && !f->link && !f->cls
-            && (f->referenced || f->address_used)
-            && (f->extern_c || (unit_langs_ ? f->c_linkage == 1 : !cxx())))
-            if (Func* r = runtime_func(interner().name(plain_name(f->name))); r && r != f && r->c_runtime
-                && none_of(prog_.funcs, [&](const Func* d) {
-                       return d->body && !d->runtime
-                           && (d->name == f->name || (d->extern_c && plain_name(d->name) == plain_name(f->name)));
-                   }))
-                if (!alias_thunk(f, r) && same_type(f->ty, r->ty)) use(r), f->link = r;
+    auto c_symbol = [&](const Func* f) {
+        if (f->link_name) return f->link_name;
+        return f->extern_c || (unit_langs_ ? f->c_linkage == 1 : !cxx()) ? plain_name(f->name) : 0u;
+    };
+    auto c_runtime = [&](StringView name) {
+        Func* r = runtime_func(name);
+        if (!r || !r->user_def)
+            for (auto [id, symbol] : runtime_wrappers)
+                if (name == symbol) return runtime_func(id);
+        return r;
+    };
+    for (usize i = 0; i < prog_.funcs.size(); ++i) {
+        Func* f = prog_.funcs[i];
+        if (f->body || f->runtime || f->link || f->cls || !(f->referenced || f->address_used)) continue;
+        u32 symbol = c_symbol(f);
+        if (!symbol) continue;
+        Func* r = c_runtime(interner().name(symbol));
+        if (!r || r == f || !(r->c_runtime || r->user_def)) continue;
+        if (any_of(prog_.funcs, [&](const Func* d) {
+                return d->body && !d->runtime && !(d->attrs & FnAttr::Internal) && c_symbol(d) == symbol;
+            })) continue;
+        // An asm label specifies the ABI directly. A conversion thunk would
+        // also define that symbol and could not forward trailing varargs.
+        if (f->link_name || same_type(f->ty, r->ty)) use(r), f->link = r;
+        else alias_thunk(f, r);
+    }
     for (auto [f, first] : asm_same_func_) link_to(first, f, true);
     for (auto [f, first] : asm_same_func_) {
         while (first->link) first = first->link;
@@ -337,8 +358,8 @@ String Parser::object_key(const Func* f) {
     if (!f || f == global_init_ || f == tls_lazy_) return private_unit();
     if (f->link_name) return String(interner().name(f->link_name));
     if (f->runtime && !f->user_def) {
-        if (f->name == hook(HookId::rt_printf)) return "printf";
-        if (f->name == hook(HookId::rt_scanf)) return "scanf";
+        for (auto [id, symbol] : runtime_wrappers)
+            if (f->name == hook(id)) return String(symbol);
         if (!cxx() || f->c_runtime) return String(interner().name(f->name));
     }
     // At whole-program link time cxx() describes the combined program.

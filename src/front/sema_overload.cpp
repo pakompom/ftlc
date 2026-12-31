@@ -455,7 +455,7 @@ Func* Parser::declare_func(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params) {
     Func* f = declare_func_impl(name, ty, loc, params, label);
     // Keep an explicit assembler name across redeclarations, including
     // definitions without the label. Lookup and diagnostics use f->name.
-    if (label && parse_setup.native_object && !decl_internal_ && !anonymous_namespace(cur_ns_) && !f->runtime)
+    if (label && !decl_internal_ && !anonymous_namespace(cur_ns_) && !f->runtime)
         f->link_name = label;
     f->source_decl = true;
     f->set_pack_syms(packs_of(ty));
