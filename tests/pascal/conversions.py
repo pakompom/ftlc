@@ -248,6 +248,18 @@ end.
 """, "FALSE TRUE FALSE TRUE\n3 1\n")
 
 
+def test_character_array_bytes(compiler, work):
+    for flag in ("-funsigned-char", "-fsigned-char"):
+        check(compiler, work, """
+program HeaderBytes;
+{$mode objfpc}{$H+}
+const Header: array[0..3] of AnsiChar = #$ff#$d8#0;
+begin
+  WriteLn(Ord(Header[0]), ' ', Ord(Header[1]), ' ', Ord(Header[2]), ' ', Ord(Header[3]))
+end.
+""", "255 216 0 0\n", flags=(flag,))
+
+
 def test_copy_character_buffer(compiler, work):
     check(compiler, work, """
 program CopyText;

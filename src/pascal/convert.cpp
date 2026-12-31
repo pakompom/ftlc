@@ -799,7 +799,12 @@ Expr Parser::initialize(Type* t) {
         else for (u8 c : value.text) units.push_back(c);
         if (i64(units.size()) > t->high - t->low + 1) error(*at, "string initializer too long");
         Vec<Code> items;
-        for (u16 x : units) items.push_back(cpp::number(cpp::literal_int, t->base->wide ? int(x) : int(char(x))));
+        for (u16 x : units) {
+            Code item = cpp::number(cpp::literal_int, x);
+            // Plain char may have different signedness on the target.
+            if (x >= 128 && !t->base->wide) item = cpp::cast(t->base, item);
+            items.push_back(item);
+        }
         return Expr(t, cpp::braces(t, {cpp::list(items)}));
     }
     // Textual GUID literals are valid only in declarations.
