@@ -2,6 +2,7 @@ unit SysUtils;
 interface
 type
   TTextRec = TextRec;
+  TExecuteFlags = set of (ExecInheritsHandles);
   Exception = class(TObject)
     Message: string;
     constructor Create(const Msg: string);
@@ -493,6 +494,8 @@ procedure Sleep(Milliseconds: Cardinal); external name 'ps_sleep';
 function GetLastOSError: Integer; external name 'ps_os_error';
 function SysErrorMessage(Code: Integer): string; external name 'ps_os_message';
 procedure RaiseLastOSError;
+function ExecuteProcess(const Path,ComLine: string; Flags: TExecuteFlags = []): Integer; overload;
+function ExecuteProcess(const Path: string; const ComLine: array of string; Flags: TExecuteFlags = []): Integer; overload;
 function FileCreate(const Name: string; Rights: Integer = &666): THandle; overload;
 function FileCreate(const Name: string; Share, Rights: Integer): THandle; overload; external name 'ps_file_create';
 function FileOpen(const Name: string; Mode: Integer): THandle; external name 'ps_file_open';
@@ -613,7 +616,7 @@ function GUIDToString(const Id: TGUID): string;
 function TryStringToGUID(const S: string; out Id: TGUID): Boolean;
 function StringToGUID(const S: string): TGUID;
 implementation
-uses NumberText, Strings;
+uses NumberText, Strings, ProcessSupport;
 function TryFloat(const S: string; out Value: Double; Sep: Char): Boolean; external name 'ps_try_float';
 function LocalTimestamp(Seconds: Int64; UTC: Boolean): TDateTime; external name 'ps_unix_to_date';
 function UnixTimestamp(Value: TDateTime; UTC: Boolean): Int64; external name 'ps_date_to_unix';
@@ -1652,6 +1655,23 @@ begin
     for J := 1 to Length(Delimiters) do
       if S[I] = Delimiters[J] then Exit(I);
   Result := 0
+end;
+function ExecuteProcess(const Path,ComLine: string; Flags: TExecuteFlags): Integer;
+begin Result := ExecuteProcess(Path,SplitCommand(ComLine),Flags) end;
+function ExecuteProcess(const Path: string; const ComLine: array of string; Flags: TExecuteFlags): Integer;
+var PID,Status: Integer; E: EOSError;
+begin
+  PID := Spawn(Path,'',ComLine,False,-1,-1,-1);
+  if PID < 0 then Result := 127
+  else begin
+    if WaitProcess(PID,Status,True) < 0 then RaiseLastOSError;
+    Result := (Status shr 8) and $FF
+  end;
+  if Result = 127 then begin
+    E := EOSError.Create('Cannot execute ' + Path);
+    E.ErrorCode := 127;
+    raise E
+  end
 end;
 procedure RaiseLastOSError;
 begin raise EOSError.Create(SysErrorMessage(GetLastOSError)) end;
