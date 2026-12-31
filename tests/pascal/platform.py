@@ -2,7 +2,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from pascal.support import check
+from pascal.support import check, reject
 from separate_support import macos, only
 
 
@@ -78,15 +78,21 @@ end.
 
 
 def test_variadic_conversion(compiler, work):
-    check(compiler, work, """
+    source = """
 program Varargs;
+{$mode objfpc}{$H+}
 function Print(Fmt: PChar): LongInt; cdecl; varargs; external name 'printf';
-var N: LongInt;
+const LabelText = 'size';
+var N: LongInt; Name: array[0..7] of Char;
 begin
   N := 258;
-  Print('%d'#10, Byte(N))
+  Name := 'file';
+  Print('%s %s%c %d %s'#10, 'first', LabelText, ':', Byte(N), Name)
 end.
-""", "2\n")
+"""
+    for mode in ((), ("--separate",)):
+        check(compiler, work, source, "first size: 2 file\n", flags=mode)
+    reject(compiler, work, source.replace("array[0..7] of Char", "AnsiString"), "incompatible types")
 
 
 @only(shutil.which("c++"))

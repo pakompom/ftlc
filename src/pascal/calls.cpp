@@ -471,7 +471,15 @@ static void keep_argument(Parser& p, Expr& e, At at) {
 }
 
 static Actual bind(Parser& p, Expr& e, const Param* param) {
-    if (!param) return {e, e.type, Pass::Value, Actual::Value};
+    if (!param) {
+        // C variadic arguments have no formal type to trigger decay to a pointer.
+        if (e.type->str()) e = p.convert(std::move(e), p.b.pchar);
+        else if (character_array(e.type)) {
+            Type* ptr = e.type->base->wide ? p.b.pwide : p.b.pchar;
+            e = p.convert(std::move(e), ptr);
+        }
+        return {e, e.type, Pass::Value, Actual::Value};
+    }
     Type* t = param->type;
     Pass pass = param->pass;
     bool ref = pass == Pass::Var || pass == Pass::Out;
