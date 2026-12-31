@@ -71,10 +71,7 @@ String Compiler::signature(Routine* r, bool names) {
 
 String Compiler::prototype(Routine* r) {
     if (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface)) return {};
-    if (r->external && r->cpp.starts_with("ps_")) {
-        auto* unit = r->sym->scope->module;
-        if (r->owner == b.object || !unit || unit->builtin) return {};
-    }
+    if (r->external && r->cpp == r->external_name) return {};
     String text = signature(r, false);
     if (!r->external_name.empty() && r->cpp != r->external_name)
         text += " PS_ALIAS(" + r->external_name + ")";

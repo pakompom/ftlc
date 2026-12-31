@@ -77,3 +77,18 @@ begin
 end.
 """, "123456789\ndata error Unknown zlib error 10\n", flags=("-lz" if macos else "-l:libz.so.1",))
     assert zlib.decompress((work / "encoded").read_bytes(), -15) == b"123456789"
+
+
+def test_zlib_native_declaration(compiler, work):
+    native = """
+extern "C" const char *zlibVersion(void);
+extern "C" const char *native_version(void) { return zlibVersion(); }
+"""
+    check(compiler, work, """
+{$mode objfpc}{$H+}
+uses ZBase;
+function NativeVersion: PAnsiChar; cdecl; external name 'native_version';
+begin
+  WriteLn((zlibVersion() <> nil) and (zlibVersion() = NativeVersion()))
+end.
+""", "TRUE\n", flags=("version.cpp", "-lz" if macos else "-l:libz.so.1"), files={"version.cpp": native})
