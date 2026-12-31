@@ -5380,6 +5380,12 @@ void Parser::file_scope_asm() {
         if (target_os_macos && globals.contains(label) && n.starts_with('_')) n.remove_prefix(1);
         return interner().intern(n);
     };
+    auto previous_var = [&](u32 id) -> Var* {
+        if (const Entry* e = lookup(id)) return e->kind == EntryKind::Var ? static_cast<Var*>(e->p) : nullptr;
+        Var* v = unhide_var(id);
+        if (v) declare(id, EntryKind::Var, v, 0, loc);
+        return v;
+    };
     enum Sec : u8 { Unset, Text, Data, Skip } sec = Unset, prev = Unset, unset_as = Unset;
     bool tls = false;
     Vec<Sec> pushed;
@@ -5389,29 +5395,17 @@ void Parser::file_scope_asm() {
         if (block_labels.empty()) return name.clear(), bytes.clear(), af.data_refs.resize(refs_from);
         bool after_blob = exchange(blob, blob || !bytes.empty()) && bytes.empty();
         Var* g = nullptr;
-        u32 sym = visible(name) ? c_name(name) : 0;
-        if (sym && !unit_hidden_vars_.empty() && !lookup(sym))
-            if (Var* h = unhide_var(sym)) declare(sym, EntryKind::Var, h, 0, loc);
-        const Entry* e = sym ? lookup(sym) : nullptr;
-        if (e && e->kind == EntryKind::Var) {
+        if (Var* v = visible(name) ? previous_var(c_name(name)) : nullptr) {
             if (after_blob)
                 fatal(loc, "file-scope asm: label '{}' marks the end of the data before it: not supported by Triac yet",
                       name);
-            Var* v = static_cast<Var*>(e->p);
             if (Type* t = v->ty; t->kind == TypeKind::Array && t->count < 0 && t->base->size > 0 && !v->has_init)
                 v->ty = Types::array(t->base, i64((bytes.size() + t->base->size - 1) / t->base->size));
             if (v->has_init && weaks.contains(name)) {
                 name += ".weak" + std::to_string(file);
-                e = nullptr;
-            } else if (v->has_init && !asm_weak_vars_.erase(v)) {
-                fatal(loc, "file-scope asm: multiple definition of '{}'", name);
-            } else if (v->has_init) {
-                v->has_init = false;
-            }
-        }
-        if (e && e->kind == EntryKind::Var) {
-            Var* v = static_cast<Var*>(e->p);
-            {
+            } else {
+                if (v->has_init && !asm_weak_vars_.erase(v))
+                    fatal(loc, "file-scope asm: multiple definition of '{}'", name);
                 v->data() = std::move(bytes);
                 v->data().resize(max<usize>(v->cdata().size(), v->ty->size));
                 v->has_init = true;
@@ -5447,9 +5441,8 @@ void Parser::file_scope_asm() {
             // Keep each label at its byte offset, including a label immediately
             // after the file. Separate globals can be padded, reordered or dropped.
             u32 id = c_name(l);
-            Var* v;
-            if (const Entry* old = lookup(id); old && old->kind == EntryKind::Var) {
-                v = static_cast<Var*>(old->p);
+            Var* v = previous_var(id);
+            if (v) {
                 if (v->has_init) fatal(loc, "file-scope asm: multiple definition of '{}'", l);
                 std::erase(prog_.globals, v);
                 v->undefined = false;
@@ -5461,6 +5454,10 @@ void Parser::file_scope_asm() {
             }
             v->has_init = true;
             v->alias = g;
+            if (parse_setup.native_object && globals.contains(l)) {
+                v->external = true;
+                v->weak = weaks.contains(l);
+            }
             prog_.global_aliases.push_back(v);
             prog_.asm_offsets.push_back({v, off});
         }

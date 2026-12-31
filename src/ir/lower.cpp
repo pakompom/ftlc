@@ -521,11 +521,15 @@ class Lowerer {
         // forks. Even a redundant store would copy the surrounding page.
         for (usize k = 0; k < prog.globals.size(); ++k)
             if (prog.globals[k]->id != i32(k)) prog.globals[k]->id = i32(k);
-        for (auto [v, at] : prog.asm_offsets) sh.section_at[v] = i64(at);
         for (Var* v : prog.global_aliases) {
             Var* t = v->alias;
             while (t->alias) t = t->alias;
             v->id = t->id;
+        }
+        for (auto [v, at] : prog.asm_offsets) {
+            sh.section_at[v] = i64(at);
+            if (mod.native_object && v->external)
+                mod.data_labels.push_back({String(interner().name(v->name)), u32(v->id), u32(at), v->weak});
         }
         auto weak_undef = [](const Func* f) {
             while (f->link) f = f->link;

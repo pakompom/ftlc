@@ -99,7 +99,18 @@ void show(void) {
            (int)(block.last - block.first), block.last[-1]);
 }
 """)
-    (work / "main.c").write_text("void show(void); int main(void) { show(); }\n")
+    (work / "main.c").write_text(r"""
+#include <stdint.h>
+#include <stdio.h>
+extern const unsigned char begin_data[], end_data[];
+static const unsigned char *volatile last = end_data - 1;
+void show(void);
+int main(void) {
+    show();
+    printf("%d %d\n", (int)((uintptr_t)end_data - (uintptr_t)begin_data), *last);
+}
+""")
     for data, compiled in ((b"abc", 2), (b"abcde", 1)):
         (work / "data.bin").write_bytes(data)
-        check(compiler, work, ["main.c", "bytes.c"], compiled, f"0 {len(data)} {len(data)} {data[-1]}\n")
+        check(compiler, work, ["main.c", "bytes.c"], compiled,
+              f"0 {len(data)} {len(data)} {data[-1]}\n{len(data)} {data[-1]}\n")

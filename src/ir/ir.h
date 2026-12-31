@@ -937,6 +937,12 @@ struct Module {
     String* object_bytes = nullptr;
     Unique<UnorderedMap<const Function*, Vec<AsmFix>>> asm_fixes;
     Vec<Global> globals;
+    struct DataLabel {
+        String name;
+        u32 global, offset;
+        bool weak;
+    };
+    Vec<DataLabel> data_labels;
     Vec<String> strings;
     Vec<u8> written_globals;
     Vec<u8> address_taken_globals;

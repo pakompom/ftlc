@@ -52,7 +52,7 @@ constexpr usize header_size = target_os_linux ? 32 : 28;
 enum : u32 {
     Code = 1, Literal = 2, Zero = 4, Readonly = 8, External = 16, Weak = 32, Undefined = 64,
     Import = 128, Export = 256, Entry = 512, CExport = 1024, Tcb = 2048, TypeTag = 4096, Tls = 8192, Symbols = 16384,
-    Fallback = 32768, Callback = 65536, Cxx = 131072
+    Fallback = 32768, Callback = 65536, Cxx = 131072, Label = 262144
 };
 struct Symbol {
     u32 flags, align, name, len, data, size, first, count;
@@ -152,6 +152,14 @@ void write(const char* path, LinkImage& img, Module& m) {
         // A function alias has no data definition. Emit its target with
         // the code, or when a live initializer actually takes its address.
         if (g.external && !g.undefined && !g.is_runtime && !g.function) data(false, k);
+    }
+    // A data label names a byte offset, including one past the last byte.
+    // Keep the storage in one symbol even if the only reference is to a label.
+    for (const auto& label : m.data_labels) {
+        u32 base = data(false, label.global);
+        u32 n = symbol(External | Label | (label.weak ? Weak : 0), label.name);
+        syms[n].first = base;
+        syms[n].data = label.offset;
     }
     usize r = 0;
     auto body = [&](u32 n, u32 from, u32 to) {
@@ -608,6 +616,14 @@ bool Index::link(const char* path, const Vec<StringView>& units, const NativeOpt
             if (r.target() >= n->unit->nodes.size() || usize(r.at) + ((n->sym.flags & Code) && !pair ? 4 : 8) > n->sym.size)
                 fatal("invalid native relocation");
             Node* d = n->unit->get(r.target());
+            if (d->sym.flags & Label) {
+                if (d->sym.first >= d->unit->nodes.size()) fatal("invalid native data label");
+                Node* base = d->unit->get(d->sym.first);
+                if ((base->sym.flags & (Label | Code | Undefined)) || d->sym.data > base->sym.size)
+                    fatal("invalid native data label '{}'", d->name());
+                r.addend += d->sym.data;
+                d = base;
+            }
             if (!d->live) {
                 if (!(d->sym.flags & Undefined)) place(d);
                 else if (!resolve(d)) {
