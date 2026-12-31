@@ -2554,12 +2554,19 @@ class Lowerer {
         return ty == Ty::F32 ? emit(Op::FExt, Ty::F64, {r}) : r;
     }
 
-    Inst* vector_builtin(Expr* e) {
+    Inst* runtime_builtin(Expr* e) {
         if (!e->fn->runtime) return nullptr;
         StringView n = interner().name(e->fn->name);
-        if (n.size() < 15 || n[0] != '_' || (n[14] != 'v' && n[14] != 'y' && n[14] != 'z')
-            || !n.starts_with("__builtin_ftl_"))
-            return nullptr;
+        if (n.size() < 15 || n[0] != '_' || !n.starts_with("__builtin_ftl_")) return nullptr;
+        // These declarations have no body. Emit the operation before func_of
+        // records an unresolved call and keeps the syntax tree alive.
+        if constexpr (target_has_neon) {
+            if ((n == "__builtin_ftl_fminnum" || n == "__builtin_ftl_fmaxnum") && e->cargs().size() == 2) {
+                Op op = n == "__builtin_ftl_fminnum" ? Op::FMinNum : Op::FMaxNum;
+                return emit(op, Ty::F64, {value(e->cargs()[0]), value(e->cargs()[1])});
+            }
+        }
+        if (n[14] != 'v' && n[14] != 'y' && n[14] != 'z') return nullptr;
         auto constant = [&](Expr* a) {
             Inst* c = value(a);
             if (!c->is_const())
@@ -3610,7 +3617,7 @@ class Lowerer {
                         set_block(new_block());
                         return iconst(0, Ty::I64);
                     }
-                if (Inst* v = vector_builtin(e)) return v;
+                if (Inst* v = runtime_builtin(e)) return v;
                 if (!prog_.native_object && !e->fn->body && !e->fn->link && !e->fn->ty->base->is_aggregate()
                     && (e->fn->attrs & FnAttr::Weak)) {
                     for (Expr* a : e->cargs()) value(a);

@@ -36,9 +36,17 @@ def test_include_argument(compiler, work):
 
 
 def test_cache_verification(compiler, work):
-    source = work / "main.c"
-    source.write_text("int main(void) { return 17; }\n")
-    cmd = [compiler, "--cache", "-O3", "-w", "main.c", "-o", "app"]
+    # The ARM64 runtime implements these calls with compiler intrinsics.
+    # Unresolved references to them would prevent the program cache lookup.
+    source = work / "main.cpp"
+    source.write_text("""
+#include <cmath>
+int main(int argc, char **) {
+    float x = std::fmax(float(argc), 2.5f);
+    return int(4 * x + std::fmin(x + 5.0f, 7.0f));
+}
+""")
+    cmd = [compiler, "--cache", "-O3", "-w", source.name, "-o", "app"]
     subprocess.run(cmd, check=True, cwd=work)
     env = dict(os.environ, FTLC_CACHE_VERIFY="full")
     for edit, message in (("", "complete result verified"), ("// comment\n", "same program (verified)")):
