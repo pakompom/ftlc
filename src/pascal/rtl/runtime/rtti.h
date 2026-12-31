@@ -1,20 +1,22 @@
-// Only TValue needs type-erased construction, assignment and destruction.
+// TValue and Rtti share a private prefix for storage operations and reflection.
 // Keep this descriptor immediately before the public TTypeInfo.
 #ifdef PS_TVALUE
 struct PsValueOps {
     intptr_t size;
     void (*manage)(void*, void*);
+    const void* extra;
 };
 template<class T> void ps_manage_value(void* dst, void* src) {
     if (!src) ::new(dst) T{};
     else if (!dst) ((T*)src)->~T();
     else if (dst != src) *(T*)dst = *(const T*)src;
 }
-#define PS_VALUE_TYPE(...) {sizeof(__VA_ARGS__),std::is_trivially_copyable_v<__VA_ARGS__> ? nullptr : ps_manage_value<__VA_ARGS__>},
-#define PS_EMPTY_VALUE {0,nullptr},
+#define PS_VALUE_TYPE(extra, ...) {sizeof(__VA_ARGS__),std::is_trivially_copyable_v<__VA_ARGS__> ? nullptr : ps_manage_value<__VA_ARGS__>,extra},
+#define PS_EMPTY_VALUE {0,nullptr,nullptr},
 inline const PsValueOps& ps_value_ops(void* info) {
     return *(const PsValueOps*)((const char*)info - sizeof(PsValueOps));
 }
+PS_RTL void* ps_extended_info(void* info) { return (void*)ps_value_ops(info).extra; }
 PS_RTL intptr_t ps_raw_size(void* info) { return ps_value_ops(info).size; }
 PS_RTL void ps_raw_copy(void* info, void* dst, void* src) {
     const auto& ops = ps_value_ops(info);
@@ -56,6 +58,21 @@ struct PsDynamicHeader {
     PsDynChange change() const { return *(const PsDynChange*)((const char*)this + change_offset); }
 };
 template<int N> struct PsDynamicData { PsDynamicHeader header; char unit[N]; PsDynChange change; };
+using PsAttributeFactory = PsObject* (*)();
+using PsPropertyAccess = void (*)(void*, void*);
+struct PsDataMember {
+    const char* name; // nullptr for properties, whose name is in TPropInfo
+    PsTypeCell type;
+    intptr_t place; // field offset or TPropInfo address
+    const PsAttributeFactory* attributes;
+    PsPropertyAccess read, write;
+    uint8_t visibility, flags;
+};
+struct PsExtended {
+    const PsAttributeFactory* attributes;
+    const PsDataMember* members;
+    intptr_t count;
+};
 struct PsFieldType { PsTypeCell type; int64_t offset; };
 template<int N> struct PsRecordData { int32_t size, count; PsFieldType fields[N]; };
 template<int N> struct PsInterfaceData { PsTypeCell base; uint8_t flags; PsGuid guid; char names[N]; };

@@ -184,7 +184,7 @@ String interface_tables(Compiler& c, Type* t, const String& linkage) {
         }
         String name = t->tag + "_gives_" + iface->tag;
         tables += linkage + "void " + name + "(PsObject* self,void* out){*(" + iface->cpp + "*)out=" +
-                  cpp::text(Scheduler(c.temporary, false).lower(c.read_property(t, cpp::cast(t, cpp::name("self")), d->property, iface))) + ";}\n";
+                  cpp::text(Scheduler(c.temporary, false).lower(c.access_property(t, cpp::cast(t, cpp::name("self")), d->property, iface))) + ";}\n";
         add(iface, "nullptr", name, true);
     }
     for (auto* iface : t->interfaces) {

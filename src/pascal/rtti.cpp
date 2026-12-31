@@ -227,6 +227,7 @@ static Access access(Compiler& c, const Property::Accessor& a) {
         c.reference(r);
         return {Static, "(intptr_t)&" + r->cpp};
     }
+    if (a.path.front()->role == Role::Var) return {Static, "0"};
     String path;
     for (auto* s : a.path) path += (path.empty() ? "" : ".") + s->cpp;
     return {Field, "(intptr_t)__builtin_offsetof(" + a.owner->tag + "," + path + ")"};
@@ -236,13 +237,101 @@ static Access access(Compiler& c, const Property::Accessor& a) {
 static Vec<Symbol*> properties(Type* t) {
     Vec<Symbol*> out;
     if (t->base) out = properties(t->base);
-    for (auto* s : t->published) {
-        if (s->role != Role::Property) continue;
+    for (auto* s : t->reflected) {
+        if (s->role != Role::Property || s->visibility != Visibility::Published || s->property->class_member) continue;
         auto old = std::ranges::find(out, s->name, &Symbol::name);
         if (old != out.end()) *old = s;
         else out.push_back(s);
     }
     return out;
+}
+
+// Use normal Pascal property lowering for method calls. The resulting adapter
+// knows the signature, including hidden results, index constants and constrefs.
+static String adapter(Compiler& c, Symbol* s, bool write, const String& item, const String& linkage, String& out) {
+    auto& a = write ? s->property->writer : s->property->reader;
+    if (a.empty() || a.path.front()->role == Role::Field) return "nullptr";
+    Type* owner = s->scope->owner;
+    Code self = cpp::cast(owner->tag + "*", cpp::name("instance"));
+    if (owner->kind == Kind::Record) self = cpp::deref(self);
+    Code buffer = cpp::deref(cpp::cast(s->type->cpp + "*", cpp::name("buffer")));
+    Code expr = c.access_property(owner, self, s, s->type, write ? buffer : nullptr);
+    String name = item + (write ? "_set" : "_get");
+    if (auto* v = a.path.front(); v->role == Role::Var)
+        out += String("extern ") + (v->threadvar ? "thread_local " : "") + v->type->cpp + (v->type->custom_lifetime ? "& " : " ") + v->cpp + ";\n";
+    out += linkage + "void " + name + "(void* instance,void* buffer){" + (write ? "" : cpp::text(buffer) + "=") +
+           cpp::text(Scheduler(c.temporary, false).lower(expr)) + ";}\n";
+    return name;
+}
+
+struct MemberTables {
+    String props = "nullptr", extra = "nullptr";
+    usize own = 0, total = 0;
+};
+
+// Published properties retain their TypInfo indices. Extended RTTI has a
+// separate selection and shares the property descriptor for common members.
+static MemberTables members(Compiler& c, Type* t, const String& tag, const String& linkage, String& out) {
+    MemberTables result;
+    if (!c.describes_classes()) return result;
+    bool extended = c.units.contains("rtti");
+    auto all = t->kind == Kind::Class ? properties(t) : Vec<Symbol*>();
+    result.total = all.size();
+    String list, entries;
+    usize count = 0, num = 0;
+    for (auto* s : t->reflected) {
+        if (s->routine) continue;
+        bool shared = s->property && s->property->class_member;
+        bool published = s->property && !shared && s->visibility == Visibility::Published;
+        bool selected = rtti::selected(t, s);
+        if (!published && !(extended && selected)) continue;
+        String item = tag + "_p" + std::to_string(num++);
+        String name = s->at->spelling(), type = c.type_cell(s->type);
+        String place, get_value = "nullptr", set_value = "nullptr";
+        if (s->property) {
+            const auto& spec = *s->property;
+            const auto& streaming = spec.streaming;
+            auto get = access(c, spec.reader), set = access(c, spec.writer), stored = access(c, streaming.stored);
+            if (streaming.stored.empty()) stored.value = streaming.always ? "1" : "0";
+            int procs = get.kind | set.kind << 2 | stored.kind << 4 | (spec.fixed_index ? 64 : 0);
+            String index = spec.fixed_index ? std::to_string(i32(spec.fixed_index->value)) : "0";
+            i32 none = s->type->str() || (s->type->real() && !s->type->currency) ? 0 : INT32_MIN;
+            int id = -1;
+            if (published) {
+                id = int(std::ranges::find(all, s) - all.begin());
+                list += "&" + item + ",";
+                ++result.own;
+            }
+            out += linkage + "PsProperty<" + std::to_string(name.size() + 1) + "> " + item + "={" + type + "," + get.value + "," +
+                   set.value + "," + stored.value + "," + index + "," + std::to_string(streaming.initial.value_or(none)) + "LL," + std::to_string(id) +
+                   "," + std::to_string(procs) + "," + std::to_string(name.size()) + "," + quoted(name) + "};\n";
+            if (!extended) continue;
+            get_value = adapter(c, s, false, item, linkage, out);
+            set_value = adapter(c, s, true, item, linkage, out);
+            place = "(intptr_t)&" + item;
+        } else place = "__builtin_offsetof(" + t->tag + "," + s->cpp + ")";
+        auto attrs = c.attribute_list(s->at, item + "_attrs", linkage, out);
+        bool strict = s->visibility == Visibility::StrictPrivate || s->visibility == Visibility::StrictProtected;
+        int flags = published | (selected << 1) | (shared << 2) | (strict << 3);
+        entries += "{" + (s->property ? String("nullptr") : quoted(name)) + "," + type + "," + place + "," + attrs + "," +
+                   get_value + "," + set_value + "," + std::to_string(visibility(s->visibility)) + "," + std::to_string(flags) + "},";
+        ++count;
+    }
+    if (!list.empty()) {
+        result.props = tag + "_props";
+        out += linkage + "const void* const " + result.props + "[]={" + list + "};\n";
+    }
+    if (!extended) return result;
+    auto attrs = c.attribute_list(t->at, tag + "_attrs", linkage, out);
+    if (!count && attrs == "nullptr") return result;
+    String data = "nullptr";
+    if (count) {
+        data = tag + "_members";
+        out += linkage + "const PsDataMember " + data + "[]={" + entries + "};\n";
+    }
+    out += linkage + "const PsExtended " + tag + "_extra={" + attrs + "," + data + "," + std::to_string(count) + "};\n";
+    result.extra = "&" + tag + "_extra";
+    return result;
 }
 
 bool publishable(const Type* t) {
@@ -267,12 +356,15 @@ String Compiler::type_cell(Type* t) {
     std::snprintf(name, sizeof name, "ps_type_%016llx", (unsigned long long)Words::hash(type_key(t)));
     // Insert before recursion to handle mutually recursive types.
     if (auto [it, fresh] = type_infos.try_emplace(name); fresh) {
+        String metadata, extra = "nullptr";
+        if (t->kind == Kind::Record && units.contains("rtti"))
+            extra = rtti::members(*this, t, name, "inline ", metadata).extra;
         auto [type, data] = rtti::Describer{*this}.data(t);
         String text = rtti::name(t).substr(0, 255);
         String head = "PsType<" + std::to_string(text.size() + 1) + "," + type + "> " + name;
-        String storage = t->kind == Kind::Void ? "PS_EMPTY_VALUE" : "PS_VALUE_TYPE(" + t->cpp + ")";
+        String storage = t->kind == Kind::Void ? "PS_EMPTY_VALUE" : "PS_VALUE_TYPE(" + extra + "," + t->cpp + ")";
         type_infos[name] = {"extern inline " + head + ";\n",
-                            "inline " + head + "={&" + name + ".info," + storage + "{" + std::to_string(kind) + "," + std::to_string(text.size()) + "," +
+                            metadata + "inline " + head + "={&" + name + ".info," + storage + "{" + std::to_string(kind) + "," + std::to_string(text.size()) + "," +
                             quoted(text) + "," + data + "}};\n"};
     }
     return String("&") + name + ".self";
@@ -321,9 +413,10 @@ bool Compiler::describes_classes() const { return units.contains("typinfo"); }
 // Omit class metadata when no published members or TypInfo queries require it.
 String Compiler::class_info(Type* t, const String& linkage) {
     using namespace rtti;
-    String methods, fields, list, out;
+    String methods, fields, out;
     usize method_count = 0, field_count = 0;
-    for (auto* s : t->published) {
+    for (auto* s : t->reflected) {
+        if (s->visibility != Visibility::Published) continue;
         if (s->routine) {
             if (s->routine->constructor || s->routine->destructor || s->routine->class_init) continue;
             if (!s->routine->abstract) reference(s->routine);
@@ -335,42 +428,20 @@ String Compiler::class_info(Type* t, const String& linkage) {
         }
     }
     if (!describes_classes() && methods.empty() && fields.empty()) return {};
-    const Vec<Symbol*> all = describes_classes() ? properties(t) : Vec<Symbol*>();
-    int own = 0;
-    for (usize i = 0; i < all.size(); ++i) {
-        Symbol* s = all[i];
-        if (s->scope->owner != t) continue;
-        const auto& spec = *s->property;
-        const auto& streaming = spec.streaming;
-        auto get = access(*this, spec.reader), set = access(*this, spec.writer), stored = access(*this, streaming.stored);
-        if (streaming.stored.empty()) stored.value = streaming.always ? "1" : "0";
-        int procs = get.kind | set.kind << 2 | stored.kind << 4 | (spec.fixed_index ? 64 : 0);
-        String name = s->at->spelling(), index = spec.fixed_index ? std::to_string(i32(spec.fixed_index->value)) : "0";
-        i32 none = s->type->str() || (s->type->real() && !s->type->currency) ? 0 : INT32_MIN;
-        String item = t->tag + "_p" + std::to_string(own++);
-        out += linkage + "PsProperty<" + std::to_string(name.size() + 1) + "> " + item + "={" + type_cell(s->type) + "," + get.value + "," +
-               set.value + "," + stored.value + "," + index + "," + std::to_string(streaming.initial.value_or(none)) + "LL," + std::to_string(i) +
-               "," + std::to_string(procs) + "," + std::to_string(name.size()) + "," + quoted(name) + "};\n";
-        list += "&" + item + ",";
-    }
+    auto data = members(*this, t, t->tag, linkage, out);
     auto table = [&](const char* suffix, const String& items, usize count) -> String {
         if (!count) return "nullptr";
         String n = std::to_string(count);
         out += linkage + "const PsPublishedTable<" + n + "> " + t->tag + suffix + "={{" + n + "},{" + items + "}};\n";
         return "&" + t->tag + suffix;
     };
-    String props = "nullptr";
-    if (!list.empty()) {
-        props = t->tag + "_props";
-        out += linkage + "const void* const " + props + "[]={" + list + "};\n";
-    }
     String procs = table("_procs", methods, method_count);
     String places = table("_places", fields, field_count);
     String name = t->at->spelling(), unit = unit_name(t);
     out += linkage + "PsType<" + std::to_string(name.size() + 1) + ",PsClassData<" + std::to_string(unit.size() / 4 + 1) + ">> " + t->tag +
-           "_info={nullptr,PS_VALUE_TYPE(void*){15," + std::to_string(name.size()) + "," + quoted(name) + ",{{" + t->vmt() + "," +
-           (t->base ? type_cell(t->base) : String("nullptr")) + "," + props + "," + procs + "," + places + "," + std::to_string(own) + ",0," +
-           std::to_string(all.size()) + "},\"" + unit + "\"}}};\n";
+           "_info={nullptr,PS_VALUE_TYPE(" + data.extra + ",void*){15," + std::to_string(name.size()) + "," + quoted(name) + ",{{" + t->vmt() + "," +
+           (t->base ? type_cell(t->base) : String("nullptr")) + "," + data.props + "," + procs + "," + places + "," + std::to_string(data.own) + ",0," +
+           std::to_string(data.total) + "},\"" + unit + "\"}}};\n";
     return out;
 }
 

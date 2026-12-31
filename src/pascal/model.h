@@ -314,7 +314,8 @@ struct Type {
     Vec<Symbol*> fields; // instance fields or enumeration labels in declaration order
     Vec<Routine*> methods, slots;
     bool publishes = false; // $M+, for the class or an ancestor
-    Vec<Symbol*> published; // members in declaration order
+    u8 rtti = 0; // effective field and property visibility, including inherited settings
+    Vec<Symbol*> reflected; // published and extended RTTI members in declaration order
     Vec<Type*> interfaces; // interfaces listed in the class declaration
     struct Resolution { Type* iface; String method; At target; };
     struct Delegation { Type* iface; Symbol* property; };
@@ -774,7 +775,7 @@ struct Compiler : Context {
     void setup_objects();
     Expr guid_value(const String& guid);
     Expr interface_value(Type* iface, At at);
-    Code read_property(Type* owner, Code self, Symbol* prop, Type* as);
+    Code access_property(Type* owner, Code self, Symbol* prop, Type* as, Code value = nullptr);
     void setup_platform();
     struct TypeInfo { String declaration, definition; };
     StringMap<TypeInfo> type_infos;

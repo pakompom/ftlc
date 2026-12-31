@@ -621,3 +621,71 @@ begin
 end;
 begin Work end.
 """, "11 4\n42\n8 31 32\nabc 0\nTRUE\nreleased\n8\n", flags=flags)
+
+
+def test_extended_members(compiler, work):
+    check(compiler, work, """{$mode objfpc}{$H+}
+uses TypInfo, Rtti, Classes;
+type
+  {$RTTI EXPLICIT PROPERTIES([vcPublic,vcPublished]) FIELDS([vcPrivate,vcPublic])}
+  TPayload = record
+    Text: string;
+    A: array of Integer;
+  end;
+  TBase = class(TPersistent)
+  strict private
+    F: TPayload;
+    FInt: Integer;
+  protected
+    function ReadPayload: TPayload; virtual;
+    procedure WritePayload(const V: TPayload);
+    function ReadVal(I: Integer): Integer;
+    procedure WriteVal(I,V: Integer);
+  public
+    property Value: TPayload read ReadPayload write WritePayload;
+    property Part: Integer index 2 read ReadVal write WriteVal;
+  published
+    property X: Integer read FInt write FInt;
+  end;
+  {$RTTI INHERIT}
+  TSub = class(TBase)
+  public
+    Flag: Boolean;
+    class function GetTitle: string;
+    class property Title: string read GetTitle;
+    function ReadPayload: TPayload; override;
+  end;
+function TBase.ReadPayload: TPayload; begin Result:=F end;
+procedure TBase.WritePayload(const V: TPayload); begin F:=V end;
+function TBase.ReadVal(I: Integer): Integer; begin Result:=FInt+I end;
+procedure TBase.WriteVal(I,V: Integer); begin FInt:=V-I end;
+class function TSub.GetTitle: string; begin Result:=ClassName end;
+function TSub.ReadPayload: TPayload;
+begin Result:=inherited; Result.Text:=Result.Text+'!' end;
+var C,D: TRttiContext; T: TRttiType; B: TSub; V: TValue; N: Integer; P: TPayload; F: TRttiField;
+begin
+  C:=TRttiContext.Create;
+  WriteLn(Length(C.GetType(TSub).GetProperties),' ', GetPropInfo(TSub,'Value')=nil);
+  C.UsePublishedOnly:=False;
+  D:=C; C.Free;
+  T:=D.GetType(TypeInfo(TSub));
+  B:=TSub.Create;
+  F:=T.GetField('f');
+  WriteLn(F.Name,' ',F.Visibility,' ',F.StrictVisibility,' ',F.Parent.Name);
+  WriteLn(Length(T.GetFields),' ',Length(T.GetProperties),' ',T.GetField('Flag').Parent.Name);
+  WriteLn(TSub.Title,' ',T.GetProperty('Title').GetValue(nil).AsString);
+  N:=10;
+  TValue.Make(@N,TypeInfo(Integer),V);
+  T.GetProperty('Part').SetValue(B,V);
+  WriteLn(B.X,' ',T.GetProperty('Part').GetValue(B).AsInteger);
+  P.Text:='a'; P.A:=[1,2,3];
+  TValue.Make(@P,TypeInfo(TPayload),V);
+  T.GetProperty('Value').SetValue(B,V);
+  P:=Default(TPayload);
+  V:=T.GetProperty('Value').GetValue(B);
+  B.Free;
+  V.ExtractRawData(@P);
+  WriteLn(P.Text,' ',P.A[1]);
+  D.Free
+end.
+""", "1 TRUE\nF mvPrivate TRUE TBase\n3 4 TSub\nTSub TSub\n8 10\na! 2\n")

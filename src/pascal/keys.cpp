@@ -317,7 +317,7 @@ String Groups::key(usize group, const String& imports) {
     auto add = [&](Hash128 x) { h.add_u64(x.lo).add_u64(x.hi); };
     h.field("ftlpas group 1").add_u64(count()).add_u64(group).add_u64(c.import_accessors);
     h.add_u64(c.dynamic_classes).add_u64(reads_heap_status())
-     .add_u64(c.describes_classes()).add_u64(c.uses_variants()).add_u64(c.units.contains("rttivalue"));
+     .add_u64(c.describes_classes()).add_u64(c.units.contains("rtti")).add_u64(c.uses_variants()).add_u64(c.units.contains("rttivalue"));
     for (auto* m : c.order) {
         const auto& unit = hashes(m);
         if (m->group == group) {

@@ -268,6 +268,7 @@ static Expr property(Parser& p, Expr e, Expr* value = nullptr) {
     // Resolve inherited accessors in the declaring type to avoid shadowing.
     Type* declaring = accessor.owner;
     Expr dest(declaring, e.rest->receiver, !e.receiver_value);
+    dest.is_type = spec.class_member && (e.type_receiver || (e.owner && e.owner->kind == Kind::ClassRef));
     dest.kept = e.kept;
     dest.readonly = e.readonly;
     dest.storage = e.storage;
@@ -1108,13 +1109,18 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
     }
 }
 
-Code Compiler::read_property(Type* owner, Code self, Symbol* prop, Type* as) {
+Code Compiler::access_property(Type* owner, Code self, Symbol* prop, Type* as, Code value) {
     Parser p(*this, owner->members, prop->at, prop->at + 1);
     Expr e(prop->type, Code());
     e.sym = prop;
     e.owner = owner;
-    e.rest.edit().receiver = self;
+    e.type_receiver = prop->property->class_member && owner->kind == Kind::Class;
+    e.rest.edit().receiver = e.type_receiver ? owner->class_table() : self;
     e.origin = prop->at;
+    if (value) {
+        Expr arg(prop->type, value, true);
+        return p.scheduled(expr::property(p, std::move(e), &arg).code);
+    }
     return p.scheduled(p.convert(expr::property(p, std::move(e)), as).code);
 }
 

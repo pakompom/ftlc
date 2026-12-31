@@ -37,6 +37,20 @@ void implements(Parser& p, Type* t, Symbol* prop);
 
 namespace Ftl::Pascal::rtti {
 
+inline int visibility(Visibility v) {
+    switch (v) {
+        case Visibility::Private: case Visibility::StrictPrivate: return 0;
+        case Visibility::Protected: case Visibility::StrictProtected: return 1;
+        case Visibility::Public: return 2;
+        case Visibility::Published: return 3;
+    }
+    return 0;
+}
+inline bool selected(const Type* t, const Symbol* s) {
+    return t->rtti & (1 << (visibility(s->visibility) + (s->role == Role::Property ? 4 : 0)));
+}
+
+
 int kind(const Type* t);
 bool publishable(const Type* t);
 bool contiguous(const Type* enumeration);

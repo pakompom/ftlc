@@ -188,8 +188,9 @@ static Symbol* property(Parser& p, Type* t, bool class_member) {
     auto& spec = *prop->property;
     spec.class_member = class_member;
     // Delphi excludes properties of enum types without RTTI from the published list.
-    if (prop->visibility == Visibility::Published && t->kind == Kind::Class && !class_member &&
-        !(id->mode.delphi && type->kind == Kind::Enum && !rtti::publishable(type))) t->published.push_back(prop);
+    bool published = prop->visibility == Visibility::Published && t->kind == Kind::Class && !class_member;
+    if ((published || rtti::selected(t, prop)) && indices.empty() &&
+        !(id->mode.delphi && type->kind == Kind::Enum && !rtti::publishable(type))) t->reflected.push_back(prop);
     spec.indices = std::move(indices);
     spec.fixed_index = std::move(fixed);
     if (inherited) {
@@ -292,6 +293,7 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         }
     }
     type->packed = packed;
+    type->rtti = keyword->mode.rtti;
     type->alignment = packed ? 1 : keyword->mode.alignment;
     if ((k == Kind::Class || k == Kind::Interface) && p.is(";")) {
         type->completed_at = UINT32_MAX;
@@ -365,7 +367,10 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             for (Type* t = parent; t; t = t->base)
                 if (t == type) error(*id, "circular inheritance");
             if (k == Kind::Class && parent->kind == Kind::Interface) type->interfaces.push_back(parent);
-            else type->base = parent;
+            else {
+                type->base = parent;
+                if (keyword->mode.inherit_rtti) type->rtti |= parent->rtti;
+            }
             if (k == Kind::Interface) {
                 type->raw_interface = parent->raw_interface;
                 type->cpp = parent->cpp;
@@ -390,17 +395,20 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
     auto publish = [&] {
         for (; known_fields < type->fields.size(); ++known_fields) {
             Symbol* field = type->fields[known_fields];
-            if (field->visibility != Visibility::Published) continue;
+            if (field->visibility != Visibility::Published) {
+                if (rtti::selected(type, field) && field->name[0] != '$') type->reflected.push_back(field);
+                continue;
+            }
             Type* t = field->type;
             if (t->kind != Kind::Class && t->kind != Kind::Interface)
                 error(*field->at, "a field of type '" + display_type(t) + "' cannot be published, only an object or interface can");
             if (!field->at->mode.delphi && t->kind == Kind::Class && t->members && !t->defining && !t->publishes)
                 error(*field->at, "the class of a published field must be compiled with {$M+}");
-            type->published.push_back(field);
+            type->reflected.push_back(field);
         }
         for (; known_methods < type->methods.size(); ++known_methods)
             if (Symbol* method = type->methods[known_methods]->sym; method->visibility == Visibility::Published)
-                type->published.push_back(method);
+                type->reflected.push_back(method);
     };
     // A visibility change can end a section even when all its declarations
     // were excluded by conditionals.
@@ -434,6 +442,7 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         if (p.take("case")) {
             if (k == Kind::Helper) p.fail("a helper cannot add fields");
             variant_fields(p, type, -1, "end");
+            publish();
             p.expect("end");
             break;
         }
