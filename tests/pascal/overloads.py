@@ -173,9 +173,10 @@ def test_array_constructor_overloads(compiler, work):
     check(compiler, work, """
 program PickArray;
 {$mode delphi}
+uses Types;
 type
-  TI = array of Integer;
-  TD = array of Double;
+  TI = TIntegerDynArray;
+  TD = TDoubleDynArray;
 procedure Pick(const A: array of const); overload; begin WriteLn('variadic') end;
 procedure Pick(const A: TI); overload; begin WriteLn('dynamic') end;
 procedure Open(const A: TI); overload; begin WriteLn('dynamic') end;
