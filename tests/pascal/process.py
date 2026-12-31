@@ -131,3 +131,32 @@ end.
         output = subprocess.check_output([work / "app"], cwd=work, input="parent input\n",
                                          text=True, timeout=10)
         assert output == "TRUE\nparent input\n", output
+
+
+def test_pipe_partial_reads(compiler, work):
+    # Keep one byte unread between waits, as a line reader might do.
+    check(compiler, work, """
+program StreamPending;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes, Pipes;
+type TReader = class(TInputPipeStream);
+var S: TReader; R,W: THandle; Buf: array[0..255] of Byte;
+    Before: PtrUInt; I: Integer;
+begin
+  if not CreatePipeHandles(R,W) then Halt(1);
+  S := TReader.Create(R);
+  Before := GetFPCHeapStatus.CurrHeapUsed;
+  for I := 1 to 1024 do begin
+    FillChar(Buf,SizeOf(Buf),Byte(I));
+    if FileWrite(W,Buf,SizeOf(Buf)) <> SizeOf(Buf) then Halt(2);
+    if not S.ReadAhead then Halt(3);
+    if I = 1 then S.ReadBuffer(Buf,255) else begin
+      S.ReadBuffer(Buf,256);
+      if (Buf[0] <> Byte(I-1)) or (Buf[255] <> Byte(I)) then Halt(4)
+    end
+  end;
+  WriteLn(S.NumBytesAvailable,' ',GetFPCHeapStatus.CurrHeapUsed-Before < 65536);
+  S.Free;
+  FileClose(W)
+end.
+""", "1 TRUE\n")

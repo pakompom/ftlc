@@ -67,6 +67,13 @@ function TInputPipeStream.ReadAhead: Boolean;
 var N: Integer;
 begin
   if Available(Handle) = 0 then Exit(False);
+  { A timed wait can alternate with partial reads. Reuse consumed space
+    once more than half the buffer is free. }
+  if (FUsed = Length(FPending)) and (FRead > FUsed div 2) then begin
+    Dec(FUsed,FRead);
+    Move(FPending[FRead],FPending[0],FUsed);
+    FRead := 0
+  end;
   if FUsed = Length(FPending) then begin
     if FUsed > (High(Integer)-8192) div 2 then raise EPipeError.Create('Too much pipe data');
     SetLength(FPending,FUsed*2+8192)
