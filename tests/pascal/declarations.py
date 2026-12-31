@@ -799,6 +799,30 @@ end.
 """, "42 42 42 8\n")
 
 
+def test_helper_shadowing(compiler, work):
+    check(compiler, work, """
+program HelperShadow;
+{$mode objfpc}{$modeswitch typehelpers}
+type
+  TPair = record X, Y: Integer end;
+  THelper = record helper for TPair
+    procedure SetValues(X: Integer);
+  end;
+procedure THelper.SetValues(X: Integer);
+var Y: Integer;
+begin
+  Y := X + 1;
+  Self.X := X;
+  Self.Y := Y
+end;
+var P: TPair;
+begin
+  P.SetValues(5);
+  Writeln(P.X, ' ', P.Y)
+end.
+""", "5 6\n")
+
+
 def test_helper_scope(compiler, work):
     files = {}
     for unit, value in (("First", 1), ("Second", 2)):

@@ -311,7 +311,8 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
         Symbol* api = s->module->exports->local(name);
         if (api && (role != Role::Routine || api->role != Role::Routine)) prev = api;
     }
-    if (!prev && !at->mode.duplicate_locals && s->owner && s->routine && s == s->routine->scope) {
+    if (!prev && !at->mode.duplicate_locals && s->owner && s->owner->kind != Kind::Helper &&
+        s->routine && s == s->routine->scope) {
         // A nested routine can hide an inherited member even with DuplicateLocals off.
         Symbol* member = s->visible_member(s->owner, name);
         if (member && (role != Role::Routine || member->scope->owner == s->owner))
