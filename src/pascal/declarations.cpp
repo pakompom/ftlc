@@ -652,7 +652,6 @@ void variables(Parser& p, bool threadvar, bool member) {
         if (p.take("external")) {
             if (ids.size() != 1 || p.proc || !sym->init.empty() || sym->absolute) p.fail("invalid external variable");
             external(p, ids.front(), sym->external_name, sym->library);
-            sym->cpp = sym->external_name;
             p.expect(";");
         }
     }

@@ -56,6 +56,27 @@ end.
 """, "0 17 21\n")
 
 
+def test_native_import_data(compiler, work):
+    source = """
+program ImportData;
+uses Streams;
+begin
+  WriteLn(Descriptor(CInput), ' ', Descriptor(COutput))
+end.
+"""
+    streams = """
+unit Streams;
+interface
+var CInput: Pointer; external 'c' name 'stdin';
+    COutput: Pointer; external 'c' name 'stdout';
+function Descriptor(F: Pointer): LongInt; cdecl; external 'c' name 'fileno';
+implementation
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "0 1\n", flags=flags, files={"Streams.pas": streams})
+
+
 def test_variadic_conversion(compiler, work):
     check(compiler, work, """
 program Varargs;

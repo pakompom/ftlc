@@ -101,13 +101,17 @@ static String global_value(const Symbol* v) {
     return " = " + v->init + ";\n";
 }
 
+static String external_variable(const Symbol* v) {
+    validate_external(v->at, v->external_name);
+    return "extern \"C\" " + storage(v) + " PS_ALIAS(" + v->external_name + ");\n";
+}
+
 String Compiler::import_scope(Scope* s, const Mentions& used) {
     String out;
     for (auto* v : s->vars) {
         if ((v->role == Role::Const && !v->typed_const) || v->absolute) continue;
         if (!v->external_name.empty()) {
-            validate_external(v->at, v->external_name);
-            out += "extern \"C\" " + v->type->cpp + " " + v->cpp + ";\n";
+            out += external_variable(v);
         } else if (used.contains(v->cpp)) out += "extern " + (scheduled(v) ? v->type->cpp + "& " + v->cpp : storage(v)) + ";\n";
     }
     return out;
@@ -118,8 +122,7 @@ String Compiler::emit_scope(Scope* s, bool global) {
     for (auto* v : s->vars) {
         if (v->role == Role::Const && !v->typed_const) continue;
         if (!v->external_name.empty()) {
-            validate_external(v->at, v->external_name);
-            out += "extern \"C\" " + v->type->cpp + " " + v->cpp + ";\n";
+            out += external_variable(v);
             continue;
         }
         if (v->absolute) continue;
