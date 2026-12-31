@@ -322,8 +322,9 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         if (type->parent_helper) {
             if (keyword->text() == "record" && keyword->mode.delphi) error(*id, "a record helper cannot have a parent helper");
             Type* extended = type->parent_helper->base;
-            if (!same_storage(type->base, extended) && !inherits(type->base, extended) &&
-                type->base->alias_of != extended)
+            auto* target = type->base;
+            while (target->alias_of && target != extended) target = target->alias_of;
+            if (target != extended && !same_storage(type->base, extended) && !inherits(type->base, extended))
                 error(*id, "helper must extend '" + display_type(extended) + "' or a descendant");
         }
         type->base->has_helpers = true;

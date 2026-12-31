@@ -153,7 +153,7 @@ struct Binder {
         Parser q(p.c, p.scope, at, at);
         q.binding_limit = p.binding_limit;
         auto member = [&](const Expr& value, const char* name) {
-            if (!value.type || !value.type->member(name))
+            if (!value.type || !q.scope->member(value.type, name, q.binding_limit))
                 error(*at, "missing enumerator member '" + String(name) + "'");
             return q.postfix(q.field(value, p.c.synthetic(name)));
         };

@@ -601,6 +601,7 @@ struct Scope {
     Symbol* lookup(const String& name, u32 limit = UINT32_MAX,
                    Vec<Symbol*>* candidates = nullptr, bool qualified = false) const;
     Type* helper(Type* extended, u32 limit) const;
+    Symbol* helper_member(Type* helper, const String& name) const;
     Symbol* member(Type* receiver, const String& name, u32 limit = UINT32_MAX) const;
     bool accessible(Symbol* sym, Type* receiver, Type* accessor = nullptr) const;
     void require_access(Symbol* sym, At at, Type* accessor = nullptr, Type* receiver = nullptr) const;

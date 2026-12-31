@@ -877,9 +877,10 @@ Expr Parser::primary(Type* expected, Designator context) {
         bool named = pos->kind == TK::Id && !is("end") && !is("else") && !is("until");
         String id = named ? ident()->text() : current->name;
         bool helper = frame->owner->kind == Kind::Helper;
-        // The extended type takes precedence over a parent helper.
+        // The extended type wins over parent helpers, which win over its ancestors.
         Symbol* s = helper ? scope->visible_member(owner, id) : scope->member(owner, id, binding_limit);
-        if (!s && helper && frame->owner->parent_helper) s = scope->visible_member(frame->owner->parent_helper, id);
+        if (helper && (!s || s->scope->owner != owner))
+            if (auto* parent = scope->helper_member(frame->owner->parent_helper, id)) s = parent;
         if (!s && !named && !helper) {
             // A bare inherited in the first declaration of a method has no target.
             Expr empty(b.nothing, "(void)0");

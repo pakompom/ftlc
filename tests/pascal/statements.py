@@ -321,7 +321,7 @@ end.
 
 
 def test_owned_enumerator(compiler, work):
-    check(compiler, work, """
+    source = """
 program Enumerate;
 type
   TCursor = class
@@ -369,7 +369,10 @@ begin
   WriteLn(Destroyed);
   Values.Free
 end.
-""", "3\n0\n1\n")
+"""
+    check(compiler, work, source, "3\n0\n1\n")
+    helper = source.replace("Empty: Boolean;", "Empty: Boolean; end; TExt = class helper for TSequence")
+    check(compiler, work, helper.replace("TSequence.GetEnumerator", "TExt.GetEnumerator"), "3\n0\n1\n")
 
 
 def test_case_labels(compiler, work):

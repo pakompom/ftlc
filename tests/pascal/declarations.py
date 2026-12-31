@@ -878,6 +878,56 @@ end.
     reject(compiler, work, (source % "").replace("abc", "x" * 256), "exceeds the ShortString limit")
 
 
+def test_helper_inheritance(compiler, work):
+    check(compiler, work, """
+program Inh;
+{$mode delphi}
+type
+  TBase = class
+    function Value: Integer;
+  end;
+  TMid = class(TBase) function Bonus: Integer; end;
+  TLeaf = class(TMid)
+    function Number: Integer;
+  end;
+  TFirst = class helper for TBase
+    function Value: Integer;
+    function Number: Integer;
+  end;
+  TNext = class helper(TFirst) for TLeaf
+    function Sum: Integer;
+  end;
+function TMid.Bonus: Integer; begin Result := 500 end;
+function TBase.Value: Integer; begin Result := 1 end;
+function TLeaf.Number: Integer; begin Result := 20 end;
+function TFirst.Value: Integer; begin Result := 3 end;
+function TFirst.Number: Integer; begin Result := 40 end;
+function TNext.Sum: Integer; begin Result := inherited Number + inherited Value + Bonus end;
+var X: TLeaf;
+begin
+  X := TLeaf.Create;
+  WriteLn(X.Sum);
+  X.Free
+end.
+""", "523\n")
+    aliases = """
+program Chain;
+{$mode objfpc}{$modeswitch typehelpers}
+type
+  TFirst = type LongInt;
+  TSecond = type TFirst;
+  HBase = type helper for LongInt function Twice: LongInt; end;
+  HLeaf = type helper(HBase) for TSecond end;
+function HBase.Twice: LongInt;
+begin Result := 2 * Self end;
+var X: TSecond;
+begin X := 21; WriteLn(X.Twice) end.
+"""
+    check(compiler, work, aliases, "42\n")
+    reject(compiler, work, aliases.replace("for LongInt", "for TSecond").replace("for TSecond end", "for LongInt end"),
+           "helper must extend")
+
+
 def test_helper_scope(compiler, work):
     files = {}
     for unit, value in (("First", 1), ("Second", 2)):

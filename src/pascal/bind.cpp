@@ -275,13 +275,24 @@ Type* Scope::helper(Type* extended, u32 limit) const {
     return nullptr;
 }
 
+Symbol* Scope::helper_member(Type* helper, const String& name) const {
+    for (auto* h = helper; h; h = h->parent_helper)
+        for (auto* s = h->members->local(name); s; s = s->overload)
+            if (accessible(s, h)) return s;
+    return nullptr;
+}
+
 Symbol* Scope::member(Type* receiver, const String& name, u32 limit) const {
+    // A parent helper can extend an ancestor of the current receiver.
+    // After searching the helpers, resume at the actual extended class.
+    if (receiver->kind == Kind::Helper) {
+        if (auto* sym = helper_member(receiver, name)) return sym;
+        receiver = receiver->base;
+    }
     Type* instance = receiver->kind == Kind::ClassRef ? receiver->base : receiver;
     if (instance->completed_at > limit) return nullptr;
     for (auto* t = receiver; t; t = t->ancestor()) {
-        for (auto* h = helper(t, limit); h; h = h->parent_helper)
-            for (auto* s = h->members->local(name); s; s = s->overload)
-                if (accessible(s, h)) return s;
+        if (auto* sym = helper_member(helper(t, limit), name)) return sym;
         if (t->members)
             for (auto* s = t->members->local(name); s; s = s->overload)
                 if (accessible(s, receiver)) return s;
