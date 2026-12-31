@@ -202,3 +202,84 @@ end.
 """
     for flags in ([], ['--separate']):
         check(compiler, work, source, "TRUE DarkGreen\n1 -1\nTrue 0\n", files=files, flags=flags)
+
+
+def test_attribute_metadata(compiler, work):
+    markers = """
+unit Markers;
+{$mode objfpc}{$H+}
+interface
+type
+  TAction = (Store, Load);
+  TActions = set of TAction;
+  TModeAttribute = class(TCustomAttribute)
+    Actions: TActions;
+    constructor Create(A: TActions);
+  end;
+  TTagAttribute = class(TCustomAttribute)
+    Text: string;
+    constructor Create(const S: string); overload;
+    constructor Create(N: Integer); overload;
+  end;
+  TSkipAttribute = class(TCustomAttribute);
+implementation
+uses SysUtils;
+constructor TModeAttribute.Create(A: TActions);
+begin inherited Create; Actions := A end;
+constructor TTagAttribute.Create(const S: string);
+begin inherited Create; Text := S end;
+constructor TTagAttribute.Create(N: Integer);
+begin inherited Create; Text := IntToStr(N) end;
+end.
+"""
+    items = """
+unit Items;
+{$mode objfpc}{$H+}{$M+}
+{$modeswitch advancedrecords}
+{$modeswitch prefixedattributes}
+interface
+uses Markers;
+{$RTTI EXPLICIT PROPERTIES([vcPublic,vcPublished]) FIELDS([vcPrivate,vcPublic])}
+type
+  [TMode([Store, Load])]
+  TEntry = class
+  private
+    [TSkip]
+    FKey: Integer;
+  published
+    [TTag('renamed'), TMode([Load])]
+    property Key: Integer read FKey write FKey;
+  end;
+  [TTag(42)]
+  TRow = record
+    [TSkip]
+    [TTagAttribute('value')]
+    Value: string;
+  end;
+implementation
+end.
+"""
+    source = """
+program Inspect;
+{$mode objfpc}{$H+}
+uses Rtti, Markers, Items;
+var Context: TRttiContext; T: TRttiType; A: TCustomAttribute;
+begin
+  Context := TRttiContext.Create(False);
+  T := Context.GetType(TEntry);
+  WriteLn(Load in TModeAttribute(T.GetAttribute(TModeAttribute)).Actions);
+  WriteLn(T.GetField('FKey').HasAttribute(TSkipAttribute));
+  for A in T.GetProperty('Key').GetAttributes do
+    if A is TTagAttribute then WriteLn(TTagAttribute(A).Text)
+    else WriteLn(Store in TModeAttribute(A).Actions);
+  T := Context.GetType(TypeInfo(TRow));
+  WriteLn(TTagAttribute(T.GetAttribute(TTagAttribute)).Text);
+  for A in T.GetField('Value').GetAttributes do
+    if A is TTagAttribute then WriteLn(TTagAttribute(A).Text)
+    else WriteLn(A.ClassName);
+  Context.Free
+end.
+"""
+    files = {"Markers.pas": markers, "Items.pas": items}
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "TRUE\nTRUE\nrenamed\nFALSE\n42\nTSkipAttribute\nvalue\n", files=files, flags=flags)
