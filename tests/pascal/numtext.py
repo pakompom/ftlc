@@ -280,6 +280,9 @@ begin
   B := BytesOf('abc'); WriteLn(Length(B),' ',StringOf(B));
   WriteLn(SetDirSeparators('a\\b/c'),' ',ExtractRelativePath('/a/b/c/','/a/d/e.x'),' ',ConcatPaths(['a','b/','/c']),' ',ChangeFilePath('/x/y.z','/q'),' ',IsDelimiter('.,','a,b',2));
   Write(AdjustLineBreaks('a'#13#10'b'#13'c'#10)); WriteLn(WrapText('the quick brown fox jumps over the lazy dog',10));
+  WriteLn(AdjustLineBreaks('x'#13#10'y'#10'z',tlbsCR) = 'x'#13'y'#13'z');
+  WriteLn(WrapText('orange-''tea cake'' today','|',[' ','-'],4));
+  WriteLn(WrapText(' moon::a bb cc','::',[' '],5));
   try StrToInt('zz') except on E: EConvertError do WriteLn(E.Message) end
 end.
 """, """'a''b' "a""b" a"b ab
@@ -299,6 +302,9 @@ brown fox\x20
 jumps\x20
 over the\x20
 lazy dog
+TRUE
+orange-|'tea cake' |today
+ moon::a bb ::cc
 "zz" is an invalid integer
 """)
 

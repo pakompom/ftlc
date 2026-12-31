@@ -471,7 +471,8 @@ function IsValidIdent(const Ident: string; AllowDots: Boolean = False; StrictDot
 function IsDelimiter(const Delimiters,S: string; Index: Integer): Boolean;
 function CharInSet(C: AnsiChar; const Chars: TSysCharSet): Boolean; overload;
 function CharInSet(C: WideChar; const Chars: TSysCharSet): Boolean; overload;
-function AdjustLineBreaks(const S: string): string;
+function AdjustLineBreaks(const S: string): string; overload;
+function AdjustLineBreaks(const S: string; Style: TTextLineBreakStyle): string; overload;
 function WrapText(const Line,BreakStr: string; const BreakChars: TSysCharSet; MaxCol: Integer): string; overload;
 function WrapText(const Line: string; MaxCol: Integer = 78): string; overload;
 function BytesOf(const S: AnsiString): TBytes; overload;
@@ -1614,42 +1615,61 @@ begin Result := C in Chars end;
 function CharInSet(C: WideChar; const Chars: TSysCharSet): Boolean;
 begin Result := (Ord(C) < 256) and (AnsiChar(Ord(C)) in Chars) end;
 function AdjustLineBreaks(const S: string): string;
-var I, Start: Integer;
+begin Result := AdjustLineBreaks(S,DefaultTextLineBreakStyle) end;
+function AdjustLineBreaks(const S: string; Style: TTextLineBreakStyle): string;
+const Endings: array[TTextLineBreakStyle] of string = (#10,#13#10,#13);
+var I, Start: SizeInt;
 begin
   Result := '';
   Start := 1;
   I := 1;
   while I <= Length(S) do begin
     if S[I] in [#10,#13] then begin
-      Result := Result + Copy(S,Start,I-Start) + LineEnding;
+      Result := Result + Copy(S,Start,I-Start) + Endings[Style];
       if (S[I] = #13) and (I < Length(S)) and (S[I+1] = #10) then Inc(I);
       Start := I+1
     end;
     Inc(I)
   end;
+  if Start = 1 then Exit(S);
   Result := Result + Copy(S,Start,Length(S))
 end;
 function WrapText(const Line,BreakStr: string; const BreakChars: TSysCharSet; MaxCol: Integer): string;
-var I, Start, Space: Integer; Quote: Char;
+var I, Start, SplitAt, Pending, Width: SizeInt; Quote, C: Char;
 begin
+  Width := Length(BreakStr);
+  if Width = 0 then Exit(Line);
   Result := '';
   Start := 1;
-  Space := 0;
+  Pending := 1;
+  SplitAt := 0;
   Quote := #0;
-  for I := 1 to Length(Line) do begin
-    if (I - Start >= MaxCol) and (Space >= Start) and (Quote = #0) then begin
-      Result := Result + Copy(Line,Start,Space-Start+1) + BreakStr;
-      Start := Space+1
+  I := 1;
+  while I <= Length(Line) do begin
+    C := Line[I];
+    if Quote <> #0 then begin
+      if C = Quote then Quote := #0
+    end else if C in ['''','"'] then Quote := C
+    else if (C = BreakStr[1]) and (Length(Line)-I+1 >= Width) and
+            CompareMem(@Line[I],@BreakStr[1],Width) then begin
+      Inc(I,Width);
+      Start := I;
+      Continue
     end;
-    if Line[I] = Quote then Quote := #0
-    else if (Quote = #0) and (Line[I] in ['''','"']) then Quote := Line[I]
-    else if (Line[I] in BreakChars) and (Quote = #0) then Space := I
-    else if Line[I] = #10 then begin
-      Result := Result + Copy(Line,Start,I-Start+1);
-      Start := I+1
-    end
+    if Quote = #0 then begin
+      // Keep an overlong word intact and take the first separator after it.
+      if (SplitAt <= Start) and (I < Length(Line)) and (C in BreakChars) then SplitAt := I;
+      if (I-Start >= MaxCol) and (SplitAt > Start) then begin
+        Result := Result + Copy(Line,Pending,SplitAt-Pending+1) + BreakStr;
+        Start := SplitAt+1;
+        Pending := Start
+      end;
+      if C in BreakChars then SplitAt := I
+    end;
+    Inc(I)
   end;
-  Result := Result + Copy(Line,Start,Length(Line))
+  if Pending = 1 then Exit(Line);
+  Result := Result + Copy(Line,Pending,Length(Line))
 end;
 function WrapText(const Line: string; MaxCol: Integer): string;
 begin Result := WrapText(Line,LineEnding,[' ','-',#9],MaxCol) end;
