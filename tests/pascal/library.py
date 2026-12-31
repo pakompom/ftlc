@@ -1,5 +1,7 @@
 """Behavior of the bundled Pascal units."""
 
+import subprocess
+
 from pascal.support import check
 
 
@@ -266,7 +268,13 @@ begin
   Close(F);
   WriteLn(Ord(StrEnd(@Buffer[0])^))
 end.
-""", "3\nend=0\n")
+""", "end=3\n0\n")
+    # Pipes flush each Write. Redirecting both Text variables to a regular
+    # file leaves Output buffered until after Close(F).
+    redirected = work / "redirected.txt"
+    with redirected.open("wb") as stream:
+        subprocess.run([work / "app"], cwd=work, stdout=stream, check=True)
+    assert redirected.read_bytes() == b"3\nend=0\n"
 
 
 def test_streams(compiler, work):
