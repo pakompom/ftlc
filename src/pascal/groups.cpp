@@ -195,6 +195,9 @@ struct Types {
         for (auto* i : t->interfaces) add(i);
         for (auto& p : t->params) add(p.type);
         for (auto* r : t->methods) signature(r);
+        // Nested types and class variables can be used without appearing
+        // in an instance field or method signature.
+        if (t->members) include(t->members);
     }
     void signature(Routine* r) {
         add(r->result);

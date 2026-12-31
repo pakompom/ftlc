@@ -1168,6 +1168,53 @@ end.
         check(compiler, work, source % imports, "42\n7\n", files=files)
 
 
+def test_nested_types_in_separate_units(compiler, work):
+    files = {"host.pas": """
+unit Host;
+{$mode objfpc}
+interface
+type TStore = class
+  public type
+    TEntry = record X: Integer end;
+    TCallback = procedure(X: Integer) of object;
+  public class var
+    OnChange: TCallback;
+end;
+procedure Ping;
+implementation
+procedure Ping;
+begin
+  if Assigned(TStore.OnChange) then TStore.OnChange(17)
+end;
+end.
+""", "client.pas": """
+unit Client;
+{$mode objfpc}
+interface
+procedure Run;
+implementation
+uses Host;
+type TReceiver = class
+  procedure Show(X: Integer);
+end;
+procedure TReceiver.Show(X: Integer);
+var E: TStore.TEntry;
+begin E.X := X; WriteLn(E.X) end;
+procedure Run;
+var R: TReceiver;
+begin
+  R := TReceiver.Create;
+  TStore.OnChange := @R.Show;
+  Ping;
+  TStore.OnChange := nil;
+  R.Free
+end;
+end.
+"""}
+    check(compiler, work, "program Demo; uses Client; begin Run end.", "17\n",
+          files=files, flags=("--separate",))
+
+
 def test_namespaced_unit(compiler, work):
     check(compiler, work, """
 program Client;
