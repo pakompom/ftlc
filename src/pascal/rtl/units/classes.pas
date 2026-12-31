@@ -340,6 +340,38 @@ type
     property Position: Int64 read GetPosition write SetPosition;
     property Size: Int64 read GetSize write SetSize64;
   end;
+  TProxyAggregateStream = class(TStream)
+  private type
+    TPart = record
+      Stream: TStream;
+      Limit: Int64;
+      Owned: Boolean;
+    end;
+  private
+    FParts: array of TPart;
+    FIndex: Integer;
+    FPosition: Int64;
+    function GetCount: Integer;
+    function GetStream(Index: Integer): TStream;
+    function GetOwned(Index: Integer): Boolean;
+    procedure SetOwned(Index: Integer; const Value: Boolean);
+  protected
+    procedure SyncPosition;
+    function GetPosition: Int64; override;
+    function GetSize: Int64; override;
+  public
+    destructor Destroy; override;
+    function Read(var Buffer; Count: LongInt): LongInt; override; overload;
+    function Write(const Buffer; Count: LongInt): LongInt; override; overload;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override; overload;
+    function AddStream(AStream: TStream; AOwnsStream: Boolean = False): Integer;
+    procedure RemoveStream(AStream: TStream); overload;
+    procedure RemoveStream(Index: Integer); overload;
+    procedure Clear;
+    property Count: Integer read GetCount;
+    property Streams[Index: Integer]: TStream read GetStream;
+    property OwnsStream[Index: Integer]: Boolean read GetOwned write SetOwned;
+  end;
   TOwnerStream = class(TStream)
   protected
     FSource: TStream;
@@ -1657,6 +1689,119 @@ begin
     Dec(Count,Chunk)
   end
 end;
+destructor TProxyAggregateStream.Destroy;
+begin Clear; inherited Destroy end;
+function TProxyAggregateStream.GetCount: Integer;
+begin Result := Length(FParts) end;
+function TProxyAggregateStream.GetPosition: Int64;
+begin Result := FPosition end;
+function TProxyAggregateStream.GetSize: Int64;
+begin if Count = 0 then Result := 0 else Result := FParts[High(FParts)].Limit end;
+function TProxyAggregateStream.GetStream(Index: Integer): TStream;
+begin
+  if Cardinal(Index) >= Cardinal(Count) then ListIndexError;
+  Result := FParts[Index].Stream
+end;
+function TProxyAggregateStream.GetOwned(Index: Integer): Boolean;
+begin
+  if Cardinal(Index) >= Cardinal(Count) then ListIndexError;
+  Result := FParts[Index].Owned
+end;
+procedure TProxyAggregateStream.SetOwned(Index: Integer; const Value: Boolean);
+begin
+  if Cardinal(Index) >= Cardinal(Count) then ListIndexError;
+  FParts[Index].Owned := Value
+end;
+function TProxyAggregateStream.AddStream(AStream: TStream; AOwnsStream: Boolean): Integer;
+var N: Int64;
+begin
+  N := AStream.Size;
+  if (N < 0) or (N > High(Int64)-Size) then raise EStreamError.Create('Invalid aggregate stream size');
+  Inc(N,Size);
+  AStream.Position := 0;
+  Result := Count;
+  SetLength(FParts,Result+1);
+  FParts[Result].Limit := N;
+  FParts[Result].Stream := AStream;
+  FParts[Result].Owned := AOwnsStream
+end;
+procedure TProxyAggregateStream.RemoveStream(AStream: TStream);
+var I: Integer;
+begin
+  for I := 0 to Count-1 do
+    if FParts[I].Stream = AStream then begin RemoveStream(I); Exit end
+end;
+procedure TProxyAggregateStream.RemoveStream(Index: Integer);
+var Part: TPart; N: Int64; I: Integer;
+begin
+  if Cardinal(Index) >= Cardinal(Count) then ListIndexError;
+  Part := FParts[Index];
+  N := Part.Limit;
+  if Index > 0 then Dec(N,FParts[Index-1].Limit);
+  Delete(FParts,Index,1);
+  for I := Index to Count-1 do Dec(FParts[I].Limit,N);
+  FPosition := 0;
+  FIndex := -1;
+  if Part.Owned then Part.Stream.Free
+end;
+procedure TProxyAggregateStream.Clear;
+var I: Integer;
+begin
+  for I := High(FParts) downto 0 do
+    if FParts[I].Owned then FParts[I].Stream.Free;
+  FParts := nil;
+  FPosition := 0;
+  FIndex := 0
+end;
+function TProxyAggregateStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+var Base: Int64;
+begin
+  case Origin of
+    soCurrent: Base := FPosition;
+    soEnd: Base := Size
+  else Base := 0 end;
+  if Offset < -Base then Result := 0
+  else if Offset >= Size-Base then Result := Size
+  else Result := Base+Offset;
+  if Result <> FPosition then FIndex := -1;
+  FPosition := Result
+end;
+procedure TProxyAggregateStream.SyncPosition;
+var L,H,M: Integer; Offset: Int64;
+begin
+  // Each limit is the first position after a part. Equal limits skip empty streams.
+  L := 0;
+  H := Count;
+  while L < H do begin
+    M := L+(H-L) div 2;
+    if FParts[M].Limit <= FPosition then L := M+1 else H := M
+  end;
+  if L < Count then begin
+    Offset := FPosition;
+    if L > 0 then Dec(Offset,FParts[L-1].Limit);
+    FParts[L].Stream.Position := Offset
+  end;
+  FIndex := L
+end;
+function TProxyAggregateStream.Read(var Buffer; Count: LongInt): LongInt;
+var N: LongInt; Left: Int64; Data: PByte;
+begin
+  Data := @Buffer;
+  Result := 0;
+  while (Result < Count) and (FPosition < Size) do begin
+    if (FIndex < 0) or (FParts[FIndex].Limit <= FPosition) then SyncPosition;
+    Left := FParts[FIndex].Limit-FPosition;
+    N := Count-Result;
+    if Left < N then N := Left;
+    N := FParts[FIndex].Stream.Read(Data[Result],N);
+    if N <= 0 then Break;
+    Inc(Result,N);
+    Inc(FPosition,N)
+  end
+end;
+function TProxyAggregateStream.Write(const Buffer; Count: LongInt): LongInt;
+begin raise EStreamError.Create('Cannot write to a read-only aggregate stream') end;
+
 constructor TOwnerStream.Create(ASource: TStream);
 begin inherited Create; FSource := ASource end;
 destructor TOwnerStream.Destroy;

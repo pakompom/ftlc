@@ -262,6 +262,44 @@ end.
      "-1.5 0.125 54\nshort read\n")
 
 
+def test_aggregate_stream(compiler, work):
+    source = """
+program Aggregate;
+{$mode objfpc}{$H+}
+uses Classes, SysUtils;
+type TPart = class(TStringStream)
+  destructor Destroy; override;
+end;
+var F: TProxyAggregateStream; A,B: TPart; Released: Integer;
+destructor TPart.Destroy;
+begin Inc(Released); inherited Destroy end;
+begin
+  F := TProxyAggregateStream.Create;
+  A := TPart.Create('ab');
+  B := TPart.Create('cde');
+  A.Position := 1;
+  F.AddStream(A, True);
+  F.AddStream(TPart.Create(''), True);
+  F.AddStream(B);
+  F.OwnsStream[2] := True;
+  WriteLn(F.Count, ' ', F.Size, ' ', F.OwnsStream[2], ' ', F.Streams[0] = A);
+  WriteLn(Chr(F.ReadByte), Chr(F.ReadByte), Chr(F.ReadByte), ' ', F.Position);
+  WriteLn(F.Seek(-8,soCurrent), ' ', F.Seek(4,soEnd));
+  F.Position := 1;
+  WriteLn(Chr(F.ReadByte), Chr(F.ReadByte));
+  F.RemoveStream(A);
+  WriteLn(Released, ' ', F.Position, ' ', F.Size);
+  F.RemoveStream(0);
+  WriteLn(Released, ' ', Chr(F.ReadByte));
+  try F.WriteByte(3) except on EStreamError do WriteLn('read only') end;
+  F.Free;
+  WriteLn(Released)
+end.
+"""
+    for mode in ((), ("--separate",)):
+        check(compiler, work, source, "3 5 TRUE TRUE\nabc 3\n0 5\nbc\n1 0 3\n2 c\nread only\n3\n", flags=mode)
+
+
 def test_buffered_file_stream(compiler, work):
     source = """
 program Buffered;
