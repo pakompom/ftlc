@@ -334,9 +334,17 @@ String Groups::key(usize group, const String& imports) {
         Compiler::WrittenTypes written;
         String types = c.emit_types(nullptr, known_types, written);
         h.field(types).field(root().metadata).field(root().storage);
-        // Include prototypes referenced by generated declarations and metadata.
+        // RTTI references keep the same name when the underlying type changes.
+        // Follow them through properties and containers to their definitions.
+        Compiler::UsedTypeInfos described;
         Mentions used;
-        for (StringView text : {StringView(types), StringView(root().metadata), StringView(root().storage)}) used.scan(text);
+        auto references = [&](StringView text) {
+            used.scan(text);
+            c.declare_type_infos(text, described);
+        };
+        references(types);
+        references(root().metadata);
+        references(root().storage);
         for (auto* m : c.order) {
             h.field(m->name).add_u64(bool(m->initialization) + 2 * bool(m->finalization) + 4 * generic_units.contains(m));
             for (auto* r : m->class_inits) h.field(r->cpp);
@@ -344,8 +352,13 @@ String Groups::key(usize group, const String& imports) {
             // startup. Their storage declaration omits the initial value.
             for (Scope* scope : {m->exports, m->impl})
                 for (auto* v : scope->vars)
-                    if (v->type->custom_lifetime) h.field(c.start_variable(v));
+                    if (v->type->custom_lifetime) {
+                        String start = c.start_variable(v);
+                        h.field(start);
+                        references(start);
+                    }
         }
+        if (!described.empty()) h.field(c.define_type_infos(described));
         for (auto* r : c.functions)
             if (!local_prototype(r) && used.contains(r->cpp)) h.field(c.prototype(r));
         for (const auto& r : c.resources) h.field(r.type).field(r.name).add_u64(r.language).field(r.data);

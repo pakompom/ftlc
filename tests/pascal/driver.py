@@ -1537,6 +1537,34 @@ begin P := NewShape; {body} end.
     build(0, "3 41\n")
 
 
+def test_program_property_rebuild(compiler, work):
+    # The program owns the class, but the runtime object defines the RTTI
+    # for its published set and the enum used by that set.
+    for name in "ABCD":
+        (work / f"{name}.pas").write_text(f"unit {name}; interface implementation initialization end.")
+    build = _track_objects(compiler, work, 6)
+    for count, color, extra in ((6, "Red", ""), (2, "Green", ""), (1, "Green", "!")):
+        (work / "main.pas").write_text(f"""program Main;
+{{$mode objfpc}}{{$H+}}{{$M+}}
+uses A, B, C, D, TypInfo;
+type
+  TColor = ({color}, Blue);
+  TColors = set of TColor;
+  TShape = class
+  private FColors: TColors;
+  published property Colors: TColors read FColors write FColors;
+  end;
+var Shape: TShape;
+begin
+  Shape := TShape.Create;
+  Shape.Colors := [{color}];
+  WriteLn(GetSetProp(Shape, 'Colors'), '{extra}');
+  Shape.Free
+end.
+""")
+        build(count, color + extra + "\n")
+
+
 def test_late_interface_dispatch(compiler, work):
     # Only the late specialization's interface table references the imported inline method.
     check(compiler, work, "program Main; uses Bases, Lists; begin WriteLn(TMaker<Integer>.Make.Value) end.", "13\n",
