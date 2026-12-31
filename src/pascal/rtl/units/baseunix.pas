@@ -81,6 +81,8 @@ function FpClose(Fd: Integer): Integer; external name 'ps_fp_close';
 function FpRead(Fd: Integer; var Buffer; Count: PtrUInt): PtrInt; external name 'ps_fp_read';
 function FpWrite(Fd: Integer; const Buffer; Count: PtrUInt): PtrInt; external name 'ps_fp_write';
 function FpLSeek(Fd: Integer; Offset: Int64; Origin: Integer): Int64; external name 'ps_file_seek';
+function FpSymLink(Target, LinkName: PAnsiChar): Integer; external name 'ps_fp_symlink';
+function FpChmod(const Path: RawByteString; Mode: TMode): Integer; external name 'ps_fp_chmod';
 function FpUnlink(const Path: AnsiString): Integer; external name 'ps_fp_unlink';
 function FpGetErrno: Integer; external name 'ps_os_error';
 function FpGetPid: Integer; external name 'ps_fp_pid';

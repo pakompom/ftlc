@@ -322,6 +322,7 @@ const
   E_NOTIMPL = HRESULT($80004001);
   E_UNEXPECTED = HRESULT($8000FFFF);
 var
+  DefaultRTLFileSystemCodePage: TSystemCodePage = CP_UTF8;
   ErrorAddr: CodePointer;
   ErrorCode: Word;
   IsLibrary: Boolean = False;

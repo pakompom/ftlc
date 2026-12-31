@@ -71,6 +71,8 @@ PS_RTL int ps_fp_open(const PsStr& name, int flags, unsigned mode) {
 PS_RTL int ps_fp_close(int fd) { return close(fd); }
 PS_RTL intptr_t ps_fp_read(int fd, void* p, size_t n) { return read(fd, p, n); }
 PS_RTL intptr_t ps_fp_write(int fd, const void* p, size_t n) { return write(fd, p, n); }
+PS_RTL int ps_fp_symlink(const char* target, const char* path) { return symlink(target, path); }
+PS_RTL int ps_fp_chmod(const PsStr& path, unsigned mode) { return chmod(path.data(), mode); }
 PS_RTL int ps_fp_unlink(const PsStr& path) { return unlink(path.data()); }
 PS_RTL int ps_fp_pid() { return getpid(); }
 PS_RTL int ps_fp_flock(int fd, int op) { return flock(fd, op); }

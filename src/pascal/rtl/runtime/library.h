@@ -416,18 +416,35 @@ PS_RTL bool ps_directory_exists(const PsStr& path) {
 }
 PS_RTL int64_t ps_file_age(const PsStr& path) {
     struct stat s;
-    return stat(path.data(),&s)==0 ? s.st_mtime : -1;
+    return stat(path.data(),&s)==0 && !S_ISDIR(s.st_mode) ? s.st_mtime : -1;
 }
-PS_LOCAL int ps_attributes(const PsStr& file,const struct stat& st) {
-    bool hidden=file[0]=='.' && file!=PsStr(".") && file!=PsStr("..");
-    return (S_ISDIR(st.st_mode) ? 16 : 0) | (hidden ? 2 : 0) | ((st.st_mode & 0222) ? 0 : 1);
+PS_RTL int ps_file_set_date(const PsStr& path, int64_t age) {
+    timespec times[2] = {{age,0},{age,0}};
+    return utimensat(AT_FDCWD,path.data(),times,0) ? errno : 0;
+}
+PS_RTL int ps_file_set_handle_date(int fd, int64_t age) {
+    timespec times[2] = {{age,0},{age,0}};
+    return futimens(fd,times) ? errno : 0;
+}
+enum { ps_fa_readonly = 1, ps_fa_hidden = 2, ps_fa_directory = 16, ps_fa_archive = 32, ps_fa_symlink = 1024 };
+PS_LOCAL int ps_attributes(const PsStr& file, const PsStr& path, const struct stat& st) {
+    int attrs = ps_fa_archive;
+    if (file[0]=='.' && file!=PsStr(".") && file!=PsStr("..")) attrs |= ps_fa_hidden;
+    if (!(st.st_mode & 0222)) attrs |= ps_fa_readonly;
+    if (S_ISLNK(st.st_mode)) {
+        // Preserve the link's timestamp and size even for directory links.
+        struct stat target;
+        attrs |= ps_fa_symlink;
+        if (!stat(path.data(),&target) && S_ISDIR(target.st_mode)) attrs |= ps_fa_directory;
+    } else if (S_ISDIR(st.st_mode)) attrs |= ps_fa_directory;
+    return attrs;
 }
 PS_RTL int ps_file_attributes(const PsStr& path) {
     struct stat s;
-    if (stat(path.data(),&s)<0) return -1;
+    if (lstat(path.data(),&s)<0) return -1;
     intptr_t i=path.size();
     while (i>0 && path[i-1]!='/') --i;
-    return ps_attributes(ps_copy(path,i+1),s);
+    return ps_attributes(ps_copy(path,i+1),path,s);
 }
 PS_RTL bool ps_create_dir(const PsStr& path) { return mkdir(path.data(),0777)==0; }
 PS_RTL bool ps_remove_dir(const PsStr& path) { return rmdir(path.data())==0; }
@@ -491,9 +508,10 @@ PS_RTL int ps_find_next(void* ctx,PsStr& name,int32_t& attr,int64_t& size,int64_
         if (fnmatch(search->mask.data(),e->d_name,0)) continue;
         PsStr file(e->d_name);
         struct stat st;
-        if (stat((search->directory+file).data(),&st)<0) continue;
-        attr=ps_attributes(file,st);
-        if (attr & ~search->include & (16|2)) continue;
+        PsStr path = search->directory + file;
+        if ((search->include & ps_fa_symlink ? lstat(path.data(),&st) : stat(path.data(),&st)) < 0) continue;
+        attr=ps_attributes(file,path,st);
+        if (attr & ~search->include & (ps_fa_directory|ps_fa_hidden)) continue;
         size=st.st_size;
         modified=st.st_mtime;
         name=file;

@@ -13,6 +13,32 @@ end.
 """, "0 0 58 46 4\n")
 
 
+def test_archive_metadata(compiler, work):
+    check(compiler, work, """
+program ArchiveMetadata;
+{$mode objfpc}{$H+}
+uses BaseUnix, SysUtils;
+var H: THandle; Entry: TSearchRec;
+begin
+  H := FileCreate('data');
+  if H = feInvalidHandle then Halt(1);
+  WriteLn(FileSetDate(H,Int64(1700000010)));
+  FileClose(H);
+  WriteLn(FileAge('data'), ' ', FileSetDate('missing',Int64(0)) <> 0);
+  if FileSetDate('data',Int64(1700000020)) <> 0 then Halt(2);
+  if FpChmod('data',&644) <> 0 then Halt(3);
+  if FpSymLink(PAnsiChar('data'),PAnsiChar('link')) <> 0 then Halt(4);
+  WriteLn(FileGetAttr('link') and faSymLink <> 0);
+  if FindFirst('link',faAnyFile,Entry) <> 0 then Halt(5);
+  WriteLn(Entry.Time, ' ', Entry.Attr and faSymLink = 0);
+  FindClose(Entry);
+  if FindFirst('link',faAnyFile or faSymLink,Entry) <> 0 then Halt(6);
+  WriteLn(Entry.Size, ' ', Entry.Attr and faSymLink <> 0);
+  FindClose(Entry)
+end.
+""", "0\n1700000010 TRUE\nTRUE\n1700000020 TRUE\n4 TRUE\n")
+
+
 def test_output_driver(compiler, work):
     check(compiler, work, """
 program Redirect;
