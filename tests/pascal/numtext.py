@@ -1,6 +1,32 @@
 from pascal.support import check
 
 
+def test_number_helpers(compiler, work):
+    check(compiler, work, """
+program NumberText;
+{$mode objfpc}{$H+}
+uses SysUtils;
+var
+  S: ShortInt; B: Byte; I: SmallInt; W: Word;
+  J: Integer; D: Cardinal; L: Int64; Q: QWord;
+  Flag: Boolean;
+begin
+  S := -42; B := 255; I := -42; W := 256;
+  J := -42; D := High(Cardinal); L := Low(Int64); Q := High(QWord);
+  WriteLn(S.ToHexString,' ',B.ToString,' ',I.ToHexString,' ',W.ToHexString);
+  WriteLn(J.ToString,' ',D.ToString,' ',L.ToString,' ',Q.ToString);
+  WriteLn(S.ToHexString(2),' ',J.ToHexString(10),' ',L.ToHexString,' ',Q.ToHexString);
+  Flag := True;
+  WriteLn(Flag.ToInteger,' ',Flag.ToString,' ',Flag.ToString(TUseBoolStrs.True),
+          ' ',Boolean.ToString(False),' ',Integer.ToString(-42))
+end.
+""", """D6 255 FFD6 0100
+-42 4294967295 -9223372036854775808 18446744073709551615
+FFFFFFD6 00FFFFFFD6 8000000000000000 FFFFFFFFFFFFFFFF
+1 -1 True 0 -42
+""")
+
+
 def test_currency_arithmetic(compiler, work):
     check(compiler, work, """program Money;
 {$mode objfpc}{$H+}

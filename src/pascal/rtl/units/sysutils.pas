@@ -136,6 +136,64 @@ type
   TEventTypes = set of TEventType;
   TReplaceFlag = (rfReplaceAll, rfIgnoreCase);
   TReplaceFlags = set of TReplaceFlag;
+  TShortIntHelper = record helper for ShortInt
+    function ToString: string; overload;
+    class function ToString(const Value: ShortInt): string; static; overload;
+    function ToHexString: string; overload;
+    function ToHexString(Digits: Integer): string; overload;
+  end;
+  TByteHelper = record helper for Byte
+    function ToString: string; overload;
+    class function ToString(const Value: Byte): string; static; overload;
+    function ToHexString: string; overload;
+    function ToHexString(Digits: Integer): string; overload;
+  end;
+  TSmallIntHelper = record helper for SmallInt
+    function ToString: string; overload;
+    class function ToString(const Value: SmallInt): string; static; overload;
+    function ToHexString: string; overload;
+    function ToHexString(Digits: Integer): string; overload;
+  end;
+  TWordHelper = record helper for Word
+    function ToString: string; overload;
+    class function ToString(const Value: Word): string; static; overload;
+    function ToHexString: string; overload;
+    function ToHexString(Digits: Integer): string; overload;
+  end;
+  TIntegerHelper = record helper for Integer
+    function ToString: string; overload;
+    class function ToString(const Value: Integer): string; static; overload;
+    function ToHexString: string; overload;
+    function ToHexString(Digits: Integer): string; overload;
+  end;
+  TCardinalHelper = record helper for Cardinal
+    function ToString: string; overload;
+    class function ToString(const Value: Cardinal): string; static; overload;
+    function ToHexString: string; overload;
+    function ToHexString(Digits: Integer): string; overload;
+  end;
+  TInt64Helper = record helper for Int64
+    function ToString: string; overload;
+    class function ToString(const Value: Int64): string; static; overload;
+    function ToHexString: string; overload;
+    function ToHexString(Digits: Integer): string; overload;
+  end;
+  TQWordHelper = record helper for QWord
+    function ToString: string; overload;
+    class function ToString(const Value: QWord): string; static; overload;
+    function ToHexString: string; overload;
+    function ToHexString(Digits: Integer): string; overload;
+  end;
+  TLongIntHelper = TIntegerHelper;
+  TDWordHelper = TCardinalHelper;
+  {$push}{$scopedenums on}
+  TUseBoolStrs = (False,True);
+  {$pop}
+  TBooleanHelper = record helper for Boolean
+    function ToInteger: Integer;
+    function ToString(UseBoolStrs: TUseBoolStrs = TUseBoolStrs.False): string; overload;
+    class function ToString(const Value: Boolean; UseBoolStrs: TUseBoolStrs = TUseBoolStrs.False): string; static; overload;
+  end;
   THandle = Integer;
   TBackTraceStrFunc = function(Address: Pointer): ShortString;
   TSystemTime = record
@@ -793,6 +851,85 @@ function CurrToStr(Value: Currency; const Settings: TFormatSettings): string;
 begin Result := CurrencyStyle(Value,ffGeneral,19,0,Settings) end;
 function CurrToStrF(Value: Currency; Style: TFloatFormat; Digits: Integer; const Settings: TFormatSettings): string;
 begin Result := CurrencyStyle(Value,Style,19,Digits,Settings) end;
+function TShortIntHelper.ToString: string;
+begin Result := IntToStr(Self) end;
+class function TShortIntHelper.ToString(const Value: ShortInt): string;
+begin Result := IntToStr(Value) end;
+function TShortIntHelper.ToHexString: string;
+begin Result := IntToHex(Self) end;
+function TShortIntHelper.ToHexString(Digits: Integer): string;
+begin Result := IntToHex(Integer(Self),Digits) end;
+
+function TByteHelper.ToString: string;
+begin Result := IntToStr(Self) end;
+class function TByteHelper.ToString(const Value: Byte): string;
+begin Result := IntToStr(Value) end;
+function TByteHelper.ToHexString: string;
+begin Result := IntToHex(Self) end;
+function TByteHelper.ToHexString(Digits: Integer): string;
+begin Result := IntToHex(Integer(Self),Digits) end;
+
+function TSmallIntHelper.ToString: string;
+begin Result := IntToStr(Self) end;
+class function TSmallIntHelper.ToString(const Value: SmallInt): string;
+begin Result := IntToStr(Value) end;
+function TSmallIntHelper.ToHexString: string;
+begin Result := IntToHex(Self) end;
+function TSmallIntHelper.ToHexString(Digits: Integer): string;
+begin Result := IntToHex(Integer(Self),Digits) end;
+
+function TWordHelper.ToString: string;
+begin Result := IntToStr(Self) end;
+class function TWordHelper.ToString(const Value: Word): string;
+begin Result := IntToStr(Value) end;
+function TWordHelper.ToHexString: string;
+begin Result := IntToHex(Self) end;
+function TWordHelper.ToHexString(Digits: Integer): string;
+begin Result := IntToHex(Integer(Self),Digits) end;
+
+function TIntegerHelper.ToString: string;
+begin Result := IntToStr(Self) end;
+class function TIntegerHelper.ToString(const Value: Integer): string;
+begin Result := IntToStr(Value) end;
+function TIntegerHelper.ToHexString: string;
+begin Result := IntToHex(Self) end;
+function TIntegerHelper.ToHexString(Digits: Integer): string;
+begin Result := IntToHex(Self,Digits) end;
+
+function TCardinalHelper.ToString: string;
+begin Result := IntToStr(Self) end;
+class function TCardinalHelper.ToString(const Value: Cardinal): string;
+begin Result := IntToStr(Value) end;
+function TCardinalHelper.ToHexString: string;
+begin Result := IntToHex(Self) end;
+function TCardinalHelper.ToHexString(Digits: Integer): string;
+begin Result := IntToHex(Self,Digits) end;
+
+function TInt64Helper.ToString: string;
+begin Result := IntToStr(Self) end;
+class function TInt64Helper.ToString(const Value: Int64): string;
+begin Result := IntToStr(Value) end;
+function TInt64Helper.ToHexString: string;
+begin Result := IntToHex(Self) end;
+function TInt64Helper.ToHexString(Digits: Integer): string;
+begin Result := IntToHex(Self,Digits) end;
+
+function TQWordHelper.ToString: string;
+begin Result := IntToStr(Self) end;
+class function TQWordHelper.ToString(const Value: QWord): string;
+begin Result := IntToStr(Value) end;
+function TQWordHelper.ToHexString: string;
+begin Result := IntToHex(Self) end;
+function TQWordHelper.ToHexString(Digits: Integer): string;
+begin Result := IntToHex(Self,Digits) end;
+
+function TBooleanHelper.ToInteger: Integer;
+begin Result := Ord(Self) end;
+function TBooleanHelper.ToString(UseBoolStrs: TUseBoolStrs): string;
+begin Result := BoolToStr(Self,UseBoolStrs=TUseBoolStrs.True) end;
+class function TBooleanHelper.ToString(const Value: Boolean; UseBoolStrs: TUseBoolStrs): string;
+begin Result := BoolToStr(Value,UseBoolStrs=TUseBoolStrs.True) end;
+
 function IntToHex(Value: Byte): string;
 begin Result := IntToHex(Int64(Value),2) end;
 function IntToHex(Value: ShortInt): string;
