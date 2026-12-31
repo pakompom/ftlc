@@ -404,6 +404,11 @@ function WideCharLenToString(S: PWideChar; Count: SizeInt): UnicodeString;
 
 procedure RunError(Code: Word); overload; noreturn;
 procedure RunError; overload; noreturn;
+procedure Assign(out F: Text; const Name: AnsiString); overload;
+procedure Assign(out F: File; const Name: AnsiString); overload; external name 'ps_assign';
+procedure AssignFile(out F: Text; const Name: AnsiString); overload; inline;
+procedure AssignFile(out F: File; const Name: AnsiString); overload; external name 'ps_assign';
+procedure SetTextLineEnding(var F: Text; Ending: ShortString);
 { With $I+, the caller checks I/O status after each call. }
 procedure Erase(var F: Text); overload; iocheck; external name 'ps_erase';
 procedure Erase(var F: file); overload; iocheck; external name 'ps_erase';
@@ -673,6 +678,21 @@ begin
   Terminate(Code)
 end;
 procedure RunError; begin RunError(0) end;
+
+procedure InitText(out F: Text; const Name: AnsiString); external name 'ps_assign';
+procedure Assign(out F: Text; const Name: AnsiString);
+begin
+  InitText(F,Name);
+  case DefaultTextLineBreakStyle of
+    tlbsCRLF: TextRec(F).LineEnd := #13#10;
+    tlbsCR: TextRec(F).LineEnd := #13
+  end
+end;
+procedure AssignFile(out F: Text; const Name: AnsiString);
+begin Assign(F,Name) end;
+procedure SetTextLineEnding(var F: Text; Ending: ShortString);
+begin TextRec(F).LineEnd := Ending end;
+
 procedure GetDir(Drive: Byte; var Path: AnsiString); begin Path := CurrentDir end;
 procedure GetDir(Drive: Byte; var Path: ShortString); begin Path := CurrentDir end;
 end.

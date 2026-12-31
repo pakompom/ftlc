@@ -267,7 +267,7 @@ struct Builtin {
         return e;
     }
 
-    Expr io(), halt(), end_of(), heap_status(), random(), str(), val(), assign(), close(), open(), text_buffer();
+    Expr io(), halt(), end_of(), heap_status(), random(), str(), val(), close(), open(), text_buffer();
     Expr position(), seek(), transfer(), assertion(), assigned(), size_of(), bit_size_of(), type_info();
     Expr default_value(), bounds(), slice(), bit_scan(), arithmetic_shift(), step_variable(), odd();
     Expr upcase(), ordinal(), byte_order(), magnitude(), nearest(), real_function();
@@ -348,10 +348,6 @@ Expr Builtin::val() {
     if (dst->kind == Kind::Enum) list.push_back(intr::enum_names(dst));
     Code call = cpp::call(fn, list);
     return n == 3 ? assign(var(2), call) : action(call);
-}
-
-Expr Builtin::assign() {
-    return action(cpp::call("ps_assign", {file(Any), as(1, b.str)}));
 }
 
 Expr Builtin::close() {
@@ -934,8 +930,6 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"random", {0, 1, PS_CALL(random)}},
         {"str", {2, 2, PS_CALL(str), {.writes = 2}}},
         {"val", {2, 3, PS_CALL(val), {.writes = 6}}},
-        {"assign", {2, 2, PS_CALL(assign), first}},
-        {"assignfile", {2, 2, PS_CALL(assign), first}},
         {"close", {1, 1, PS_CALL(close)}},
         {"closefile", {1, 1, PS_CALL(close)}},
         {"flush", {1, 1, PS_CALL(close)}},

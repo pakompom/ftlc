@@ -187,3 +187,27 @@ def test_typed_file_checks(compiler, work):
         ("WriteLn(F,N)", "requires a text file"),
     ]:
         reject(compiler, work, prefix + statement + " end.", error)
+
+
+def test_file_line_endings(compiler, work):
+    source = """
+program Endings;
+var F: Text;
+begin
+  DefaultTextLineBreakStyle := tlbsCRLF;
+  AssignFile(F,'endings.txt');
+  DefaultTextLineBreakStyle := tlbsLF;
+  Rewrite(F);
+  WriteLn(F,'one');
+  SetTextLineEnding(F,#13);
+  WriteLn(F,'two');
+  SetTextLineEnding(F,'abcd');
+  WriteLn(F,'three');
+  SetTextLineEnding(F,'');
+  WriteLn(F,'four');
+  Close(F)
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, flags=flags)
+        assert (work / "endings.txt").read_bytes() == b"one\r\ntwo\rthreeabcfour"
