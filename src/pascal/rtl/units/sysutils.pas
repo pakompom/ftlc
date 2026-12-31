@@ -411,6 +411,7 @@ function StrToCurr(const S: string; const Settings: TFormatSettings): Currency; 
 function StrToCurrDef(const S: string; Default: Currency): Currency; overload;
 function StrToCurrDef(const S: string; Default: Currency; const Settings: TFormatSettings): Currency; overload;
 
+function SScanf(const S, Fmt: string; const Pointers: array of Pointer): SizeInt;
 function Format(const Fmt: string; const Args: array of const): string; overload;
 function Format(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string; overload;
 procedure FmtStr(var S: string; const Fmt: string; const Args: array of const);
@@ -1091,6 +1092,63 @@ function StrToCurrDef(const S: string; Default: Currency): Currency;
 begin Result := StrToCurrDef(S,Default,DefaultFormatSettings) end;
 
 { An explicit index in %[index:][-][width][.precision]type resets the argument cursor. }
+function SScanf(const S, Fmt: string; const Pointers: array of Pointer): SizeInt;
+var
+  I, F, First: SizeInt;
+  Kind: Char;
+  Dest: Pointer;
+begin
+  I := 1;
+  F := 1;
+  Result := 0;
+  while (F <= Length(Fmt)) and (Result < Length(Pointers)) do begin
+    Kind := Fmt[F];
+    Inc(F);
+    if Kind = ' ' then begin
+      while (I <= Length(S)) and (S[I] = ' ') do Inc(I);
+      Continue
+    end;
+    if (Kind <> '%') or ((F <= Length(Fmt)) and (Fmt[F] = '%')) then begin
+      if (I > Length(S)) or (S[I] <> Kind) then Exit;
+      if Kind = '%' then Inc(F);
+      Inc(I);
+      Continue
+    end;
+    if (F > Length(Fmt)) or not (Fmt[F] in ['d','u','s','f','c']) then
+      raise EFormatError.Create('Invalid format specifier : "' + Fmt + '"');
+    Kind := Fmt[F];
+    Inc(F);
+    if Kind <> 'c' then
+      while (I <= Length(S)) and (S[I] = ' ') do Inc(I);
+    if I > Length(S) then Exit;
+    First := I;
+    Dest := Pointers[Result];
+    case Kind of
+      'c': begin
+        PChar(Dest)^ := S[I];
+        Inc(I)
+      end;
+      's': begin
+        while (I <= Length(S)) and (S[I] <> ' ') do Inc(I);
+        PString(Dest)^ := Copy(S,First,I-First)
+      end;
+      'd','u': begin
+        if (S[I] = '+') or ((Kind = 'd') and (S[I] = '-')) then Inc(I);
+        if (I > Length(S)) or not (S[I] in ['0'..'9']) then Exit;
+        repeat Inc(I) until (I > Length(S)) or not (S[I] in ['0'..'9']);
+        if Kind = 'd' then PLongInt(Dest)^ := StrToInt(Copy(S,First,I-First))
+        else PCardinal(Dest)^ := StrToDWord(Copy(S,First,I-First))
+      end;
+      'f': begin
+        while (I <= Length(S)) and ((S[I] in ['0'..'9','+','-','e','E']) or
+          (S[I] = DecimalSeparator)) do Inc(I);
+        if I = First then Exit;
+        PExtended(Dest)^ := StrToFloat(Copy(S,First,I-First))
+      end
+    end;
+    Inc(Result)
+  end
+end;
 function Format(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string;
 var
   P, Start, Next, Width, Precision: Integer;

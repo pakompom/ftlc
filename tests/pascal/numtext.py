@@ -389,3 +389,32 @@ EIntOverflow
 EIntOverflow
 TRUEFALSETRUE TRUE
 """)
+
+
+def test_sscanf(compiler, work):
+    check(compiler, work, """
+program ScanFields;
+{$mode objfpc}{$H+}
+uses SysUtils;
+var
+  X, Y, Count: LongInt;
+  N: Cardinal;
+  Name: string;
+  Suffix: Char;
+  Value: Extended;
+begin
+  Count := SScanf(' -12: +34', '%d:%d', [@X, @Y]);
+  WriteLn(Count, ' ', X, ' ', Y);
+  Count := SScanf('8/2', '%d:%d', [@X, @Y]);
+  WriteLn(Count, ' ', X, ' ', Y);
+  Count := SScanf('ok 4000000000% 1.5e1!', '%s %u%% %f%c', [@Name, @N, @Value, @Suffix]);
+  WriteLn(Count, ' ', Name, ' ', N, ' ', Value:0:1, Suffix);
+  if SScanf('-1', '%u', [@N]) <> 0 then Halt(1);
+  if N <> 4000000000 then Halt(2);
+  try
+    SScanf('abc', '%x', [@X])
+  except
+    on EFormatError do WriteLn('bad format')
+  end
+end.
+""", "2 -12 34\n1 8 34\n4 ok 4000000000 15.0!\nbad format\n")
