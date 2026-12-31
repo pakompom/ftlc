@@ -59,7 +59,7 @@ struct Binder {
         Expr target(type, cpp::name(s.symbol), true);
         target.sym = target.storage = s.symbol;
         target.origin = name;
-        s.assign(p.assignment(std::move(target), std::move(*value)));
+        s.assign(p.assignment(std::move(target), std::move(*value), p.pos - 1));
         p.uses_in_statement = old;
         return s;
     }
@@ -130,7 +130,7 @@ struct Binder {
         Expr cell(t, cpp::name(result), true);
         cell.sym = cell.storage = result;
         cell.origin = s.at;
-        s.assign(p.assignment(std::move(cell), std::move(value)));
+        s.assign(p.assignment(std::move(cell), std::move(value), p.pos - 1));
     }
 
     void loop_body(Statement& s, Symbol* counter) {
@@ -172,7 +172,7 @@ struct Binder {
         Expr current = member(cursor, "current");
         Expr var = target(current.type);
         auto* counter = var.sym;
-        s.assign(q.assignment(std::move(var), std::move(current)));
+        s.assign(q.assignment(std::move(var), std::move(current), at));
         loop_body(s, counter);
     }
 
@@ -224,7 +224,7 @@ struct Binder {
         Expr var = target(element.type);
         auto* counter = var.sym;
         s.args.push_back(std::move(values));
-        if (element.type) s.assign(q.assignment(std::move(var), std::move(element)));
+        if (element.type) s.assign(q.assignment(std::move(var), std::move(element), at));
         loop_body(s, counter);
     }
 
@@ -406,7 +406,8 @@ struct Binder {
             At rhs = p.pos;
             Expr value = p.expression(0, lhs.type);
             if (value.type == p.b.nothing) error(*rhs, "a procedure does not return a value");
-            s.assign(p.assignment(std::move(lhs), std::move(value)));
+            // A following directive can change the mode before the next token.
+            s.assign(p.assignment(std::move(lhs), std::move(value), p.pos - 1));
             return;
         }
         if (p.is("+=") || p.is("-=") || p.is("*=") || p.is("/=")) {
@@ -426,7 +427,7 @@ struct Binder {
             Expr value = p.binary(&op, target, p.expression());
             p.access(lhs, Access::Update);
             s.args.push_back(std::move(lhs));
-            s.assign(p.assignment(std::move(target), std::move(value)));
+            s.assign(p.assignment(std::move(target), std::move(value), p.pos - 1));
             return;
         }
         if (!lhs.invoked && !lhs.is_type && lhs.type && lhs.type->kind == Kind::Proc)

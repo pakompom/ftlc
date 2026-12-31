@@ -964,12 +964,12 @@ struct Parser {
     Expr concatenate(Expr left, Expr right, Type* t, bool delphi);
     Expr join_arrays(Span<Expr> args, Type* type, bool delphi);
     Expr intrinsic(const String& name, Vec<Expr> args, At at = nullptr);
-    Expr convert(Expr e, Type* t, bool cast = false);
+    Expr convert(Expr e, Type* t, bool cast = false, At site = nullptr);
     void convert_elements(Expr& list, Type* element);
     Expr variant_argument(Expr e);
     Expr initialize(Type* t);
     Expr constant_value(Type* expected = nullptr, bool class_argument = false);
-    Assignment assignment(Expr dest, Expr value);
+    Assignment assignment(Expr dest, Expr value, At site);
     // Keep a temporary until routine exit if a pointer can reach it or
     // its finalizer can run Pascal code.
     Code keep(Code value, const Type* t, At at);

@@ -1191,7 +1191,7 @@ static bool within_variable(const Expr& e) {
     return s->role == Role::Var || s->role == Role::Result;
 }
 
-Assignment Parser::assignment(Expr dest, Expr value) {
+Assignment Parser::assignment(Expr dest, Expr value, At site) {
     At target = dest.origin ? dest.origin : pos;
     if (dest.readonly) error(*target, "cannot modify a read-only value");
     if (dest.sym && dest.sym->role == Role::Property) {
@@ -1201,20 +1201,20 @@ Assignment Parser::assignment(Expr dest, Expr value) {
         return {Assignment::Setter, std::move(dest), std::move(setter)};
     }
     if (dest.writable_bits()) {
-        Expr rhs = convert(std::move(value), dest.type);
+        Expr rhs = convert(std::move(value), dest.type, false, site);
         rhs.code = cpp::method(dest.target(), "put", {rhs.code});
         return {Assignment::Setter, std::move(dest), std::move(rhs)};
     }
     if (!dest.writable()) error(*target, "expected writable assignment target");
     if (dest.type->kind == Kind::Open)
         error(*target, "cannot assign to an open array parameter as a whole");
-    bool prepare = pos->mode.delphi_order && dest.acts() && !value.demand.constant &&
+    bool prepare = site->mode.delphi_order && dest.acts() && !value.demand.constant &&
         (dest.type->real() ? dest.demand.score >= 0x1c03 :
          (dest.type->ordinal() || dest.type->pointer()) && left_first(":=", dest.demand, value.demand));
     if (dest.sym && dest.sym == value.sym && !dest.acts() && !value.acts() && cpp::same(dest.code, value.code))
         warn_at(Warn::SelfAssign, *target, "'" + dest.sym->at->spelling() + "' is assigned to itself");
     access(dest, Access::Write);
-    Expr rhs = convert(std::move(value), dest.type);
+    Expr rhs = convert(std::move(value), dest.type, false, site);
     if (rhs.releases && rhs.type->kind == Kind::Interface && !receives(dest, rhs)) rhs = hold(std::move(rhs));
     if (rhs.code->op == Op::Join && !dest.acts() && !(dest.code->facts & Fact::Split) && cpp::same(dest.code, cpp::first_part(rhs.code))) {
         // In-place concatenation can reuse the destination buffer.

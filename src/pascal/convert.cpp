@@ -263,7 +263,7 @@ void Parser::convert_elements(Expr& list, Type* element) {
     }
 }
 
-Expr Parser::convert(Expr e, Type* t, bool cast) {
+Expr Parser::convert(Expr e, Type* t, bool cast, At site) {
     Type* from = e.type;
     if (!from || !t) fail("missing type in conversion");
     if (t != from) e = hold(std::move(e));
@@ -310,7 +310,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     };
     bool stored = passes_address(e, b.ptr, t, pos->mode) || (t == b.vararg && !e.bare_routine() && !pos->mode.classic_procvars);
     if (!cast && !e.is_type && !stored && from->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped)
-        return convert(call(std::move(e), {}), t);
+        return convert(call(std::move(e), {}), t, false, site);
     if (e.closure && t->kind == Kind::Proc) {
         if (!matching(t->params, from->params) || !same_storage(t->result, from->result) ||
             procedure_abi(t->convention) != procedure_abi(from->convention)) invalid();
@@ -327,7 +327,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         if (!r && e.bare_routine() && e.sym->routine->result->kind == Kind::Proc) {
             e.address = false;
             e.type = e.sym->type;
-            return convert(call(std::move(e), {}), t);
+            return convert(call(std::move(e), {}), t, false, site);
         }
         if (!r) error(*(e.origin ? e.origin : pos), "incompatible signature for routine '" + e.sym->name + "'",
                       e.sym->at, "routine declared here");
@@ -589,9 +589,10 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         r.demand.constant = true;
         return r;
     }
+    bool checked = !cast && (site ? site : pos)->mode.range_check;
     if (from->kind == Kind::Bool && t->kind == Kind::Bool) {
         if (e.constant) {
-            if (!cast && pos->mode.range_check && !t->wide_bool() && (e.value ? t->high < 1 : t->low > 0))
+            if (checked && !t->wide_bool() && (e.value ? t->high < 1 : t->low > 0))
                 fail("constant outside range of '" + t->name + "'");
             return ordinal_value(t, !e.value ? 0 : t->wide_bool() ? -1 : 1, false);
         }
@@ -607,7 +608,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return result(value);
     }
     if (t->ordinal() && e.constant) {
-        if (!cast && pos->mode.range_check) {
+        if (checked) {
             bool negative = !from->uns && e.value < 0;
             if ((negative && (t->uns || e.value < t->low)) ||
                 (!negative && ((t->low > 0 && e.value < t->low) || u64(e.value) > u64(t->high))))
@@ -621,7 +622,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         r.explicit_ordinal = cast;
         return r;
     }
-    if (!cast && pos->mode.range_check && from->ordinal() && t->ordinal() &&
+    if (checked && from->ordinal() && t->ordinal() &&
         (t->bytes < from->bytes || t->uns != from->uns || t->base)) {
         String lo = t->low == INT64_MIN ? "(-9223372036854775807LL-1)" : std::to_string(t->low);
         String hi = t->uns ? std::to_string(u64(t->high)) + "ULL" : std::to_string(t->high);

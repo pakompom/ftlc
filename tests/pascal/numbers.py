@@ -584,6 +584,25 @@ end.
 """, "value\n19\nindex\n")
 
 
+def test_range_switch_after_assignment(compiler, work):
+    check(compiler, work, """
+program AssignmentModes;
+{$mode objfpc}
+uses SysUtils;
+var N: Integer; B: Byte;
+begin
+  N := 258;
+  {$R-} B := N {$R+};
+  WriteLn(B);
+  try
+    B := N {$R-}
+  except
+    on ERangeError do WriteLn('checked')
+  end
+end.
+""", "2\nchecked\n")
+
+
 def test_ordered_accesses(compiler, work):
     check(compiler, work, """
 program Addresses;
