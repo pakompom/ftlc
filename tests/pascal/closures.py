@@ -216,3 +216,36 @@ var P: TProc;
 begin P := procedure begin Inner end end;
 begin end.
 """, "cannot use a nested routine")
+
+
+def test_method_comparison(compiler, work):
+    check(compiler, work, """
+{$mode objfpc}{$H+}
+type
+  TEvent = procedure of object;
+  TNode = class
+    procedure Run; virtual;
+    procedure Finish;
+  end;
+  TLeaf = class(TNode)
+    procedure Run; override;
+  end;
+procedure TNode.Run;
+begin WriteLn(1) end;
+procedure TNode.Finish;
+begin WriteLn(2) end;
+procedure TLeaf.Run;
+begin WriteLn(3) end;
+var A, B, C: TNode; Event, Other: TEvent;
+begin
+  A := TLeaf.Create;
+  B := TLeaf.Create;
+  C := TNode.Create;
+  Event := @A.Run;
+  Other := @B.Run;
+  WriteLn(Event = @A.Run, ' ', Event = @B.Run, ' ', Event = @C.Run);
+  WriteLn(@A.Finish <> Event, ' ', @A.Run = Event);
+  WriteLn(Event = Other, ' ', TMethod(Event).Data = TMethod(Other).Data);
+  A.Free; B.Free; C.Free
+end.
+""", "TRUE TRUE FALSE\nTRUE TRUE\nTRUE FALSE\n")

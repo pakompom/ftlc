@@ -372,7 +372,8 @@ template<class F> struct PsMethod {
     PsMethod(decltype(nullptr) = nullptr) : code(nullptr), data(nullptr) {}
     PsMethod(PsCode c, void* p) : code((F)c), data(p) {}
     template<class G> explicit PsMethod(const PsMethod<G>& m) : code((F)(PsCode)m.code), data(m.data) {}
-    bool operator==(const PsMethod& x) const { return code == x.code && data == x.data; }
+    // Procedure variable equality compares the code address, even for different receivers.
+    bool operator==(const PsMethod& x) const { return code == x.code; }
     bool operator==(decltype(nullptr)) const { return code == nullptr; }
     explicit operator bool() const { return code != nullptr; }
     explicit operator uintptr_t() const { return (uintptr_t)code; }

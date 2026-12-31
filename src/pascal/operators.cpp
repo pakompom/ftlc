@@ -751,6 +751,11 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         left = call(std::move(left), {});
     if (right.bare_routine() || (mode.classic_procvars && right.type && right.type->kind == Kind::Proc && !right.is_type))
         right = call(std::move(right), {});
+    // Bind method addresses before comparing them so virtual calls use the actual slot.
+    if (op == "=" || op == "<>") {
+        if (left.address && right.type && right.type->of_object) left = convert(std::move(left), right.type);
+        if (right.address && left.type && left.type->of_object) right = convert(std::move(right), left.type);
+    }
     left = hold(std::move(left));
     right = hold(std::move(right));
     Type *l = left.type, *r = right.type;
