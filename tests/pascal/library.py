@@ -3,6 +3,42 @@
 from pascal.support import check
 
 
+def test_system_rtl_helpers(compiler, work):
+    check(compiler, work, """
+program LibCases;
+{$mode objfpc}{$H+}
+uses SysUtils;
+type TMask = (none, single, both);
+var
+  D,M,Y,W: Word;
+  T: TDateTime;
+  Method: TMethod;
+  P: PMethod;
+  Mask: TMask;
+  Flags: TReplaceFlags;
+begin
+  Method.Data := @D;
+  P := @Method;
+  WriteLn(P^.Data = @D,' ',Align(PtrUInt(17),16),' ',PtrUInt(Align(Pointer(33),8)));
+  WriteLn(WideCompareText('Hello','HELLO'),' ',WideSameStr('AB','ab'),' ',WideSameText('AB','ab'));
+  Mask := both;
+  Flags := TReplaceFlags(Mask);
+  WriteLn(SizeOf(Flags),' ',rfReplaceAll in Flags,' ',rfIgnoreCase in Flags);
+  WriteLn(DecodeDateFully(EncodeDate(2024,2,29),Y,M,D,W),' ',Y,' ',M,' ',D,' ',W);
+  WriteLn(DecodeDateFully(EncodeDate(2023,2,28),Y,M,D,W),' ',Y,' ',M,' ',D,' ',W);
+  if FileAge('.',T) or (FileAge('.') <> -1) then Halt(1);
+  if not FileAge(ParamStr(0),T) then Halt(2);
+  WriteLn(T = FileDateToDateTime(FileAge(ParamStr(0))),' ',FileAge(ParamStr(0)+'.missing',T,False))
+end.
+""", """TRUE 32 40
+0 FALSE TRUE
+4 FALSE TRUE
+TRUE 2024 2 29 5
+FALSE 2023 2 28 3
+TRUE FALSE
+""")
+
+
 def test_rectangles(compiler, work):
     check(compiler, work, """
 program Rectangles;

@@ -20,6 +20,7 @@ type
   TThreadHandle = TThreadID;
   TThreadFunc = function(Parameter: Pointer): PtrInt;
   PRTLEvent = type Pointer;
+  PMethod = ^TMethod;
   TMethod = record
     Code: CodePointer;
     Data: Pointer

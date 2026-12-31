@@ -152,7 +152,9 @@ type
   TEventType = (etCustom,etInfo,etWarning,etError,etDebug);
   TEventTypes = set of TEventType;
   TReplaceFlag = (rfReplaceAll, rfIgnoreCase);
+  {$push}{$packset 4}
   TReplaceFlags = set of TReplaceFlag;
+  {$pop}
   TShortIntHelper = record helper for ShortInt
     function ToString: string; overload;
     class function ToString(const Value: ShortInt): string; static; overload;
@@ -427,6 +429,9 @@ function WideLowerCase(const S: WideString): WideString; external name 'ps_wide_
 function WideUpperCase(const S: WideString): WideString; external name 'ps_wide_upper';
 function UnicodeUpperCase(const S: UnicodeString): UnicodeString; external name 'ps_wide_upper';
 function UnicodeLowerCase(const S: UnicodeString): UnicodeString; external name 'ps_wide_lower';
+function WideCompareText(const A,B: WideString): Integer;
+function WideSameText(const A,B: WideString): Boolean;
+function WideSameStr(const A,B: WideString): Boolean;
 function WideCompareStr(const A,B: WideString): Integer; external name 'ps_wide_compare';
 function AnsiLowerCase(const S: string): string;
 function AnsiUpperCase(const S: string): string;
@@ -514,7 +519,8 @@ function FileWrite(Handle: THandle; const Buffer; Count: Integer): Integer; exte
 function FileSeek(Handle: THandle; Offset: Int64; Origin: Integer): Int64; external name 'ps_file_seek';
 function FileSetDate(Handle: THandle; Age: Int64): Integer; overload; external name 'ps_file_set_handle_date';
 function FileSetDate(const Name: string; Age: Int64): Integer; overload; external name 'ps_file_set_date';
-function FileAge(const Name: string): Int64; external name 'ps_file_age';
+function FileAge(const Name: string): Int64; overload; external name 'ps_file_age';
+function FileAge(const Name: string; out Value: TDateTime; FollowLink: Boolean = True): Boolean; overload;
 function FileExists(const Name: string): Boolean; external name 'ps_file_exists';
 function RenameFile(const OldName,NewName: string): Boolean; external name 'ps_rename_file';
 function DeleteFile(const Name: string): Boolean; external name 'ps_delete_file';
@@ -569,6 +575,7 @@ procedure ReplaceDate(var Value: TDateTime; const NewDate: TDateTime);
 procedure ReplaceTime(var Value: TDateTime; NewTime: TDateTime);
 procedure IncAMonth(var Year,Month,Day: Word; Count: Integer = 1);
 function IncMonth(const Value: TDateTime; Count: Integer = 1): TDateTime;
+function DecodeDateFully(const Value: TDateTime; out Year,Month,Day,DOW: Word): Boolean;
 procedure DecodeDate(Value: TDateTime; out Year,Month,Day: Word); external name 'ps_decode_date';
 procedure DecodeTime(Value: TDateTime; out Hour,Minute,Second,MS: Word); external name 'ps_decode_time';
 function DayOfWeek(Value: TDateTime): Word; external name 'ps_day_of_week';
@@ -1457,8 +1464,14 @@ function StrPas(P: PWideChar): UnicodeString;
 begin Result := P end;
 function AnsiCompareStr(const A,B: string): Integer;
 begin Result := CompareStr(A,B) end;
+function WideCompareText(const A,B: WideString): Integer;
+begin Result := WideCompareStr(WideUpperCase(A),WideUpperCase(B)) end;
+function WideSameText(const A,B: WideString): Boolean;
+begin Result := WideCompareText(A,B) = 0 end;
+function WideSameStr(const A,B: WideString): Boolean;
+begin Result := WideCompareStr(A,B) = 0 end;
 function AnsiCompareText(const A,B: string): Integer;
-begin Result := WideCompareStr(WideUpperCase(WideString(A)),WideUpperCase(WideString(B))) end;
+begin Result := WideCompareText(WideString(A),WideString(B)) end;
 function AnsiSameStr(const A,B: string): Boolean;
 begin Result := A = B end;
 function AnsiSameText(const A,B: string): Boolean;
@@ -2303,6 +2316,19 @@ begin
 end;
 function TimeStampToMSecs(const Value: TTimeStamp): Comp;
 begin Result := Int64(Value.Date)*MSecsPerDay + Value.Time end;
+function TryFileAge(const Name: string; out Stamp: Int64; FollowLink: Boolean): Boolean; external name 'ps_try_file_age';
+function FileAge(const Name: string; out Value: TDateTime; FollowLink: Boolean): Boolean;
+var Stamp: Int64;
+begin
+  Result := TryFileAge(Name,Stamp,FollowLink);
+  if Result then Value := FileDateToDateTime(Stamp)
+end;
+function DecodeDateFully(const Value: TDateTime; out Year,Month,Day,DOW: Word): Boolean;
+begin
+  DecodeDate(Value,Year,Month,Day);
+  DOW := DayOfWeek(Value);
+  Result := IsLeapYear(Year)
+end;
 function FileDateToDateTime(FileDate: Int64): TDateTime;
 begin Result := LocalTimestamp(FileDate,False) end;
 function DateTimeToFileDate(Value: TDateTime): Int64;

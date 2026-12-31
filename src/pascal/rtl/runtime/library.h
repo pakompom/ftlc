@@ -414,9 +414,15 @@ PS_RTL bool ps_directory_exists(const PsStr& path) {
     struct stat s;
     return stat(path.data(),&s)==0 && S_ISDIR(s.st_mode);
 }
-PS_RTL int64_t ps_file_age(const PsStr& path) {
+PS_RTL bool ps_try_file_age(const PsStr& path,int64_t& stamp,bool follow) {
     struct stat s;
-    return stat(path.data(),&s)==0 && !S_ISDIR(s.st_mode) ? s.st_mtime : -1;
+    if ((follow ? stat(path.data(),&s) : lstat(path.data(),&s)) != 0 || S_ISDIR(s.st_mode)) return false;
+    stamp = s.st_mtime;
+    return true;
+}
+PS_RTL int64_t ps_file_age(const PsStr& path) {
+    int64_t stamp;
+    return ps_try_file_age(path,stamp,true) ? stamp : -1;
 }
 PS_RTL int ps_file_set_date(const PsStr& path, int64_t age) {
     timespec times[2] = {{age,0},{age,0}};
