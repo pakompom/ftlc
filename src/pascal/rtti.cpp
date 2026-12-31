@@ -218,7 +218,7 @@ struct Describer {
 enum { Field, Static, Virtual, Constant };
 struct Access { int kind; String value; };
 
-static Access access(Compiler& c, const Symbol::Accessor& a) {
+static Access access(Compiler& c, const Property::Accessor& a) {
     if (a.empty()) return {Constant, "0"};
     if (Routine* r = a.path.back()->routine) {
         if (r->slot >= 0) return {Virtual, std::to_string(r->slot)};
@@ -337,11 +337,12 @@ String Compiler::class_info(Type* t, const String& linkage) {
     for (usize i = 0; i < all.size(); ++i) {
         Symbol* s = all[i];
         if (s->scope->owner != t) continue;
-        const auto& streaming = *s->streaming;
-        auto get = access(*this, s->reader), set = access(*this, s->writer), stored = access(*this, streaming.stored);
+        const auto& spec = *s->property;
+        const auto& streaming = spec.streaming;
+        auto get = access(*this, spec.reader), set = access(*this, spec.writer), stored = access(*this, streaming.stored);
         if (streaming.stored.empty()) stored.value = streaming.always ? "1" : "0";
-        int procs = get.kind | set.kind << 2 | stored.kind << 4 | (s->fixed_index ? 64 : 0);
-        String name = s->at->spelling(), index = s->fixed_index ? std::to_string(i32(s->fixed_index->value)) : "0";
+        int procs = get.kind | set.kind << 2 | stored.kind << 4 | (spec.fixed_index ? 64 : 0);
+        String name = s->at->spelling(), index = spec.fixed_index ? std::to_string(i32(spec.fixed_index->value)) : "0";
         i32 none = s->type->str() || (s->type->real() && !s->type->currency) ? 0 : INT32_MIN;
         String item = t->tag + "_p" + std::to_string(own++);
         out += linkage + "PsProperty<" + std::to_string(name.size() + 1) + "> " + item + "={" + type_cell(s->type) + "," + get.value + "," +

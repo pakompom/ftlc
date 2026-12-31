@@ -242,7 +242,7 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
     if (owner->kind == Kind::Record && base.readonly) e.readonly = true;
     if (base.is_type || owner->kind == Kind::ClassRef) {
         if (sym->role == Role::Field) error(*at, "instance field requires an object");
-        if (sym->role == Role::Property && !sym->class_member) error(*at, "instance property requires an object");
+        if (sym->role == Role::Property && !sym->property->class_member) error(*at, "instance property requires an object");
     }
     if (sym->role == Role::Field) {
         if (e.receiver_value && (owner->observable() || (owner->managed && holds_address(e.type))))
@@ -258,10 +258,12 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
     return e;
 }
 
-static Expr property(Parser& p, Expr e, const Symbol::Accessor& accessor, bool write, Expr* value = nullptr) {
-    if (accessor.empty()) p.fail(write ? "property is read-only" : "property is write-only");
+static Expr property(Parser& p, Expr e, Expr* value = nullptr) {
+    const auto& spec = *e.sym->property;
+    const auto& accessor = value ? spec.writer : spec.reader;
+    if (accessor.empty()) p.fail(value ? "property is read-only" : "property is write-only");
     At at = e.origin ? e.origin : p.pos;
-    if (e.rest->items.size() != e.sym->indices.size()) error(*at, "wrong number of property indices");
+    if (e.rest->items.size() != spec.indices.size()) error(*at, "wrong number of property indices");
     // Resolve inherited accessors in the declaring type to avoid shadowing.
     Type* declaring = accessor.owner;
     Expr dest(declaring, e.rest->receiver, !e.receiver_value);
@@ -274,7 +276,7 @@ static Expr property(Parser& p, Expr e, const Symbol::Accessor& accessor, bool w
     if (dest.sym && dest.sym->role == Role::Routine) {
         dest.bound_routine = true;
         // Pass the fixed index after explicit indices and before the setter value.
-        if (e.sym->fixed_index) e.rest.edit().items.push_back(*e.sym->fixed_index);
+        if (spec.fixed_index) e.rest.edit().items.push_back(*spec.fixed_index);
         if (value) e.rest.edit().items.push_back(*value);
         return p.call(std::move(dest), std::move(e.rest.edit().items));
     }
@@ -971,12 +973,12 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
         }
         bool routine = e.sym && (e.sym->role == Role::Routine || e.sym->role == Role::Intrinsic);
         if (e.sym && e.sym->role == Role::Property) {
-            if (!e.sym->indices.empty()) {
+            if (!e.sym->property->indices.empty()) {
                 expect("[");
                 e.rest.edit().items = expr::arguments(*this, "]");
             }
             if (is(":=")) return e;
-            e = expr::property(*this, e, e.sym->reader, false);
+            e = expr::property(*this, std::move(e));
             e.property_field = e.lvalue;
             e.lvalue = false;
             continue;
@@ -1099,7 +1101,7 @@ Code Compiler::read_property(Type* owner, Code self, Symbol* prop, Type* as) {
     e.owner = owner;
     e.rest.edit().receiver = self;
     e.origin = prop->at;
-    return p.scheduled(p.convert(expr::property(p, std::move(e), prop->reader, false), as).code);
+    return p.scheduled(p.convert(expr::property(p, std::move(e)), as).code);
 }
 
 Expr Parser::expression(int min_precedence, Type* expected, Designator context) {
@@ -1150,10 +1152,10 @@ static bool within_variable(const Expr& e) {
 Assignment Parser::assignment(Expr dest, Expr value) {
     At target = dest.origin ? dest.origin : pos;
     if (dest.readonly) error(*target, "cannot modify a read-only value");
-    if (dest.sym && dest.sym->role == Role::Property && dest.sym->writer.empty())
-        error(*target, "property is read-only", dest.sym->at, "property declared here");
     if (dest.sym && dest.sym->role == Role::Property) {
-        auto setter = expr::property(*this, dest, dest.sym->writer, true, &value);
+        if (dest.sym->property->writer.empty())
+            error(*target, "property is read-only", dest.sym->at, "property declared here");
+        auto setter = expr::property(*this, dest, &value);
         return {Assignment::Setter, std::move(dest), std::move(setter)};
     }
     if (dest.writable_bits()) {

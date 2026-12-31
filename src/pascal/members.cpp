@@ -95,24 +95,26 @@ static void variant_fields(Parser& p, Type* t, int arm, StringView terminator) {
 }
 
 static bool property_method(Routine* method, Symbol* prop, bool write) {
+    const auto& spec = *prop->property;
     if (method->constructor || method->destructor) return false;
-    if (prop->class_member ? !method->class_method || method->is_virtual : method->is_static) return false;
+    if (spec.class_member ? !method->class_method || method->is_virtual : method->is_static) return false;
     if (write ? method->result->kind != Kind::Void : !same_storage(method->result, prop->type)) return false;
-    usize n = prop->indices.size() + (prop->fixed_index ? 1 : 0) + usize(write);
+    usize n = spec.indices.size() + (spec.fixed_index ? 1 : 0) + usize(write);
     auto& params = method->params;
     if (params.size() < n || (params.size() > n && !params[n].def)) return false;
     for (usize i = 0; i < n; ++i) {
-        const Param* index = i < prop->indices.size() ? &prop->indices[i] : nullptr;
+        const Param* index = i < spec.indices.size() ? &spec.indices[i] : nullptr;
         auto pass = [](Pass v) { return v == Pass::Const ? Pass::Value : v; };
         if (pass(params[i].pass) != (index ? pass(index->pass) : Pass::Value)) return false;
         Type* type = index ? index->type : prop->type;
-        if (i == prop->indices.size() && prop->fixed_index) type = prop->fixed_index->type;
+        if (i == spec.indices.size() && spec.fixed_index) type = spec.fixed_index->type;
         if (!same_storage(params[i].type, type)) return false;
     }
     return true;
 }
 
 static Vec<Symbol*> property_path(Parser& p, Type* owner, Symbol* prop, bool write) {
+    const auto& spec = *prop->property;
     Vec<Symbol*> path;
     Type* receiver = owner;
     for (;;) {
@@ -132,12 +134,12 @@ static Vec<Symbol*> property_path(Parser& p, Type* owner, Symbol* prop, bool wri
             error(*id, "incompatible property accessor '" + id->spelling() + "'", sym->at, "method declared here");
         }
         bool shared = sym->role == Role::Var && path.empty();
-        if (!shared && (sym->role != Role::Field || (prop->class_member && path.empty())))
-            error(*id, prop->class_member ? "expected a class variable or class method for property access"
+        if (!shared && (sym->role != Role::Field || (spec.class_member && path.empty())))
+            error(*id, spec.class_member ? "expected a class variable or class method for property access"
                                           : "expected a field or method for property access");
         path.push_back(sym);
         if (!p.take(".")) {
-            if (!prop->indices.empty() || !same_storage(sym->type, prop->type))
+            if (!spec.indices.empty() || !same_storage(sym->type, prop->type))
                 error(*id, "incompatible property field '" + id->spelling() + "'", sym->at, "field declared here");
             return path;
         }
@@ -152,17 +154,18 @@ static void property(Parser& p, Type* t, bool class_member) {
     if (p.take("[")) indices = p.parameters("]");
     for (const Param& index : indices)
         if (index.def) error(*index.at, "property index cannot have a default value");
-    Symbol* inherited = nullptr;
+    const Property* inherited = nullptr;
     Type* type;
     Unique<Stored> fixed;
     if (indices.empty() && !p.is(":") && t->kind == Kind::Class && t->base) {
-        inherited = p.scope->visible_member(t->base, id->text());
-        if (!inherited) {
+        Symbol* parent = p.scope->visible_member(t->base, id->text());
+        if (!parent) {
             if (auto* hidden = t->base->member(id->text())) p.scope->require_access(hidden, id, t, t->base);
         }
-        if (!inherited || inherited->role != Role::Property)
+        if (!parent || !parent->property)
             error(*id, "no inherited property '" + id->spelling() + "'");
-        type = inherited->type;
+        type = parent->type;
+        inherited = parent->property.get();
         indices = inherited->indices;
         if (inherited->fixed_index) fixed = std::make_unique<Stored>(*inherited->fixed_index);
     } else {
@@ -182,36 +185,37 @@ static void property(Parser& p, Type* t, bool class_member) {
         fixed = std::make_unique<Stored>(std::move(value));
     }
     Symbol* prop = p.c.define(t->members, id, Role::Property, type);
-    prop->class_member = class_member;
+    auto& spec = *prop->property;
+    spec.class_member = class_member;
     // Delphi excludes properties of enum types without RTTI from the published list.
     if (prop->visibility == Visibility::Published && t->kind == Kind::Class && !class_member &&
         !(id->mode.delphi && type->kind == Kind::Enum && !rtti::publishable(type))) t->published.push_back(prop);
-    prop->indices = std::move(indices);
-    prop->fixed_index = std::move(fixed);
+    spec.indices = std::move(indices);
+    spec.fixed_index = std::move(fixed);
     if (inherited) {
-        prop->reader = inherited->reader;
-        prop->writer = inherited->writer;
+        spec.reader = inherited->reader;
+        spec.writer = inherited->writer;
+        spec.streaming = inherited->streaming;
     }
-    if (p.take("read")) prop->reader = {t, property_path(p, t, prop, false)};
-    if (p.take("write")) prop->writer = {t, property_path(p, t, prop, true)};
-    if (prop->reader.empty() && prop->writer.empty()) p.fail("expected property accessor");
+    if (p.take("read")) spec.reader = {t, property_path(p, t, prop, false)};
+    if (p.take("write")) spec.writer = {t, property_path(p, t, prop, true)};
+    if (spec.reader.empty() && spec.writer.empty()) p.fail("expected property accessor");
     // These directives control property streaming only.
-    if (class_member && (p.is("stored") || p.is("default") || p.is("nodefault")) )
+    if (class_member && (p.is("stored") || p.is("default") || p.is("nodefault")))
         p.fail("a class property has no streaming metadata");
-    auto streaming = std::make_shared<Symbol::Streaming>();
-    if (inherited && inherited->streaming) *streaming = *inherited->streaming;
+    auto& streaming = spec.streaming;
     if (p.take("stored")) {
         At at = p.pos;
-        streaming->stored = {};
-        streaming->always = !p.is("false");
+        streaming.stored = {};
+        streaming.always = !p.is("false");
         if (!p.take("true") && !p.take("false")) {
-            streaming->stored.owner = t;
+            streaming.stored.owner = t;
             Type* receiver = t;
             do {
                 At name = p.ident();
                 Symbol* sym = p.scope->visible_member(receiver, name->text());
                 if (!sym) p.scope->unknown(name, receiver);
-                streaming->stored.path.push_back(sym);
+                streaming.stored.path.push_back(sym);
                 Type* result = sym->routine ? sym->routine->result : sym->type;
                 if (!p.is(".") && result->kind != Kind::Bool) error(*at, "stored requires a Boolean member");
                 receiver = result;
@@ -220,7 +224,7 @@ static void property(Parser& p, Type* t, bool class_member) {
     }
     if (p.take("default")) {
         At at = p.pos;
-        if (!prop->indices.empty() || !(type->ordinal() || (type->kind == Kind::Set && type->bytes <= 4)))
+        if (!spec.indices.empty() || !(type->ordinal() || (type->kind == Kind::Set && type->bytes <= 4)))
             error(*at, "property cannot have a default value");
         Expr value = p.constant_value(type);
         if (value.constant && (value.value < INT32_MIN || value.value > i64(UINT32_MAX)))
@@ -228,21 +232,20 @@ static void property(Parser& p, Type* t, bool class_member) {
         value = p.convert(std::move(value), type);
         u32 bits = 0;
         for (usize i = 0; type->kind == Kind::Set && i < 4 && i < value.text.size(); ++i) bits |= u32(u8(value.text[i])) << (8 * i);
-        streaming->initial = type->kind == Kind::Set ? i32(bits) : i32(value.value);
-    } else if (p.take("nodefault")) streaming->initial.reset();
-    prop->streaming = std::move(streaming);
-    if (p.scope->visibility == Visibility::Published && !class_member && (!prop->indices.empty() || (!rtti::publishable(type) && !(id->mode.delphi && type->kind == Kind::Enum))))
+        streaming.initial = type->kind == Kind::Set ? i32(bits) : i32(value.value);
+    } else if (p.take("nodefault")) streaming.initial.reset();
+    if (p.scope->visibility == Visibility::Published && !class_member && (!spec.indices.empty() || (!rtti::publishable(type) && !(id->mode.delphi && type->kind == Kind::Enum))))
         error(*id, "a property of type '" + display_type(type) + "' cannot be published");
     if (t->kind == Kind::Class && !class_member && p.take("implements")) implements(p, t, prop);
     p.expect(";");
     if (p.take("default")) {
-        if (prop->indices.empty()) error(*id, "default property must be indexed");
+        if (spec.indices.empty()) error(*id, "default property must be indexed");
         if (t->default_prop) error(*id, "duplicate default property", t->default_prop->at, "first default property");
-        prop->default_property = true;
+        spec.default_property = true;
         t->default_prop = prop;
         p.expect(";");
     } else if (inherited && inherited->default_property && !t->default_prop) {
-        prop->default_property = true;
+        spec.default_property = true;
         t->default_prop = prop;
     }
     while (hint(p, prop)) {

@@ -58,10 +58,11 @@ bool method_resolution(Parser& p, Type* t) {
 
 // "property P: IFoo read F implements IFoo;"
 void implements(Parser& p, Type* t, Symbol* prop) {
+    const auto& spec = *prop->property;
     do {
         At at = p.pos;
         Type* iface = listed_interface(p, t);
-        if (prop->reader.empty() || !prop->indices.empty() || prop->fixed_index)
+        if (spec.reader.empty() || !spec.indices.empty() || spec.fixed_index)
             error(*at, "a property that implements an interface must be readable and have no index");
         if (!inherits(prop->type, iface))
             error(*at, "type '" + display_type(prop->type) + "' does not implement '" + display_type(iface) + "'");

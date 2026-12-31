@@ -206,6 +206,26 @@ struct DefaultArgument {
     Stored source, value;
 };
 
+struct Property {
+    // Track access rights per accessor because subclasses can override either one.
+    struct Accessor {
+        Type* owner = nullptr;
+        Vec<Symbol*> path;
+        bool empty() const { return path.empty(); }
+    };
+    Accessor reader, writer;
+    // Published property metadata for streaming.
+    struct Streaming {
+        Accessor stored;
+        bool always = true; // constant stored flag when no accessor is present
+        Optional<i32> initial;
+    } streaming;
+    Vec<Param> indices;
+    Unique<Stored> fixed_index; // index directive, independent of explicit [] parameters
+    bool default_property = false;
+    bool class_member = false; // usable without an instance
+};
+
 struct Symbol {
     At at = nullptr;
     At deprecated = nullptr; // directive or its optional message, local to this name
@@ -234,25 +254,9 @@ struct Symbol {
     bool threadvar = false, typed_const = false, readonly = false;
     Visibility visibility = Visibility::Public;
     String external_name, library;
-    // Track access rights per accessor because subclasses can override either one.
-    struct Accessor {
-        Type* owner = nullptr;
-        Vec<Symbol*> path;
-        bool empty() const { return path.empty(); }
-    };
-    Accessor reader, writer;
-    // Published property metadata for streaming.
-    struct Streaming {
-        Accessor stored;
-        bool always = true; // constant stored flag when no accessor is present
-        Optional<i32> initial;
-    };
-    Shared<const Streaming> streaming;
-    Vec<Param> indices;
-    Unique<Stored> fixed_index; // index directive, independent of explicit [] parameters
-    bool default_property = false, extends_overloads = false;
+    Unique<Property> property;
+    bool extends_overloads = false;
     int variant = -1; // index into the type's arms, -1 for regular fields
-    bool class_member = false; // class property, usable without an instance
     // Static members of local types have global storage, outside the routine's frame.
     Routine* frame() const;
 };

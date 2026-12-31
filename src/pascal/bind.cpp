@@ -350,6 +350,7 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
         else sym->cpp = fresh(role == Role::Field ? "f" : "v");
     }
     sym->role = role;
+    if (role == Role::Property) sym->property = std::make_unique<Property>();
     sym->type = t;
     sym->scope = s;
     sym->visibility = s->visibility;

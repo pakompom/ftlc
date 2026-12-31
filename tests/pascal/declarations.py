@@ -932,9 +932,10 @@ type
   TCounter = record
     Value: Integer;
     procedure Add(N: Integer);
+    property Count: Integer read Value write Value;
   end;
   TNamed = record Tag: Integer; contains Child: TCounter end;
-  TAlias = record Item: TNamed; contains alias Item end;
+  TAlias = record Item: TNamed; contains alias Item; end;
   TAnonymous = record Leading: Integer; contains TCounter end;
   TUnion = record
     case Boolean of
@@ -945,10 +946,10 @@ procedure TCounter.Add(N: Integer);
 begin Inc(Value, N) end;
 var A: TAlias; B: TAnonymous; C: TUnion;
 begin
-  A.Tag := 10; A.Add(20); A.Value := A.Value + 2;
+  A.Tag := 10; A.Add(20); A.Count := A.Count + 2;
   B.Leading := 5; B.Add(8);
   C.Add(7);
-  writeln(A.Item.Child.Value, ' ', A.Tag, ' ', B.Leading, ' ', B.Value, ' ', C.Raw);
+  writeln(A.Item.Child.Value, ' ', A.Tag, ' ', B.Leading, ' ', B.Count, ' ', C.Raw);
   writeln(SizeOf(A), ' ', SizeOf(B), ' ', SizeOf(C))
 end.
 """, "22 10 5 8 7\n8 8 4\n")
