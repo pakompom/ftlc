@@ -10,10 +10,17 @@ type
   public
     class procedure Sort<T>(var Values: array of T); overload; static;
     class procedure Sort<T>(var Values: array of T; const Comparer: IComparer<T>); overload; static;
-    class procedure Sort<T>(var Values: array of T; const Comparer: IComparer<T>; Index, Count: Integer); overload; static;
+    class procedure Sort<T>(var Values: array of T; const Comparer: IComparer<T>; Index, Count: SizeInt); overload; static;
     class function BinarySearch<T>(const Values: array of T; const Item: T; out FoundIndex: Integer): Boolean; overload; static;
     class function BinarySearch<T>(const Values: array of T; const Item: T; out FoundIndex: Integer;
       const Comparer: IComparer<T>): Boolean; overload; static;
+  end;
+
+  TArrayHelper<T> = class
+  public
+    class procedure Sort(var Values: array of T); overload; static;
+    class procedure Sort(var Values: array of T; const Comparer: IComparer<T>); overload; static;
+    class procedure Sort(var Values: array of T; const Comparer: IComparer<T>; Index, Count: SizeInt); overload; static;
   end;
 
   TEnumerator<T> = class
@@ -277,9 +284,10 @@ begin raise EListError.Create('Item not found') end;
 procedure FreeItem(const Item);
 begin TObject(Item).Free end;
 
-class procedure TArray.Sort<T>(var Values: array of T; const Comparer: IComparer<T>; Index, Count: Integer);
-var I, J, Low, High: Integer; Pivot, Item: T;
+class procedure TArray.Sort<T>(var Values: array of T; const Comparer: IComparer<T>; Index, Count: SizeInt);
+var I, J, Low, High: SizeInt; Pivot, Item: T;
 begin
+  if (Index < 0) or (Index > Length(Values)) or (Count < 0) or (Count > Length(Values)-Index) then IndexError;
   Low := Index;
   High := Index + Count - 1;
   // Recurse on the smaller partition to bound stack depth.
@@ -322,6 +330,13 @@ class procedure TArray.Sort<T>(var Values: array of T; const Comparer: IComparer
 begin Sort<T>(Values, Comparer, 0, Length(Values)) end;
 class procedure TArray.Sort<T>(var Values: array of T);
 begin Sort<T>(Values, TComparer<T>.Default, 0, Length(Values)) end;
+
+class procedure TArrayHelper<T>.Sort(var Values: array of T);
+begin TArray.Sort<T>(Values) end;
+class procedure TArrayHelper<T>.Sort(var Values: array of T; const Comparer: IComparer<T>);
+begin TArray.Sort<T>(Values,Comparer) end;
+class procedure TArrayHelper<T>.Sort(var Values: array of T; const Comparer: IComparer<T>; Index, Count: SizeInt);
+begin TArray.Sort<T>(Values,Comparer,Index,Count) end;
 
 function Search<T>(const Values: array of T; Count: Integer; const Item: T; out FoundIndex: Integer; const Comparer: IComparer<T>): Boolean;
 var Low, High, Middle, Order: Integer;

@@ -245,3 +245,32 @@ end.
 """
     for flags in BOTH:
         check(compiler, work, source, "-2 2 TRUE TRUE\n-4-3-1\n-6-8 2 TRUE 1\n-5-7-9\n", flags=flags)
+
+
+def test_array_helper_sort(compiler, work):
+    source = """
+program SortArrays;
+{$mode objfpc}{$H+}
+{$modeswitch classicprocvars+}
+{$modeswitch pointertoprocvar+}
+{$typedaddress on}
+uses Generics.Collections, Generics.Defaults;
+type TItems = array of ShortString;
+var V: TItems; I: Integer; A: array[-2..1] of Integer;
+begin
+  SetLength(V,16);
+  for I := 0 to High(V) do V[I] := Chr(Ord('p') - I);
+  V[6] := 'Jelly';
+  specialize TArrayHelper<ShortString>.Sort(V,
+    specialize TComparer<ShortString>.Construct(@ShortCompareText));
+  for I := 0 to High(V) do Write(V[I]);
+  WriteLn;
+  A[-2] := 4; A[-1] := 3; A[0] := 2; A[1] := 1;
+  specialize TArrayHelper<Integer>.Sort(A,specialize TComparer<Integer>.Default,1,2);
+  WriteLn(A[-2],A[-1],A[0],A[1]);
+  specialize TArrayHelper<Integer>.Sort(A);
+  WriteLn(A[-2],A[-1],A[0],A[1])
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "abcdefghiJellyklmnop\n4231\n1234\n", flags=flags)
