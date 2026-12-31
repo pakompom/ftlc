@@ -490,25 +490,37 @@ struct Jam {
                 if (P2) add_operand(q, m.get(p->ops[1 - from_i]));
                 m.set(p, q);
             }
-        for (ValueMap& m : at)
-            for (Inst* i : Lt->insts)
-                if (i->op != Op::Phi && i != kn && i != Lt->terminator() && i != Lt->terminator()->ops[0]) {
-                    Inst* c = clone_mapped(f, i, L2, m);
-                    if (store_at && (i->op == Op::Store || (i->op == Op::Load && i->ops[0] == stored_to)))
-                        set_operand(c, 0,
-                            IRBuilder(f).before(c).make(Op::Add, Ty::I64, {store_at, IRBuilder(f).entry_const(Ty::I64, stored / 4 * (&m - &m1))}));
-                }
         Inst* k22 = l2b.make(Op::Add, kt, {k2, l2b.constant(kt, factor)});
         k22->nsw = kn->nsw;
         touch(k22);
+        // A full group takes every original back edge except possibly the last.
+        // Preserve the comparison if it also contributes to a stored value.
+        Inst* test = Lt->terminator()->ops[0];
+        Inst* more = nullptr;
+        if (any_of(Lt->insts, [&](const Inst* i) { return i != Lt->terminator() && contains(i->ops, test); })) {
+            Inst* yes = l2b.constant(Ty::I32, 1);
+            for (auto& m : at) m.set(test, yes);
+            more = l2b.cmp(Op::Slt, k22, K);
+            at.back().set(test, more);
+        }
+        for (int u = 0; u < factor; ++u) {
+            ValueMap& m = at[u];
+            m.set(kn, u + 1 < factor ? at[u + 1].get(k) : k22);
+            for (Inst* i : Lt->insts) {
+                if (i->op == Op::Phi || i == kn || i == test || i == Lt->terminator()) continue;
+                Inst* c = clone_mapped(f, i, L2, m);
+                if (store_at && (i->op == Op::Store || (i->op == Op::Load && i->ops[0] == stored_to)))
+                    set_operand(c, 0, IRBuilder(f).before(c).offset(store_at, stored / 4 * u));
+            }
+        }
         Inst* c2 = l2b.make(Op::Slt, Ty::I32, {k22, kl});
         l2b.make(Op::CondBr, Ty::None, {c2});
         L2->succs = {H2, R};
         set_operands(k2, {k0, k22});
         R->preds = {L2};
         IRBuilder rb(f, R);
-        Inst* c3 = rb.make(Op::Slt, Ty::I32, {k22, K});
-        rb.make(Op::CondBr, Ty::None, {c3});
+        if (!more) more = rb.cmp(Op::Slt, k22, K);
+        rb.make(Op::CondBr, Ty::None, {more});
         R->succs = {H, E};
         H->preds.push_back(R);
         add_operand(k, k22);
