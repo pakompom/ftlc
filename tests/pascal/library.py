@@ -72,6 +72,20 @@ end.
 """, "ok\n")
 
 
+def test_system_codepoints_and_errors(compiler, work):
+    check(compiler, work, """
+program Codes;
+var Chars: UCS4String; P: PUCS4Char;
+begin
+  SetLength(Chars, 2);
+  P := @Chars[1];
+  P^ := High(UCS4Char);
+  WriteLn(SizeOf(P^), ' ', Chars[1], ' ', SizeOf(TRuntimeError));
+  WriteLn(RuntimeErrorExitCodes[reRangeError], ' ', RuntimeErrorExitCodes[reCodesetConversion])
+end.
+""", "4 1114111 4\n201 234\n")
+
+
 def test_conversion(compiler, work):
     check(compiler, work, """
 program Conversion;

@@ -216,6 +216,9 @@ type
   CodePtrUInt = PtrUInt;
   PPAnsiChar = ^PAnsiChar;
   PPWideChar = ^PWideChar;
+  UCS4Char = 0..$10FFFF;
+  PUCS4Char = ^UCS4Char;
+  UCS4String = array of UCS4Char;
   PPByte = ^PByte;
   PBoolean8 = ^Boolean;
   PNativeInt = ^NativeInt;
@@ -223,7 +226,18 @@ type
   HMODULE = PtrInt;
   TExitCode = LongInt;
   TTextLineBreakStyle = (tlbsLF, tlbsCRLF, tlbsCR);
+  {$push}{$packenum 4}
+  TRuntimeError = (reNone, reOutOfMemory, reInvalidPtr, reDivByZero, reRangeError,
+    reIntOverflow, reInvalidOp, reZeroDivide, reOverflow, reUnderflow, reInvalidCast,
+    reAccessViolation, rePrivInstruction, reControlBreak, reStackOverflow, reVarTypeCast,
+    reVarInvalidOp, reVarDispatch, reVarArrayCreate, reVarNotArray, reVarArrayBounds,
+    reAssertionFailed, reExternalException, reIntfCastError, reSafeCallError, reQuit,
+    reCodesetConversion, reNoDynLibsSupport, reThreadError);
+  {$pop}
 const
+  RuntimeErrorExitCodes: array[TRuntimeError] of Byte = (
+    0, 203, 204, 200, 201, 215, 207, 200, 205, 206, 219, 216, 218, 217, 202, 220,
+    221, 222, 223, 224, 225, 227, 212, 228, 229, 233, 234, 235, 236);
   sLineBreak = LineEnding;
   DefaultTextLineBreakStyle: TTextLineBreakStyle = tlbsLF;
   AllowDirectorySeparators: set of AnsiChar = ['/','\'];
@@ -388,6 +402,7 @@ function Utf8ToUnicode(Dest: PWideChar; Size: SizeUInt; Source: PAnsiChar; Count
 function StringToWideChar(const S: AnsiString; Dest: PWideChar; Size: SizeInt): PWideChar;
 function WideCharLenToString(S: PWideChar; Count: SizeInt): UnicodeString;
 
+procedure Error(Reason: TRuntimeError); noreturn;
 procedure RunError(Code: Word); overload; noreturn;
 procedure RunError; overload; noreturn;
 procedure Assign(out F: Text; const Name: AnsiString); overload;
@@ -644,6 +659,8 @@ end;
 function WideCharLenToString(S: PWideChar; Count: SizeInt): UnicodeString;
 begin SetString(Result, S, Count) end;
 
+procedure Error(Reason: TRuntimeError);
+begin RunError(RuntimeErrorExitCodes[Reason]) end;
 procedure RunError(Code: Word);
 begin
   ErrorCode := Code;
