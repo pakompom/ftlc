@@ -6,6 +6,17 @@ from pascal.support import check
 from separate_support import macos
 
 
+def test_transitive_unit_path(compiler, work):
+    source = "program Main; uses Reader, Data in 'dir/Data.pas'; begin WriteLn(N, ' ', Data.X) end."
+    files = {
+        "Reader.pas": "unit Reader; interface uses Data; const N=Data.X+1; implementation end.",
+        "Data.pas": "unit Data; interface const X=99; implementation end.",
+        "dir/Data.pas": "unit Data; interface const X=41; implementation end.",
+    }
+    for flags in ([], ["--separate"]):
+        check(compiler, work, source, "42 41\n", flags=flags, files=files)
+
+
 def test_driver(compiler, work):
     check(compiler, work, """
 program Hello;

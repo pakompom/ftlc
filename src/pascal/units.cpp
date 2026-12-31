@@ -114,25 +114,39 @@ Scope* Parser::unit_qualifier(At first) {
 
 void Parser::uses() {
     if (!take("uses")) return;
+    // An earlier unit can import a later one by name. Resolve every explicit
+    // path relative to the file that supplied it before loading interfaces.
+    Vec<Pair<At, String>> imports;
+    Module& from = *scope->module;
     do {
         At at = ident();
         String name = at->text();
         while (take(".")) name += "." + ident()->text();
-        String path;
         if (take("in")) {
             if (pos->kind != TK::Text) fail("expected unit path after 'in'");
-            path = next()->text();
+            At path = next();
+            if (!c.unit_paths.contains(name) && !c.units.contains(name)) {
+                String file = c.scanner.find_unit(name, from.path, from.unit_dirs, path->text());
+                if (file.empty()) error(*at, "cannot find unit '" + name + "'");
+                c.unit_paths.emplace(name, std::move(file));
+            }
         }
+        imports.emplace_back(at, std::move(name));
+    } while (take(","));
+    expect(";");
+
+    for (auto& [at, name] : imports) {
         if (scope->unit(name) || name == "system")
             error(*at, "duplicate unit '" + name + "' in uses clause");
         Module* unit;
         auto it = c.units.find(name);
         if (it == c.units.end()) {
-            String file = c.scanner.find_unit(name, scope->module->path, scope->module->unit_dirs, path);
+            auto path = c.unit_paths.find(name);
+            String file = path != c.unit_paths.end() ? path->second : c.scanner.find_unit(name, from.path, from.unit_dirs);
             if (!file.empty()) unit = c.load(file);
             else {
                 name = library_name(name);
-                String source(path.empty() ? library_unit(name) : StringView());
+                String source(library_unit(name));
                 if (source.empty()) error(*at, "cannot find unit '" + name + "'");
                 it = c.units.find(name);
                 unit = it != c.units.end() ? it->second : c.load("<" + name + ">", source);
@@ -141,9 +155,8 @@ void Parser::uses() {
         } else unit = it->second;
         if (unit->loading) error(*at, "circular unit interface dependency on '" + name + "'");
         scope->uses.push_back(unit);
-        scope->module->dependencies.push_back(unit);
-    } while (take(","));
-    expect(";");
+        from.dependencies.push_back(unit);
+    }
 }
 
 // Keep symbol names stable across changes to the unit graph for incremental linking.

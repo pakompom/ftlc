@@ -662,6 +662,7 @@ struct Compiler : Context {
     Vec<Unique<Routine>> routines;
     Vec<Unique<Module>> modules;
     StringMap<Module*> units;
+    StringMap<String> unit_paths;
     Vec<Module*> order;
     Vec<Routine*> functions;
     bool split_units = false, import_accessors = false;
