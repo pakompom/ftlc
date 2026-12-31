@@ -34,8 +34,8 @@ Triac uses its own object format and standard libraries.
   which loops were vectorized and which calls were inlined.
 - Use `-g` for source breakpoints with GDB on [x86-64 Linux](docs/targets/x64-linux.md)
   or LLDB on [Apple silicon](docs/targets/a64-macos.md).
-- [Compile Pascal](docs/pascal.md) from a main program and its units.
-  The experimental frontend shares the optimizer and linker with C and C++.
+- [Compile Pascal](docs/pascal.md) together with C and C++ source files.
+  The experimental frontend shares the optimizer and linker with both.
 
 ## Origins and license
 

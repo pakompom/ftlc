@@ -525,7 +525,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "\tpop, as gcc does\n"},
 #if defined(FTL_NATIVE_LINK)
     {"pascal",
-     "program.pas\tcompile a Pascal program and its units together\n"
+     "program.pas\tcompile one Pascal program, optionally with C and C++ files\n"
      "\t(.pas, .pp, .p, .dpr or .lpr)\n"
      "-x pascal\ttreat a file with another extension as Pascal\n"
      "-Mdelphi\tDelphi mode (default), also -Mobjfpc and -Mfpc\n"

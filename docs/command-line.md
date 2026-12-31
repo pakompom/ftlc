@@ -208,8 +208,9 @@ triac -fsanitize=undefined main.c        # check for undefined behavior at run t
 triac -Fusrc -Fiinclude main.dpr -o app
 ```
 
-Pass the main program once. Triac follows `uses` clauses to find units.
-See [Pascal](pascal.md) for dialects, search paths and `--emit-cpp`.
+Pass one Pascal program and any [C and C++ source files](pascal.md#mixing-pascal-c-and-c).
+Triac follows `uses` clauses to find units. See [Pascal](pascal.md) for
+dialects, search paths and `--emit-cpp`.
 
 ## Warnings and diagnostics
 

@@ -1116,7 +1116,6 @@ begin if not TryStrToCurr(S,Result,Settings) then Result := Default end;
 function StrToCurrDef(const S: string; Default: Currency): Currency;
 begin Result := StrToCurrDef(S,Default,DefaultFormatSettings) end;
 
-{ An explicit index in %[index:][-][width][.precision]type resets the argument cursor. }
 function SScanf(const S, Fmt: string; const Pointers: array of Pointer): SizeInt;
 var
   I, F, First: SizeInt;
@@ -1174,6 +1173,8 @@ begin
     Inc(Result)
   end
 end;
+
+{ An explicit index in %[index:][-][width][.precision]type resets the argument cursor. }
 function Format(const Fmt: string; const Args: array of const; const Settings: TFormatSettings): string;
 var
   P, Start, Next, Width, Precision: Integer;

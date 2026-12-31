@@ -2,7 +2,7 @@
 
 Triac’s experimental Pascal frontend supports a subset
 of Delphi and Free Pascal on [Linux and Apple silicon](targets.md).
-The runtime and [library units](../src/pascal/rtl/units) are built in.
+The runtime and [core units](../src/pascal/rtl/units) are built in.
 Save this as `hello.pas` and run `triac run hello.pas`.
 
 ```pascal
@@ -15,7 +15,7 @@ end.
 
 ## Building a project
 
-Pass one main program. Triac follows its `uses` clauses and searches unit
+Pass one Pascal program. Triac follows its `uses` clauses and searches unit
 directories in command-line order. It reads `.pas`, `.pp`, `.p`, `.dpr`
 and `.lpr` files as Pascal. Use `-x pascal` for other extensions.
 
@@ -25,21 +25,51 @@ triac -Mobjfpc --separate --time main.lpr -o app
 triac -Wall -Werror -fsyntax-only main.pas
 ```
 
-- `-Mdelphi` is the default. Use `-Mobjfpc`, `-Mfpc` or a unit's `{$mode ...}`
-  directive to select dialect features. Source files use UTF-8 (`-FcUTF8`).
+- `-Mdelphi` is the default. Use `-Mobjfpc` (`-S2`), `-Mfpc` or a unit's
+  `{$mode ...}` directive to select dialect features. After selecting a mode,
+  use `-Sh` or `-Sh-` to make `string` mean `AnsiString` or `ShortString`.
+  Source files use UTF-8 (`-FcUTF8`).
 - `-Fu` adds a unit directory, `-Fi` an include directory and `-I` both.
+  Supply package sources with `-Fu` and their include files with `-Fi`.
+  Triac reads Pascal sources directly. It cannot load FPC's compiled `.ppu` files.
 - `-dNAME` and `-DNAME` define a conditional symbol. `-UNAME` removes it.
-  Names are case insensitive. Test `{$ifdef FTLPAS}` for this compiler.
+  Pascal symbols are case insensitive. Test `{$ifdef FTLPAS}` for this compiler.
 - Use [library options](command-line.md#libraries) for native dependencies.
-  The Pascal driver accepts no additional C or C++ sources. It requires
-  exception handling and cannot produce a shared library.
+  `-Fl` is equivalent to `-L`. Units can request shared libraries with
+  `{$linklib name}` and macOS frameworks with `{$linkframework name}`.
+  Pascal programs require exception handling and cannot produce a shared library.
+
+The [optional packages](../packages) are ordinary source units. From the
+repository root, use `-Fupackages/fcl-image` for `FPImage` and `FPWriteJPEG`,
+`-Fupackages/zlib` for native zlib, `-Fupackages/vorbis -lvorbisfile` for
+Vorbis bindings, or
+`-Fupackages/darwin` for the Cocoa and Core Foundation bindings on macOS.
+
+## Mixing Pascal, C and C++
+
+List C and C++ source files alongside the Pascal program in any order.
+The Pascal program supplies the entry point.
+
+```sh
+triac --separate -O3 main.lpr decoder.c renderer.cpp -o app
+```
+
+Use the C calling convention at the language boundary. For example,
+`function Width: LongInt; cdecl; external name 'width';` can call a C
+`int width(void)` or C++ `extern "C" int width(void)`. To call Pascal from
+native code, export a `cdecl` routine with `public name 'symbol'`.
+
+`-I`, `-D` and `-U` apply to both frontends. C and C++ macros retain their
+case and values. Use `-d`, `-Fu` and `-Fi` for Pascal-only settings.
 
 ## Incremental builds
 
-`--separate` caches groups of units in `<output>.ftlc/`. An unchanged build
-skips the frontend. After an edit, Triac reads declarations across the program
-and compiles only the affected groups, in parallel. `--time=json` reports
-object counts and time in the Pascal frontend.
+`--separate` caches groups of Pascal units and individual C and C++ files
+in `<output>.ftlc/`. An unchanged build skips the frontend. A native-only
+edit reuses the Pascal objects without reading the unit graph again.
+After a Pascal edit, Triac reads declarations across the program and compiles
+the affected groups in parallel. `--time=json` reports object counts and time
+in the Pascal frontend.
 
 Each group depends on its tokens and visible interfaces, so changes to
 comments or formatting alone can reuse the object. A group can also copy
@@ -58,6 +88,9 @@ are source dependencies, with no separate binary unit format.
   source branches. Library coverage varies by unit.
 - The parser defers conditions such as `{$if SizeOf(T) = 8}` until it knows
   the type. Restore any compiler switches changed inside such a branch.
+- `{$I %NAME%}` reads the uppercase environment variable. Changes to a value
+  used by a unit invalidate its cached input. The expanded value can appear
+  in the executable.
 - `{$R file.res}` embeds compiled Win32 resources from the source directory
   or a `-Fi` directory. `{$R *.res}` uses the module name and allows a missing
   file. Read resources by name or ID with `Classes.TResourceStream`.
@@ -70,6 +103,10 @@ are source dependencies, with no separate binary unit format.
 - Interface values hold the object itself. Their layout differs from Free
   Pascal's. Published property metadata requires `TypInfo`. Using `Variant`
   loads `Variants` automatically. OLE automation calls are unsupported.
+- Call `SetJmp` directly. `LongJmp` skips cleanup, so avoid jumping across
+  managed local variables or `try...finally` blocks.
+- `CaptureBacktrace` follows frame pointers. Use `-fno-omit-frame-pointer`
+  on Linux to keep frames in optimized builds.
 
 ## Inspecting generated code
 
