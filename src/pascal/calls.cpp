@@ -166,7 +166,7 @@ static Fit fit_reference(Parser& p, const Expr& arg, Type* a, Type* t) {
         return empty ? Fit(Conversion{Adapted}) : Fit();
     }
     if (a == c.b.ptr) {
-        if (delphi && t->kind == Kind::Proc && t->plain_code()) return Conversion{Adapted};
+        if (p.pos->mode.pointer_to_procvar && t->kind == Kind::Proc && t->plain_code()) return Conversion{Adapted};
         if (delphi && (t->kind == Kind::Class || t->kind == Kind::ClassRef)) return Conversion{Rebuilt};
         if (t->kind == Kind::Dynamic) return Conversion{Adapted};
         if (t->kind != Kind::Pointer) return {};

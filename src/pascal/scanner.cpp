@@ -981,7 +981,8 @@ struct State {
         mode.record_composition = false;
         mode.long_strings = mode.delphi;
         mode.pointer_math = !mode.delphi;
-        mode.auto_deref = mode.delphi;
+        mode.auto_deref = mode.pointer_to_procvar = mode.duplicate_locals = mode.delphi;
+        mode.nested_comments = mode.repeat_forward = !mode.delphi;
         mode.enum_size = mode.delphi ? 1 : 4;
         mode.pack_set = mode.delphi ? 1 : 0;
         mode.published = false;
@@ -1421,14 +1422,22 @@ struct State {
             else if (arg == "nestedprocvars") mode.nested_procvars = enabled;
             else if (arg == "implicitfunctionspecialization") mode.implicit_generics = enabled;
             else if (arg == "autoderef") mode.auto_deref = enabled;
+            else if (arg == "ansistrings") mode.long_strings = enabled;
+            else if (arg == "nestedcomments") mode.nested_comments = enabled;
+            else if (arg == "duplicatelocals") mode.duplicate_locals = enabled;
+            else if (arg == "repeatforward") mode.repeat_forward = enabled;
+            else if (arg == "pointertoprocvar") mode.pointer_to_procvar = enabled;
             else if (arg == "pointermath")
                 warn_at(Warn::Cpp, at, "unknown mode switch 'pointermath', use the {$POINTERMATH ON} directive");
             else if (arg == "statementexpressions") mode.statement_expressions = enabled;
             else if (arg == "recordcomposition") mode.record_composition = enabled;
             else if (arg == "multilinestrings") lexical.multiline = enabled;
-            // These extensions are already enabled by the parser in every
-            // supported dialect. Do not silently accept disabling them.
-            else if (enabled && (arg == "out" || arg == "result" || arg == "exceptions")) return;
+            // The parser supports these extensions in all dialects.
+            else if (enabled && (arg == "out" || arg == "result" || arg == "exceptions" ||
+                     arg == "allowinline" || arg == "class" || arg == "classicprocvars" ||
+                     arg == "defaultparameters" || arg == "hintdirective" || arg == "initfinal" ||
+                     arg == "objpas" || arg == "pchartostring" || arg == "properties")) return;
+            else if (!enabled && (arg == "macprocvars" || arg == "unicodestrings")) return;
             else if (arg != "objectivec1" && arg != "advancedrecords")
                 error(at, "unsupported mode switch '" + arg + "'");
         } else if (cmd == "l" && arg != "+" && arg != "-") error(at, "cannot link the object file '" + String(value) + "'");
@@ -1455,7 +1464,7 @@ struct State {
                     if (is_directive) directive(at, input.source.substr(start, input.pos - start - 2), 3, depth);
                     return;
                 }
-            } else if (!is_directive && !mode.delphi && (brace ? c == '{' : c == '(' && input.peek() == '*')) {
+            } else if (!is_directive && mode.nested_comments && (brace ? c == '{' : c == '(' && input.peek() == '*')) {
                 if (!brace) input.take();
                 ++level;
             }

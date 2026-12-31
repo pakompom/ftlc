@@ -308,7 +308,7 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
         Symbol* api = s->module->exports->local(name);
         if (api && (role != Role::Routine || api->role != Role::Routine)) prev = api;
     }
-    if (!prev && !at->mode.delphi && s->owner && s->routine && s == s->routine->scope) {
+    if (!prev && !at->mode.duplicate_locals && s->owner && s->routine && s == s->routine->scope) {
         if (auto* member = s->visible_member(s->owner, name))
             error(*at, "duplicate identifier '" + at->spelling() + "'", member->at, "member declared here");
     }
@@ -645,9 +645,9 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
     if (!header || r->external) {
         for (auto* group : {old, exported}) {
             if (!group || group->role != Role::Routine) continue;
-            // Delphi permits repeating just the name. Once a result type or
-            // parameter list is supplied it must match the full declaration.
-            bool abbreviated = r->at->mode.delphi && r->params.empty() && r->result == b.nothing &&
+            // With REPEATFORWARD off a name alone suffices. A result type or
+            // parameter list still has to match the full declaration.
+            bool abbreviated = !r->at->mode.repeat_forward && r->params.empty() && r->result == b.nothing &&
                                !r->external && !group->overload && !(old && exported);
             for (auto* x = group; x; x = x->overload)
                 if (!x->routine->body && (abbreviated || matching(r->params, x->routine->params)) &&
@@ -658,7 +658,7 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
             if (prior) break;
         }
     }
-    if (omitted_result && (!prior || !r->at->mode.delphi || !r->params.empty()))
+    if (omitted_result && (!prior || r->at->mode.repeat_forward || !r->params.empty()))
         error(*r->at, "missing function result type");
     if (prior) {
         if (prior->external || prior->abstract)

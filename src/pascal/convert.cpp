@@ -575,7 +575,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         matching(t->params, from->params) && same_storage(t->result, from->result))
         return result(cpp::make(t, {e.code}));
     if (!cast && t->kind == Kind::Proc && !same_storage(t, from) &&
-        (!t->plain_code() || (from != b.ptr && !e.untyped_address))) invalid();
+        (!pos->mode.pointer_to_procvar || !t->plain_code() || (from != b.ptr && !e.untyped_address))) invalid();
     if (t->cpp == from->cpp) {
         e.type = t;
         if (cast) e.untyped_address = false;

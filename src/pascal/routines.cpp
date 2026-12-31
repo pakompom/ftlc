@@ -353,7 +353,7 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
         scope->owner = owner;
     }
     if (take("(")) r->params = parameters();
-    if (header && owner && !r->at->mode.delphi) {
+    if (header && owner && !r->at->mode.duplicate_locals) {
         for (const Param& param : r->params)
             if (auto* member = scope->visible_member(owner, param.name))
                 error(*param.at, "duplicate identifier '" + param.at->spelling() + "'", member->at, "member declared here");

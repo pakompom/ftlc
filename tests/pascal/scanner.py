@@ -239,3 +239,55 @@ end.
     reject(compiler, work, "program Text; begin Writeln(`abc) end.", "unterminated multiline string")
     reject(compiler, work, "program Indent; begin Writeln(\'\'\'\n a\n  \'\'\') end.", "indented less")
     reject(compiler, work, "program Unknown; {$nosuchthing} begin end.", "unsupported compiler directive")
+
+
+def test_declaration_switches(compiler, work):
+    check(compiler, work, """
+{$mode objfpc}{$modeswitch ansistrings+}
+{$modeswitch nestedcomments-}{$modeswitch duplicatelocals+}
+{$modeswitch repeatforward-}{$modeswitch allowinline+}
+{ A literal opening brace { inside a comment }
+type TNumber = class
+  X: Integer;
+  procedure SetX(X: Integer);
+end;
+procedure TNumber.SetX(X: Integer);
+begin Self.X := X end;
+function Twice(N: Integer): Integer; forward;
+function Twice;
+begin Result := N * 2 end;
+var A: TNumber; S: String;
+begin
+  A := TNumber.Create;
+  A.SetX(Twice(21));
+  WriteLn(A.X, ' ', SizeOf(S) = SizeOf(Pointer));
+  A.Free
+end.
+""", "42 TRUE\n")
+    reject(compiler, work, """
+{$mode delphi}{$modeswitch repeatforward+}
+function F(X: Integer): Integer; forward;
+function F; begin Result := X end;
+begin end.
+""", "missing function result type")
+
+
+def test_pointer_to_procvar(compiler, work):
+    source = """
+{$mode objfpc}{$modeswitch classicprocvars+}{$modeswitch pointertoprocvar+}
+type TCallback = function(N: Integer): Integer;
+function Twice(N: Integer): Integer;
+begin Result := N * 2 end;
+function Apply(F: TCallback): Integer; overload;
+begin Result := F(5) end;
+function Apply(N: Integer): Integer; overload;
+begin Result := N end;
+var Raw: Pointer; C: TCallback;
+begin
+  Raw := @Twice;
+  C := Raw;
+  WriteLn(C(16) + Apply(Raw))
+end.
+"""
+    check(compiler, work, source, "42\n")
+    reject(compiler, work, source.replace("pointertoprocvar+", "pointertoprocvar-"), "incompatible types")
