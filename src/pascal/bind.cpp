@@ -122,9 +122,10 @@ Symbol* Scope::type(At id, usize arity, u32 limit, bool qualified) const {
     };
     for (auto* s = this; s; s = s->parent) {
         // Resolve aliases at the System boundary so imported types and local names keep their declarations.
+        if (!s->parent && name == "string" && !id->mode.long_strings) return s->local("shortstring");
         if (!s->parent && id->mode.unicode_strings) {
             if (name == "char") return s->local("widechar");
-            if (name == "string" && id->mode.long_strings) return s->local("unicodestring");
+            if (name == "string") return s->local("unicodestring");
             if (!qualified && name == "pchar") return s->local("pwidechar");
             if (!qualified && name == "ppchar") return s->local("ppwidechar");
         }

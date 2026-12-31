@@ -4,6 +4,25 @@ from pascal.support import check, reject
 MODES = ("-Mdelphi", "-Mobjfpc")
 
 
+def test_pointer_string_mode(compiler, work):
+    check(compiler, work, """
+program StringPointers;
+{$mode objfpc}{$H-}
+type PLocal = ^String;
+const Buffer: String = 'short';
+      Addr: PLocal = PLocal(@Buffer);
+{$H+}
+type PLong = ^String;
+var Text: String; Ptr: PLong;
+begin
+  Text := 'long'; Ptr := @Text;
+  WriteLn(SizeOf(Addr^), ' ', Addr^, ' ', SizeOf(Ptr^), ' ', Ptr^);
+  Addr^[1] := 'S';
+  WriteLn(Buffer)
+end.
+""", "256 short 8 long\nShort\n")
+
+
 def test_pointer_switches(compiler, work):
     files = {"cells.pas": """
 unit Cells;
