@@ -833,14 +833,26 @@ static void __ftl_foreign_init(void) {
   if (__darwin_pthread_key_create(&__ftl_foreign_key, (void*)__ftl_foreign_detach)) __darwin__exit(134);
   __FTL_STORE4(&__ftl_threaded, 1);
 }
+static struct __ftl_thread* __ftl_foreign_thread(void) {
+  // pthread_once publishes the key when it moves from initializing (1) to done (2).
+  if (__FTL_LOAD4(&__ftl_foreign_once) != 2) return 0;
+  return (struct __ftl_thread*)__darwin_pthread_getspecific(__ftl_foreign_key);
+}
 __attribute__((noinline)) void __ftl_host_attach(void) {
+  // A native key destructor can call back after libpthread clears the
+  // fast slot but before foreign_detach retires the original block.
+  struct __ftl_thread* t = __ftl_foreign_thread();
+  if (t) {
+    __ftl_host_thread(t);
+    return;
+  }
   // No FTLC library calls before installing the TCB. Even a replacement
   // memcpy might access TLS. Anonymous memory supplies the zero-filled part.
   long tls = __ftl_tls_info[1], align = __ftl_tls_info[3], init = __ftl_tls_info[4];
   long size = (tls + align + 128 + 16383) & -16384L;
   char* map = (char*)__darwin_mmap(0, (unsigned long)size, 3, 0x1002, -1, 0);
   if ((long)map == -1) __darwin__exit(134);
-  struct __ftl_thread* t = (struct __ftl_thread*)(map + size - 64);
+  t = (struct __ftl_thread*)(map + size - 64);
   char* tcb = (char*)(((long)t - 64) & -align);
   *(char**)tcb = tcb;
   if (__builtin_ftl_stack_protector()) ((long*)tcb)[5] = ((long*)__ftl_tls_info[2])[5];
@@ -858,7 +870,7 @@ __attribute__((noinline)) void __ftl_tls_enter(void) { __ftl_host_attach(); }
 // dlclose can run on a different thread from dlopen. Retire that thread's
 // callback state first, then use the image's original block for finalizers.
 static void __ftl_dylib_finish(void* tcb) {
-  struct __ftl_thread* t = __ftl_foreign_once ? (struct __ftl_thread*)__darwin_pthread_getspecific(__ftl_foreign_key) : 0;
+  struct __ftl_thread* t = __ftl_foreign_thread();
   if (t) {
     // Calling foreign_detach would clear the TLS slot before the
     // compiler's post-call exception check. Switch directly instead.

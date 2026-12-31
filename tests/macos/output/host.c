@@ -7,7 +7,14 @@ static int twice(int n) { return n * 2; }
 static int events;
 #ifndef LINK
 static Adjust *adjust;
+static pthread_key_t key;
+static void last_call(void *p) {
+    // When the host's destructor runs before the plugin's, the callback
+    // must still see the worker's first call in its thread-local counter.
+    if (!events && adjust((Pair){2.5, 1}, twice, p).y != 11) events = -1;
+}
 static void *worker(void *unused) {
+    if (pthread_setspecific(key, &events)) return &events;
     Pair p = adjust((Pair){2.5, 1}, twice, &events);
     return p.y == 10 ? 0 : &events;
 }
@@ -35,8 +42,8 @@ static int probe(int expected, int public_data) {
     // Worker TLS, then loader TLS, atexit and static destruction.
     pthread_t tid;
     void *result;
-    if (pthread_create(&tid, 0, worker, 0) || pthread_join(tid, &result)) return 5;
-    if (result || events != 1) return 6;
+    if (pthread_key_create(&key, last_call) || pthread_create(&tid, 0, worker, 0) || pthread_join(tid, &result)) return 5;
+    if (pthread_key_delete(key) || result || events != 1) return 6;
     if (dlclose(lib) || events != 1123) return 7;
 #endif
     return 0;
