@@ -452,7 +452,7 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
         }
         if (!valid) continue;
         // FPC adds one unit of distance for candidates outside the nearest scope.
-        if (!operation && (method || callee.candidates) && home(item) != nearest) ++score.distance;
+        if ((!operation || !r->owner) && (method || callee.candidates) && home(item) != nearest) ++score.distance;
         int how = found ? score.compare(best) : -1;
         // A record's operator wins over an equally good global overload.
         if (!how && operation && bool(r->owner) != bool(found->owner)) how = r->owner ? -1 : 1;

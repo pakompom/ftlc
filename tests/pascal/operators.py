@@ -183,6 +183,39 @@ begin WriteLn(A = B) end.
 """, "cannot access strict private member")
 
 
+def test_operator_scope_distance(compiler, work):
+    check(compiler, work, """
+program ScopeOps;
+{$mode objfpc}{$H+}
+uses SecondOps;
+type
+  TEntry = record Value: Integer end;
+  TFirst = record A: Integer end;
+operator := (const E: TEntry): TFirst;
+begin Result.A := E.Value end;
+operator := (const E: TEntry): TSecond;
+begin Result.B := E.Value end;
+operator = (const X,Y: TFirst): Boolean;
+begin Write('first '); Result := X.A = Y.A end;
+var X, Y: TEntry;
+begin
+  X.Value := 1;
+  Y.Value := 2;
+  WriteLn(X <> Y)
+end.
+""", "first TRUE\n", files={"secondops.pas": """
+unit SecondOps;
+{$mode objfpc}{$H+}
+interface
+type TSecond = record B: Integer end;
+operator = (const A, B: TSecond): Boolean;
+implementation
+operator = (const A, B: TSecond): Boolean;
+begin Write('second '); Result := A.B = B.B end;
+end.
+"""})
+
+
 def test_record_operator_priority(compiler, work):
     check(compiler, work, """
 program OperatorPriority;
