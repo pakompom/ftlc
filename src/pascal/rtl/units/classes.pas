@@ -875,26 +875,30 @@ begin if FCount=0 then Result := nil else Result := FItems[0] end;
 function TList.Last: Pointer;
 begin if FCount=0 then Result := nil else Result := FItems[FCount-1] end;
 procedure TList.Assign(ListA: TList; AOperator: TListAssignOp; ListB: TList);
-var I,N: Integer; Temp: TList; Extra: array of Pointer;
+var I,N: Integer; Extra: array of Pointer;
+  procedure SelectItems(Source,Other: TList; Present: Boolean);
+  var J: Integer;
+  begin
+    for J := 0 to Source.Count-1 do
+      if Other.Contains(Source[J]) = Present then Add(Source[J])
+  end;
 begin
   if ListB <> nil then begin
-    if AOperator = laCopy then Assign(ListB)
-    else begin
-      // Neither input changes while the result is being built.
-      Temp := TList.Create;
-      try
-        Temp.Assign(ListA);
-        Temp.Assign(ListB,AOperator);
-        Assign(Temp)
-      finally
-        Temp.Free
+    // Clear first, even when an input is Self. An owning list can free
+    // its objects here, so no old pointers may be saved for reinsertion.
+    case AOperator of
+      laCopy: Assign(ListB);
+      laOr: begin Assign(ListA); Assign(ListB,laOr) end;
+      else begin
+        Clear;
+        if AOperator <> laDestUnique then SelectItems(ListA,ListB,AOperator = laAnd);
+        if AOperator in [laXor,laDestUnique] then SelectItems(ListB,ListA,False)
       end
     end;
     Exit
   end;
   case AOperator of
     laCopy: begin
-      if Self = ListA then Exit;
       Clear;
       Capacity := ListA.Count;
       for I := 0 to ListA.Count-1 do Add(ListA[I])

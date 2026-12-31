@@ -485,3 +485,33 @@ begin
   D.Free; B.Free; A.Free
 end.
 """, "0 2441\n2441\n1 1221\n1221\n2 122314\n122314\n3 344\n344\n4 3\n3\n5 44\n44\n")
+
+
+def test_owning_list_alias(compiler, work):
+    check(compiler, work, """
+program OwnedLists;
+{$mode objfpc}{$H+}
+uses Classes, Contnrs;
+type
+  TEntry = class
+    destructor Destroy; override;
+  end;
+var A: TObjectList; B: TList; Freed: Integer;
+destructor TEntry.Destroy;
+begin Inc(Freed); inherited Destroy end;
+begin
+  A := TObjectList.Create(True);
+  B := TList.Create;
+  A.Add(TEntry.Create);
+  B.Add(TEntry.Create);
+  A.Assign(A,laOr,B);
+  WriteLn(Freed,' ',A.Count,' ',A[0] = TObject(B[0]));
+  A.Free;
+  WriteLn(Freed);
+  B.Clear;
+  B.Add(Pointer(1));
+  B.Assign(B);
+  WriteLn(B.Count);
+  B.Free
+end.
+""", "1 1 TRUE\n2\n0\n")
