@@ -231,6 +231,8 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
     }
     if (sym->role == Role::Type || sym->role == Role::Const || sym->role == Role::Var) return symbol(p, sym, at);
     Type* owner = base.type;
+    if (base.is_type && owner->kind == Kind::Helper)
+        error(*at, "select helper members through '" + display_type(owner->base) + "'");
     if (base.is_type && owner->kind == Kind::Class) owner = p.c.meta(owner);
     Expr e = symbol(p, sym, at);
     if (sym->role != Role::Field || e.type->kind == Kind::Proc) e.rest.edit().receiver = base.code;

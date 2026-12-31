@@ -938,6 +938,27 @@ begin end.
 """, "cannot be extended by a helper")
 
 
+def test_class_helper_receiver(compiler, work):
+    source = """
+program ClassCallback;
+{$mode delphi}
+type
+  TBase = class end;
+  TChild = class(TBase) end;
+  TExtra = class helper for TBase
+    class procedure ShowName;
+  end;
+  TCallback = procedure of object;
+class procedure TExtra.ShowName;
+begin WriteLn(Self.ClassName) end;
+var Display: TCallback = TChild.ShowName;
+begin Display() end.
+"""
+    check(compiler, work, source, "TChild\n")
+    reject(compiler, work, source.replace("TChild.ShowName", "TExtra.ShowName"),
+           "select helper members through 'TBase'")
+
+
 def test_helper_fields(compiler, work):
     reject(compiler, work, """
 program Bad;
