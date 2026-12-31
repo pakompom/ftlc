@@ -258,10 +258,19 @@ Symbol* Type::member(const String& name) const {
 // nearest helper hides earlier ones even if it lacks the requested member.
 static void visit_helpers(const Scope* scope, Type* extended, u32 limit, auto visit) {
     if (!extended->has_helpers) return;
+    auto visible = [&](Type* t) {
+        for (auto* s = t->members->parent; s && s->members(); s = s->parent) {
+            Symbol* declaration = s->local(t->name);
+            if (!declaration || !scope->accessible(declaration, s->owner)) return false;
+            t = s->owner;
+        }
+        return true;
+    };
     auto active = [&](const Scope* s) {
         for (usize i = s->helpers.size(); i; --i) {
             const auto& helper = s->helpers[i - 1];
-            if (helper.declared_at <= limit && helper.type->base == extended && visit(helper.type)) return true;
+            if (helper.declared_at <= limit && helper.type->base == extended &&
+                visible(helper.type) && visit(helper.type)) return true;
         }
         return false;
     };

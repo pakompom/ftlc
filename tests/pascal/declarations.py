@@ -953,6 +953,47 @@ end.
 """, "42\n", files=files)
 
 
+def test_nested_helper_visibility(compiler, work):
+    files = {"Contained.pas": """
+unit Contained;
+{$mode delphi}
+interface
+type
+  TData = record N: Integer end;
+  TSecret = record N: Integer end;
+  TTools = record
+  private type
+    THidden = record helper for TSecret
+      function Hidden: Integer;
+    end;
+  public type
+    TRead = record helper for TData
+      function Read: Integer;
+    end;
+  end;
+implementation
+function TTools.TRead.Read: Integer;
+begin Result := N + 1 end;
+function TTools.THidden.Hidden: Integer;
+begin Result := 0 end;
+end.
+"""}
+    source = """
+program Nested;
+{$mode delphi}
+uses Contained;
+var D: TData;
+begin
+  D.N := 41;
+  WriteLn(D.Read)
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "42\n", files=files, flags=flags)
+    denied = source.replace("TData", "TSecret").replace("D.Read", "D.Hidden")
+    reject(compiler, work, denied, "unknown member 'Hidden'", files=files)
+
+
 def test_multi_helpers(compiler, work):
     source = """
 program Many;

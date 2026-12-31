@@ -328,7 +328,10 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
                 error(*id, "helper must extend '" + display_type(extended) + "' or a descendant");
         }
         type->base->has_helpers = true;
-        p.scope->helpers.push_back({type, p.c.binding_limit()});
+        // A nested helper is active outside the enclosing class or record.
+        Scope* scope = p.scope;
+        while (scope->members()) scope = scope->parent;
+        scope->helpers.push_back({type, p.c.binding_limit()});
     }
     if (k == Kind::Class && type != p.b.object) type->base = p.b.object;
     if (k == Kind::Interface && !type->raw_interface) {
