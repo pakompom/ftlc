@@ -125,6 +125,27 @@ end.
                    "cannot index an untyped pointer", flags=[mode])
 
 
+def test_function_result_address(compiler, work):
+    check(compiler, work, """
+program ResultAddress;
+{$mode objfpc}
+type TCell = class Value: Integer end;
+var C: TCell; P,Q: PInteger;
+function Cell: TCell;
+begin Result := C end;
+function Slot: PInteger;
+begin Result := @C.Value end;
+begin
+  C := TCell.Create;
+  P := @Cell.Value;
+  Q := @Slot^;
+  P^ := 37;
+  WriteLn(Q^,' ',P = Q);
+  C.Free
+end.
+""", "37 TRUE\n")
+
+
 def test_pointer_dereference(compiler, work):
     template = """
 program Columns;

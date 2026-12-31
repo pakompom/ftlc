@@ -289,7 +289,7 @@ begin
   end;
   Items := nil;
   WriteLn('released');
-  P := @MakeItems()[0];
+  P := @MakeItems[0];
   WriteLn(P^.X)
 end;
 begin

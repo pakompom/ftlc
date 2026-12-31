@@ -1031,7 +1031,9 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             continue;
         }
         if (routine) {
-            if (e.sym->routine && (address || (expected && expected->kind == Kind::Proc))) {
+            // @F[I] takes the address of an element of F's result.
+            if (e.sym->routine && (address || (expected && expected->kind == Kind::Proc)) &&
+                !is("[") && !is("^") && !is(".")) {
                 // Only nested procedural types store a frame pointer.
                 bool framed = e.sym->routine->nested && !e.sym->routine->external;
                 if (framed && !pos->mode.nested_procvars)
