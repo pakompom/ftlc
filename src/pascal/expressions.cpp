@@ -950,7 +950,7 @@ Expr Parser::anonymous(At keyword) {
     c.use_type(e.type);
     e.origin = keyword;
     e.closure = r;
-    e.code = cpp::acting(c.closure(r, e.type, false));
+    e.code = cpp::acting(c.closure(r, e.type));
     return e;
 }
 

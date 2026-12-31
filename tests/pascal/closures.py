@@ -163,6 +163,24 @@ anon plain 3
         check(compiler, work, source, expected, flags=flags)
 
 
+def test_anonymous_callbacks(compiler, work):
+    source = """
+program Callbacks;
+{$mode objfpc}{$modeswitch anonymousfunctions}{$modeswitch nestedprocvars}
+uses Classes;
+type TGet = function: Integer is nested;
+var Notify: TNotifyEvent; Get: TGet;
+begin
+  Notify := procedure(Sender: TObject) begin WriteLn(Sender = nil) end;
+  Get := function: Integer begin Result := 42 end;
+  Notify(nil);
+  WriteLn(TMethod(Notify).Data = nil, ' ', Get())
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "TRUE\nTRUE 42\n", flags=flags)
+
+
 def test_nested_callbacks(compiler, work):
     source = """
 program Nested;

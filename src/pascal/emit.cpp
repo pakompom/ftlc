@@ -252,9 +252,9 @@ static String unbox(Routine* r) {
 }
 
 // Generate a local class that retains the enclosing routines' boxes.
-Code Compiler::closure(Routine* r, Type* t, bool plain) {
+Code Compiler::closure(Routine* r, Type* t) {
     Vec<Routine*> owners;
-    if (plain && !r->outer.empty())
+    if (!t->reference && !r->outer.empty())
         error(*r->at, "an anonymous routine that uses enclosing variables needs a function reference type");
     Lines position;
     String text = "\n";
@@ -288,11 +288,15 @@ Code Compiler::closure(Routine* r, Type* t, bool plain) {
         init += "," + box;
     }
     String out = "[&]{struct " + name + ":" + base + "{\n" + fields + text;
-    if (plain) {
-        // A captureless closure can use a plain function pointer.
-        out += "static " + r->result->cpp + " plain(" + (args.empty() ? args : args.substr(1)) + "){" + name +
+    if (!t->reference) {
+        // Method and nested callbacks pass a receiver or frame even without captures.
+        if (!t->plain_code()) args = "void*" + args;
+        else if (!args.empty()) args.erase(0, 1);
+        out += "static " + r->result->cpp + " plain(" + args + "){" + name +
                " self{};return self." + r->cpp + "(" + names + ");}\n";
-        return cpp::text(out + "};return &" + name + "::plain;}()", Level::Primary);
+        Code fn = cpp::text(out + "};return &" + name + "::plain;}()", Level::Primary);
+        if (t->plain_code()) return cpp::cast(t, fn);
+        return cpp::make(t, {cpp::cast("PsCode", fn), cpp::name("nullptr")});
     }
     out += "static " + r->result->cpp + " enter(" + base + "* self" + args + "){return ((" + name + "*)self)->" + r->cpp + "(" + names + ");}\n";
     out += "static void destroy(" + base + "* self){delete (" + name + "*)self;}\n";

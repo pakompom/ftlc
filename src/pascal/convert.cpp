@@ -303,8 +303,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             e.closure = nullptr;
             return e;
         }
-        if (t->of_object || t->nested) error(*e.origin, "an anonymous routine needs a function reference type");
-        return result(cpp::cast(t, c.closure(e.closure, t, true)));
+        return result(c.closure(e.closure, t));
     }
     if (t->kind == Kind::Proc && e.sym && e.sym->routine) {
         Routine* r = callback_target(e, t, cast);

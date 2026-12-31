@@ -766,7 +766,7 @@ struct Compiler : Context {
     // The text follows a marker for r->at. Return the position at its end.
     String emit_routine(Routine* r, Lines& lines);
     String boxes(Routine* r);
-    Code closure(Routine* r, Type* t, bool plain);
+    Code closure(Routine* r, Type* t);
     String emit_late_storage(usize first = 0);
     String emit_late_class_inits();
     String emit_scope(Scope* s, bool global);
