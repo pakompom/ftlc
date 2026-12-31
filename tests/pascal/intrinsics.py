@@ -344,6 +344,33 @@ end.
     reject(compiler, work, "var B: Byte; begin IndexByte(B,1,'X') end.", "incompatible types")
 
 
+def test_exchange64(compiler, work):
+    check(compiler, work, """
+program Exchange64;
+{$mode objfpc}{$R+}{$Q+}
+var I: Int64; U: QWord; P: Pointer;
+begin
+  I := -123;
+  WriteLn(InterlockedCompareExchange64(I,-1,124),' ',I);
+  WriteLn(InterlockedCompareExchange64(I,-1,-123),' ',I);
+  U := High(QWord);
+  WriteLn(InterlockedIncrement64(U),' ',InterlockedDecrement64(U));
+  WriteLn(InterlockedExchange64(U,5),' ',InterlockedExchangeAdd64(U,7),' ',U);
+  WriteLn(InterlockedCompareExchange64(U,High(QWord),12),' ',U);
+  P := @I;
+  WriteLn(InterlockedCompareExchangePointer(P,@U,nil)=@I,' ',P=@I);
+  WriteLn(InterlockedCompareExchangePointer(P,nil,@I)=@I,' ',P=nil)
+end.
+""", """-123 -123
+-123 -1
+0 18446744073709551615
+18446744073709551615 5 12
+12 18446744073709551615
+TRUE TRUE
+TRUE TRUE
+""")
+
+
 def test_index_sentinel(compiler, work):
     check(compiler, work, """
 program Search;
