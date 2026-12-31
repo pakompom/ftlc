@@ -358,11 +358,12 @@ String Groups::declarations(usize group, const Vec<Routine*>& uses, const Unorde
     return out;
 }
 
-// Bind library routines on demand in whole-program builds. Virtual methods
-// are always needed for the class table.
+// Bind library routines on demand in whole-program builds. Class tables and
+// generated record special members reference routines outside Pascal call sites.
 bool Groups::on_demand(Routine* r) const {
     auto* m = module_of(r);
-    return whole && m && m->builtin && !r->nested && !r->is_virtual && !r->class_init && !r->initializer_ref && !bound.contains(r);
+    return whole && m && m->builtin && !r->nested && !r->is_virtual && !r->class_init &&
+           !r->lifetime && !r->initializer_ref && !bound.contains(r);
 }
 
 const Groups::Root& Groups::root() {

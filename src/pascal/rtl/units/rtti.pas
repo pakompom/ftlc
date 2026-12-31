@@ -3,6 +3,9 @@ unit Rtti;
 interface
 uses SysUtils, TypInfo, RttiValue;
 
+const DefaultUsePublishedOnly = True;
+var GlobalUsePublishedOnly: Boolean = DefaultUsePublishedOnly;
+
 type
   TValue = RttiValue.TValue;
   TValueArray = array of TValue;
@@ -19,16 +22,15 @@ type
 
   TRttiContext = record
   private
-    FOwner: IInterface;
-    FPool: TObject;
     FPublishedOnly: Boolean;
-    procedure SetPublishedOnly(Value: Boolean);
+    class operator Initialize(var Context: TRttiContext);
   public
-    class function Create(AUsePublishedOnly: Boolean = True): TRttiContext; static;
+    class function Create: TRttiContext; static; overload;
+    class function Create(AUsePublishedOnly: Boolean): TRttiContext; static; overload;
     procedure Free;
     function GetType(Info: PTypeInfo): TRttiType; overload;
     function GetType(AClass: TClass): TRttiType; overload;
-    property UsePublishedOnly: Boolean read FPublishedOnly write SetPublishedOnly;
+    property UsePublishedOnly: Boolean read FPublishedOnly write FPublishedOnly;
   end;
 
   TRttiObject = class
@@ -160,8 +162,9 @@ type
     Count: SizeInt;
   end;
 
-  { Context copies share ownership. Descriptors hold non-owning links back to the pool. }
-  TPool = class(TInterfacedObject)
+  { A descriptor can outlive its context. Each visibility setting owns a pool
+    until unit finalization. }
+  TPool = class
     Lock: TRTLCriticalSection;
     Types: array of TRttiType;
     PublishedOnly: Boolean;
@@ -169,6 +172,10 @@ type
     destructor Destroy; override;
     function Find(Info: PTypeInfo): TRttiType;
   end;
+
+var
+  Pools: array[Boolean] of TPool;
+  AttributeLock: TRTLCriticalSection;
 
 function ExtendedInfo(Info: PTypeInfo): Pointer; external name 'ps_extended_info';
 
@@ -210,28 +217,20 @@ begin
   end
 end;
 
+class operator TRttiContext.Initialize(var Context: TRttiContext);
+begin Context.FPublishedOnly := GlobalUsePublishedOnly end;
+
+class function TRttiContext.Create: TRttiContext;
+begin Result := Create(GlobalUsePublishedOnly) end;
+
 class function TRttiContext.Create(AUsePublishedOnly: Boolean): TRttiContext;
-var Pool: TPool;
-begin
-  Pool := TPool.Create(AUsePublishedOnly);
-  Result.FOwner := Pool;
-  Result.FPool := Pool;
-  Result.FPublishedOnly := AUsePublishedOnly
-end;
+begin Result.FPublishedOnly := AUsePublishedOnly end;
 
 procedure TRttiContext.Free;
-begin FPool := nil; FOwner := nil end;
-
-procedure TRttiContext.SetPublishedOnly(Value: Boolean);
-begin
-  if FPublishedOnly <> Value then Self := Create(Value)
-end;
+begin FPublishedOnly := GlobalUsePublishedOnly end;
 
 function TRttiContext.GetType(Info: PTypeInfo): TRttiType;
-begin
-  if FPool = nil then Self := Create;
-  Result := TPool(FPool).Find(Info)
-end;
+begin Result := Pools[FPublishedOnly].Find(Info) end;
 
 function TRttiContext.GetType(AClass: TClass): TRttiType;
 begin
@@ -250,7 +249,7 @@ function TRttiObject.GetAttributes: TCustomAttributeArray;
 var Factory: PFactory; Count, I: SizeInt; Attr: TCustomAttribute;
 begin
   if FFactories = nil then Exit(nil);
-  EnterCriticalSection(TPool(FPool).Lock);
+  EnterCriticalSection(AttributeLock);
   try
     if FAttributes = nil then begin
       Factory := FFactories;
@@ -267,7 +266,7 @@ begin
     end;
     Result := FAttributes
   finally
-    LeaveCriticalSection(TPool(FPool).Lock)
+    LeaveCriticalSection(AttributeLock)
   end
 end;
 
@@ -466,4 +465,12 @@ begin
   Result := TValue.Empty
 end;
 
+initialization
+  InitCriticalSection(AttributeLock);
+  Pools[False] := TPool.Create(False);
+  Pools[True] := TPool.Create(True)
+finalization
+  Pools[True].Free;
+  Pools[False].Free;
+  DoneCriticalSection(AttributeLock)
 end.

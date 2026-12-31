@@ -820,3 +820,43 @@ begin
   C.Free
 end.
 """, "A7B8B9A10\nB9A10A7B8\n")
+
+
+def test_rtti_context_pool(compiler, work):
+    source = """{$mode objfpc}{$H+}{$modeswitch prefixedattributes}
+uses SysUtils, Rtti;
+var Live: Integer; Fail: Boolean;
+type
+  TMarkAttribute = class(TCustomAttribute)
+    constructor Create(Last: Boolean);
+    destructor Destroy; override;
+  end;
+  [TMark(False), TMark(True)]
+  TItem = class(TObject);
+constructor TMarkAttribute.Create(Last: Boolean);
+begin
+  Inc(Live);
+  if Last and Fail then raise Exception.Create('retry')
+end;
+destructor TMarkAttribute.Destroy;
+begin Dec(Live); inherited Destroy end;
+function DefaultView: Boolean;
+var C: TRttiContext;
+begin Result:=C.UsePublishedOnly end;
+var C: TRttiContext; T: TRttiType;
+begin
+  GlobalUsePublishedOnly:=False;
+  WriteLn(DefaultView,' ',TRttiContext.Create.UsePublishedOnly);
+  T:=TRttiContext.Create.GetType(TItem);
+  C:=TRttiContext.Create(False);
+  WriteLn(T=C.GetType(TItem),' ',T=TRttiContext.Create(True).GetType(TItem));
+  C.Free;
+  Fail:=True;
+  try T.GetAttributes except on E:Exception do WriteLn(E.Message,' ',Live) end;
+  Fail:=False;
+  WriteLn(Length(T.GetAttributes));
+  WriteLn(Length(TRttiContext.Create.GetType(TItem).GetAttributes),' ',Live)
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "FALSE FALSE\nTRUE FALSE\nretry 0\n2\n2 2\n", flags=flags)
