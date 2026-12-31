@@ -339,3 +339,15 @@ end.
            "expected writable assignment target")
     reject(compiler, work, source.replace("Pointer(B) := P", "Pointer(Copy(B, 1, 2)) := nil"),
            "expected writable assignment target")
+
+
+def test_pointer_to_pchar(compiler, work):
+    check(compiler, work, """
+{$mode objfpc}
+var Text: PChar; P: PPChar;
+begin
+  P := @Text;
+  P^ := 'abc';
+  WriteLn(Text, ' ', P^[1])
+end.
+""", "abc b\n")
