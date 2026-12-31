@@ -1,5 +1,7 @@
 #include <sys/time.h>
 #include <sys/utsname.h>
+#include <poll.h>
+#include <termios.h>
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
 PS_RTL int ps_fp_sysctl(const char* name, void* old, void* size, void* value, size_t length) {
@@ -9,6 +11,41 @@ PS_RTL int ps_fp_sysctl(const char* name, void* old, void* size, void* value, si
 
 PS_RTL int ps_fp_gettimeofday(void* tv, void* tz) {
     return gettimeofday((struct timeval*)tv, (struct timezone*)tz);
+}
+
+PS_RTL void* ps_tty_input() {
+    termios options{};
+    if (tcgetattr(0, &options)) return nullptr;
+    auto* saved = new termios(options);
+    options.c_lflag &= ~(ICANON | ECHO | ECHONL);
+    options.c_iflag &= ~(ICRNL | INLCR);
+    options.c_cc[VMIN] = 1;
+    options.c_cc[VTIME] = 0;
+    if (!tcsetattr(0, TCSANOW, &options)) return saved;
+    delete saved;
+    return nullptr;
+}
+PS_RTL void ps_tty_restore(void* saved) {
+    auto* options = (termios*)saved;
+    if (!options) return;
+    tcsetattr(0, TCSANOW, options);
+    delete options;
+}
+// Distinguish a poll timeout (-1) from end of input (-2).
+PS_RTL int ps_tty_read(int timeout) {
+    pollfd input{0, POLLIN, 0};
+    for (;;) {
+        int count = poll(&input, 1, timeout);
+        if (!count) return -1;
+        if (count > 0) {
+            if (!(input.revents & POLLIN)) return -2;
+            unsigned char ch;
+            auto n = read(0, &ch, 1);
+            if (n > 0) return ch;
+            if (n == 0) return -2;
+        }
+        if (errno != EINTR) return -2;
+    }
 }
 
 PS_RTL int ps_fp_open(const PsStr& name, int flags, unsigned mode) {

@@ -1,3 +1,5 @@
+import subprocess
+
 from pascal.support import check
 
 
@@ -69,3 +71,31 @@ begin
 end.
 """, "data/ sub.name .txt\ndata/b.txt\n2 5 18\nb.txt 3 0\n18\n18\n2050/4/15 19:31:26\n/etc/app/\n",
           files={"data/a.txt": "12", "data/b.txt": "345", "data/.hidden.txt": "6"})
+
+
+def test_keyboard_events(compiler, work):
+    (work / "keys.pas").write_text("""
+program Keys;
+uses Keyboard;
+var K: TKeyEvent;
+begin
+  InitKeyboard;
+  K := PollKeyEvent;
+  if (K = 0) or (K <> PollKeyEvent) or (K <> GetKeyEvent) then Halt(1);
+  Write(GetKeyEventChar(TranslateKeyEvent(K)), ' ');
+  K := TranslateKeyEvent(GetKeyEvent);
+  if not IsFunctionKey(K) or (GetKeyEventCode(K) <> kbdUp) then Halt(2);
+  Write(Ord(GetKeyEventChar(K)), ' ');
+  K := TranslateKeyEvent(GetKeyEvent);
+  if GetKeyEventCode(K) <> kbdDelete then Halt(3);
+  Write(Ord(GetKeyEventChar(TranslateKeyEvent(GetKeyEvent))), ' ');
+  Write(Ord(GetKeyEventChar(TranslateKeyEvent(GetKeyEvent))), ' ');
+  PutKeyEvent(Ord('x'));
+  WriteLn(GetKeyEventChar(GetKeyEvent), ' ', PollKeyEvent);
+  DoneKeyboard
+end.
+""")
+    subprocess.run([compiler, "-O3", "keys.pas", "-o", "keys"], cwd=work, check=True)
+    data = b"a\x1b[A\x1b[3~\x7f\x1b"
+    output = subprocess.check_output([work / "keys"], cwd=work, input=data, timeout=5)
+    assert output == b"a 0 8 27 x 0\n", output
