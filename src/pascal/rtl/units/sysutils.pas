@@ -136,6 +136,7 @@ type
     Time, Date: LongInt
   end;
   TStringHelper = record helper for string
+    function Substring(StartIndex: SizeInt; Count: SizeInt = High(SizeInt)): string;
     function IndexOf(const Value: string; StartIndex: SizeInt = 0; Count: SizeInt = High(SizeInt)): SizeInt;
     function IndexOfAny(const Values: array of Char; StartIndex: SizeInt = 0; Count: SizeInt = High(SizeInt)): SizeInt; overload;
     function IndexOfAny(const Values: array of string; StartIndex: SizeInt = 0; Count: SizeInt = High(SizeInt)): SizeInt; overload;
@@ -1419,6 +1420,11 @@ function UnicodeFormat(const Fmt: UnicodeString; const Args: array of const): Un
 begin Result := UnicodeString(Format(string(Fmt),Args)) end;
 function WideFormat(const Fmt: WideString; const Args: array of const): WideString;
 begin Result := UnicodeFormat(Fmt,Args) end;
+function TStringHelper.Substring(StartIndex, Count: SizeInt): string;
+begin
+  if StartIndex >= Length(Self) then Exit('');
+  Result := Copy(Self,StartIndex+1,Count)
+end;
 function TStringHelper.IndexOf(const Value: string; StartIndex, Count: SizeInt): SizeInt;
 var I, N: SizeInt;
 begin
