@@ -396,8 +396,8 @@ begin
 end.
 """
     check(compiler, work, source, "42\n")
-    reject(compiler, work, source.replace("@A[1].Value", "@A[1].Other"),
-           "expected addressable expression")
+    for expr in ("@A[1].Other", "@(-A[1].Value)"):
+        reject(compiler, work, source.replace("@A[1].Value", expr), "expected addressable expression")
     reject(compiler, work, source.replace("P := @A[1].Value", "Inc(A[1].Value)"),
            "'inc' requires a variable")
 

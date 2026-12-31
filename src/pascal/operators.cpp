@@ -166,7 +166,7 @@ Expr Parser::unary(At at, Expr e) {
     e.accessor_cost = min(255u, e.scalar_cost() + 1);
     e.accessor_projection = false;
     e.sym = nullptr;
-    e.lvalue = false;
+    e.lvalue = e.property_field = false;
     e.packed_bits = 0;
     if (at->text() == "not") {
         if (t->kind != Kind::Int && t->kind != Kind::Bool) error(*at, "expected integer or Boolean after 'not'");
