@@ -698,10 +698,12 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
             prior->convention = r->convention;
         }
         prior->forward = false;
-        if (r->external) {
-            prior->external = true;
-            prior->library = r->library;
+        if (r->external || !r->external_name.empty()) {
+            if (!prior->external_name.empty() && (r->external || r->external_name != prior->external_name))
+                error(*r->at, "conflicting routine alias", prior->sym->at, "previous declaration");
             prior->external_name = r->external_name;
+            prior->external = r->external;
+            prior->library = r->library;
         }
         r = prior;
     } else {

@@ -49,13 +49,6 @@ bool never_returns(const Routine* r) {
     return first.kind == TK::Id && !first.escaped && first.text() == "raise";
 }
 
-String Compiler::signature(Routine* r, bool names) {
-    String prefix = never_returns(r) ? "[[noreturn]] " : "";
-    if (r->no_inline) prefix += "[[gnu::noinline]] ";
-    else if (r->share_body() || r->late) prefix += "inline ";
-    return prefix + r->result->cpp + " " + r->cpp + parameter_list(r, names);
-}
-
 static void validate_external(At at, const String& name) {
     if (name.empty() || (name.front() >= '0' && name.front() <= '9'))
         error(*at, "invalid native identifier '" + name + "'");
@@ -64,13 +57,28 @@ static void validate_external(At at, const String& name) {
             !(ch >= '0' && ch <= '9') && ch != '_') error(*at, "invalid native identifier '" + name + "'");
 }
 
+String Compiler::signature(Routine* r, bool names) {
+    String prefix;
+    if (!r->external_name.empty()) {
+        validate_external(r->at, r->external_name);
+        prefix = "extern \"C\" ";
+    }
+    if (never_returns(r)) prefix += "[[noreturn]] ";
+    if (r->no_inline) prefix += "[[gnu::noinline]] ";
+    else if (r->share_body() || r->late) prefix += "inline ";
+    return prefix + r->result->cpp + " " + r->cpp + parameter_list(r, names);
+}
+
 String Compiler::prototype(Routine* r) {
     if (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface)) return {};
-    if (!r->external) return signature(r, false) + ";\n";
-    auto* unit = r->sym->scope->module;
-    if (r->cpp.starts_with("ps_") && (r->owner == b.object || !unit || unit->builtin)) return {};
-    validate_external(r->at, r->cpp);
-    return "extern \"C\" " + signature(r, false) + ";\n";
+    if (r->external && r->cpp.starts_with("ps_")) {
+        auto* unit = r->sym->scope->module;
+        if (r->owner == b.object || !unit || unit->builtin) return {};
+    }
+    String text = signature(r, false);
+    // Keep the name used by earlier Pascal declarations and callback initializers.
+    if (!r->external && !r->external_name.empty()) text += " PS_ALIAS(" + quoted(r->external_name) + ")";
+    return text + ";\n";
 }
 
 static String storage(const Symbol* v) {

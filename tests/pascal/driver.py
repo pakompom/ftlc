@@ -1523,3 +1523,32 @@ end.
                          cwd=work, text=True, capture_output=True)
     assert run.returncode == 1, run
     assert "clash();" in run.stderr and "clash(int32_t);" in run.stderr, run.stderr
+
+
+def test_public_routine_aliases(compiler, work):
+    # The Pascal and external declarations name the same function, even when
+    # a callback initializer precedes the alias on its implementation.
+    source = """program Aliases;
+uses Worker;
+function Other(X: Integer): Integer; external name 'transform_one';
+function Local(X: Integer): Integer; external name 'transform_two';
+begin
+  WriteLn(Transform(5), ' ', Initial(3), ' ', Other(6), ' ', Local(9));
+  WriteLn(Pointer(@Transform) = Pointer(@Other))
+end.
+"""
+    files = {"Worker.pas": """unit Worker;
+{$mode objfpc}
+interface
+function Transform(X: Integer): Integer;
+type TTransform = function(X: Integer): Integer;
+var Initial: TTransform = @Transform;
+implementation
+function Transform(X: Integer): Integer; [public, alias:'transform_one', inline];
+begin Result := X+1 end;
+function PrivateTransform(X: Integer): Integer; public name 'transform_two';
+begin Result := X+2 end;
+end.
+"""}
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "6 4 7 11\nTRUE\n", flags=flags, files=files)

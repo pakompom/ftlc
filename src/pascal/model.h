@@ -529,7 +529,8 @@ struct Routine {
     bool needs_parent = false;
     bool accessor_candidate() const {
         if (!body || nested || is_virtual || constructor || destructor || no_inline ||
-            initializer_ref || inline_hint || !(result->ordinal() || result->pointer() || result->real())) return false;
+            initializer_ref || inline_hint || !external_name.empty() ||
+            !(result->ordinal() || result->pointer() || result->real())) return false;
         for (auto& p : params)
             if (p.pass == Pass::Out || !(p.type->ordinal() || p.type->pointer() || p.type->real())) return false;
         return true;
@@ -538,9 +539,11 @@ struct Routine {
         return inline_hint && !no_inline && !owner && (result->ordinal() || result->real());
     }
     bool share_body() const {
-        return (inline_hint || accessor_body) && !no_inline && !lifetime && !initializer_ref && !nested && !is_virtual && body;
+        // An external alias needs one linkable definition even without a direct Pascal caller.
+        return (inline_hint || accessor_body) && !no_inline && !lifetime && !initializer_ref &&
+               !nested && !is_virtual && body && external_name.empty();
     }
-    bool local_prototype() const { return implementation_only && !external && !initializer_ref; }
+    bool local_prototype() const { return implementation_only && external_name.empty() && !initializer_ref; }
 };
 
 struct Scope {

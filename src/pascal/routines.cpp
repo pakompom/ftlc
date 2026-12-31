@@ -365,8 +365,10 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     scope = enclosing;
     expect(";");
     At inline_at = nullptr, varargs_at = nullptr, abstract_at = nullptr;
+    bool list = false;
     for (;;) {
         settle();
+        if (!list) list = take("[");
         if (take("virtual") || take("dynamic")) r->is_virtual = true;
         else if (take("override")) r->is_override = r->is_virtual = true;
         else if (is("abstract")) { abstract_at = next(); r->abstract = true; }
@@ -382,7 +384,20 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
         else if (take("noreturn")) r->no_return = true;
         else if (c.active_module && c.active_module->builtin && take("iocheck")) r->io_check = true;
         else if (is("varargs")) { varargs_at = next(); r->varargs = true; }
-        else if (take("external")) {
+        else if (!owner && (is("public") || is("alias"))) {
+            if (r->nested || specialized) fail("a public routine must be declared at unit scope");
+            if (r->external) fail("an external routine cannot be public");
+            bool alias = take("alias");
+            if (alias) expect(":");
+            else next();
+            if (alias || take("name")) {
+                if (!r->external_name.empty()) fail("duplicate routine alias");
+                Expr e = expression();
+                if (!e.literal || e.text.empty()) fail("expected a routine alias");
+                r->external_name = e.text;
+            }
+        } else if (take("external")) {
+            if (!r->external_name.empty()) fail("a routine alias cannot be external");
             if (r->nested) error(*r->at, "a nested routine cannot be external");
             r->external = true;
             decl::external(*this, r->at, r->external_name, r->library);
@@ -394,7 +409,15 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
             r->convention = decl::convention(next()->text());
         } else if (take("reintroduce") || take("final") || decl::hint(*this)) {
             // These directives do not change the calling sequence.
-        } else break;
+        } else {
+            if (list) fail("expected a routine directive");
+            break;
+        }
+        if (list) {
+            if (take(",")) continue;
+            expect("]");
+            list = false;
+        }
         expect(";");
     }
     if (owner && owner->kind == Kind::Helper && !r->class_init) {

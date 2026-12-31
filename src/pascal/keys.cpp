@@ -77,10 +77,10 @@ void Groups::hash_contracts() {
             else units.at(m).operators.push_back(r);
         }
         bool diverges = never_returns(r);
-        if (!r->external && !r->inline_hint && !r->no_inline && !diverges && r->convention == Convention::Default) continue;
+        if (r->external_name.empty() && !r->inline_hint && !r->no_inline && !diverges && r->convention == Convention::Default) continue;
         Hash128& all = units.at(m).contracts[name];
         Hasher h;
-        h.add_u64(all.lo).add_u64(all.hi).field(r->name).field(r->external ? r->cpp : String()).field(r->library);
+        h.add_u64(all.lo).add_u64(all.hi).field(r->name).field(r->external_name).field(r->library);
         h.add_u64(r->external + 2 * r->inline_hint + 4 * r->no_inline + 8 * diverges).add_u64(u64(r->convention));
         all = h.finish();
     }
