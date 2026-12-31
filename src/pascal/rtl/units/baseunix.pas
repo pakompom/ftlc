@@ -1,5 +1,6 @@
 unit BaseUnix;
 interface
+uses UnixType;
 const
   O_RDONLY = 0; O_WRONLY = 1; O_RDWR = 2;
   {$IFDEF DARWIN}
@@ -11,6 +12,14 @@ const
   {$ENDIF}
   SEEK_SET = 0; SEEK_CUR = 1; SEEK_END = 2;
 type
+  timeval = UnixType.timeval;
+  TTimeVal = timeval;
+  PTimeVal = UnixType.PTimeVal;
+  timezone = record
+    tz_minuteswest, tz_dsttime: LongInt;
+  end;
+  TTimeZone = timezone;
+  PTimeZone = ^timezone;
   utsname = record
     sysname, nodename, release, version, machine: array[0..SYS_NMLN-1] of AnsiChar;
     {$IFDEF LINUX}

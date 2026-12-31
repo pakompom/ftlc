@@ -160,3 +160,17 @@ begin
   Writeln(After.CurrHeapSize - After.CurrHeapUsed - After.CurrHeapFree)
 end.
 """, "0\n")
+
+
+def test_unix_timeval(compiler, work):
+    check(compiler, work, """
+program WallClock;
+uses Unix;
+var Now: TimeVal; P: PTimeVal;
+begin
+  P := @Now;
+  if FpGetTimeOfDay(P,nil) <> 0 then Halt(1);
+  if (Now.tv_sec <= 0) or (Now.tv_usec < 0) or (Now.tv_usec >= 1000000) then Halt(2);
+  WriteLn(SizeOf(TTimeVal), ' ', SizeOf(Now.tv_sec), ' ', SizeOf(Now.tv_usec))
+end.
+""", "16 8 4\n" if macos else "16 8 8\n")

@@ -1,3 +1,4 @@
+#include <sys/time.h>
 #include <sys/utsname.h>
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
@@ -5,6 +6,10 @@ PS_RTL int ps_fp_sysctl(const char* name, void* old, void* size, void* value, si
     return sysctlbyname(name, old, (size_t*)size, value, length);
 }
 #endif
+
+PS_RTL int ps_fp_gettimeofday(void* tv, void* tz) {
+    return gettimeofday((struct timeval*)tv, (struct timezone*)tz);
+}
 
 PS_RTL int ps_fp_open(const PsStr& name, int flags, unsigned mode) {
 #if defined(__APPLE__) && defined(__FTLC__)
