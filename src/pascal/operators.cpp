@@ -746,9 +746,9 @@ Expr Operation::emit(bool real) {
 Expr Parser::binary(At at, Expr left, Expr right) {
     const String& op = at->text();
     const Mode& mode = at->mode;
-    if (left.bare_routine() || (mode.delphi && left.type && left.type->kind == Kind::Proc && !left.is_type))
+    if (left.bare_routine() || (mode.classic_procvars && left.type && left.type->kind == Kind::Proc && !left.is_type))
         left = call(std::move(left), {});
-    if (right.bare_routine() || (mode.delphi && right.type && right.type->kind == Kind::Proc && !right.is_type))
+    if (right.bare_routine() || (mode.classic_procvars && right.type && right.type->kind == Kind::Proc && !right.is_type))
         right = call(std::move(right), {});
     left = hold(std::move(left));
     right = hold(std::move(right));

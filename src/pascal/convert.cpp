@@ -45,10 +45,17 @@ Routine* callback_target(const Expr& arg, Type* t) {
     // Once the method name is visible, FPC matches the signature against
     // all overloads in the declaring class, regardless of visibility.
     bool method = arg.sym->routine->owner && t->of_object;
-    if (method) {
-        if (arg.origin && arg.origin->mode.delphi == arg.untyped_address) return nullptr;
-        choices.head = scope->local(arg.sym->name);
+    bool raw_address = false;
+    if (arg.origin) {
+        const Mode& mode = arg.origin->mode;
+        if (method && mode.classic_procvars == arg.untyped_address) return nullptr;
+        if (t->plain_code()) {
+            if (!mode.classic_procvars && !arg.untyped_address) return nullptr;
+            raw_address = mode.classic_procvars && arg.untyped_address;
+            if (raw_address && !mode.pointer_to_procvar) return nullptr;
+        }
     }
+    if (method) choices.head = scope->local(arg.sym->name);
     while (auto* s = choices.next(method)) {
         if (!method && s->scope != scope && s->scope != api) break;
         if (s != arg.sym) multiple = true;
@@ -68,8 +75,8 @@ Routine* callback_target(const Expr& arg, Type* t) {
         }
         return nullptr;
     }
-    // An explicit @ of a single free routine yields an untyped code pointer.
-    if (arg.untyped_address && !multiple && t->plain_code()) {
+    // Only CLASSICPROCVARS treats @Routine as an untyped code pointer.
+    if (raw_address && !multiple) {
         Routine* r = arg.sym->routine;
         if (!r->owner || r->is_static) return r;
     }
@@ -275,8 +282,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         error(*(e.origin ? e.origin : pos), "incompatible types, expected '" + display_type(t) +
               "' but got '" + display_type(from) + "'");
     };
-    // Outside Delphi mode, array of const accepts procedure variables as pointers.
-    bool stored = passes_address(e, b.ptr, t, pos->mode.delphi) || (t == b.vararg && !e.bare_routine() && !pos->mode.delphi);
+    bool stored = passes_address(e, b.ptr, t, pos->mode) || (t == b.vararg && !e.bare_routine() && !pos->mode.classic_procvars);
     if (!cast && !e.is_type && !stored && from->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped)
         return convert(call(std::move(e), {}), t);
     if (e.closure && t->kind == Kind::Proc) {

@@ -332,3 +332,37 @@ end.
         with patch.dict("os.environ", SOURCE_DATE_EPOCH=epoch):
             check(compiler, work, source, stamp + "\n$PASCALMAIN 3.3.1\nNested Run\nplace.inc:1\n",
                   flags=("--separate",), files=files)
+
+
+def test_classic_procvars(compiler, work):
+    source = """
+{$mode objfpc}{$H+}
+{$modeswitch classicprocvars+}{$modeswitch pointertoprocvar+}{$T+}
+uses Generics.Defaults;
+type
+  TGet = function: Integer;
+  TNumber = class
+    function ReadValue: Integer;
+  end;
+  TMethod = function: Integer of object;
+function Value: Integer;
+begin Result := 21 end;
+function TNumber.ReadValue: Integer;
+begin Result := 7 end;
+function Compare(const A, B: ShortString): SizeInt;
+begin Result := Length(A) - Length(B) end;
+var C: specialize IComparer<ShortString>; F: TGet; N: TNumber; M: TMethod;
+begin
+  C := specialize TComparer<ShortString>.Construct(@Compare);
+  WriteLn(C.Compare('a', 'bbb'));
+  F := Value;
+  WriteLn(@F = @Value, ' ', F + F);
+  N := TNumber.Create;
+  M := N.ReadValue;
+  WriteLn(M());
+  N.Free
+end.
+"""
+    check(compiler, work, source, "-2\nTRUE 42\n7\n")
+    for option in ("classicprocvars", "pointertoprocvar"):
+        reject(compiler, work, source.replace(option + "+", option + "-"), "incompatible signature")

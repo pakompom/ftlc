@@ -25,7 +25,7 @@ struct Mode {
     bool published : 1 = false; // $M+, default class visibility is published
     bool raw_interfaces : 1 = false; // $INTERFACES CORBA
     bool pointer_to_procvar : 1 = true, duplicate_locals : 1 = true, repeat_forward : 1 = false;
-    bool nested_comments : 1 = false;
+    bool nested_comments : 1 = false, classic_procvars : 1 = true;
     u8 alignment = 8, enum_size = 1, pack_set = 1;
 
     u64 key() const {
@@ -35,7 +35,7 @@ struct Mode {
                        assertions, scoped_enums, statement_expressions, type_inquiry, record_composition, type_helpers,
                        implicit_generics, anonymous, references, nested_procvars, array_operators,
                        inlining, stack_frames, published, c_operators, excess_precision, raw_interfaces,
-                       pointer_to_procvar, duplicate_locals, repeat_forward, nested_comments, implicit_result})
+                       pointer_to_procvar, duplicate_locals, repeat_forward, nested_comments, implicit_result, classic_procvars})
             bits = bits * 2 + b;
         return ((bits << 16) + (alignment << 8) + (enum_size << 4) + pack_set) * 0x9e3779b97f4a7c15;
     }

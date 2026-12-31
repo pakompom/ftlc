@@ -276,7 +276,7 @@ static Fit fit(Parser& p, const Expr& arg, Type* t, bool ref) {
     if (a == t) return Conversion{};
     // Prefer an exact match over a distinct type declared with "type T".
     if (renamed(a, t)) return Conversion{None, 1};
-    if (a->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped && (t != c.b.ptr || delphi)) {
+    if (a->kind == Kind::Proc && t->kind != Kind::Proc && t->kind != Kind::Untyped && (t != c.b.ptr || p.pos->mode.classic_procvars)) {
         if (!a->params.empty() && !a->params[0].def) return {};
         Fit value = fit(p, Expr(a->result, Code()), t, ref);
         if (value && value->loss == None) value->loss = Widened;
@@ -677,7 +677,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         Expr& e = args[i];
         Type* t = i < params.size() ? params[i].type : e.type;
         if (t->kind != Kind::Proc && t->kind != Kind::Untyped && !e.is_type &&
-            (e.bare_routine() || e.type->kind == Kind::Proc) && !passes_address(e, b.ptr, t, call_at->mode.delphi)) e = call(std::move(e), {});
+            (e.bare_routine() || e.type->kind == Kind::Proc) && !passes_address(e, b.ptr, t, call_at->mode)) e = call(std::move(e), {});
         if (delphi && e.prepared_call) {
             prepared = i + 1;
             auto& plan = prepared_calls[e.prepared_call - 1];

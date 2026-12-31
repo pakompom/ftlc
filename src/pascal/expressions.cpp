@@ -1055,8 +1055,8 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
         }
         if (address) {
             if (!e.lvalue) fail("expected addressable expression");
-            if (e.type->kind == Kind::Proc && pos->mode.delphi) {
-                // In Delphi @ProcVar reads the code pointer, including nil.
+            if (e.type->kind == Kind::Proc && pos->mode.classic_procvars) {
+                // With CLASSICPROCVARS, @ProcVar reads the code pointer, including nil.
                 Expr ref(b.ptr, cpp::cast("void*", e.type->of_object ? cpp::field(e.code, false, "code") : e.code));
                 ref.demand = e.demand;
                 ref.untyped_address = true;

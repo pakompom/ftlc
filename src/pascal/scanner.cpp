@@ -985,7 +985,8 @@ struct State {
         mode.record_composition = false;
         mode.long_strings = mode.delphi;
         mode.pointer_math = !mode.delphi;
-        mode.auto_deref = mode.pointer_to_procvar = mode.duplicate_locals = mode.delphi;
+        mode.auto_deref = mode.duplicate_locals = mode.delphi;
+        mode.pointer_to_procvar = mode.classic_procvars = mode.delphi;
         mode.nested_comments = mode.repeat_forward = !mode.delphi;
         mode.enum_size = mode.delphi ? 1 : 4;
         mode.pack_set = mode.delphi ? 1 : 0;
@@ -1481,6 +1482,7 @@ struct State {
             else if (arg == "duplicatelocals") mode.duplicate_locals = enabled;
             else if (arg == "repeatforward") mode.repeat_forward = enabled;
             else if (arg == "pointertoprocvar") mode.pointer_to_procvar = enabled;
+            else if (arg == "classicprocvars") mode.classic_procvars = enabled;
             else if (arg == "pointermath")
                 warn_at(Warn::Cpp, at, "unknown mode switch 'pointermath', use the {$POINTERMATH ON} directive");
             else if (arg == "statementexpressions") mode.statement_expressions = enabled;
@@ -1488,7 +1490,7 @@ struct State {
             else if (arg == "multilinestrings") lexical.multiline = enabled;
             // The parser supports these extensions in all dialects.
             else if (enabled && (arg == "out" || arg == "exceptions" ||
-                     arg == "allowinline" || arg == "class" || arg == "classicprocvars" ||
+                     arg == "allowinline" || arg == "class" ||
                      arg == "defaultparameters" || arg == "hintdirective" || arg == "initfinal" ||
                      arg == "objpas" || arg == "pchartostring" || arg == "properties")) return;
             else if (!enabled && (arg == "macprocvars" || arg == "unicodestrings")) return;
