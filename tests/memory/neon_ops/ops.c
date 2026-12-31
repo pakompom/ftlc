@@ -64,6 +64,11 @@ int main(int argc, char **argv) {
     if (vgetq_lane_u8(vld1q_u8(idx), BYTE_LANE) != 201) return 18;
     int16_t small[4] = {1, 2, 3, -argc};
     if (vget_lane_s16(vld1_s16(small), HALF_LANE) != -1) return 19;
+    int16_t dst[4] = {4, 5, 6, 7};
+    int pos = 1;
+    vst1_lane_s16(dst + pos++, vld1_s16(small), HALF_LANE);
+    vst1_lane_s16(dst + pos, vld1_s16(small), 0);
+    if (pos != 2 || dst[0] != 4 || dst[1] != -1 || dst[2] != 1 || dst[3] != 7) return 21;
     printf("%d", (int)weighted_sum(p));
     return 0;
 }

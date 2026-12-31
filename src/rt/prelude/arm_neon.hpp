@@ -348,6 +348,8 @@ __FTLN_CASTS(f64, float64x2_t)
 #define vget_lane_f32(a, n) __FTLN_READ(float32x2_t, a, n)
 #define vget_lane_f64(a, n) __FTLN_READ(float64x1_t, a, n)
 
+#define vst1_lane_s16(p, a, n) ({ int16_t* __ftln_p = (p); (void)(*__ftln_p = vget_lane_s16(a, n)); })
+
 // FMLA by element splits the .4S lane index over bits 21 and 11.
 // For .2D only bit 11 is used.
 #define __FTLN_FMA(V, a, b, c, n, lanes, op) ({ \
