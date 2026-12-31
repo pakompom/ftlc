@@ -130,10 +130,20 @@ void Groups::bind(Routine* r, Body& out) {
     out.calls.insert(out.calls.end(), body.calls.begin(), body.calls.end());
 }
 
-// Check for inlining without diagnostics. The owning group rebinds the
-// routine with diagnostics enabled.
+// The owning group must report errors even if a cache check already bound
+// the routine silently. Resume at the next routine after a binding error.
+void Groups::emit_body(Routine* r, Body& out) {
+    if (quiet.erase(r)) {
+        bound.erase(r);
+        inlines.erase(r);
+    }
+    try { bind(r, out); }
+    catch (const Error&) {}
+}
+
 void Groups::examine(Routine* r) {
-    if (!bound.contains(r)) quiet.insert(r);
+    if (bound.contains(r)) return;
+    quiet.insert(r);
     Quiet no_diagnostics;
     Body ignored;
     try { bind(r, ignored); }
@@ -154,9 +164,15 @@ void Groups::check_unused_generics(usize group) {
 }
 
 void Groups::prepare(Routine* r) {
+    // A call already rules out an accessor. Leave its callees for the
+    // worker that will record their dependencies.
+    if (!output || bound.contains(r)) return;
     auto* m = module_of(r);
-    if (output && (!m || m->group == current)) bind(r, *output);
-    else examine(r);
+    if (!m || m->group == current) bind(r, *output);
+    else {
+        analyzed.push_back(r);
+        examine(r);
+    }
 }
 
 namespace groups {
@@ -189,13 +205,19 @@ struct Types {
     }
 };
 
-static String literals(const StringMap<String>& known, UnorderedSet<String>& defined, InitList<StringView> texts) {
+static String literals(const StringMap<String>& known, UnorderedSet<String>& defined, InitList<StringView> texts,
+                       const Trees* trees = nullptr) {
     OrderedMap<StringView, const String*> used;
+    auto use = [&](StringView name) {
+        auto it = known.find(name);
+        if (it != known.end() && defined.insert(it->first).second) used.emplace(it->first, &it->second);
+    };
+    if (trees)
+        for (StringView name : trees->literals) use(name);
     for (StringView text : texts)
         for (usize i = 0; (i = text.find("LITERAL(ps_", i)) != StringView::npos;) {
             i += 8;
-            auto it = known.find(String(text.substr(i, text.find("_p)", i) - i)));
-            if (it != known.end() && defined.insert(it->first).second) used.emplace(it->first, &it->second);
+            use(text.substr(i, text.find(')', i) - i));
         }
     String out;
     for (auto& [name, definition] : used) out += *definition;
@@ -343,12 +365,12 @@ const Groups::Root& Groups::root() {
     return *root_;
 }
 
-// Declarations that the pieces of a whole program have already received.
+// Track what the parser has already seen across pieces.
 struct Groups::Pieces {
     Groups& g;
     Compiler& c;
     const Program::Sink& sink;
-    Shared<Trees> trees;
+    Unique<Trees> trees;
     Compiler::WrittenTypes types;
     Compiler::UsedTypeInfos infos;
     UnorderedSet<const Routine*> prototypes;
@@ -356,7 +378,7 @@ struct Groups::Pieces {
     UnorderedSet<String> literals;
     usize functions = 0, calls = 0, variables = 0;
 
-    // Declare what this text needs in addition to earlier pieces.
+    // Emit only new declarations.
     String declarations(StringView text, const Vec<Routine*>& used) {
         String out = c.emit_types(nullptr, SIZE_MAX, types);
         auto declare = [&](Routine* r) {
@@ -371,7 +393,7 @@ struct Groups::Pieces {
         String storage = c.emit_late_storage(variables);
         variables = c.late_variables.size();
         for (StringView part : {StringView(storage), text}) out += c.declare_type_infos(part, infos);
-        return groups::literals(c.literals, literals, {storage, text, trees ? StringView(trees->names) : StringView()}) + out + storage;
+        return groups::literals(c.literals, literals, {storage, text}, trees.get()) + out + storage;
     }
 
     void write(Body& body) {
@@ -384,18 +406,20 @@ struct Groups::Pieces {
     }
 
     void send(String text) {
-        sink({std::move(text), trees});
-        if (!trees) return;
-        auto next = std::make_shared<Trees>();
-        next->base = trees->base + u32(trees->list.size());
-        trees = std::move(next);
-        c.trees = trees.get();
+        Piece piece{std::move(text), std::move(trees)};
+        if (piece.trees) {
+            Vec<StringView>().swap(piece.trees->literals);
+            trees = std::make_unique<Trees>();
+            trees->base = piece.trees->base + u32(piece.trees->list.size());
+            c.trees = trees.get();
+        }
+        sink(std::move(piece));
     }
 };
 
 void Groups::write_program(const Program::Sink& sink, bool trees) {
     Body body;
-    Pieces pieces{*this, c, sink, trees ? std::make_shared<Trees>() : nullptr};
+    Pieces pieces{*this, c, sink, trees ? std::make_unique<Trees>() : nullptr};
     c.trees = pieces.trees.get();
     current = 0;
     output = &body;
@@ -403,10 +427,6 @@ void Groups::write_program(const Program::Sink& sink, bool trees) {
         String head, storage;
         if (reads_heap_status()) head += "#define PS_TRACK_HEAP 1\n";
         head += runtime();
-        // The C++ frontend loads only the library declarations that the first
-        // piece names, even if a condition skips the text.
-        head += "\n#if 0\nstd::atan std::bit_cast std::cos std::current_exception std::exception_ptr std::exp std::log std::move "
-                "std::rethrow_exception std::sin std::sqrt std::trunc exit fprintf getpid pthread_self stderr strcmp\n#endif\n";
         if (c.units.contains("fpwritejpeg")) head += image_runtime();
         if (c.uses_variants()) head += variant_runtime();
         for (auto* m : c.order) storage += c.emit_scope(m->exports, true) + c.emit_scope(m->impl, true);
@@ -414,14 +434,8 @@ void Groups::write_program(const Program::Sink& sink, bool trees) {
         head += "\n#line 1 \"<Pascal declarations>\"\n" + pieces.declarations(storage, {}) + storage;
         pieces.send(std::move(head));
     }
-    // After a binding error, resume at the next routine boundary.
     auto add = [&](Routine* r) {
-        if (quiet.erase(r)) {
-            bound.erase(r);
-            inlines.erase(r);
-        }
-        try { bind(r, body); }
-        catch (const Error&) {}
+        emit_body(r, body);
         constexpr usize piece = 128 << 10;
         if (body.text.size() >= piece && !failed()) pieces.write(body);
     };
@@ -430,9 +444,13 @@ void Groups::write_program(const Program::Sink& sink, bool trees) {
     for (usize next = 0;;) {
         // Binding can add specialized methods and calls to library routines.
         while (known_functions < c.functions.size() || next < body.calls.size()) {
-            bool added = known_functions < c.functions.size();
-            auto* r = added ? c.functions[known_functions++] : body.calls[next++];
-            if (added != on_demand(r)) add(r);
+            if (known_functions < c.functions.size()) {
+                auto* r = c.functions[known_functions++];
+                if (!on_demand(r)) add(r);
+            } else {
+                auto* r = body.calls[next++];
+                if (on_demand(r)) add(r);
+            }
         }
         // Interface tables can reference additional library routines.
         c.number_classes();
@@ -464,16 +482,8 @@ Program::Group Groups::translate(usize group) {
     Body body;
     current = group;
     output = &body;
-    // After a binding error, resume at the next routine boundary.
-    for (auto* r : members[group]) {
-        if (on_demand(r)) continue;
-        if (quiet.erase(r)) {
-            bound.erase(r);
-            inlines.erase(r);
-        }
-        try { bind(r, body); }
-        catch (const Error&) {}
-    }
+    for (auto* r : members[group])
+        if (!on_demand(r)) emit_body(r, body);
     String run = startup(group, body);
     String metadata;
     if (!group) {
@@ -516,6 +526,9 @@ Program::Group Groups::translate(usize group) {
         append(body, r, it->second);
         body.calls.insert(body.calls.end(), it->second.calls.begin(), it->second.calls.end());
     }
+    // Calls inside an out-of-line function can still affect argument order.
+    for (auto* r : analyzed)
+        if (!r->late && seen.insert(r).second) foreign.push_back(r);
     output = nullptr;
     if (failed()) throw Error{};
 

@@ -291,9 +291,7 @@ procedure Add(I: Integer);
 
 
 def test_inline_order_rebuild(compiler, work):
-    # In Delphi order, an argument that calls an inline routine is evaluated
-    # early only if the routine's body comes first. Moving a body or a unit
-    # changes that for callers whose own source stays the same.
+    # Moving an inline function across its caller can change argument order.
     header = "{$mode delphi}{$delphiorder on}{$inline on}\n"
     smaller = """function Smaller(X, Y: Integer): Integer; inline;
 begin if X < Y then Result := X else Result := Y end;
@@ -304,13 +302,13 @@ function Show(X, Y: Integer): Integer; cdecl; begin Result := Steps * 100 + 10 *
 """
     outer = "begin Result := Show(Next(1), Smaller(Next(2), Next(3))) end;\n"
 
-    def build(**units):
+    def build(level="-O1", **units):
         for name, text in units.items():
             (work / f"{name}.pas").write_text(text)
         outputs = []
-        for extra in ([], ["--cache=off", "-o", "clean"]):
-            subprocess.run([compiler, "--separate", "-O1", "main.pas", "-o", "app", *extra], cwd=work, check=True)
-            outputs.append(subprocess.check_output([work / (extra or ["app"])[-1]], text=True))
+        for app, flags in (("app", ()), ("clean", ("--cache=off",))):
+            subprocess.run([compiler, "--separate", level, "main.pas", "-o", app, *flags], cwd=work, check=True)
+            outputs.append(subprocess.check_output([work / app], text=True))
         assert outputs[0] == outputs[1], outputs
         return outputs[0]
 
@@ -324,6 +322,28 @@ implementation
     first = build(main=main, U=unit + smaller + outer_inline + "end.\n")
     assert build(U=unit + outer_inline + smaller + "end.\n") != first
 
+    # Taking Alias's address keeps it out of line. Its callers still depend
+    # on Smaller when deciding which argument to evaluate first.
+    unit = "unit U;\n" + header + """interface
+function Alias(X, Y: Integer): Integer; inline;
+function Inspect(X: Integer): Integer;
+type TFunc = function(X, Y: Integer): Integer;
+const P: TFunc = @Alias;
+implementation
+""" + smaller + """function Alias(X, Y: Integer): Integer;
+begin Result := Smaller(X, Y) end;
+function Inspect(X: Integer): Integer;
+begin Result := Alias(X, X + 1) end;
+end.
+"""
+    main = "program Main;\n" + header + "uses U;\n" + count + \
+        "begin WriteLn(Inspect(1)); WriteLn(Show(Next(1), Alias(Next(2), Next(3)))) end.\n"
+    build("-O3", main=main, U=unit)
+    # Checking whether Inspect can be inlined must not hide that dependency.
+    unit = unit.replace("X + 1", "X + 2")
+    first = build("-O3", main=main.replace("Inspect(1)", "Inspect(9)"), U=unit)
+    assert build("-O3", U=unit.replace("if X < Y then Result := X else Result := Y", "Result := X")) != first
+
     # Two units that use each other follow the order in the program.
     a = "unit A;\n" + header + """interface
 function Smaller(X, Y: Integer): Integer; inline;
@@ -336,6 +356,46 @@ uses B;
     main = "program Main;\nuses %s;\nbegin WriteLn(Outer) end.\n"
     first = build(main=main % "A, B", A=a, B=b)
     assert build(main=main % "B, A") != first
+
+
+def test_inline_operator_rebuild(compiler, work):
+    header = """unit U;
+{$mode objfpc}{$delphiorder on}
+interface
+type TNum = record N: Integer end;
+operator Add(A, B: TNum): Integer;
+function Outer: Integer; inline;
+implementation
+var Steps: Integer;
+function Next(N: Integer): TNum;
+begin Steps := 10 * Steps + N; Result.N := N end;
+function Show(A: TNum; B: Integer): Integer; cdecl;
+begin Result := Steps end;
+"""
+    add = """operator Add(A, B: TNum): Integer; inline;
+begin if A.N < B.N then Result := A.N else Result := B.N end;
+"""
+    outer = "function Outer: Integer;\nbegin Result := Show(Next(1), Next(2) + Next(3)) end;\n"
+    first, last = header + add + outer + "end.\n", header + outer + add + "end.\n"
+    main, unit = work / "main.pas", work / "U.pas"
+    build = _track_objects(compiler, work, 2)
+
+    # Main calls Add through +. It must rebuild when Add becomes inline.
+    main.write_text("program Main; uses U; var A: TNum; begin A.N := 7; WriteLn(A + A) end.\n")
+    unit.write_text(header + add.replace("inline;", "") + outer + "end.\n")
+    build(2, "7\n")
+    unit.write_text(first)
+    build(2, "7\n")
+
+    # Only Delphi order depends on which body comes first.
+    main.write_text("program Main; uses U; begin WriteLn(Outer) end.\n")
+    build(1, "123\n")
+    unit.write_text(last)
+    build(2, "321\n")
+    unit.write_text(last.replace("delphiorder on", "delphiorder off"))
+    build(2, "123\n")
+    unit.write_text(first.replace("delphiorder on", "delphiorder off"))
+    build(1, "123\n")
 
 
 def test_separate_object(compiler, work):
@@ -1433,3 +1493,22 @@ begin
         subprocess.run([compiler, "-O3", flags, "main.pas", "-o", folder + "/app"], cwd=work, check=True,
                        env={**os.environ, **env})
         assert (work / folder / "app").read_bytes() == (work / "app").read_bytes(), folder
+
+
+def test_streamed_diagnostics(compiler, work):
+    # The first import is in the initial declarations. Specializing TImporter
+    # adds a conflicting import later. Show the right source line for each.
+    (work / "main.pas").write_text("""program Abi;
+procedure First; cdecl; external name 'clash';
+type TImporter<T> = class
+  class procedure Second(X: T); static; cdecl; external name 'clash';
+end;
+begin
+  First;
+  TImporter<Integer>.Second(7)
+end.
+""")
+    run = subprocess.run([compiler, "-j2", "-fsyntax-only", "-ferror-limit=1", "main.pas"],
+                         cwd=work, text=True, capture_output=True)
+    assert run.returncode == 1, run
+    assert "clash();" in run.stderr and "clash(int32_t);" in run.stderr, run.stderr

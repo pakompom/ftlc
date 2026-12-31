@@ -447,22 +447,21 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
     return found;
 }
 
-// Whether the routine receives a reference to the caller's variable. It could
-// keep its address, unlike that of a string or interface, whose handle is copied.
+// The callee can save the address of a variable passed by reference.
+// A const string or interface shares only the data behind its handle.
 static bool shares(const Param& p) {
     Kind k = p.type->kind;
     return p.pass != Pass::Value && (p.pass != Pass::Const || k == Kind::Record || k == Kind::Array ||
         k == Kind::Open || k == Kind::ShortString || k == Kind::Set || k == Kind::Variant || k == Kind::Untyped);
 }
 
-// Keep a temporary that the result of a call can point into.
-static void keep(Parser& p, Expr& e, At at) {
-    if (e.array_constructor) for (Expr& item : e.rest.edit().items) keep(p, item, at);
+// The call can return a pointer into an argument.
+static void keep_argument(Parser& p, Expr& e, At at) {
+    if (e.array_constructor) for (Expr& item : e.rest.edit().items) keep_argument(p, item, at);
     Kind k = e.type->kind;
-    if (!e.code || e.lvalue || e.kept || e.is_type || e.is_constant() ||
-        !(e.type->str() || k == Kind::Record || k == Kind::Array || k == Kind::Dynamic || k == Kind::Variant)) return;
-    e.code = p.keep(e.code, e.type, at);
-    e.kept = true;
+    if (!e.code || e.is_type || e.is_constant()) return;
+    if (e.type->str() || k == Kind::Record || k == Kind::Array || k == Kind::Dynamic || k == Kind::Variant)
+        p.keep(e, at);
 }
 
 static Actual bind(Parser& p, Expr& e, const Param* param) {
@@ -490,10 +489,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
     if (t->kind == Kind::Open) {
         if (e.is_type) error(*at, "an open array requires a value");
         if (e.array_constructor) {
-            for (auto& item : e.rest.edit().items) {
-                item = p.convert(std::move(item), t->base);
-                e.demand.score |= item.demand.score;
-            }
+            p.convert_elements(e, t->base);
             return {e, t, pass, Actual::Elements};
         }
         if (e.literal && e.type->str() && t->base->kind == Kind::Char && utf16_literal(e.text).size() != 1) {
@@ -595,7 +591,7 @@ bool Expr::acts() const {
 }
 
 Code Parser::operand(const Expr& e, Code value, u32 flags, const char* name) const {
-    if (e.is_constant() || e.literal || e.is_type) flags |= SlotFlag::Constant;
+    if (e.is_type || e.is_constant()) flags |= SlotFlag::Constant;
     return cpp::slot(value, flags, name, e.type);
 }
 
@@ -656,8 +652,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     bool pascal = cc == Convention::Pascal;
     bool cdecl = !pascal && cc != Convention::Default && cc != Convention::Register;
     Module* unit = r && r->sym ? r->sym->scope->module : nullptr;
-    // An inline routine is expanded only after its body. Decide from the source,
-    // not from what happens to be bound, so that every build agrees.
+    // Inline expansion depends on source order. Binding order varies by build mode.
     bool expands = delphi && r && !r->nested && r->body && r->saves_selector() && c.follows(r);
     if (expands) c.groups->prepare(r);
     bool selector = r && ((expands && r->saved_selector) ||
@@ -670,14 +665,10 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     actual.reserve(args.size());
     info.reserve(args.size());
     Vec<Code> actuals(args.size());
-    // An address can come back as the result or through a parameter.
+    // The function can return a pointer directly or through a var or out parameter.
     const bool points = (r ? r->result : callee.type->result)->points() ||
         std::ranges::any_of(params, [](const Param& x) { return (x.pass == Pass::Var || x.pass == Pass::Out) && x.type->points(); });
-    if (points && callee.receiver_value && !callee.kept && !(r && r->constructor)) {
-        Code& self = callee.rest.edit().receiver;
-        self = keep(self, callee.owner, call_at);
-        callee.kept = true;
-    }
+    if (points && !(r && r->constructor)) keep_receiver(callee, call_at);
     bool effects = callee.acts();
     usize prepared = 0;
     for (usize i = 0; i < args.size(); ++i) {
@@ -714,7 +705,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
             }
         }
         actual.push_back(calls::bind(*this, e, i < params.size() ? &params[i] : nullptr));
-        if (points) calls::keep(*this, e, call_at);
+        if (points) calls::keep_argument(*this, e, call_at);
         effects |= actual.back().writable() && cpp::detaches(e.code);
         if (actual.back().open()) demand = e.slice ? e.rest->items[0].demand : e.demand;
         info.push_back({demand, reg, real});
@@ -737,8 +728,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         info[i].demand.score = 0;
     }
 
-    // List the operands in evaluation order. References stay bound to the
-    // original storage.
+    // Evaluate each argument in Pascal order. Preserve references to variables.
     Steps steps, clears;
     Vec<Steps> declared_order;
     Vec<Code> outputs(args.size());
@@ -824,8 +814,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     }
     if (sequence) {
         append(steps, clears);
-        // The call itself evaluates what has no step above. C++ reads a
-        // procedure variable before its arguments, which can reassign it.
+        // Arguments can reassign the procedure variable before the call.
+        // C++ normally reads it first.
         Code* late = nullptr;
         if (!r) late = &callee.code;
         else if (!receiver && callee.rest->receiver && !own && !callee.type_receiver) late = &callee.rest.edit().receiver;
@@ -849,9 +839,9 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
             bool pc24_math = call_at->mode.pc24;
             for (auto& s : c.options.defines) if (fold(s) == "fpc_use_pc24_math") pc24_math = true;
             for (auto& s : c.options.undefines) if (fold(s) == "fpc_use_pc24_math") pc24_math = false;
-            if (pc24_math) function = cpp::name("ps_pc_" + String(name.substr(3)));
+            if (pc24_math) code = cpp::compute("ps_pc_" + String(name.substr(3)), actuals);
         }
-        code = cpp::call(function, actuals);
+        if (!code) code = cpp::call(function, actuals);
     }
     if (r && r->io_check && call_at->mode.io_check) code = cpp::splice(Level::Primary, {"(", code, ",ps_io_check())"});
     u32 plan = 0;
@@ -866,8 +856,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         prepared_calls.push_back({std::move(preparation), temp, stored});
         plan = prepared_calls.size();
     }
-    // C++ destroys value parameters at the end of the whole statement. Take
-    // the result first if that can run user code, which could change its target.
+    // A value parameter's finalizer can change the assignment target.
+    // Finish the call and its cleanup before assigning the result.
     if (ret != b.nothing && !ret->observable() &&
         std::ranges::any_of(params, [](const Param& p) { return p.pass == Pass::Value && p.type->observable(); })) {
         Code result = cpp::slot(code, SlotFlag::Always);

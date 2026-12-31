@@ -3362,10 +3362,12 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     auto loops = [&opt] { return opt.time_phases ? Ftl::loop_stats() : Ftl::LoopStats{}; };
     Ftl::LoopStats l0 = loops();
     auto t0 = stamp();
-    auto pascal_start = t0, pascal_end = t0;
+    Clock::duration pascal_time{}, stream_time{};
+    LexResult lx;
 #if defined(FTL_NATIVE_LINK)
-    Unique<Ftl::Pascal::Stream> pascal;
-    Vec<const void*> pascal_trees;
+    // diag_finish() calls exit(), which skips stack destructors. A thread-local
+    // stream still joins the binder before static objects are destroyed.
+    thread_local Optional<Ftl::Pascal::Stream> pascal;
 #endif
     profiling = opt.pgo != Options::Pgo::None;
     // A live parse becomes a fork checkpoint. Do not start a detached
@@ -3489,19 +3491,31 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         const u64 head_isa = opt.isa;
         if constexpr (Ftl::target_is_x64) isa_lines = isa_predefs(head_isa), head.insert(0, isa_lines);
         if (units) src.reserve(head.size() + (*units)[0].src.size() + 16384), src += head, src += (*units)[0].src;
-        else {
 #if defined(FTL_NATIVE_LINK)
-            if (opt.pascal_program) {
-                pascal_start = stamp();
-                pascal = std::make_unique<Ftl::Pascal::Stream>(opt.input, opt.pascal, jobs() > 1);
-                StringView piece;
-                pascal->next(piece, pascal_trees);
-                (src = head) += piece;
-                pascal_end = stamp();
-            }
-#endif
-            if (src.empty()) src = input_source(opt, opt.input, head);
+        else if (opt.pascal_program) {
+            auto first = stamp();
+            pascal.emplace(opt.input, opt.pascal, jobs() > 1);
+            StringView piece;
+            pascal->next(piece, lx.trees);
+            (src = head) += piece;
+            pascal_time = stamp() - first;
+            // Count only the time the parser waits for Pascal. The rest of
+            // the binder's work overlaps C++ compilation.
+            lx.more = [&](Vec<Token>& tokens) {
+                auto start = stamp();
+                StringView text;
+                bool more = pascal->next(text, lx.trees);
+                pascal_time += stamp() - start;
+                if (more) {
+                    diag_add_source(lx.next_line, text);
+                    lx.next_line = lex_more(text, lx.next_line, lx, tokens);
+                }
+                stream_time += stamp() - start;
+                return more;
+            };
         }
+#endif
+        else src = input_source(opt, opt.input, head);
         StringView body = StringView(src).substr(head.size());
         Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
         if (warn_requested(Warn::Include)) main_text = body, hygiene = true;
@@ -3552,15 +3566,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Ftl::macro_prefix_map = opt.macro_prefix_map;
     if (!Ftl::target_is_x64 && x87_long_double) Ftl::fatal("-fx87-long-double: the x87 80-bit type exists on x86-64 only");
 
-    LexResult lx;
     lx.edit_path = opt.live;
-#if defined(FTL_NATIVE_LINK)
-    if (pascal) {
-        lx.trees = std::move(pascal_trees);
-        lx.more = [](void* p, LexResult& lx, StringView& text) { return static_cast<Ftl::Pascal::Stream*>(p)->next(text, lx.trees); };
-        lx.more_arg = pascal.get();
-    }
-#endif
     PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed);
     sel.all |= every_header;
     auto [img, img_size] = library_image();
@@ -3568,6 +3574,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     LibraryLoad load;
     bool from_image = load_library_image(img, img_size, cxx, opt.strict_std, sel.headers, sel.all, lx, load,
                                          !Ftl::debug_env().libimage);
+    if (opt.pascal_program) load.extra_names = Ftl::Pascal::library_names;
     if (!from_image) {
         lib_from = "source (no usable image)";
         if (img && !Ftl::debug_env().libimage && !library_image_current(img, img_size) && !Ftl::diag_no_warnings())
@@ -3752,6 +3759,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     parse_setup.main_optional = opt.assembly || object || opt.reactor || opt.dylib;
     parse_setup.dylib_entry = opt.dylib && !opt.assembly && (!object || !parse_setup.runtime_exports.empty());
     Program prog = parse(lx, user_start, cxx);
+    t1 += stream_time; // Move waits and lexing of later pieces out of parse time.
 #if defined(FTL_OS_MACOS) && defined(FTL_ARCH_A64)
     if (Edit::phase == Edit::First) opt.time_json = opt.time_phases = false;
     if (Edit::phase == Edit::Update) t0 = t1 = Edit::began;
@@ -3759,9 +3767,12 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (opt.test_crash == 1) raise(SIGSEGV);
     if (opt.test_crash == 2) Ftl::fatal("internal: a check failed (--test-crash=internal)");
     Vec<Token>().swap(lx.tokens);
-    Vec<const void*>().swap(lx.trees);
 #if defined(FTL_NATIVE_LINK)
-    pascal.reset(); // its memory is reused by the optimizer
+    if (pascal) {
+        diag_clear_added_sources();
+        Vec<const void*>().swap(lx.trees);
+        pascal.reset();
+    }
 #endif
     lx.user_raw_owner.reset(), lx.user_raw = nullptr, lx.user_raw_n = 0;
     if (!object && !lx.plugins_used.empty() && !diag_errors()) [[unlikely]] {
@@ -4083,9 +4094,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         auto s = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<f64>(b - a).count(); };
         std::fprintf(
             stderr, "{\"lex\": %.6f, \"parse\": %.6f, \"lower\": %.6f, \"optimize\": %.6f, \"codegen\": %.6f, \"total\": %.6f",
-            s(t0, t1) - s(pascal_start, pascal_end), s(t1, t2), s(t2, t3), s(t3, t4), s(t4, t5), s(t0, t5)
+            s(t0 + pascal_time, t1), s(t1, t2), s(t2, t3), s(t3, t4), s(t4, t5), s(t0, t5)
         );
-        if (opt.pascal_program) std::fprintf(stderr, ", \"pascal\": %.6f", s(pascal_start, pascal_end));
+        if (opt.pascal_program) std::fprintf(stderr, ", \"pascal\": %.6f", s(t0, t0 + pascal_time));
         if (auto* p = Backend::func_code_cache) FunctionPack::report(true, p->hits.load(), p->misses.load());
         std::fputs("}\n", stderr);
     }
@@ -4105,8 +4116,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             f64 t;
             Ftl::LoopStats a, b;
         } phases[] = {
-            {"Pascal frontend", us(pascal_start, pascal_end), l0, l0},
-            {"lex + preprocess", us(t0, t1) - us(pascal_start, pascal_end), l0, l1},
+            {"Pascal frontend", us(t0, t0 + pascal_time), l0, l0},
+            {"lex + preprocess", us(t0 + pascal_time, t1), l0, l1},
             {"parse + sema", us(t1, t2), l1, l2},
             {"lower to IR", us(t2, t3), l2, l3},
             {"optimize + codegen", us(t3, t4), l3, l4},
@@ -4116,7 +4127,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             stderr, "%striac --time%s  %s%s, -O%s, library from %s%s\n", B, R, D, opt.input, opt.opt_level == 1 ? "dev" : opt.opt_level == 2 ? "s" : opt.opt_level ? "3" : "0", lib_from, R
         );
         for (const Phase& p : phases) {
-            if (&p == phases && pascal_start == pascal_end) continue;
+            if (&p == phases && pascal_time == Clock::duration{}) continue;
             f64 frac = total > 0 ? p.t / total : 0;
             int bar = int(frac * 24 + 0.5);
             String bars;

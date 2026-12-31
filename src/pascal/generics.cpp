@@ -20,8 +20,7 @@ struct Replay : Scoped {
     ~Replay() { --c.specialization_depth; }
 };
 
-// The value of a constant argument, however it was written. Specializations
-// are the same if these are, in one object as well as across several.
+// Equivalent constants must name the same specialization across units.
 static String constant_key(const Argument& a) {
     const Expr& e = a.value;
     String key = std::to_string(int(a.type->kind)) + ":" + std::to_string(e.value) + ":" + e.text;

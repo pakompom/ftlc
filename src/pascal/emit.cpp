@@ -4,13 +4,17 @@
 
 namespace Ftl::Pascal {
 
+bool Param::cpp_reference() const {
+    if (type->kind == Kind::Open || type->kind == Kind::Untyped) return false;
+    if (pass == Pass::Const)
+        return !type->ordinal() && !type->pointer() && !type->real() && type->kind != Kind::Proc;
+    return pass == Pass::Var || pass == Pass::Out || pass == Pass::ConstRef;
+}
+
 String param_type(const Param& p) {
     if (p.type->kind == Kind::Untyped) return p.pass == Pass::Const ? "const void*" : "void*";
     String cpp = p.type->cpp;
-    if (p.type->kind == Kind::Open) return cpp;
-    if (p.pass == Pass::Var || p.pass == Pass::Out) return cpp + "&";
-    if (p.pass == Pass::ConstRef || (p.pass == Pass::Const && !p.type->ordinal() && !p.type->pointer() &&
-        !p.type->real() && p.type->kind != Kind::Proc)) return cpp + " const&";
+    if (p.cpp_reference()) cpp += p.pass == Pass::Var || p.pass == Pass::Out ? "&" : " const&";
     return cpp;
 }
 

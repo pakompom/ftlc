@@ -9,6 +9,8 @@ namespace Ftl {
 
 String build_library_image();
 struct LibraryLoad {
+    // Names used by source supplied after the first token buffer.
+    Span<const StringView> extra_names;
     struct Seg {
         const u8* filter = nullptr;
         const u8* filter_end = nullptr;

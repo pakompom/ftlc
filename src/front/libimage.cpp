@@ -2717,6 +2717,7 @@ void place_library_tokens(void* load, const Token* unit, usize n, LexResult& lx)
     }
 #endif
     flt.mark(unit, n);
+    for (StringView name : f.extra_names) flt.want_name(name);
     flt.load_to_fixpoint();
 #ifdef FTL_CHECKED
     if (debug_env().image_records)

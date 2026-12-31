@@ -39,13 +39,13 @@ private:
         // Implementation details that affect callers, keyed by routine name.
         // Use nullptr for implicit calls such as property accessors.
         UnorderedMap<const Lexeme*, Hash128> contracts;
-        Vec<const Routine*> operators; // private operators bypass name lookup
+        Vec<const Routine*> operators; // private and exported
         // Routine start and cumulative token count of preceding routines.
         struct Gap { At at; usize before; };
         Vec<Gap> gaps;
         usize place(At begin, At at) const;
         Vec<const Lexeme*> words; // distinct identifiers
-        usize tokens = 0;
+        bool delphi_order = false;
     };
 
     Compiler& c;
@@ -62,6 +62,7 @@ private:
     usize current = 0;
     Body* output = nullptr;
     UnorderedMap<Routine*, Body> inlines;
+    Vec<Routine*> analyzed; // foreign bodies used to decide argument order
     UnorderedSet<Routine*> bound, quiet;
     UnorderedMap<Module*, Unit> units;
     u32 query = 0;
@@ -77,6 +78,7 @@ private:
     bool on_demand(Routine* r) const;
     static void append(Body& out, const Routine* r, const Body& routine);
     void bind(Routine* r, Body& out);
+    void emit_body(Routine* r, Body& out);
     void examine(Routine* r);
     void check_unused_generics(usize group);
 

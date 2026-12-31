@@ -10,6 +10,48 @@ ExprDetails& ExprRest::edit() {
     return *details;
 }
 
+Code Parser::keep(Code value, const Type* t, At at) {
+    if (constant_context) error(*at, "expected a constant expression");
+    if (!proc) return value;
+    // C++ destroys locals in reverse order. Declare each operand after
+    // the value that needs it so the operand lives longer.
+    auto& held = proc->held;
+    auto slot = held.end();
+    while (slot != held.begin() && cpp::any_part(value, [&](Code part) { return cpp::is(part, slot[-1].name); })) --slot;
+    Code name = fresh("held");
+    auto declare = [&](String type) { held.insert(slot, {std::move(type), String(cpp::leaf(name))}); };
+    if (t->kind == Kind::Interface && !t->raw_interface) {
+        declare("PsHeld");
+        return cpp::kept(cpp::call("ps_hold", {name, value}));
+    }
+    if (t->observable()) {
+        declare("PsKept<" + t->cpp + ">");
+        // In a loop, this releases the previous value first.
+        return cpp::kept(cpp::acting(cpp::splice(Level::Primary, {name, ".fill(new(", name, ".clear())" + t->cpp + "(", value, "))"})));
+    }
+    declare(t->cpp);
+    return cpp::kept(cpp::compute("ps_keep", {name, value}));
+}
+
+void Parser::keep(Expr& e, At at) {
+    if (e.lvalue || e.kept) return;
+    e.code = keep(e.code, e.type, at);
+    e.releases = false;
+    e.kept = true;
+}
+
+void Parser::keep_receiver(Expr& callee, At at) {
+    if (!callee.receiver_value || callee.kept) return;
+    Code& self = callee.rest.edit().receiver;
+    self = keep(self, callee.owner, at);
+    callee.kept = true;
+}
+
+Expr Parser::hold(Expr e) {
+    if (e.releases) keep(e, e.origin ? e.origin : pos);
+    return e;
+}
+
 CaseLabels::CaseLabels(Parser& parser) : p(parser), value(p.fresh()) {
     At at = p.pos;
     selector = p.expression();
@@ -176,8 +218,7 @@ static Expr symbol(Parser& p, Symbol* s, At at) {
     return e;
 }
 
-// Whether a field can point into memory that its record owns. Strings and
-// other counted references keep their own data alive.
+// A field can hold an address into its record, including as a pointer-sized integer.
 static bool holds_address(const Type* t) { return t->points() || (t->kind == Kind::Int && t->bytes == 8); }
 
 static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nullptr) {
@@ -194,7 +235,6 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
     Expr e = symbol(p, sym, at);
     if (sym->role != Role::Field || e.type->kind == Kind::Proc) e.rest.edit().receiver = base.code;
     e.receiver_value = owner->by_address() && !base.lvalue && !base.is_type && !base.is_constant();
-    e.kept = base.kept;
     e.owner = owner;
     e.type_receiver = base.is_type;
     if (owner->kind == Kind::Record) e.storage = base.storage;
@@ -205,10 +245,8 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
         if (sym->role == Role::Property && !sym->class_member) error(*at, "instance property requires an object");
     }
     if (sym->role == Role::Field) {
-        if (e.receiver_value && !base.kept && (owner->observable() || (owner->managed && holds_address(e.type)))) {
-            base.code = p.keep(base.code, owner, at);
-            e.kept = true;
-        }
+        if (e.receiver_value && (owner->observable() || (owner->managed && holds_address(e.type))))
+            p.keep(base, at);
         e.code = cpp::field(base.code, owner->kind != Kind::Record, sym);
         e.lvalue = owner->kind != Kind::Record || base.lvalue;
         e.demand.score |= 0x40;
@@ -216,6 +254,7 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
         e.accessor_cost = min(255u, base.scalar_cost() + 1);
         e.accessor_projection = true;
     }
+    e.kept = base.kept;
     return e;
 }
 
@@ -290,11 +329,8 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         index = p.convert(std::move(index), p.b.u8, true);
     bool fixed = t->kind == Kind::Array && e.sym && e.sym->role == Role::Var;
     e = p.hold(std::move(e));
-    // An element of a computed dynamic array is a variable.
-    if (!e.kept && !e.lvalue && t->kind == Kind::Dynamic) {
-        e.code = p.keep(e.code, t, at);
-        e.kept = true;
-    }
+    // A caller can take the address of an element of a returned dynamic array.
+    if (t->kind == Kind::Dynamic) p.keep(e, at);
     Steps steps;
     if (p.pos->mode.delphi_order && !index.constant && t->kind != Kind::Open) {
         if (t->array()) {
@@ -325,12 +361,12 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         sub = cpp::infix(index.type->bytes < 4 ? sub : cpp::cast("int64_t", sub), low < 0 ? "+" : "-", offset);
     }
     bool indirect = t->kind == Kind::Pointer || t->kind == Kind::Dynamic;
-    // An element of a temporary is a value of its own, not a location.
+    // A reference to the element must not outlive its owner.
     const bool location = e.lvalue || indirect || e.kept;
     Expr r(elem, nullptr, e.lvalue || indirect);
     if (p.pos->mode.range_check && t->kind != Kind::Pointer) {
         auto checked = [&](cpp::Fragment helper) {
-            return cpp::call(helper, {e.code, index.code, t->str() ? String("1") : std::to_string(t->low)});
+            return cpp::checked(helper, {e.code, index.code, t->str() ? String("1") : std::to_string(t->low)});
         };
         r.code = cpp::stored(checked("ps_checked_at"));
         if (!location) r.code = cpp::make(elem, {r.code});
@@ -338,7 +374,7 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
     } else {
         r.code = cpp::index(e.code, sub, t->kind == Kind::Pointer);
         // Writing detaches a shared buffer.
-        if (t->str() && location) r.code = cpp::place(r.code, cpp::stored(cpp::method(e.code, "write", {sub})), true);
+        if (t->str() && location) r.code = cpp::place(r.code, cpp::stored(cpp::query(e.code, "write", {sub})), true);
     }
     if (location) r.code = cpp::stored(r.code);
     r.kept = e.kept;
@@ -757,11 +793,11 @@ Expr Parser::primary(Type* expected) {
                     auto last = expression();
                     if (!item.type->ordinal() || !last.type->ordinal()) fail("expected ordinal range");
                     mark(item, last);
-                    list = cpp::method(list, "add_range", {first, element(last)});
+                    list = cpp::query(list, "add_range", {first, element(last)});
                     e.literal &= last.constant;
                 } else {
                     mark(item, item);
-                    if (item.type->ordinal()) list = cpp::method(list, "add", {first});
+                    if (item.type->ordinal()) list = cpp::query(list, "add", {first});
                     e.rest.edit().items.push_back(item);
                 }
                 e.literal &= item.constant;
@@ -1061,7 +1097,7 @@ static bool receives(const Expr& dest, const Expr& value) {
     return true;
 }
 
-// Whether a location is part of a variable, and not only known by its address.
+// Only a variable, field or element guarantees room for the full short string.
 static bool within_variable(const Expr& e) {
     Code x = e.code;
     while ((x->op == Op::Field || x->op == Op::Index) && !(x->detail & Node::Pointer)) x = (*x)[0];

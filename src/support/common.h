@@ -239,8 +239,6 @@ extern thread_local uptr stack_floor;
 }
 void set_stack_floor(usize stack_size_left);
 int run_with_large_stack(usize bytes, int (*fn)(void*), void* arg);
-// Run a job on a new thread that nobody waits for. False if there is none.
-bool start_thread(Function<void()> job);
 void alternate_signal_stack();
 struct UndoLog {
     struct Entry {

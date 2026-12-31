@@ -86,6 +86,7 @@ struct Param {
     Type* type = nullptr;
     Pass pass = Pass::Value;
     const DefaultArgument* def = nullptr;
+    bool cpp_reference() const;
 };
 
 struct PrintFormat;
@@ -211,8 +212,7 @@ struct Symbol {
     Unique<Stored> value; // constant value or read expression for untyped storage
     String init;
     bool boxed = false; // captured in the routine's shared box
-    // Something other than an assignment by its own routine can change this
-    // variable, e.g. through a pointer, a reference or a nested routine.
+    // A pointer, reference or nested routine can modify this variable.
     mutable bool exposed = false;
     mutable u32 cxx_name = 0; // assigned and read by the C++ frontend only
     bool confined() const;
@@ -346,7 +346,7 @@ struct Type {
     // Whether releasing a value can run Pascal code.
     bool observable() const { return custom_lifetime || releases_interfaces; }
     bool record_receiver() const { return kind == Kind::Record || (kind == Kind::Helper && !base->pointer() && base->kind != Kind::Interface); }
-    // Whether a method takes a value of this type, or a helper extends it, by address.
+    // Methods and helpers take the receiver by address.
     bool by_address() const { return !pointer() && !handle(); }
     bool handle() const { return kind == Kind::Class || kind == Kind::ClassRef || kind == Kind::Interface; }
     // Next type in member lookup order.
@@ -608,7 +608,7 @@ struct Module : Names {
     At implementation = nullptr;
     bool program = false, builtin = false, loading = false, visited = false;
     usize group = 0;
-    usize place = 0; // units come after the ones they use
+    usize place = 0; // unit initialization order
 };
 
 struct Builtins {
@@ -721,9 +721,9 @@ struct Compiler : Context {
     Optional<Expr> type_info(Type* t);
     String type_cell(Type* t);
     using UsedTypeInfos = OrderedMap<String, const TypeInfo*>;
-    // Declare type information named in the text for the first time.
+    // Declare newly referenced type information.
     String declare_type_infos(StringView text, UsedTypeInfos& used) const;
-    // Define all of it, including what the definitions refer to.
+    // Define it along with its dependencies.
     String define_type_infos(UsedTypeInfos& used) const;
     bool describes_classes() const;
     String class_info(Type* t, const String& linkage);
@@ -890,21 +890,24 @@ struct Parser {
     Optional<Expr> operator_call(At at, StringView operation, Vec<Expr> args, Type* target = nullptr);
     Code operand(const Expr& e, u32 flags = 0, const char* name = "p") const { return operand(e, e.code, flags, name); }
     Code operand(const Expr& e, Code value, u32 flags, const char* name = "p") const;
-    // Final C++ for an expression that is written on its own.
+    // Schedule an expression outside the statement tree.
     Code scheduled(Code x) { return x ? Scheduler(c.temporary, !proc).lower(x) : x; }
     Expr unary(At op, Expr value);
     Expr binary(At op, Expr left, Expr right);
-    Expr concatenate(Expr left, Expr right, Type* t, bool left_first);
+    Expr concatenate(Expr left, Expr right, Type* t, bool delphi);
+    Expr join_arrays(Span<Expr> args, Type* type, bool delphi);
     Expr intrinsic(const String& name, Vec<Expr> args, At at = nullptr);
     Expr convert(Expr e, Type* t, bool cast = false);
+    void convert_elements(Expr& list, Type* element);
     Expr variant_argument(Expr e);
     Expr initialize(Type* t);
     Expr constant_value(Type* expected = nullptr);
     Assignment assignment(Expr dest, Expr value);
-    // Pascal temporaries live until their routine returns. Most can end
-    // sooner without anyone noticing. Keep the ones that a pointer or
-    // reference can reach, and those whose release can run user code.
+    // Keep a temporary until routine exit if a pointer can reach it or
+    // its finalizer can run Pascal code.
     Code keep(Code value, const Type* t, At at);
+    void keep(Expr& e, At at);
+    void keep_receiver(Expr& callee, At at);
     Expr hold(Expr e);
     Lines lines;          // position at the end of the last lowered body
     String lowered(body::Statement& root);

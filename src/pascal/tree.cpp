@@ -5,18 +5,17 @@
 namespace Ftl {
 namespace {
 
-// Results of parsing the C++ spelling of a type, callee or number once.
+// Cache parsed spellings for one program. The stream owns all node text
+// until parsing finishes. A synthesized type spelling needs its own copy.
 struct PascalTreeNames {
     struct Callee { Entry entry; u32 name; Vec<TArg> args; };
-    UnorderedMap<uptr, Type*> types; // by Pascal type, plus one for a pointer to it
+    UnorderedMap<const Pascal::Type*, Array<Type*, 2>> types; // T and T*
     StringMap<Type*> spelled;
-    StringMap<Callee> callees;
-    StringMap<u32> names;
-    StringMap<usize> numbers; // position of the token
+    UnorderedMap<StringView, Callee> callees;
+    UnorderedMap<StringView, usize> numbers; // token positions
 };
 
-// Builds expressions with the parser's own semantic actions, in the order in
-// which it would reach them. Only the syntax is skipped.
+// Run the same semantic checks as the C++ parser, in operand order.
 struct PascalTree {
     using Node = Pascal::Node;
     using Code = Pascal::Code;
@@ -28,37 +27,39 @@ struct PascalTree {
 
     static StringView text(Code x) { return {x->text, x->length}; }
 
-    // Read the text at its own position, then return to the current one.
-    template<class Read> auto parse(StringView text, Read read) {
+    usize tokenize(StringView text) {
         Vec<Token> tokens;
         lex_more(text, loc.line, p.lx_, tokens);
         for (Token& t : tokens) t.line = loc.line, t.col = loc.col;
-        usize at = p.append_tokens(tokens, tokens.back()), back = exchange(p.pos_, at);
+        return p.append_tokens(tokens, tokens.back());
+    }
+
+    // Appending tokens can invalidate the parser's cached lookahead.
+    template<class Read> auto parse(usize at, Read read) {
+        usize back = exchange(p.pos_, at);
         p.peek_lim_ = 0;
-        auto result = read(at);
+        auto result = read();
         p.pos_ = back;
         p.peek_lim_ = 0;
         return result;
     }
 
     Type* type(StringView spelling) {
-        Type*& t = known.spelled[String(spelling)];
-        if (!t) t = parse(spelling, [&](usize) { return p.type_name(); });
+        auto it = known.spelled.find(spelling);
+        if (it != known.spelled.end()) return it->second;
+        Type* t = parse(tokenize(spelling), [&] { return p.type_name(); });
+        known.spelled.emplace(spelling, t);
         return t;
     }
     Type* type(const Pascal::Type* of, bool pointer) {
-        Type*& t = known.types[uptr(of) | uptr(pointer)];
-        if (!t) t = type(of->cpp + (pointer ? "*" : ""));
+        Type*& t = known.types[of][pointer];
+        if (!t) t = pointer ? type(of->cpp + "*") : type(of->cpp);
         return t;
     }
 
-    u32 name(StringView s) {
-        u32& sym = known.names[String(s)];
-        if (!sym) sym = interner().intern(s);
-        return sym;
-    }
+    static u32 name(StringView s) { return interner().intern(s); }
     u32 name(Code x) {
-        if (x->op == Op::Name && !x->length) return name(*x->symbol);
+        if (x->op == Op::Name) return name(*x->symbol);
         if (x->op == Op::Routine) return name(*x->routine);
         return name(text(x));
     }
@@ -80,14 +81,9 @@ struct PascalTree {
         case '*': return p.finish_unary(Tok::Star, leaf(s.substr(1), false), {loc});
         case '-': return p.finish_unary(Tok::Minus, leaf(s.substr(1), false), {loc});
         case '0': case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9': {
-            auto [it, added] = known.numbers.try_emplace(String(s));
-            if (added) it->second = parse(s, [](usize at) { return at; });
-            usize back = exchange(p.pos_, it->second);
-            p.peek_lim_ = 0;
-            Expr* e = p.number_literal();
-            p.pos_ = back;
-            p.peek_lim_ = 0;
-            return e;
+            auto [it, added] = known.numbers.try_emplace(s);
+            if (added) it->second = tokenize(s);
+            return parse(it->second, [&] { return p.number_literal(); });
         }
         }
         if (s == "true" || s == "false") return p.int_lit(s == "true", bool_type, loc);
@@ -98,7 +94,10 @@ struct PascalTree {
     Expr* named(u32 sym, bool address) {
         const Entry* e = find(sym);
         if (!e) fatal(loc, "undeclared name '{}' in a Pascal expression", interner().name(sym));
-        if (e->kind == EntryKind::Template) return parse(interner().name(sym), [&](usize) { return p.unary_operand(); });
+        if (e->kind == EntryKind::Template) {
+            Vec<TArg> args;
+            return p.fn_template_value(static_cast<TemplateDef*>(e->p), args, false, loc);
+        }
         if (e->kind == EntryKind::EnumConst) return p.enum_const_lit(*e, loc);
         if (e->kind == EntryKind::Func) {
             Func* f = static_cast<Func*>(e->p);
@@ -141,37 +140,39 @@ struct PascalTree {
         Override gt(p.no_gt_, false);
         Override qualified(p.qualified_call_, false);
         Vec<Expr*> args;
+        args.reserve(x->count - first);
         for (usize i = first; i < x->count; ++i) args.push_back(build((*x)[i]));
         return args;
     }
 
+    // Building the arguments can invalidate entries in the symbol table.
+    Expr* template_call(Code x, u32 sym, Entry entry, Vec<TArg>* given) {
+        Vec<Expr*> args = arguments(x, 1);
+        p.adl_ = true;
+        p.adl_sym_ = sym;
+        return p.call_overload_set(&entry, args, given, loc);
+    }
+
     Expr* call(Code x) {
         Code callee = (*x)[0];
-        if (callee->op == Op::Text && callee->detail == Node::Instance) {
-            auto [it, added] = known.callees.try_emplace(String(text(callee)));
+        if (x->detail == Node::Instance) {
+            auto [it, added] = known.callees.try_emplace(text(callee));
             PascalTreeNames::Callee& c = it->second;
-            if (added) parse(text(callee), [&](usize) {
+            if (added) c.args = parse(tokenize(text(callee)), [&] {
                 c.name = p.next().sym;
-                c.entry = *find(c.name);
-                c.args = p.parse_template_arg_list(static_cast<TemplateDef*>(c.entry.p));
-                return true;
+                const Entry* entry = find(c.name);
+                if (!entry || entry->kind != EntryKind::Template)
+                    fatal(loc, "expected a function template for '{}'", text(callee));
+                c.entry = *entry;
+                return p.parse_template_arg_list(static_cast<TemplateDef*>(c.entry.p));
             });
-            Vec<Expr*> args = arguments(x, 1);
-            p.adl_ = true;
-            p.adl_sym_ = c.name;
             Vec<TArg> given = c.args;
-            return p.call_overload_set(&c.entry, args, &given, loc);
+            return template_call(x, c.name, c.entry, &given);
         }
         u32 sym = name(callee);
         const Entry* e = find(sym);
         if (!e) fatal(loc, "undeclared routine '{}' in a Pascal expression", interner().name(sym));
-        if (e->kind == EntryKind::Template) {
-            Entry entry = *e;
-            Vec<Expr*> args = arguments(x, 1);
-            p.adl_ = true;
-            p.adl_sym_ = sym;
-            return p.call_overload_set(&entry, args, nullptr, loc);
-        }
+        if (e->kind == EntryKind::Template) return template_call(x, sym, *e, nullptr);
         if (e->kind == EntryKind::Type) return make(static_cast<Type*>(e->p), x, 1, false);
         if (e->kind != EntryKind::Func) {
             Expr* f = leaf(callee, false);
@@ -180,38 +181,21 @@ struct PascalTree {
         Func* f = static_cast<Func*>(e->p);
         Expr* r = p.fn_ref(f, loc);
         p.named_fn(f);
-        bool helper = callee->op == Op::Text;
+        bool helper = x->detail == Node::Function;
         return p.finish_call(r, arguments(x, 1), {loc, helper ? sym : 0, helper, true});
     }
 
-    Expr* member(Expr* e, u32 sym, bool pointer, bool call) {
-        bool of_prvalue = !pointer && e->ty->is_struct() && p.is_rvalue(e);
-        if (!call) {
-            Type* s = !pointer ? e->ty : e->ty->kind == TypeKind::Ptr ? e->ty->base : nullptr;
-            u32 off;
-            const VBase* via = nullptr;
-            const Field* f = s && s->is_class() && s->sd->complete && !s->sd->lazy && !p.lib_base_type(s)
-                ? p.find_field(s, sym, &off, &via) : nullptr;
-            if (f && !via && (s->sd->bases.empty() || !p.field_needs_lookup(s, f, sym))) {
-                if (pointer) e = p.deref(e, loc);
-                p.qualified_call_ = false;
-                p.check_member_access(e->ty, sym, loc);
-                return p.field_of(e, off, f, e->xvalue || (!pointer && p.is_rvalue(e)), nullptr);
-            }
-        }
+    Expr* member(Code x) {
+        u32 sym = x->length ? name(text(x)) : name(*x->symbol);
+        Expr* e = build((*x)[0]);
+        bool pointer = x->detail & Node::Pointer;
+        bool prvalue = !pointer && e->ty->is_struct() && p.is_rvalue(e);
         if (pointer) e = p.finish_arrow(e, loc);
         const Vec<Type*> none;
-        Parser::MemberNext then;
-        return p.finish_member(e, sym, {loc, &none, of_prvalue, call}, then);
-    }
-
-    Expr* method(Code x) {
-        u32 sym = name(text(x));
-        Expr* e = build((*x)[0]);
-        const Vec<Type*> none;
-        Parser::MemberSyntax syntax{loc, &none, e->ty->is_struct() && p.is_rvalue(e), true};
+        Parser::MemberSyntax syntax{loc, &none, prvalue, x->op == Op::Method};
         Parser::MemberNext then;
         Expr* r = p.finish_member(e, sym, syntax, then);
+        if (!syntax.call) return r;
         Vec<Expr*> args = arguments(x, 1);
         if (then == Parser::MemberNext::Call) return p.finish_member_call(e, sym, std::move(args), syntax);
         return p.finish_call(r, std::move(args), {loc, 0, false});
@@ -228,19 +212,11 @@ struct PascalTree {
         return list ? p.scalar_list_cast(t, list, loc) : p.scalar_functional_cast(t, args, loc);
     }
 
-    static ExprKind binary(u8 index) {
-        using enum ExprKind;
-        // In the order of cpp::operators.
-        static constexpr ExprKind kinds[] = {Mul, Div, Rem, Add, Sub, Shl, Shr, Lt, Gt, Le, Ge, Eq, Ne,
-                                             BitAnd, BitXor, BitOr, LogAnd, LogOr};
-        return kinds[index];
-    }
-
     Expr* build(Code x, bool address = false) {
         Expr* e = construct(x, address);
 #ifdef FTL_CHECKED
         if (x->op == Op::Call && e->is_lvalue() && !(x->facts & Pascal::Fact::Stored))
-            fatal(loc, "{} returns a reference that Pascal doesn't expect", String(Pascal::cpp::leaf((*x)[0])));
+            fatal(loc, "missing reference flag for {}", String(Pascal::cpp::leaf((*x)[0])));
 #endif
         return e;
     }
@@ -267,12 +243,9 @@ struct PascalTree {
             Expr* l = build((*x)[0]);
             usize before = p.temps_.size();
             Expr* r = build((*x)[1]);
-            return p.finish_binary(binary(x->detail), l, r, {loc, p.pos_, p.pos_, before, p.temps_.size()});
+            return p.finish_binary(Pascal::cpp::binary_kind(x), l, r, {loc, p.pos_, p.pos_, before, p.temps_.size()});
         }
-        case Op::Field: {
-            u32 sym = x->length ? name(text(x)) : name(*x->symbol);
-            return member(build((*x)[0]), sym, x->detail & Node::Pointer, false);
-        }
+        case Op::Field: case Op::Method: return member(x);
         case Op::Index: {
             Expr* e = build((*x)[0]);
             Override gt(p.no_gt_, false);
@@ -282,7 +255,6 @@ struct PascalTree {
             return p.finish_subscript(operands, loc);
         }
         case Op::Call: return call(x);
-        case Op::Method: return method(x);
         case Op::Make: return make(type(x->type, false), x, 0, x->detail & Node::Braces);
         case Op::List: return list(x);
         default: fatal(loc, "unsupported operation in a Pascal expression");

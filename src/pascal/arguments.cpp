@@ -12,7 +12,7 @@ Demand Actual::bound_demand() const {
 }
 
 Code Actual::bound_value() const {
-    return form == Slice ? operand.rest->items[1].code : cpp::method(operand.code, "size");
+    return form == Slice ? operand.rest->items[1].code : cpp::query(operand.code, "size");
 }
 
 bool overwritten(const Vec<Actual>& args, usize index) {
@@ -80,8 +80,8 @@ Code Actual::lower(Parser& p, Steps* steps, u32 flags, Code length) const {
     case Variable: return target();
     case Reinterpret: return cpp::prefix('*', cpp::pointer_cast(formal, cpp::address(target())));
     case Address: return cpp::cast(writable() ? StringView("void*") : StringView("const void*"), cpp::address(target()));
-    case Temporary: return cpp::call("ps_const_address", {slot(e, e.code, 0, "arg")});
-    case TextData: return cpp::method(slot(e, e.code, 0, "arg"), "data");
+    case Temporary: return cpp::compute("ps_const_address", {slot(e, e.code, 0, "arg")});
+    case TextData: return cpp::query(slot(e, e.code, 0, "arg"), "data");
     case Element: return cpp::make(formal, {cpp::pointer_cast(formal->base, cpp::address(target())), "1"});
     case Elements: {
         if (e.rest->items.empty()) return cpp::braces(formal);
@@ -95,14 +95,14 @@ Code Actual::lower(Parser& p, Steps* steps, u32 flags, Code length) const {
     }
     case Dynamic: {
         Code data = slot(e, e.code, 0, "arg");
-        return length ? cpp::make(formal, {cpp::method(data, "data"), length}) : cpp::make(formal, {data});
+        return length ? cpp::make(formal, {cpp::query(data, "data"), length}) : cpp::make(formal, {data});
     }
     case Array: return cpp::make(formal, {slot(e, e.code, e.lvalue ? SlotFlag::Reference : 0)});
     case Slice: {
         if (!steps) return e.code;
         const Expr& array = e.rest->items[0];
         Code data = slot(array, array.code, array.lvalue && array.type->kind == Kind::Array ? SlotFlag::Reference : 0);
-        Code view = cpp::call("ps_slice", {cpp::make(formal, {data}), length ? length : bound_value(),
+        Code view = cpp::checked("ps_slice", {cpp::make(formal, {data}), length ? length : bound_value(),
                                            cpp::flag(e.origin->mode.range_check)});
         // A separately scheduled length may be evaluated after the address.
         return length ? view : slot(e.rest->items[1], view, 0, "arg");

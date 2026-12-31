@@ -46,16 +46,9 @@ void Parser::bind_allocators() {
 
 static void strip_attributes(LexResult& lx, usize from, bool cxx);
 
-// Append the next piece of source, if there is one, and continue there.
 bool Parser::read_more() {
-    StringView text;
-    if (!lx_.more || !lx_.more(lx_.more_arg, lx_, text)) return false;
-    // Continue after every line of the first piece, not just its last token.
-    if (!more_line_) more_line_ = max(toks_.back().line, u32(std::ranges::count(diag_source_all(), '\n'))) + 2;
-    diag_add_source(more_line_, text);
     Vec<Token> piece;
-    lex_more(text, more_line_, lx_, piece);
-    more_line_ += u32(std::ranges::count(text, '\n')) + 1;
+    if (!lx_.more || !lx_.more(piece)) return false;
     grow_tokens(piece.size() + 2);
     usize start = toks_.size();
     Token end = toks_.back();

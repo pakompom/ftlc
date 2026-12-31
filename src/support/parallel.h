@@ -7,6 +7,7 @@
 #include <csetjmp>
 #include <mutex>
 #include <numeric>
+#include <pthread.h>
 
 #include "containers.h"
 
@@ -56,6 +57,7 @@ inline CpuMask cache_group(const CpuMask& allowed, int cpu, StringView l3, int j
 void front_end_cache_group(bool on);
 
 void run_on_workers(usize extra, const Function<void()>& job);
+bool start_thread(pthread_t& thread, usize stack, void* (*entry)(void*), void* arg);
 [[nodiscard]] bool in_parallel_job();
 void restart_threads_after_fork();
 

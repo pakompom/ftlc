@@ -494,7 +494,8 @@ Code Compiler::literal(StringView bytes, usize length, const String& quoted, boo
         name = (wide ? "w" : "s") + std::to_string(number);
     }
     name = "ps_" + name;
-    String& definition = literals[name];
+    String pointer = name + "_p";
+    String& definition = literals[pointer];
     if (definition.empty()) {
         String n = std::to_string(length);
         String unit = wide ? "char16_t" : "char";
@@ -503,8 +504,7 @@ Code Compiler::literal(StringView bytes, usize length, const String& quoted, boo
         definition = "static const PsLiteral<" + unit + "," + n + "> " + name + "{{" + (wide ? "1200,2" : "65001,1") + ",-1," + n + "}," +
                      quoted + "};static const " + unit + "*const " + name + "_p=" + (length ? name + ".text" : String("nullptr")) + ";\n";
     }
-    name += "_p";
-    return cpp::literal(name, wide);
+    return cpp::literal(pointer, wide);
 }
 
 Code Compiler::literal(StringView text) {
@@ -753,7 +753,7 @@ void Compiler::open_routine(Scope* s, Routine* r) {
     for (auto& p : r->params) {
         auto* param = define(body, p.at, Role::Var, p.type, p.name);
         param->readonly = p.pass == Pass::Const || p.pass == Pass::ConstRef;
-        param->exposed = param_type(p).ends_with('&');
+        param->exposed = p.cpp_reference();
         body->vars.pop_back(); // storage belongs to the parameter
         if (p.type == b.untyped) param->value = std::make_unique<Stored>(Expr(b.untyped, cpp::prefix('*', cpp::cast("unsigned char*", cpp::name(param))), true));
     }

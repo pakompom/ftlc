@@ -3,6 +3,8 @@
 
 #include "support/common.h"
 
+namespace Ftl { enum class ExprKind : u8; }
+
 namespace Ftl::Pascal {
 
 struct Type;
@@ -30,8 +32,7 @@ enum class Op : u8 {
     Splice, // operands without separators
     Enclosed, // parentheses if the operand is looser than a level
 
-    // The remaining operations describe evaluation without deciding what gets
-    // a temporary. The Scheduler replaces them before anything is written.
+    // The scheduler resolves these operations before emission.
     Order,   // steps in evaluation order, followed by a value that uses their slots
     Slot,    // an operand, evaluated by the Order or Join that lists it
     Join,    // string concatenation of two slots
@@ -55,31 +56,28 @@ struct SlotFlag {
     };
 };
 
-// What evaluating a node means. Builders derive these from the operands, so
-// only the node that introduces a fact has to state it.
+// Builders propagate effects and scheduling requirements from their operands.
 struct Fact {
     enum : u8 {
         Acts = 1,   // has an effect that another operand could notice
         Stored = 2, // names storage that something else can change or release
         Split = 4,  // reading and writing this location need different code
         Raises = 8, // can raise, but has no other effect
-        Kept = 16   // needs a temporary that lasts as long as its routine
+        Kept = 16,  // needs a temporary that lasts as long as its routine
+        TextOnly = 32, // contains syntax the C++ parser must read
+        Pending = 64   // still needs scheduling or a choice of read/write access
     };
 };
 
-// An expression after binding. Conversions and runtime calls are explicit,
-// and nodes never change, so expressions can share them. A shared operand is
-// reached twice only through a Place, whose forms use the same operands, or
-// a Slot, so visiting an expression takes linear time. Only the writer turns
-// nodes into text and adds the parentheses they need.
+// Bound nodes are immutable. Place shares operands between its two forms.
+// Each use of a Slot refers to one evaluation of its operand.
 struct Node {
-    // Location: the value of an Order is a location. Nested: the Join was one
-    // operand before it was converted.
+    // Location marks an Order that returns an lvalue. Nested marks a Join
+    // that was a single operand before conversion.
     enum : u8 { Implicit = 1, Pointer = 2, Braces = 4, Lambda = 8, Location = 16, Wide = 64, Nested = 1 };
     // How a step names a value.
     enum Binding : u8 { Copy, Reference, Forward };
-    // How the text of a callee is resolved: only by parsing it, as the name of
-    // a runtime function or as one of its template instances.
+    // Resolution of a call's target in the C++ frontend.
     enum Callee : u8 { Spelled, Function, Instance };
 
     Op op;
@@ -87,7 +85,8 @@ struct Node {
     u8 detail;  // flags above, a binary operator or a binding
     u8 facts;
     u32 count;
-    u32 length; // of text, otherwise zero or the flags of a slot
+    u32 length; // bytes of text
+    u32 slot_flags;
     const Type* type; // target of a conversion, or exactly the type of a number
     union {
         const char* text;
@@ -96,6 +95,7 @@ struct Node {
         const Routine* routine;
     };
 
+    const Node** begin() { return reinterpret_cast<const Node**>(this + 1); }
     const Node* const* begin() const { return reinterpret_cast<const Node* const*>(this + 1); }
     const Node* const* end() const { return begin() + count; }
     const Node* operator[](usize i) const { return begin()[i]; }
@@ -103,8 +103,8 @@ struct Node {
 using Code = const Node*;
 using Steps = Vec<Code>;
 
-// Nodes and their text. Binding a routine can require another routine, so
-// storage is released in the opposite order.
+// Binding can recurse into other routines. Each routine restores the arena
+// to its entry position when it finishes.
 class NodeArena {
     struct Chunk { Unique<char[]> data; usize size; };
     Vec<Chunk> chunks;
@@ -113,16 +113,18 @@ class NodeArena {
 public:
     struct Mark { usize chunk, used; };
     void* take(usize bytes);
+    // Direct trees omit parentheses and collect references to string literals.
+    Code copy(Code x, Vec<StringView>* literals = nullptr);
     Mark mark() const { return {chunk, used}; }
     void release(Mark to);
 };
 
-// Expressions that belong to a piece of a program's C++.
+// Expressions referenced by a single piece of generated C++.
 struct Trees {
     NodeArena nodes;
     Vec<const Node*> list;
     u32 base = 0; // trees in earlier pieces
-    String names; // literals they use, as the text would show them
+    Vec<StringView> literals;
 };
 
 // Releases all nodes created in this scope. Text written from them stays valid.
@@ -150,8 +152,7 @@ struct Fragment {
     Fragment(const String& s) : Fragment(StringView(s)) {}
 };
 
-// Text without a known shape is only safe to combine if it is a simple name
-// or number. Otherwise it gets parentheses.
+// Parenthesize raw text unless it is a simple name or number.
 struct Piece {
     Code code;
     Piece(Code c) : code(c) {}
@@ -173,6 +174,7 @@ Code cast(Fragment type, Code x, bool implicit = false); // set implicit if C++ 
 Code pointer_cast(const Type* target, Code x);
 Code prefix(char op, Code x);
 Code infix(Code x, StringView op, Code y);
+ExprKind binary_kind(Code x);
 Code deref(Code x);
 Code address(Code x);
 Code receiver(Code x); // the address of a record for its method, even if it is a const parameter
@@ -180,12 +182,18 @@ Code field(Code x, bool pointer, const Symbol* s);
 Code field(Code x, bool pointer, Fragment name);
 Code index(Code x, Code at, bool pointer = false);
 
+// Calls can run user code by default. For runtime helpers, compute and
+// query have only their operands' effects. A checked operation can also raise.
 Code call(Fragment name, InitList<Piece> args = {});
 Code call(Fragment name, const Vec<Code>& args);
 Code call(Code callee, const Vec<Code>& args);
+Code compute(Fragment name, InitList<Piece> args = {});
+Code compute(Fragment name, const Vec<Code>& args);
+Code checked(Fragment name, InitList<Piece> args);
 Code literal(Fragment name, bool wide);
 Code method(Code object, Fragment name, InitList<Piece> args = {});
 Code method(Code object, Fragment name, const Vec<Code>& args);
+Code query(Code object, Fragment name, InitList<Piece> args = {});
 Code make(const Type* type, InitList<Piece> args = {});
 Code braces(const Type* type, InitList<Piece> args = {});
 Code braces(const Type* type, const Vec<Code>& args);
@@ -194,15 +202,12 @@ Code splice(Level level, InitList<Piece> parts);
 Code splice(Level level, const Vec<Code>& parts);
 Code place(Code read, Code write, bool detaches = false);
 bool detaches(Code x); // whether writing gives a string its own buffer
-// Calls and methods act unless code.cpp lists them as harmless. Any other
-// operation has to state here that it changes a variable or runs user code.
-Code acting(Code x);
+Code acting(Code x); // other operations that modify storage or run user code
 Code stored(Code x); // the operation returns a reference
 Code kept(Code x);   // stored in a slot of the routine
-bool acts(Code x);   // or raises, which only matters to operands that also do
-bool changes(Code x);
-// A reference to this location can outlive the expression. Everything that
-// binds one has to say so, or a variable's value could be read too late.
+bool acts(Code x);   // changes state or can raise
+bool changes(Code x); // changes state
+// Mark storage that another operation can reach through a reference.
 void expose(Code place);
 
 Code bind(Node::Binding how, Code name, Code value);
@@ -218,8 +223,7 @@ Code append(Code place, Code join); // place equals the first part
 
 Code at(Code x, Level least);
 Code written(Code x);         // the form that modifies this location
-// Initializer, right side of an assignment or argument for an object of
-// exactly the expression's type.
+// Omit the cast when a declaration, assignment or parameter supplies the type.
 Code assigned(Code x);
 
 StringView leaf(Code x); // text of a leaf, otherwise empty
@@ -241,13 +245,9 @@ template<class Test> bool any_part(Code x, const Test& test) {
 bool mentions(Code x, StringView name);
 
 String text(Code x);
-// Write C++. Given trees, an expression that the frontend can build by itself
-// is added there and the text only refers to it.
+// Emit C++ and optionally replace supported expressions with tree references.
 void write(String& out, Code x, struct Trees* trees = nullptr);
 constexpr char tree_mark = '\x01'; // followed by the number of the tree
-
-// Copy nodes that outlive the routine in which they were created.
-Code keep(Code x);
 
 } // namespace cpp
 

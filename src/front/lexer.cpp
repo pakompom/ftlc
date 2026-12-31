@@ -897,6 +897,8 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     if (!out.plugin_uses.empty()) prepend_support(out, raw);
     TokenSpan in =
         store.empty() ? TokenSpan(raw) : TokenSpan(reinterpret_cast<const Token*>(store.data()), store.size());
+    // The raw EOF includes trailing lines. Parser tokens can be synthetic.
+    if (out.more) out.next_line = in[in.size() - 1].line + 1;
     bool has_directives = !out.includes.empty() || lex_options.unit_langs;
     static const u32 sym_line = static_name("__LINE__");
     for (usize k = 0; k < in.size() && !has_directives; ++k) {
@@ -1123,7 +1125,7 @@ void lex_lazy_body(LexResult& lx, u32 idx, Vec<Token>& dst) {
     append_finished(out, lx, dst);
 }
 
-void lex_more(StringView text, u32 line, LexResult& lx, Vec<Token>& dst) {
+u32 lex_more(StringView text, u32 line, LexResult& lx, Vec<Token>& dst) {
     Vec<Token> raw, out;
     raw.reserve(text.size() / 4 + 16);
     RawLexer rl(text, lx, raw);
@@ -1133,6 +1135,7 @@ void lex_more(StringView text, u32 line, LexResult& lx, Vec<Token>& dst) {
     Preprocessor pp(raw, out, lx, std::static_pointer_cast<MacroTable>(lx.final_macros));
     pp.run();
     append_finished(out, lx, dst);
+    return rl.line + 1;
 }
 
 const char* Plugin::skip_cxx_token(const char* lo, const char* q, const char* e) { return Lit::skip_token(lo, q, e); }

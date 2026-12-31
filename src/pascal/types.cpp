@@ -527,7 +527,7 @@ Code Parser::emit_call(Routine* r, Expr callee, const Vec<Code>& args) {
         Code cell = fresh("record");
         return cpp::sequence({cpp::bind(Node::Reference, cell, self), cpp::run(direct(cpp::address(cell)))}, cell, !proc);
     }
-    if (r->class_method && !meta) self = callee.owner->object_type ? cpp::field(self, false, "vmt") : cpp::call("ps_class", {self});
+    if (r->class_method && !meta) self = callee.owner->object_type ? cpp::field(self, false, "vmt") : cpp::compute("ps_class", {self});
     if (r->class_method) return r->slot >= 0 && !callee.inherited ? virtual_call(false) : direct(self);
     if (r->owner->record_receiver() && !own) {
         self = cpp::receiver(self);

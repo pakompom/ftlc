@@ -266,7 +266,8 @@ void Compiler::visit(Module* m) {
 
 bool Compiler::follows(const Routine* r) const {
     const Module* m = r->sym->scope->module;
-    if (!m || !active_module || m != active_module) return !m || !active_module || m->place < active_module->place;
+    if (!m || !active_module) return true;
+    if (m != active_module) return m->place < active_module->place;
     return !current_body || r->body.begin < current_body;
 }
 
@@ -347,28 +348,12 @@ struct Stream::State {
     std::condition_variable added;
     Vec<Unique<Piece>> pieces; // kept until parsing ends
     usize next = 0;
-    bool done = false, cancelled = false;
-    std::thread::id binder;
-    static inline State* running = nullptr;
-
-    // An error in the generated C++ can end the process while routines are
-    // still being bound. Static objects must outlive that thread.
-    static void stop() {
-        State* s = running;
-        if (!s) return;
-        std::unique_lock<std::mutex> guard(s->lock);
-        if (s->binder == std::this_thread::get_id()) return;
-        s->cancelled = true;
-        s->added.wait(guard, [&] { return s->done; });
-    }
+    bool done = false, cancelled = false, threaded = false;
+    pthread_t binder{};
 
     void run() {
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            binder = std::this_thread::get_id();
-        }
         HeldReports::active = &held;
-        // Both ways build the same program, so a difference is a bug in one of them.
+        // Use plain C++ to check that tree lowering gives the same result.
         const bool trees = !std::getenv("FTLC_PASCAL_TEXT");
         program.write([&](Piece piece) {
             std::lock_guard<std::mutex> guard(lock);
@@ -385,13 +370,23 @@ struct Stream::State {
 
 Stream::Stream(const String& path, const Options& options, bool parallel)
     : state(new State{Program(path, options, false)}) {
-    static const bool registered = std::atexit(State::stop) == 0;
-    if (parallel && registered) State::running = state.get();
-    if (!State::running || !start_thread([] { State::running->run(); })) state->run();
+    constexpr usize stack = usize{256} << 20;
+    state->threaded = parallel && start_thread(state->binder, stack, [](void* arg) -> void* {
+        set_stack_floor(stack);
+        alternate_signal_stack();
+        static_cast<State*>(arg)->run();
+        return nullptr;
+    }, state.get());
+    if (!state->threaded) state->run();
 }
+
 Stream::~Stream() {
-    diag_add_source(0, {});
-    State::running = nullptr;
+    if (!state->threaded) return;
+    {
+        std::lock_guard<std::mutex> guard(state->lock);
+        state->cancelled = true;
+    }
+    pthread_join(state->binder, nullptr);
 }
 
 bool Stream::next(StringView& text, Vec<const void*>& trees) {
@@ -400,10 +395,14 @@ bool Stream::next(StringView& text, Vec<const void*>& trees) {
         std::unique_lock<std::mutex> guard(s.lock);
         s.added.wait(guard, [&] { return s.next < s.pieces.size() || s.done; });
         if (s.next < s.pieces.size() && !(s.done && s.held.failed)) {
-            // Later pieces can still expand an inline routine from this one.
             const Piece& piece = *s.pieces[s.next++];
+            guard.unlock();
             text = piece.text;
-            if (piece.trees) trees.insert(trees.end(), piece.trees->list.begin(), piece.trees->list.end());
+            // Later inlining still needs the nodes. Keep only one root list.
+            if (piece.trees) {
+                auto roots = std::move(piece.trees->list);
+                trees.insert(trees.end(), roots.begin(), roots.end());
+            }
             return true;
         }
     }

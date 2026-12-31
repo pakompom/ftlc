@@ -108,39 +108,8 @@ Expr Compiler::interface_value(Type* iface, At at) {
 }
 
 Expr Compiler::guid_value(const String& guid) {
-    Expr e(b.guid, cpp::call("std::bit_cast<" + b.guid->cpp + ">", {"PsGuid{" + guid_bytes(guid) + "}"}));
+    Expr e(b.guid, cpp::compute("std::bit_cast<" + b.guid->cpp + ">", {"PsGuid{" + guid_bytes(guid) + "}"}));
     e.static_value = true;
-    return e;
-}
-
-Code Parser::keep(Code value, const Type* t, At at) {
-    if (constant_context) error(*at, "expected a constant expression");
-    if (!proc) return value;
-    // Release in reverse statement order, with each value released before
-    // its operands.
-    auto& held = proc->held;
-    auto slot = held.end();
-    while (slot != held.begin() && cpp::any_part(value, [&](Code part) { return cpp::is(part, slot[-1].name); })) --slot;
-    Code name = fresh("held");
-    auto declare = [&](String type) { held.insert(slot, {std::move(type), String(cpp::leaf(name))}); };
-    if (t->kind == Kind::Interface && !t->raw_interface) {
-        declare("PsHeld");
-        return cpp::kept(cpp::call("ps_hold", {name, value}));
-    }
-    if (t->observable()) {
-        declare("PsKept<" + t->cpp + ">");
-        // In a loop, this releases the previous value first.
-        return cpp::kept(cpp::acting(cpp::splice(Level::Primary, {name, ".fill(new(", name, ".clear())" + t->cpp + "(", value, "))"})));
-    }
-    declare(t->cpp);
-    return cpp::kept(cpp::call("ps_keep", {name, value}));
-}
-
-Expr Parser::hold(Expr e) {
-    if (!e.releases) return e;
-    e.releases = false;
-    e.kept = true;
-    e.code = keep(e.code, e.type, e.origin ? e.origin : pos);
     return e;
 }
 

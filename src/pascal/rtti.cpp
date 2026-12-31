@@ -278,7 +278,7 @@ String Compiler::type_cell(Type* t) {
 
 // Return nullopt for types without RTTI.
 Optional<Expr> Compiler::type_info(Type* t) {
-    if (t->kind == Kind::Class) return Expr(b.ptr, cpp::call("ps_class_info", {t->vmt()}));
+    if (t->kind == Kind::Class) return Expr(b.ptr, cpp::compute("ps_class_info", {t->vmt()}));
     String cell = type_cell(t);
     if (cell == "nullptr") return {};
     Expr e(b.ptr, cpp::cast("void*", cpp::text(cell.substr(0, cell.size() - 5) + ".info", Level::Unary)));

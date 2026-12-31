@@ -1,14 +1,13 @@
 // MIT License, see LICENSE
+#include "front/ast.h"
 #include "pascal/model.h"
-#include "pascal/schedule.h"
 
 namespace Ftl::Pascal {
 
 static_assert(std::is_trivially_destructible_v<Node> && sizeof(Node) == 32);
 
-// The frontend binds on one thread.
+// The binder owns both arenas. The C++ parser reads a separate copy per piece.
 static NodeArena body_nodes, permanent_nodes;
-static NodeArena* active_nodes = &body_nodes;
 
 void* NodeArena::take(usize bytes) {
     constexpr usize size = 256 << 10;
@@ -36,12 +35,12 @@ void NodeArena::release(Mark to) {
     used = to.used;
 }
 
-// Only constants outlive a routine. They have no operands left to schedule.
+// Constants outlive the routine that declared them.
 Stored::Stored(Expr e) : Expr(std::move(e)) {
     int names = 0;
-    if (code) code = cpp::keep(Scheduler(names, true).lower(code));
     if (code && code->facts & Fact::Kept)
-        origin ? error(*origin, "expected a constant expression") : fatal("a Pascal constant needs a temporary");
+        origin ? error(*origin, "expected a constant expression") : fatal("temporary in a Pascal constant expression");
+    if (code) code = permanent_nodes.copy(Scheduler(names, true).lower(code));
     Vec<Expr> items;
     for (const Expr& item : rest->items) items.push_back(Stored(item));
     rest = {};
@@ -53,22 +52,33 @@ NodeScope::~NodeScope() { body_nodes.release(start); }
 
 namespace cpp {
 
-static constexpr struct { StringView text; Level level; } operators[] = {
-    {"*", Level::Product}, {"/", Level::Product}, {"%", Level::Product}, {"+", Level::Sum}, {"-", Level::Sum},
-    {"<<", Level::Shift}, {">>", Level::Shift}, {"<", Level::Relation}, {">", Level::Relation},
-    {"<=", Level::Relation}, {">=", Level::Relation}, {"==", Level::Equal}, {"!=", Level::Equal},
-    {"&", Level::BitAnd}, {"^", Level::BitXor}, {"|", Level::BitOr}, {"&&", Level::LogAnd}, {"||", Level::LogOr},
+// Both output paths use this table. The writer needs the spelling and
+// precedence, and the tree reader needs the corresponding C++ operation.
+static constexpr struct { StringView text; Level level; ExprKind kind; } operators[] = {
+    {"*", Level::Product, ExprKind::Mul}, {"/", Level::Product, ExprKind::Div}, {"%", Level::Product, ExprKind::Rem},
+    {"+", Level::Sum, ExprKind::Add}, {"-", Level::Sum, ExprKind::Sub},
+    {"<<", Level::Shift, ExprKind::Shl}, {">>", Level::Shift, ExprKind::Shr},
+    {"<", Level::Relation, ExprKind::Lt}, {">", Level::Relation, ExprKind::Gt},
+    {"<=", Level::Relation, ExprKind::Le}, {">=", Level::Relation, ExprKind::Ge},
+    {"==", Level::Equal, ExprKind::Eq}, {"!=", Level::Equal, ExprKind::Ne},
+    {"&", Level::BitAnd, ExprKind::BitAnd}, {"^", Level::BitXor, ExprKind::BitXor}, {"|", Level::BitOr, ExprKind::BitOr},
+    {"&&", Level::LogAnd, ExprKind::LogAnd}, {"||", Level::LogOr, ExprKind::LogOr},
 };
 
+ExprKind binary_kind(Code x) { return operators[x->detail].kind; }
+
 static Node* node(Op op, Level level, usize count = 0) {
-    void* p = active_nodes->take(sizeof(Node) + count * sizeof(Code));
-    return new (p) Node{op, level, 0, 0, u32(count), 0, nullptr, {nullptr}};
+    void* p = body_nodes.take(sizeof(Node) + count * sizeof(Code));
+    u8 facts = op == Op::Place || op >= Op::Order ? Fact::Pending : 0;
+    return new (p) Node{op, level, 0, facts, u32(count), 0, 0, nullptr, {nullptr}};
 }
-// These facts of an operand belong to the node that evaluates it.
-static constexpr u8 inherited = Fact::Acts | Fact::Raises | Fact::Kept;
+// References to a slot need substitution. Its effects belong to the Order
+// or Join that evaluates it.
 static void set(Node* n, usize i, Code x) {
-    const_cast<Code*>(n->begin())[i] = x;
-    if (x->op != Op::Slot || n->op == Op::Order || n->op == Op::Join) n->facts |= x->facts & inherited;
+    constexpr u8 inherited = Fact::Acts | Fact::Raises | Fact::Kept | Fact::TextOnly | Fact::Pending;
+    n->begin()[i] = x;
+    bool reference = x->op == Op::Slot && n->op != Op::Order && n->op != Op::Join;
+    n->facts |= reference ? u8(Fact::Pending) : x->facts & inherited;
 }
 
 static Node* node(Op op, Level level, InitList<Code> args) {
@@ -81,7 +91,7 @@ static Node* node(Op op, Level level, InitList<Code> args) {
 static Code with_fact(Code x, u8 fact) {
     if ((x->facts & fact) == fact) return x;
     usize bytes = sizeof(Node) + x->count * sizeof(Code);
-    Node* n = static_cast<Node*>(std::memcpy(active_nodes->take(bytes), x, bytes));
+    Node* n = static_cast<Node*>(std::memcpy(body_nodes.take(bytes), x, bytes));
     n->facts |= fact;
     return n;
 }
@@ -98,32 +108,39 @@ static Node* spell(Node* n, Fragment s) {
 }
 
 Fragment::Fragment(StringView s) : data(nullptr), size(u32(s.size())) {
-    char* p = static_cast<char*>(active_nodes->take(s.size()));
+    char* p = static_cast<char*>(body_nodes.take(s.size()));
     if (!s.empty()) std::memcpy(p, s.data(), s.size());
     data = p;
 }
 Piece::Piece(Fragment s) : code(name(s)) {}
 
 static Level name_level(StringView s) {
-    return std::all_of(s.begin(), s.end(), name_char) ? Level::Primary : Level::Loose;
+    return !s.empty() && std::ranges::all_of(s, name_char) ? Level::Primary : Level::Loose;
 }
 
-// Unknown text could name anything.
+static bool plain_leaf(StringView s);
+
 Code text(Fragment s, Level level) {
     Node* n = spell(node(Op::Text, level), s);
-    n->facts = Fact::Stored;
+    n->facts = Fact::Stored | (plain_leaf({s.data, s.size}) ? 0 : Fact::TextOnly);
     return n;
 }
-Code name(Fragment s) { return text(s, name_level({s.data, s.size})); }
+Code name(Fragment s) {
+    Node* n = spell(node(Op::Text, name_level({s.data, s.size})), s);
+    n->facts = Fact::Stored;
+    if (n->level != Level::Primary && !plain_leaf({s.data, s.size})) n->facts |= Fact::TextOnly;
+    return n;
+}
 Code name(const Symbol* s) {
     Node* n = node(Op::Name, name_level(s->cpp));
     n->symbol = s;
-    n->facts = Fact::Stored;
+    n->facts = Fact::Stored | (n->level == Level::Primary ? 0 : Fact::TextOnly);
     return n;
 }
 Code name(const Routine* r) {
     Node* n = node(Op::Routine, name_level(r->cpp));
     n->routine = r;
+    if (n->level != Level::Primary) n->facts |= Fact::TextOnly;
     return n;
 }
 
@@ -156,6 +173,8 @@ Code number(const Type& type, i64 value) {
     Node* n = node(Op::Number, negative ? Level::Unary : Level::Primary);
     n->type = &type;
     n->value = value;
+    // C++ parses -2147483648 as unary minus on a positive long.
+    if (negative && type.bytes == 4 && value == INT32_MIN) n->facts |= Fact::TextOnly;
     return n;
 }
 
@@ -196,15 +215,20 @@ Code pointer_cast(const Type* type, Code x) { return convert(type, x, false, tru
 static constexpr StringView prefixes = "*&!~-"; // from Op::Deref
 Code prefix(char op, Code x) {
     if (op == '*') return deref(x);
-    return node(Op(u8(Op::Deref) + prefixes.find(op)), Level::Unary, {x});
+    if (op == '&') return address(x);
+    auto i = prefixes.find(op);
+    if (i == StringView::npos) fatal("unknown Pascal prefix operator '{}'", op);
+    return node(Op(u8(Op::Deref) + i), Level::Unary, {x});
 }
 
 Code infix(Code x, StringView op, Code y) {
-    usize i = 0;
-    while (operators[i].text != op) ++i;
-    Node* n = node(Op::Binary, operators[i].level, {x, y});
-    n->detail = u8(i);
-    return n;
+    for (usize i = 0; i < std::size(operators); ++i) {
+        if (operators[i].text != op) continue;
+        Node* n = node(Op::Binary, operators[i].level, {x, y});
+        n->detail = u8(i);
+        return n;
+    }
+    fatal("unknown Pascal binary operator '{}'", op);
 }
 
 bool dereferenced(Code x) { return x->op == Op::Deref; }
@@ -244,7 +268,7 @@ Code receiver(Code x) {
     expose(x);
     Code place = x;
     while (place->op == Op::Slot) place = (*place)[0];
-    return dereferenced(place) ? address(x) : call("ps_record_self", {x});
+    return dereferenced(place) ? address(x) : compute("ps_record_self", {x});
 }
 
 static Node* field(Code x, bool pointer) {
@@ -257,7 +281,11 @@ static Node* field(Code x, bool pointer) {
     n->facts |= pointer ? u8(Fact::Stored) : x->facts & Fact::Stored;
     return n;
 }
-Code field(Code x, bool pointer, Fragment name) { return spell(field(x, pointer), name); }
+Code field(Code x, bool pointer, Fragment name) {
+    Node* n = spell(field(x, pointer), name);
+    if (!plain_leaf({name.data, name.size})) n->facts |= Fact::TextOnly;
+    return n;
+}
 Code field(Code x, bool pointer, const Symbol* s) {
     Node* n = field(x, pointer);
     n->symbol = s;
@@ -278,61 +306,47 @@ template<class Args> static Node* apply(Op op, Level level, Code first, const Ar
     for (const Piece& x : args) set(n, i++, x.code);
     return n;
 }
-static Code callee(Fragment name) {
-    Node* n = const_cast<Node*>(text(name, Level::Primary));
-    StringView s = leaf(n);
-    if (s.starts_with("ps_") || (s.starts_with("PsT") && s.ends_with("_is")))
-        n->detail = std::ranges::all_of(s, name_char) ? Node::Function : s.ends_with('>') ? Node::Instance : Node::Spelled;
+
+template<class Args> static Code invoke(Fragment name, const Args& args, u8 effects) {
+    Code callee = spell(node(Op::Text, Level::Primary), name);
+    Node* n = apply(Op::Call, Level::Primary, callee, args);
+    n->facts |= effects;
+    // The bridge resolves unqualified runtime functions and class tests.
+    // Other spellings include C++ casts, constructors and lambdas.
+    StringView s = leaf(callee);
+    if (s.starts_with("ps_") || (s.starts_with("PsT") && s.ends_with("_is"))) {
+        usize open = s.find('<');
+        if (std::ranges::all_of(s.substr(0, open), name_char)) {
+            if (open == StringView::npos) n->detail = Node::Function;
+            else if (s.ends_with('>')) n->detail = Node::Instance;
+        }
+    }
+    if (n->detail == Node::Spelled) n->facts |= Fact::TextOnly;
     return n;
 }
 
-// Functions that only compute a value, sorted by name. Allocating doesn't
-// count. A helper that isn't listed acts, which costs at most a temporary, so
-// add one only if no type it is used with can run user code.
-static constexpr StringView harmless[] = {
-    "__builtin_huge_val", "getpid", "ps_abs", "ps_bit_scan", "ps_char_array", "ps_class", "ps_class_info", "ps_compare_byte",
-    "ps_compare_words", "ps_const_address", "ps_copy", "ps_fmt_enum", "ps_fmt_real", "ps_frac", "ps_index", "ps_int", "ps_int_to_str", "ps_int_to_wide",
-    "ps_is", "ps_keep", "ps_method", "ps_narrow", "ps_ordinal", "ps_pad", "ps_pos", "ps_record_self", "ps_repeat", "ps_round",
-    "ps_sqr", "ps_string_code_page", "ps_strlen", "ps_supports", "ps_trunc", "ps_uint_to_str", "ps_uint_to_wide",
-    "ps_upcase", "ps_upper_case", "ps_utf8_decode", "ps_utf8_encode", "ps_vararg", "ps_vararg_at", "ps_variant_boolean",
-    "ps_variant_currency", "ps_variant_integer", "ps_variant_interface", "ps_variant_real", "ps_variant_text",
-    "ps_variant_wide", "ps_wide_case", "ps_wide_upper", "ps_zeros", "pthread_self", "sizeof", "static_cast", "uint64_t",
-};
-// These raise if an operand is out of range and do nothing else.
-static constexpr StringView raising[] = {
-    "ps_as", "ps_checked_abs", "ps_checked_add", "ps_checked_at", "ps_checked_cast", "ps_checked_mul", "ps_checked_sub",
-    "ps_checked_write", "ps_currency_checked", "ps_divmod", "ps_interface_code", "ps_slice",
-};
-// Adding to a set only builds a constant. Include acts as a statement.
-static constexpr StringView quiet_methods[] = {"add", "add_range", "compare", "data", "has", "raw", "size", "write"};
-static_assert(std::ranges::is_sorted(harmless) && std::ranges::is_sorted(raising) && std::ranges::is_sorted(quiet_methods));
+Code call(Fragment name, InitList<Piece> args) { return invoke(name, args, Fact::Acts); }
+Code call(Fragment name, const Vec<Code>& args) { return invoke(name, args, Fact::Acts); }
+Code compute(Fragment name, InitList<Piece> args) { return invoke(name, args, 0); }
+Code compute(Fragment name, const Vec<Code>& args) { return invoke(name, args, 0); }
+Code checked(Fragment name, InitList<Piece> args) { return invoke(name, args, Fact::Raises); }
 
-// What a call does in addition to evaluating its operands.
-static u8 effects(Code function) {
-    if (function->op != Op::Text) return Fact::Acts;
-    StringView name = leaf(function);
-    name = name.substr(0, name.find('<'));
-    // Constructors of runtime types, class tests and the C++ library.
-    if (name.starts_with("Ps") || name.starts_with("std::") || name.starts_with("ps_pc_")) return 0;
-    if (std::ranges::binary_search(harmless, name)) return 0;
-    return std::ranges::binary_search(raising, name) ? Fact::Raises : Fact::Acts;
-}
-
-template<class Args> static Code invoke(Code function, const Args& args) {
+Code call(Code function, const Vec<Code>& args) {
     Node* n = apply(Op::Call, Level::Primary, function, args);
-    n->facts |= effects(function);
+    n->facts |= Fact::Acts;
+    if (function->op != Op::Routine) n->facts |= Fact::TextOnly;
     return n;
 }
-template<class Args> static Code invoke(Code object, Fragment name, const Args& args) {
+
+template<class Args> static Code member_call(Code object, Fragment name, const Args& args, u8 effects) {
     Node* n = spell(apply(Op::Method, Level::Primary, object, args), name);
-    if (!std::ranges::binary_search(quiet_methods, StringView(name.data, name.size))) n->facts |= Fact::Acts;
+    n->facts |= effects;
+    if (!std::ranges::all_of(StringView(name.data, name.size), name_char)) n->facts |= Fact::TextOnly;
     return n;
 }
-Code call(Fragment name, InitList<Piece> args) { return invoke(callee(name), args); }
-Code call(Fragment name, const Vec<Code>& args) { return invoke(callee(name), args); }
-Code call(Code function, const Vec<Code>& args) { return invoke(function, args); }
-Code method(Code object, Fragment name, InitList<Piece> args) { return invoke(object, name, args); }
-Code method(Code object, Fragment name, const Vec<Code>& args) { return invoke(object, name, args); }
+Code method(Code object, Fragment name, InitList<Piece> args) { return member_call(object, name, args, Fact::Acts); }
+Code method(Code object, Fragment name, const Vec<Code>& args) { return member_call(object, name, args, Fact::Acts); }
+Code query(Code object, Fragment name, InitList<Piece> args) { return member_call(object, name, args, 0); }
 
 template<class Args> static Code construct(const Type* type, const Args& args, u8 detail) {
     Node* n = apply(Op::Make, Level::Primary, nullptr, args);
@@ -344,8 +358,13 @@ Code make(const Type* type, InitList<Piece> args) { return construct(type, args,
 Code braces(const Type* type, InitList<Piece> args) { return construct(type, args, Node::Braces); }
 Code braces(const Type* type, const Vec<Code>& args) { return construct(type, args, Node::Braces); }
 Code list(const Vec<Code>& items) { return apply(Op::List, Level::Loose, nullptr, items); }
-Code splice(Level level, InitList<Piece> parts) { return stored(apply(Op::Splice, level, nullptr, parts)); }
-Code splice(Level level, const Vec<Code>& parts) { return stored(apply(Op::Splice, level, nullptr, parts)); }
+template<class Args> static Code splice_parts(Level level, const Args& parts) {
+    Node* n = apply(Op::Splice, level, nullptr, parts);
+    n->facts |= Fact::Stored | Fact::TextOnly;
+    return n;
+}
+Code splice(Level level, InitList<Piece> parts) { return splice_parts(level, parts); }
+Code splice(Level level, const Vec<Code>& parts) { return splice_parts(level, parts); }
 
 Code place(Code read, Code write, bool detaches) {
     Node* n = node(Op::Place, read->level, {read, write});
@@ -361,12 +380,18 @@ Code bind(Node::Binding how, Code name, Code value) {
 }
 Code run(Code action) { return node(Op::Run, Level::Loose, {action}); }
 
-Code sequence(const Steps& steps, Code value, bool lambda) {
-    if (steps.empty()) return value;
-    Node* n = node(Op::Sequence, Level::Primary, steps.size() + 1);
+static Node* with_steps(Op op, const Steps& steps, Code value) {
+    Node* n = node(op, Level::Primary, steps.size() + 1);
     for (usize i = 0; i < steps.size(); ++i) set(n, i, steps[i]);
     set(n, steps.size(), value);
+    return n;
+}
+
+Code sequence(const Steps& steps, Code value, bool lambda) {
+    if (steps.empty()) return value;
+    Node* n = with_steps(Op::Sequence, steps, value);
     n->detail = lambda ? Node::Lambda : 0;
+    n->facts |= Fact::TextOnly;
     if (value->op == Op::Address) n->facts |= value->facts & Fact::Split;
     return n;
 }
@@ -375,16 +400,14 @@ Code slot(Code value, u32 flags, const char* name, const Type* copy) {
     Node* n = node(Op::Slot, Level::Primary, {value});
     n->facts |= value->facts & Fact::Stored;
     n->text = name;
-    n->length = flags;
+    n->slot_flags = flags;
     n->type = copy;
     return n;
 }
 
 Code order(const Steps& steps, Code value, u8 flags) {
     if (steps.empty()) return value;
-    Node* n = node(Op::Order, Level::Primary, steps.size() + 1);
-    for (usize i = 0; i < steps.size(); ++i) set(n, i, steps[i]);
-    set(n, steps.size(), value);
+    Node* n = with_steps(Op::Order, steps, value);
     n->detail = flags;
     if (flags & Node::Location) n->facts |= value->facts & (Fact::Split | Fact::Stored);
     return n;
@@ -431,6 +454,7 @@ Code with(Code x, const Code* operands) {
     }
     Node* n = node(x->op, x->level, x->count);
     *n = *x;
+    n->facts &= ~Fact::Pending;
     for (usize i = 0; i < x->count; ++i) set(n, i, operands[i]);
     if (x->op == Op::Field && !(x->detail & Node::Pointer) && dereferenced(operands[0])) {
         set(n, 0, address(operands[0]));
@@ -447,8 +471,7 @@ Code assigned(Code x) {
     return value->level > Level::Assign ? value : at(value, Level::Unary);
 }
 
-// Slots are operands of their own, so equal expressions have to use equal
-// ones at the same positions.
+// Match slot definitions and uses in both expressions.
 struct Comparison {
     Vec<Pair<Code, Code>> slots;
 
@@ -459,6 +482,7 @@ struct Comparison {
         if (a->op != b->op || a->detail != b->detail || a->count != b->count || a->type != b->type || a->length != b->length) return false;
         switch (a->op) {
         case Op::Slot:
+            if (a->slot_flags != b->slot_flags) return false;
             for (const auto& [x, y] : slots) if (x == a || y == b) return x == a && y == b;
             slots.push_back({a, b});
             return same((*a)[0], (*b)[0]);
@@ -475,25 +499,6 @@ bool same(Code a, Code b) { return Comparison{}.same(a, b); }
 
 bool mentions(Code x, StringView name) {
     return any_part(x, [&](Code part) { return Pascal::mentions(leaf(part), name); });
-}
-
-Code keep(Code x) {
-    if (!x) return x;
-    struct Active {
-        NodeArena* outer = exchange(active_nodes, &permanent_nodes);
-        ~Active() { active_nodes = outer; }
-    } active;
-    Vec<Pair<Code, Code>> slots; // a copied value has to use the copied slots
-    auto copy = [&](auto& copy, Code x) -> Code {
-        for (const auto& [from, to] : slots) if (from == x) return to;
-        Node* n = node(x->op, x->level, x->count);
-        *n = *x;
-        if (x->length && x->op != Op::Slot) n->text = Fragment(StringView(x->text, x->length)).data;
-        for (usize i = 0; i < x->count; ++i) set(n, i, copy(copy, (*x)[i]));
-        if (x->op == Op::Slot) slots.push_back({x, n});
-        return n;
-    };
-    return copy(copy, x);
 }
 
 static void write_number(String& out, const Type* t, i64 value) {
@@ -528,7 +533,7 @@ static bool plain_leaf(StringView s) {
 // that a routine can reach being exposed.
 static void check_call(Code x) {
     const Routine& r = *(*x)[0]->routine;
-    if (!(x->facts & Fact::Acts)) fatal("a call of {} doesn't state its effects", r.cpp);
+    if (!(x->facts & Fact::Acts)) fatal("missing effects for call to {}", r.cpp);
     if (x->count <= r.params.size()) return;
     for (usize i = 0, first = x->count - r.params.size(); i < r.params.size(); ++i) {
         Code arg = (*x)[first + i];
@@ -536,171 +541,153 @@ static void check_call(Code x) {
         Kind k = r.params[i].type->kind;
         // Only the handles of counted types are read.
         bool handle = k == Kind::String || k == Kind::Dynamic || k == Kind::Interface;
-        if (arg->op == Op::Name && arg->symbol->confined() && !handle && param_type(r.params[i]).ends_with('&'))
-            fatal("{} gets a reference to {}, which counts as private", r.cpp, arg->symbol->cpp);
+        if (arg->op == Op::Name && arg->symbol->confined() && !handle && r.params[i].cpp_reference())
+            fatal("confined variable {} passed by reference to {}", arg->symbol->cpp, r.cpp);
     }
 }
 #endif
 
-// Followed by the name and a closing parenthesis.
-static String literal_macro(Code x) { return (x->detail & Node::Wide ? "PS_WIDE_LITERAL(" : "PS_LITERAL(") + String(leaf(x)); }
+} // namespace cpp
+
+Code NodeArena::copy(Code x, Vec<StringView>* literals) {
+#ifdef FTL_CHECKED
+    if (x->facts & Fact::Pending) fatal("unscheduled Pascal expression");
+#endif
+    if (literals) {
+        while (x->op == Op::Enclosed) x = (*x)[0];
+#ifdef FTL_CHECKED
+        if (x->op == Op::Call && (*x)[0]->op == Op::Routine) cpp::check_call(x);
+#endif
+    }
+    const usize bytes = sizeof(Node) + x->count * sizeof(Code);
+    auto* n = static_cast<Node*>(std::memcpy(take(bytes + x->length), x, bytes));
+    if (x->length) {
+        char* text = reinterpret_cast<char*>(n) + bytes;
+        std::memcpy(text, x->text, x->length);
+        n->text = text;
+    }
+    for (usize i = 0; i < x->count; ++i) n->begin()[i] = copy((*x)[i], literals);
+    if (literals && n->op == Op::Literal) literals->push_back(cpp::leaf(n));
+    return n;
+}
+
+namespace cpp {
 
 struct Writer {
     String& out;
     Trees* trees;
 
-    // Each function returns whether the frontend can build this part. Such a
-    // part is already replaced by a mark unless it is a leaf or a list.
-    bool at(Code x, Level least) {
-        usize start = out.size();
+    void write(Code x, Level least = Level::Loose) {
+        // A tree mark is a primary expression. Leave individual names and
+        // numbers in the text, and keep braces in their initializer context.
+        if (trees && !(x->facts & Fact::TextOnly) && x->op >= Op::Literal && x->op <= Op::Make) {
+            out += tree_mark;
+            out += std::to_string(trees->base + trees->list.size());
+            trees->list.push_back(trees->nodes.copy(x, &trees->literals));
+            return;
+        }
         bool enclose = x->level < least;
         if (enclose) out += '(';
-        bool direct = write(x);
-        if (enclose && direct && out[start + 1] == tree_mark) out.erase(start, 1); // one operand now
-        else if (enclose) out += ')';
-        return direct;
+        emit(x);
+        if (enclose) out += ')';
     }
 
     // Keep "- -x", "& &x" and "/ *x" from joining into another token.
-    bool after(Code x, Level least) {
+    void after(Code x, Level least) {
         usize start = out.size();
         char before = out.back();
-        bool direct = at(x, least);
+        write(x, least);
         char next = out[start];
         if ((before == next && (before == '-' || before == '+' || before == '&')) || (before == '/' && next == '*'))
             out.insert(start, 1, ' ');
-        return direct;
     }
 
-    bool items(Code x, usize first) {
-        bool direct = true;
+    void items(Code x, usize first) {
         for (usize i = first; i < x->count; ++i) {
             if (i > first) out += ',';
-            direct &= write((*x)[i]);
+            write((*x)[i]);
         }
-        return direct;
     }
 
-    // C++ that the frontend may read more than once, such as a lambda.
-    void verbatim(Code x) { Writer{out, nullptr}.emit(x); }
-
-    bool write(Code x) {
-        if (!trees) return emit(x);
-        usize start = out.size(), count = trees->list.size();
-        if (!emit(x)) return false;
-        switch (x->op) {
-        case Op::Text: case Op::Name: case Op::Routine: case Op::Number: case Op::List: case Op::Place: case Op::Enclosed: return true;
-        default: break;
-        }
-        out.resize(start);
-        trees->list.resize(count);
-        trees->list.push_back(x);
-        out += tree_mark;
-        out += std::to_string(trees->base + count);
-        return true;
-    }
-
-    bool emit(Code x);
+    void emit(Code x);
 };
 
-void write(String& out, Code x, Trees* trees) {
-    usize first = trees ? trees->list.size() : 0;
-    Writer{out, trees}.write(x);
-    if (!trees) return;
-    auto copy = [&](auto& copy, Code x) -> Code {
-        // The frontend only reads values.
-        while (x->op == Op::Place || x->op == Op::Enclosed) x = (*x)[0];
-        usize bytes = sizeof(Node) + x->count * sizeof(Code);
-        Node* n = static_cast<Node*>(std::memcpy(trees->nodes.take(bytes), x, bytes));
-        if (x->length) n->text = static_cast<char*>(std::memcpy(trees->nodes.take(x->length), x->text, x->length));
-        for (usize i = 0; i < x->count; ++i) set(n, i, copy(copy, (*x)[i]));
-        if (x->op == Op::Literal) (trees->names += literal_macro(x)) += ')';
-        return n;
-    };
-    for (usize i = first; i < trees->list.size(); ++i) trees->list[i] = copy(copy, trees->list[i]);
-}
+void write(String& out, Code x, Trees* trees) { Writer{out, trees}.write(x); }
 
-bool Writer::emit(Code x) {
+void Writer::emit(Code x) {
     const Node& n = *x;
 #ifdef FTL_CHECKED
     if (n.op == Op::Call && n[0]->op == Op::Routine) check_call(x);
 #endif
-    bool direct = true;
     switch (n.op) {
-    case Op::Text:
+    case Op::Text: case Op::Name: case Op::Routine:
         out += leaf(x);
-        return trees && plain_leaf(leaf(x));
-    case Op::Name: case Op::Routine:
-        out += leaf(x);
-        return trees && plain_leaf(leaf(x));
+        return;
     case Op::Literal:
-        (out += literal_macro(x)) += ')';
-        return true;
+        out += n.detail & Node::Wide ? "PS_WIDE_LITERAL(" : "PS_LITERAL(";
+        out += leaf(x);
+        out += ')';
+        return;
     case Op::Number:
         write_number(out, n.type, n.value);
-        return n.type->bytes == 8 || n.type->uns || n.value != INT32_MIN;
+        return;
     case Op::Cast:
         out += '(';
         out += target(x);
         out += n.detail & Node::Pointer ? "*)" : ")";
-        return at(n[0], Level::Unary);
+        return write(n[0], Level::Unary);
     case Op::Deref: case Op::Address: case Op::Not: case Op::Complement: case Op::Negate:
         out += prefixes[u8(n.op) - u8(Op::Deref)];
         return after(n[0], Level::Unary);
     case Op::Binary:
-        direct = at(n[0], n.level);
+        write(n[0], n.level);
         out += operators[n.detail].text;
-        return after(n[1], Level(u8(n.level) + 1)) & direct;
+        return after(n[1], Level(u8(n.level) + 1));
     case Op::Field:
-        direct = at(n[0], Level::Primary);
+        write(n[0], Level::Primary);
         out += n.detail & Node::Pointer ? "->" : ".";
         out += n.length ? StringView(n.text, n.length) : StringView(n.symbol->cpp);
-        return direct && (!n.length || plain_leaf({n.text, n.length}));
+        return;
     case Op::Index:
-        direct = at(n[0], Level::Primary);
+        write(n[0], Level::Primary);
         out += '[';
-        direct &= write(n[1]);
+        write(n[1]);
         out += ']';
-        return direct;
-    case Op::Call:
-        direct = n[0]->op == Op::Routine || (n[0]->op == Op::Text && n[0]->detail != Node::Spelled);
-        at(n[0], Level::Primary);
+        return;
+    case Op::Call: case Op::Method:
+        write(n[0], Level::Primary);
+        if (n.op == Op::Method) {
+            out += '.';
+            out.append(n.text, n.length);
+        }
         out += '(';
-        direct &= items(x, 1);
+        items(x, 1);
         out += ')';
-        return direct;
-    case Op::Method:
-        direct = at(n[0], Level::Primary);
-        out += '.';
-        out.append(n.text, n.length);
-        out += '(';
-        direct &= items(x, 1) && plain_leaf({n.text, n.length});
-        out += ')';
-        return direct;
+        return;
     case Op::Make:
         out += n.type->cpp;
         out += n.detail & Node::Braces ? '{' : '(';
-        direct = items(x, 0);
+        items(x, 0);
         out += n.detail & Node::Braces ? '}' : ')';
-        return direct;
+        return;
     case Op::List:
         out += '{';
         for (Code item : n) {
-            direct &= write(item);
+            write(item);
             out += ',';
         }
         out += '}';
-        return direct;
+        return;
     case Op::Place: return write(n[0]);
     case Op::Sequence: {
         bool lambda = n.detail & Node::Lambda;
-        if (lambda && trees) return verbatim(x), false;
+        if (lambda && trees) return Writer{out, nullptr}.emit(x);
         out += lambda ? "[&](){" : "({";
         for (usize i = 0; i + 1 < n.count; ++i) write(n[i]);
         if (lambda) out += "return ";
         write(n[n.count - 1]);
         out += lambda ? ";}()" : ";})";
-        return false;
+        return;
     }
     case Op::Bind: {
         static constexpr StringView kinds[] = {"auto ", "auto& ", "auto&& "};
@@ -709,7 +696,7 @@ bool Writer::emit(Code x) {
         out += '=';
         write(n[1]);
         out += ';';
-        return false;
+        return;
     }
     case Op::Run:
         // Unlike a statement expression, a block needs no result value.
@@ -717,20 +704,19 @@ bool Writer::emit(Code x) {
             out += '{';
             for (Code step : *n[0]) write(step);
             out += ";}";
-            return false;
+            return;
         }
         write(n[0]);
         out += ';';
-        return false;
+        return;
     case Op::Splice:
-        if (trees && n.count && leaf(n[0]).starts_with('[')) return verbatim(x), false;
+        if (trees && n.count && leaf(n[0]).starts_with('[')) return Writer{out, nullptr}.emit(x);
         for (Code part : n) write(part);
-        return false;
-    case Op::Enclosed: return at(n[0], Level(n.value));
+        return;
+    case Op::Enclosed: return write(n[0], Level(n.value));
     case Op::Order: case Op::Slot: case Op::Join: case Op::Append: case Op::Written:
         fatal("Pascal expression written before scheduling");
     }
-    return false;
 }
 
 String text(Code x) {

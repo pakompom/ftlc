@@ -123,17 +123,17 @@ static Code format(Parser& p, const Expr& e, Steps& steps, Code& width, bool str
         else save(f.precision, precision);
     }
     if (t->real())
-        return cpp::call("ps_fmt_real", {x, cpp::flag(t->bytes == 4), width, precision});
-    if (t->kind == Kind::Bool) return cpp::call("PsStr", {cpp::splice(Level::Assign, {cpp::at(x, Level::Primary), "?\"TRUE\":\"FALSE\""})});
+        return cpp::compute("ps_fmt_real", {x, cpp::flag(t->bytes == 4), width, precision});
+    if (t->kind == Kind::Bool) return cpp::compute("PsStr", {cpp::splice(Level::Assign, {cpp::at(x, Level::Primary), "?\"TRUE\":\"FALSE\""})});
     if (t->kind == Kind::Enum)
-        return cpp::call("ps_fmt_enum", {x, width, enum_names(t)});
+        return cpp::compute("ps_fmt_enum", {x, width, enum_names(t)});
     if (t->kind == Kind::Int)
-        return t->uns ? cpp::call("ps_uint_to_str", {x}) : cpp::call("ps_int_to_str", {x});
+        return t->uns ? cpp::compute("ps_uint_to_str", {x}) : cpp::compute("ps_int_to_str", {x});
     if (str) error(*at, "Str requires a number, Boolean or enumeration");
     if (t->kind == Kind::Char) {
-        return cpp::call("PsStr", {t->wide ? cpp::call("PsWide", {x}) : x});
+        return cpp::compute("PsStr", {t->wide ? cpp::compute("PsWide", {x}) : x});
     }
-    if (t->str()) return cpp::call("PsStr", {x});
+    if (t->str()) return cpp::compute("PsStr", {x});
     if (t == p.b.variant || t->characters()) return p.convert(Expr(t, x), p.b.str).code;
     error(*at, "cannot write value of type '" + display_type(t) + "'");
 }
@@ -190,7 +190,7 @@ static Code io(Parser& p, const String& name, const Vec<Expr>& args, Code ck) {
             } else error(*at, "cannot read value of type '" + display_type(t) + "'");
         }
     }
-    if (name == "writeln") run(cpp::call("ps_write", {file, cpp::call("PsStr", {"\"\\n\""}), "0", ck}));
+    if (name == "writeln") run(cpp::call("ps_write", {file, cpp::compute("PsStr", {"\"\\n\""}), "0", ck}));
     if (name == "readln") run(cpp::call("ps_line", {file, "nullptr", ck}));
     if (steps.empty()) return cpp::text("(void)0", Level::Unary);
     Code last = (*steps.back())[0];
@@ -240,8 +240,8 @@ struct Builtin {
     Code address_of(usize i) const { return cpp::address(var(i)); }
     static Code address(const Expr& e) {
         if (e.lvalue) return cpp::address(e.code);
-        if (e.literal && e.type->str()) return cpp::method(e.code, "data");
-        return cpp::call("ps_const_address", {e.code});
+        if (e.literal && e.type->str()) return cpp::query(e.code, "data");
+        return cpp::compute("ps_const_address", {e.code});
     }
     enum FileKind { Text, Binary, Any };
     Code file(FileKind kind) const {
@@ -285,7 +285,6 @@ struct Builtin {
     Expr compare_memory(), critical_section(), interlocked(), set_member(), set_length();
     Expr set_string(), unique_string(), set_code_page(), copy(), delete_range(), insert();
     Expr position_of(), concat(), repeat(), terminated(), utf8();
-    Optional<Expr> join_arrays();
 };
 
 Expr Builtin::io() {
@@ -320,7 +319,7 @@ Expr Builtin::str() {
     Steps steps;
     if (args[1].acts()) steps.push_back(dst = p.operand(args[1], dst, SlotFlag::Always | SlotFlag::Reference));
     Code text = intr::format(p, a, steps, width, true);
-    text = cpp::make(args[1].type, {cpp::call("ps_pad", {text, width})});
+    text = cpp::make(args[1].type, {cpp::compute("ps_pad", {text, width})});
     return action(cpp::order(steps, args[1].type->kind == Kind::ShortString ? cpp::call("ps_store_short", {dst, text})
                                                                               : cpp::splice(Level::Assign, {dst, "=", text})));
 }
@@ -378,7 +377,7 @@ Expr Builtin::transfer() {
 Expr Builtin::assertion() {
     if (t->kind == Kind::Proc) a = p.call(std::move(a), {});
     if (a.type->kind != Kind::Bool) error(site(0), "Assert requires a Boolean condition");
-    Code msg = n == 2 ? as(1, b.str) : cpp::call("PsStr", {"\"Assertion failed\""});
+    Code msg = n == 2 ? as(1, b.str) : cpp::compute("PsStr", {"\"Assertion failed\""});
     if (!mode.assertions) return action(cpp::text("(void)0", Level::Unary));
     return action(cpp::splice(Level::Assign, {cpp::at(a.code, Level::LogOr), "?(void)0:", cpp::call("ps_assertion_failed", {msg})}));
 }
@@ -387,7 +386,7 @@ Expr Builtin::assigned() {
     if (a.is_type || !(t->pointer() || t->kind == Kind::Proc || t->kind == Kind::Interface || t->kind == Kind::Dynamic))
         error(*(a.origin ? a.origin : pos), "Assigned requires a pointer, object, procedure or dynamic array");
     if (a.numeric_address) return ordinal_value(b.boolean, a.value != 0, false);
-    Expr e = pure(b.boolean, cpp::infix(t->kind == Kind::Dynamic ? cpp::method(x, "raw") : x, "!=", cpp::name("nullptr")));
+    Expr e = pure(b.boolean, cpp::infix(t->kind == Kind::Dynamic ? cpp::query(x, "raw") : x, "!=", cpp::name("nullptr")));
     e.static_value = a.is_constant();
     return e;
 }
@@ -402,7 +401,7 @@ Expr Builtin::size_of() {
     i64 bytes = type_bytes(t);
     if (bytes > 0 || t->kind == Kind::Record || t->kind == Kind::Array)
         return ordinal_value(b.i64, bytes, false);
-    return Expr(b.i64, cpp::cast("int64_t", cpp::call("sizeof", {t->cpp})));
+    return Expr(b.i64, cpp::cast("int64_t", cpp::compute("sizeof", {t->cpp})));
 }
 
 Expr Builtin::bit_size_of() {
@@ -429,7 +428,7 @@ Expr Builtin::default_value() {
     if (t->real()) return convert(intr::real_constant(b.extended, x87_from_u64(0, false)), t);
     bool pointer = t->pointer() || (t->kind == Kind::Proc && t->plain_code());
     // Default zeroes records without invoking Initialize.
-    if (t->custom_lifetime) return Expr(t, cpp::stored(cpp::call("ps_zeros<" + t->cpp + ">")));
+    if (t->custom_lifetime) return Expr(t, cpp::stored(cpp::compute("ps_zeros<" + t->cpp + ">")));
     Expr e(t, pointer ? cpp::cast(t, cpp::name("nullptr"), true) : cpp::braces(t));
     e.literal = e.typed_text = t->str();
     e.static_value = pointer || t->kind == Kind::Set || t->kind == Kind::Dynamic || t->kind == Kind::Interface;
@@ -470,7 +469,7 @@ Expr Builtin::bounds() {
     if (t->str() || t->array()) {
         if (low) return t->str() ? ordinal_value(b.u8, 1, false) : ordinal_value(b.i64, 0, false);
         if (a.is_type) error(site(0), "runtime bound requires a value");
-        Code size = cpp::method(x, "size");
+        Code size = cpp::query(x, "size");
         if (!length && t->array()) size = cpp::infix(size, "-", cpp::name("1"));
         auto e = t->kind == Kind::ShortString ? pure(b.u8, cpp::cast("uint8_t", size)) : pure(b.i64, size);
         e.demand.score |= t->array() ? 0x1c47 : 0x1c43;
@@ -479,7 +478,7 @@ Expr Builtin::bounds() {
         return e;
     }
     if (length && !a.is_type && t->kind == Kind::Pointer && t->base && t->base->kind == Kind::Char)
-        return pure(b.i64, cpp::call("ps_strlen", {x}));
+        return pure(b.i64, cpp::compute("ps_strlen", {x}));
     error(site(0), "invalid argument for '" + name + "'");
 }
 
@@ -487,7 +486,7 @@ Expr Builtin::slice() {
     if (!t->array()) error(site(0), "Slice requires an array and an element count");
     Type* view = c.array(Kind::Open, t->base);
     if (args[1].type->kind == Kind::Proc) args[1] = convert(std::move(args[1]), b.i64);
-    Expr slice = pure(view, cpp::call("ps_slice", {cpp::make(view, {x}), integer(1), cpp::flag(mode.range_check)}));
+    Expr slice = pure(view, cpp::checked("ps_slice", {cpp::make(view, {x}), integer(1), cpp::flag(mode.range_check)}));
     slice.writable_view = a.writable() || a.writable_view;
     slice.slice = true;
     slice.origin = at;
@@ -507,7 +506,7 @@ Expr Builtin::bit_scan() {
         int index = !bits ? 255 : reverse ? 63 - __builtin_clzll(bits) : __builtin_ctzll(bits);
         return ordinal_value(output, index, false);
     }
-    return pure(output, cpp::cast(output, cpp::call("ps_bit_scan", {value.code, cpp::flag(reverse)})));
+    return pure(output, cpp::cast(output, cpp::compute("ps_bit_scan", {value.code, cpp::flag(reverse)})));
 }
 
 Expr Builtin::arithmetic_shift() {
@@ -529,7 +528,7 @@ Expr Builtin::step_variable() {
     if (t == b.ptr) dst = cpp::cast("char*&", dst);
     else if (t->kind != Kind::Pointer && !t->ordinal()) error(site(0), "expected ordinal or pointer variable");
     if (t->ordinal() && t->bytes < 8 && pos->mode.range_check) {
-        Code change = cpp::call("ps_ordinal", {delta});
+        Code change = cpp::compute("ps_ordinal", {delta});
         return action(cpp::call("ps_step", {dst, up ? change : cpp::prefix('-', change), std::to_string(t->low), std::to_string(t->high)}));
     }
     // Only 64-bit steps need overflow checks. Narrower types use a wider register.
@@ -546,11 +545,11 @@ Expr Builtin::odd() {
 
 Expr Builtin::upcase() {
     if (t->str()) {
-        if (t->wide) return pure(b.wide, cpp::call("ps_wide_upper", {x}));
-        return pure(b.str, cpp::call("ps_upper_case", {as(0, b.str)}));
+        if (t->wide) return pure(b.wide, cpp::compute("ps_wide_upper", {x}));
+        return pure(b.str, cpp::compute("ps_upper_case", {as(0, b.str)}));
     }
     if (t->kind != Kind::Char) error(site(0), "UpCase requires a character or string");
-    return pure(t, t->wide ? cpp::call("ps_wide_case", {x, cpp::flag(true)}) : cpp::call("ps_upcase", {x}));
+    return pure(t, t->wide ? cpp::compute("ps_wide_case", {x, cpp::flag(true)}) : cpp::compute("ps_upcase", {x}));
 }
 
 Expr Builtin::ordinal() {
@@ -574,11 +573,11 @@ Expr Builtin::ordinal() {
     if (step && a.constant && t->kind != Kind::Int && (step > 0 ? a.value >= t->high : a.value <= t->low))
         error(*(a.origin ? a.origin : pos), "constant outside range of '" + display_type(t) + "'");
     if (step && t->ordinal() && t->bytes < 8 && pos->mode.range_check && !a.constant)
-        return pure(to, cpp::call("ps_checked_cast<" + to->cpp + ">", {cpp::infix(cpp::call("ps_ordinal", {a.code}), step == 1 ? "+" : "-", cpp::name("1")),
+        return pure(to, cpp::checked("ps_checked_cast<" + to->cpp + ">", {cpp::infix(cpp::compute("ps_ordinal", {a.code}), step == 1 ? "+" : "-", cpp::name("1")),
             std::to_string(t->low), std::to_string(t->high)}));
     if (a.constant) return ordinal_value(to, i64(u64(a.value) + u64(step)), false);
     if (step && intr::checked_width(t, pos->mode))
-        return pure(to, cpp::call(String(step > 0 ? "ps_checked_add<" : "ps_checked_sub<") + to->cpp + ">", {a.code, "1"}));
+        return pure(to, cpp::checked(String(step > 0 ? "ps_checked_add<" : "ps_checked_sub<") + to->cpp + ">", {a.code, "1"}));
     Code v = t == b.ch ? cpp::cast("unsigned char", a.code) : a.code;
     if (step) v = cpp::infix(v, step == 1 ? "+" : "-", cpp::name("1"));
     else if (t->cpp == to->cpp) return pure(to, v);
@@ -595,7 +594,7 @@ Expr Builtin::byte_order() {
 Expr Builtin::magnitude() {
     numeric();
     if (a.real) if (auto folded = intr::fold_real(b, name, *a.real, pc)) return *folded;
-    if (t->currency) return pure(t, cpp::call("ps_" + name, {x}), 1);
+    if (t->currency) return pure(t, cpp::compute("ps_" + name, {x}), 1);
     Type* r = t->ordinal() && t->bytes < 4 ? b.i32 : t == b.u32 && !pos->mode.integer32 ? b.i64 : t->real() && t->bytes == 8 ? b.extended : t;
     if (a.constant) {
         u64 v = u64(a.value);
@@ -604,16 +603,18 @@ Expr Builtin::magnitude() {
         return ordinal_value(r, i64(v), false);
     }
     if (pc && name == "sqr" && t->real())
-        return pure(r, mode.compact ? cpp::call("ps_pc_shared_sqr", {x}) : cpp::call("ps_pc_sqr", {x}), 1);
-    String fn = name == "sqr" ? "ps_sqr" : intr::checked_width(r, pos->mode) ? "ps_checked_abs" : "ps_abs";
-    return pure(r, cpp::call(fn, {r->cpp == t->cpp ? x : cpp::cast(r, x)}), name == "abs" && !t->real() ? 0xcc0 : 1);
+        return pure(r, mode.compact ? cpp::compute("ps_pc_shared_sqr", {x}) : cpp::compute("ps_pc_sqr", {x}), 1);
+    Code arg = r->cpp == t->cpp ? x : cpp::cast(r, x);
+    if (name == "sqr") return pure(r, cpp::compute("ps_sqr", {arg}), 1);
+    Code abs = intr::checked_width(r, pos->mode) ? cpp::checked("ps_checked_abs", {arg}) : cpp::compute("ps_abs", {arg});
+    return pure(r, abs, t->real() ? 1 : 0xcc0);
 }
 
 Expr Builtin::nearest() {
     numeric();
     if (a.real) if (auto folded = intr::fold_real(b, name, *a.real, pc)) return *folded;
     if (t->kind == Kind::Int) return convert(a, b.i64); // exact, unlike a Double
-    return pure(b.i64, cpp::call("ps_" + name, {x}), 0x1c03);
+    return pure(b.i64, cpp::compute("ps_" + name, {x}), 0x1c03);
 }
 
 Expr Builtin::real_function() {
@@ -635,10 +636,10 @@ Expr Builtin::real_function() {
             return intr::real_constant(b.extended, x87_from_double(value));
         }
     }
-    if (t->currency && (name == "int" || name == "frac")) return pure(t, cpp::call("ps_" + name, {x}), 1);
+    if (t->currency && (name == "int" || name == "frac")) return pure(t, cpp::compute("ps_" + name, {x}), 1);
     String fn;
     if (pc && name == "sqrt")
-        return pure(b.extended, mode.compact ? cpp::call("ps_pc_shared_sqrt", {x}) : cpp::call("ps_pc_sqrt", {x}), 1);
+        return pure(b.extended, mode.compact ? cpp::compute("ps_pc_shared_sqrt", {x}) : cpp::compute("ps_pc_sqrt", {x}), 1);
     if (pc && (name == "exp" || name == "frac")) fn = "ps_pc_" + name;
     else if (name == "frac") fn = "ps_frac";
     else if (name == "int") fn = "std::trunc";
@@ -648,14 +649,14 @@ Expr Builtin::real_function() {
     // Saturate Exp for finite binary80 inputs that overflow Double.
     // The PC24 helper treats infinite inputs as NaN.
     if (pc && name == "exp" && a.real && !a.real->top_exponent() && std::isinf(x87_to_f64(*a.real)))
-        return Expr(b.extended, a.real->se & 0x8000 ? cpp::name("0.0") : cpp::call("__builtin_huge_val"));
-    if (!pc && name == "sqrt" && t->real() && t->bytes == 4 && !a.real) return pure(b.single, cpp::call("std::sqrt", {x}), 1);
+        return Expr(b.extended, a.real->se & 0x8000 ? cpp::name("0.0") : cpp::compute("__builtin_huge_val"));
+    if (!pc && name == "sqrt" && t->real() && t->bytes == 4 && !a.real) return pure(b.single, cpp::compute("std::sqrt", {x}), 1);
     // The PC24 helpers return float for a value recorded as Extended, which
     // would select the float overload.
     bool wide = t->cpp == "double" && (!pc || a.lvalue);
     Vec<Code> list{wide ? x : cpp::cast(b.extended, x)};
     if (pc && name == "exp" && a.real) list.push_back(real_code(real_residual(*a.real, x87_to_f64(*a.real))));
-    return pure(b.extended, cpp::call(fn, list), 1);
+    return pure(b.extended, cpp::compute(fn, list), 1);
 }
 
 Expr Builtin::pointer_storage() {
@@ -731,7 +732,7 @@ Expr Builtin::fill_or_index() {
     }
     Code value = (name == "fillchar" && (k == Kind::Bool || k == Kind::Char)) || name == "indexchar"
         ? args[2].code : as(2, item);
-    if (!fill) return pure(b.i64, cpp::call("ps_index<" + item->cpp + ">", {address(a), integer(1), value}));
+    if (!fill) return pure(b.i64, cpp::compute("ps_index<" + item->cpp + ">", {address(a), integer(1), value}));
     String fn = item == b.u8 ? "ps_fill" : "ps_fill_words<" + item->cpp + ">";
     return action(cpp::call(fn, {address_of(0), integer(1), value}));
 }
@@ -739,7 +740,7 @@ Expr Builtin::fill_or_index() {
 Expr Builtin::compare_memory() {
     String fn = name == "comparedword" ? "ps_compare_words<uint32_t>" :
                 name == "compareword" ? "ps_compare_words<uint16_t>" : "ps_compare_byte";
-    return pure(b.i64, cpp::call(fn, {address(a), address(args[1]), integer(2)}));
+    return pure(b.i64, cpp::compute(fn, {address(a), address(args[1]), integer(2)}));
 }
 
 Expr Builtin::critical_section() {
@@ -795,7 +796,7 @@ Expr Builtin::set_string() {
     if (src != b.ptr && src != b.nil && !args[1].untyped_address &&
         !src->characters())
         error(site(1), "SetString requires a character pointer or character array");
-    if (src->kind == Kind::Array) ptr = cpp::method(args[1].code, "data");
+    if (src->kind == Kind::Array) ptr = cpp::query(args[1].code, "data");
     if (src->characters() && src->base->wide != t->wide) {
         // Count source code units before conversion, including embedded NULs.
         return action(cpp::call("ps_set_transcoded", {var(0), ptr, integer(2)}));
@@ -824,8 +825,9 @@ Expr Builtin::copy() {
     }
     Vec<Code> list{source, n > 1 ? integer(1) : cpp::number(cpp::literal_int, !t->array())};
     if (n > 2) list.push_back(integer(2));
-    Code copied = cpp::call("ps_copy", list);
-    return pure(ret, t->array() ? cpp::acting(copied) : copied); // elements can have operators
+    // Copying array elements can invoke Pascal operators or _AddRef.
+    bool acts = t->array() && t->base->observable();
+    return pure(ret, acts ? cpp::call("ps_copy", list) : cpp::compute("ps_copy", list));
 }
 
 Expr Builtin::delete_range() {
@@ -840,46 +842,29 @@ Expr Builtin::insert() {
     return action(cpp::call("ps_insert", {as(0, elem), var(1), integer(2)}));
 }
 
-Optional<Expr> Builtin::join_arrays() {
-    auto array = std::ranges::find_if(args, [](const Expr& e) { return e.type->kind == Kind::Dynamic; });
-    if (array == args.end()) return {};
-    Type* type = array->type;
-    // Evaluate array operands left to right before concatenation.
-    Steps steps;
-    Code code = nullptr;
-    bool sequence = std::ranges::any_of(args, [](const Expr& e) { return e.acts(); });
-    for (usize i = 0; i < n; ++i) {
-        Expr part = convert(args[i], type);
-        Code value = part.code;
-        if (sequence) steps.push_back(value = p.operand(part));
-        code = i ? cpp::call("ps_concat", {code, value}) : value;
-    }
-    return pure(type, cpp::order(steps, code));
-}
-
 Expr Builtin::position_of() {
     Type* s = text_type();
     Vec<Code> list{as(0, s), as(1, s)};
     if (n > 2) list.push_back(integer(2));
-    Expr e = pure(b.i64, cpp::call("ps_pos", list));
+    Expr e = pure(b.i64, cpp::compute("ps_pos", list));
     e.invoked = true; // System.Pos is valid as a statement
     return e;
 }
 
 Expr Builtin::concat() {
-    if (auto joined = join_arrays()) return std::move(*joined);
+    for (const Expr& arg : args)
+        if (arg.type->kind == Kind::Dynamic) return p.join_arrays(args, arg.type, mode.delphi_order);
     Type* s = text_type();
-    // For three or more arguments, capture values before subsequent side effects.
     if (n == 1) return pure(s, as(0, s));
-    if (n == 2) return pure(s, cpp::call("ps_concat", {as(0, s), as(1, s)}));
-    Expr sum = convert(args[0], s);
-    for (usize i = 1; i < n; ++i) sum = p.concatenate(std::move(sum), args[i], s, true);
+    Expr sum = std::move(args[0]);
+    for (usize i = 1; i < n; ++i)
+        sum = p.concatenate(std::move(sum), std::move(args[i]), s, mode.delphi_order);
     return sum;
 }
 
 Expr Builtin::repeat() {
     Type* ch = t->wide || (a.literal && t->str()) ? b.wch : b.ch;
-    return pure(ch->wide ? b.wide : b.str, cpp::call("ps_repeat", {as(0, ch), integer(1)}));
+    return pure(ch->wide ? b.wide : b.str, cpp::compute("ps_repeat", {as(0, ch), integer(1)}));
 }
 
 Expr Builtin::terminated() {
@@ -887,9 +872,9 @@ Expr Builtin::terminated() {
     // A full fixed array or ShortString need not be NUL terminated.
     Code chars = t->kind == Kind::Array || t->kind == Kind::ShortString ||
             (t->kind == Kind::Pointer && t->base->kind == Kind::Char && t->base->wide != wide)
-        ? cpp::method(as(0, wide ? b.wide : b.str), "data") : as(0, wide ? b.pwide : b.pchar);
-    if (name == "strlen") return pure(b.i64, cpp::call("ps_strlen", {chars}));
-    return pure(b.str, cpp::call("PsStr", {cpp::call("PsWide", {chars})}));
+        ? cpp::query(as(0, wide ? b.wide : b.str), "data") : as(0, wide ? b.pwide : b.pchar);
+    if (name == "strlen") return pure(b.i64, cpp::compute("ps_strlen", {chars}));
+    return pure(b.str, cpp::compute("PsStr", {cpp::compute("PsWide", {chars})}));
 }
 
 Expr Builtin::utf8() {
@@ -900,8 +885,8 @@ Expr Builtin::utf8() {
         text.typed_text = encode;
         return text;
     }
-    if (encode) return pure(b.str, cpp::call("ps_utf8_encode", {as(0, t->wide_text() ? b.wide : b.str)}));
-    return pure(b.wide, cpp::call("ps_utf8_decode", {as(0, b.str)}));
+    if (encode) return pure(b.str, cpp::compute("ps_utf8_encode", {as(0, t->wide_text() ? b.wide : b.str)}));
+    return pure(b.wide, cpp::compute("ps_utf8_decode", {as(0, b.str)}));
 }
 
 struct BuiltinEntry {
@@ -1038,9 +1023,9 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"ioresult", {0, 0, PS_VALUE(f.result(f.b.u16, cpp::call("ps_ioresult")))}},
         {"paramcount", {0, 0, PS_VALUE(Expr(f.b.i32, cpp::infix(cpp::name("ps_argc"), "-", cpp::name("1"))))}},
         {"paramstr", {1, 1, PS_VALUE(f.result(f.b.str, cpp::call("ps_param", {f.as(0, f.b.i32)})))}},
-        {"getcurrentthreadid", {0, 0, PS_VALUE(Expr(f.b.u64, cpp::cast("uint64_t", cpp::cast("uintptr_t", cpp::call("pthread_self")))))}},
-        {"getprocessid", {0, 0, PS_VALUE(Expr(f.b.i32, cpp::call("getpid")))}},
-        {"hinstance", {0, 0, PS_VALUE(Expr(f.b.u64, cpp::call("uint64_t", {"0"})))}},
+        {"getcurrentthreadid", {0, 0, PS_VALUE(Expr(f.b.u64, cpp::cast("uint64_t", cpp::cast("uintptr_t", cpp::compute("pthread_self")))))}},
+        {"getprocessid", {0, 0, PS_VALUE(Expr(f.b.i32, cpp::compute("getpid")))}},
+        {"hinstance", {0, 0, PS_VALUE(Expr(f.b.u64, cpp::compute("uint64_t", {"0"})))}},
         {"pi", {0, 0, PS_VALUE(intr::real_constant(f.b.extended, real_literal("3.14159265358979323846")))}},
         {"randomize", {0, 0, PS_VALUE(f.action(cpp::call("ps_randomize")))}},
         {"exceptobject", {0, 0, PS_VALUE(Expr(f.b.object, cpp::text("ps_except_active?ps_except_active->object:nullptr", Level::Assign)))}},
@@ -1051,7 +1036,7 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"ismanagedtype", {1, 1, PS_VALUE(ordinal_value(f.b.boolean, intr::holds_references(f.t), false)), type_only}},
         {"gettypekind", {1, 1, PS_VALUE(ordinal_value(f.c.system.local("ttypekind")->type, rtti::kind(f.t), false)), type_only}},
         {"setmultibyteconversioncodepage", {1, 1, PS_VALUE(f.assign(cpp::name("ps_default_codepage"), f.as(0, f.b.u16)))}},
-        {"stringcodepage", {1, 1, PS_VALUE(f.pure(f.b.u16, cpp::call("ps_string_code_page", {f.as(0, f.t->wide ? f.b.wide : f.b.str)})))}},
+        {"stringcodepage", {1, 1, PS_VALUE(f.pure(f.b.u16, cpp::compute("ps_string_code_page", {f.as(0, f.t->wide ? f.b.wide : f.b.str)})))}},
     };
 #undef PS_CALL
 #undef PS_VALUE

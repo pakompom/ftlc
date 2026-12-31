@@ -623,7 +623,7 @@ begin Work end.
 
 
 def test_concatenation_order(compiler, work):
-    # Two operands: a variable on the left is read last. Otherwise in order.
+    # FPC evaluates a pair of calls right to left, and longer chains left to right.
     for order in ("off", "on"):
         source = """
 program JoinOrder;
@@ -635,17 +635,26 @@ function Add(var S: AnsiString): AnsiString; begin S := S + '+'; Result := 'a' e
 function F(N: AnsiChar): AnsiString; begin Trace := Trace + N; G := G + N; Result := '<' + N + '>' end;
 function Row: TRow; begin Result.S := 'r' end;
 procedure Show(const S: AnsiString); begin WriteLn(S, ' ', Trace); Trace := ''; G := 'g' end;
+procedure Both(const A, B: AnsiString); begin Show(A + B) end;
 begin
   G := 'g';
+  Show(F('1') + F('2')); Show(Concat(F('1'), F('2')));
+  Show(F('1') + Concat(F('2'), F('3')));
   Show(G + F('1')); Show(F('1') + G); Show(G + F('1') + G); Show('x' + G + F('1'));
   Show(F('1') + F('2') + F('3')); G := G + F('1') + 'x'; Show(G); G := F('1') + G; Show(G);
   G := G + F('1') + G; Show(G);
   R.S := 'r'; R.S := R.S + Add(R.S) + 'x' + R.S; Show(R.S);
-  Show(F('1') + 'x' + Row.S); Show(Row.S + F('1') + Row.S)
+  Show(F('1') + 'x' + Row.S); Show(Row.S + F('1') + Row.S);
+  Both(F('1'), Concat(F('2'), F('3')));
+  Both(Concat(F('1'), F('2')), F('3'))
 end.
 """ % order
-        check(compiler, work, source, "g1<1> 1\n<1>g1 1\ng<1>g1 1\nxg<1> 1\n<1><2><3> 123\ng<1>x 1\n<1>g1 1\n"
-              "g<1>g1 1\nraxr+ \n<1>xr 1\nr<1>r 1\n")
+        # With Delphi ordering, the join has higher demand than a single call.
+        first = "321" if order == "on" else "132"
+        check(compiler, work, source, "<1><2> 21\n<1><2> 21\n<1><2><3> 123\n"
+              "g1<1> 1\n<1>g1 1\ng<1>g1 1\nxg<1> 1\n<1><2><3> 123\ng<1>x 1\n<1>g1 1\n"
+              "g<1>g1 1\nraxr+ \n<1>xr 1\nr<1>r 1\n"
+              f"<1><2><3> {first}\n<1><2><3> 213\n")
 
 
 def test_references_that_outlive_calls(compiler, work):
@@ -753,8 +762,8 @@ begin Result := Steps * 100 + 10 * X + Y end;
 
 
 def test_conversion_effects(compiler, work):
-    # Converting an object to a delegated interface calls the property's getter.
-    # A failed check only raises, which still has a place in the order.
+    # A delegated interface cast calls the getter. When two checks fail,
+    # the argument order determines which exception reaches the handler.
     source = """
 program Effects;
 {$mode delphi}{$delphiorder on}{$Q+}{$R+}
@@ -810,3 +819,68 @@ begin
   WriteLn('[', Texts[0], '][', Texts[1], ']')
 end.
 """, "002\n[][c]\n")
+
+
+def test_array_element_conversions(compiler, work):
+    # The rightmost argument runs first. Even a list of literals can call
+    # a conversion operator when bound to an array parameter.
+    check(compiler, work, """
+program Elements;
+{$mode delphi}{$delphiorder on}
+type
+  TItem = record
+    N: Integer;
+    class operator Implicit(X: Integer): TItem;
+  end;
+  TItems = array of TItem;
+var G: Integer; A, B: TItems;
+class operator TItem.Implicit(X: Integer): TItem;
+begin G := G * 10 + X; A := nil; Result.N := X end;
+procedure OpenItems(X: Integer; const V: array of TItem); cdecl;
+begin WriteLn(X, ' ', G, ' ', V[0].N) end;
+procedure DynamicItems(X: Integer; const V: TItems); cdecl;
+begin WriteLn(X, ' ', G, ' ', V[0].N) end;
+begin
+  G := 1; OpenItems(G, [2]);
+  G := 3; DynamicItems(G, [4]);
+  {$delphiorder off}
+  A := [5]; B := A + [6]; WriteLn(Length(B), ' ', B[0].N);
+  A := [7]; B := Concat(A, [8]); WriteLn(Length(B), ' ', B[0].N)
+end.
+""", "12 12 2\n34 34 4\n1 6\n1 8\n")
+
+
+def test_interface_argument_conversions(compiler, work):
+    # An interface upcast reuses the handle. A Variant takes a reference
+    # and can call _AddRef before the next argument reads G.
+    check(compiler, work, """
+program InterfaceArgs;
+{$mode delphi}{$delphiorder on}
+uses SysUtils, Variants;
+type
+  IChild = interface ['{0B0A3A38-7A52-4B0F-9C57-3E8C1D1B7AAA}'] end;
+  TObj = class(TObject, IInterface, IChild)
+    function QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl;
+    function _AddRef: LongInt; cdecl;
+    function _Release: LongInt; cdecl;
+  end;
+var G: Integer; O: TObj; I: IChild; J: IInterface;
+function TObj.QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl;
+begin if GetInterface(IID, Obj) then Result := S_OK else Result := E_NOINTERFACE end;
+function TObj._AddRef: LongInt; cdecl;
+begin G := 9; Result := -1 end;
+function TObj._Release: LongInt; cdecl;
+begin Result := -1 end;
+procedure See(X: Integer; const V: IInterface); cdecl;
+begin WriteLn(X, ' ', G) end;
+procedure SeeVariant(X: Integer; const V: Variant); cdecl;
+begin WriteLn(X, ' ', G) end;
+begin
+  O := TObj.Create; I := O; J := O;
+  G := 1; See(G, I);
+  G := 1; See(G, IInterface(I));
+  G := 1; SeeVariant(G, I);
+  G := 1; SeeVariant(G, J);
+  I := nil; J := nil; O.Free
+end.
+""", "1 1\n1 1\n9 9\n9 9\n")

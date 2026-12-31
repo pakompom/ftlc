@@ -342,6 +342,56 @@ begin Work end.
                                   "14999 1\n24999 2\n34999 3\n")
 
 
+def test_fixed_array_pointers(compiler, work):
+    # A pointer to a local array can change another field of the same record.
+    # A pointer into a returned array keeps its strings alive.
+    source = """
+program FixedArrayPointers;
+{$mode delphi}{$delphiorder on}
+type
+  TNames = array[0..1] of AnsiString;
+  TRow = record case Boolean of
+    True: (X: Integer);
+    False: (Items: array[0..0] of Integer)
+  end;
+var Link: PInteger;
+function Bump: Integer;
+begin Inc(Link^); Result := Link^ end;
+procedure Show(A, B: Integer); cdecl;
+begin WriteLn(A, ' ', B, ' ', Link^) end;
+function Names: TNames;
+begin SetLength(Result[0], 5000) end;
+procedure Work;
+var R: TRow; P: PAnsiString; Used: QWord;
+begin
+  R.X := 1; Link := R.Items; Show(Bump, R.X);
+  Used := GetFPCHeapStatus.CurrHeapUsed;
+  P := PAnsiString(Names);
+  WriteLn((P <> nil) and (GetFPCHeapStatus.CurrHeapUsed > Used))
+end;
+begin Work end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "2 1 2\nTRUE\n", flags=flags)
+
+
+def test_interface_in_array_of_const(compiler, work):
+    check(compiler, work, """
+program Borrow;
+{$mode delphi}
+type IChild = interface ['{0B0A3A38-7A52-4B0F-9C57-3E8C1D1B7AAA}'] end;
+     TChild = class(TInterfacedObject, IChild) end;
+procedure See(const A: array of const);
+begin WriteLn(A[0].VInterface <> nil, ' ', A[1].VInterface = A[0].VInterface) end;
+var I: IChild;
+begin
+  I := TChild.Create;
+  See([I, IInterface(I)]);
+  WriteLn(I <> nil)
+end.
+""", "TRUE TRUE\nTRUE\n")
+
+
 def test_temporary_elements(compiler, work):
     # An element of a returned array or string is a value. A reference to it
     # must not outlive the array while later arguments are evaluated.

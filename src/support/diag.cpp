@@ -589,11 +589,8 @@ int diag_warnings() { return diag_state().warnings; }
 bool diag_error_limit_reached() { return diag_state().errors >= diag_state().error_limit; }
 
 void diag_set_all_warnings(bool on) { diag_state().all_warnings = on; }
-void diag_add_source(u32 line, StringView text) {
-    auto& added = diag_state().added_src;
-    if (text.empty()) added.clear();
-    else added.push_back({line, text});
-}
+void diag_add_source(u32 line, StringView text) { diag_state().added_src.push_back({line, text}); }
+void diag_clear_added_sources() { diag_state().added_src.clear(); }
 void diag_set_line_text(u32 line, const String& text) { diag_state().line_text.try_emplace(line, text); }
 void diag_set_end_lines(const Vec<u32>* lines) { diag_state().end_lines = lines; }
 void diag_set_line_alias(const Vec<Pair<u32, u32>>* alias) { diag_state().line_alias = alias; }

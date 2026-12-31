@@ -45,10 +45,9 @@ inline u8 transfer_bit(Op op) {
 
 void analyze(Statement& root, Routine* proc);
 bool accessor(const Statement& root, Routine* proc);
-// Decide the temporaries of a bound and analyzed routine. From then on every
-// expression is C++ whose evaluation order is explicit.
+// Choose temporaries after analyzing all reads and writes in the routine.
 void schedule(Statement& root, Scheduler& order);
-// Start at the given source position and leave it at the end of the text.
+// Update lines to the source position after the last statement.
 String write(const Statement& root, Routine* proc, Lines& lines, Trees* trees);
 
 } // namespace Ftl::Pascal::body

@@ -24,10 +24,17 @@ struct Compiler;
 struct Groups;
 struct Trees;
 
-// Part of a whole program. The text can refer to expressions as trees.
+// Library selection runs before the first routine body is bound. Include the
+// C and C++ names emitted by the binder even if the runtime doesn't use them.
+inline constexpr StringView library_names[] = {
+    "atan", "bit_cast", "cos", "current_exception", "exception_ptr", "exp", "log", "move", "rethrow_exception",
+    "sin", "sqrt", "trunc", "exit", "fprintf", "getpid", "pthread_self", "stderr", "strcmp",
+};
+
+// Generated C++ with optional references to expression trees.
 struct Piece {
     String text;
-    Shared<const Trees> trees;
+    Unique<Trees> trees;
 };
 
 // Scan units and bind declarations up front. Bind routine bodies during
@@ -50,9 +57,8 @@ public:
     };
     Group translate(usize group);
 
-    // Write a whole program in pieces of C++. Each uses only what an earlier
-    // piece declares, so compiling can start while later bodies are bound.
-    // Returns false after an error. Only this compiler can read trees.
+    // Send declarations before their uses so the parser can start early.
+    // Disable trees when exporting C++. Return false on error.
     using Sink = std::function<void(Piece)>;
     bool write(const Sink& sink, bool trees);
 
@@ -65,17 +71,16 @@ private:
     Unique<Groups> groups_;
 };
 
-// Binds routine bodies on another thread while the caller compiles the
-// pieces written so far. Trees stay valid until the stream is destroyed.
+// With multiple jobs, bind Pascal routines while the caller parses C++.
 class Stream {
     struct State;
-    Unique<State> state; // shared with the thread until next() returns false
+    Unique<State> state;
 
 public:
     Stream(const String& path, const Options& options, bool parallel);
     ~Stream();
-    // Wait for the next piece, which stays valid like its trees. At the end,
-    // print the program's diagnostics. Exits if there was an error.
+    // Text and trees stay valid until the stream is destroyed. At EOF,
+    // print diagnostics and exit on error.
     bool next(StringView& text, Vec<const void*>& trees);
 };
 

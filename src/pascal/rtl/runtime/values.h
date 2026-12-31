@@ -136,13 +136,12 @@ PS_LOCAL int ps_encode(char* p, unsigned c) {
 template<class T, intptr_t N> struct PsArray;
 template<int N> struct PsShort;
 
-// Move a temporary to a slot of the routine, where pointers into it stay valid.
+// Keep the temporary alive until the routine returns or reuses the slot.
 template<class T> T& ps_keep(T& slot, std::type_identity_t<T> value) {
     slot = std::move(value);
     return slot;
 }
-// A slot for a value that is constructed there, because the release of even an
-// empty one runs user code.
+// Construct on first use. Even an empty value can run a Pascal finalizer.
 template<class T> struct PsKept {
     union { T value; };
     bool full = false;
@@ -394,7 +393,6 @@ void ps_append_parts(PsText<C>& s, const PsPart<C>* parts, intptr_t count) {
 template<class C, intptr_t N> void ps_assign_concat(PsText<C>& s, const PsPart<C> (&parts)[N]) {
     ps_append_parts(s, parts, N);
 }
-template<class C> PsText<C> ps_concat(const PsText<C>& a, const PsText<C>& b) { return a + b; }
 template<class C> void ps_unique(PsText<C>& s) { s.resize(s.size()); }
 
 template<class C> __attribute__((noinline)) PsText<C> ps_format_integer(uint64_t n, bool negative) {

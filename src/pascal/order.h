@@ -167,7 +167,7 @@ inline X87Bits real_literal(StringView text) {
 inline Code real_code(X87Bits v, bool single = false) {
     double d = x87_to_f64(v);
     Level level = std::signbit(d) ? Level::Unary : Level::Primary;
-    if (std::isnan(d)) return single ? cpp::call("__builtin_nanf", {"\"\""}) : cpp::call("__builtin_nan", {"\"\""});
+    if (std::isnan(d)) return single ? cpp::compute("__builtin_nanf", {"\"\""}) : cpp::compute("__builtin_nan", {"\"\""});
     if (std::isinf(d)) return cpp::text(String(d < 0 ? "-" : "") + (single ? "__builtin_huge_valf()" : "__builtin_huge_val()"), level);
     // Use hexadecimal unless a short decimal has the same value.
     char buf[64];

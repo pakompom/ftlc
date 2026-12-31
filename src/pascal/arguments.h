@@ -31,8 +31,8 @@ struct Actual {
     Demand bound_demand() const;
     Code bound_value() const;
 
-    // Given steps, list the operands there in evaluation order. A bound with
-    // its own place in that order is passed in.
+    // Append operand slots to steps if supplied. For an open array, length
+    // can refer to a bound that the caller scheduled separately.
     Code lower(Parser& p, Steps* steps = nullptr, u32 flags = 0, Code length = nullptr) const;
 };
 

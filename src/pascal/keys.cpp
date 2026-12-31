@@ -56,8 +56,10 @@ void Groups::hash_units() {
         if (m->finalization) bodies.push_back(m->finalization);
         unit.declarations = hash({middle, end}, std::move(bodies));
         UnorderedSet<const Lexeme*> words;
-        for (const Token& t : m->tokens)
+        for (const Token& t : m->tokens) {
+            unit.delphi_order |= t.mode.delphi_order;
             if (t.kind == TK::Id && words.insert(t.word->folded).second) unit.words.push_back(t.word->folded);
+        }
     });
     hash_contracts();
 }
@@ -66,12 +68,16 @@ void Groups::hash_units() {
 void Groups::hash_contracts() {
     for (usize i = 0; i < known_functions; ++i) {
         const Routine* r = c.functions[i];
-        if (r->implementation_only && !r->operation.empty()) units.at(r->sym->scope->module).operators.push_back(r);
         auto* m = r->sym && r->sym->scope ? r->sym->scope->module : nullptr; // external routines have no body scope
         if (!m || m->builtin || r->nested || r->specialization_depth) continue;
+        // A + B can call Add without naming it.
+        const Lexeme* name = nullptr;
+        if (!r->owner) {
+            if (r->operation.empty()) name = r->at->word->folded;
+            else units.at(m).operators.push_back(r);
+        }
         bool diverges = never_returns(r);
         if (!r->external && !r->inline_hint && !r->no_inline && !diverges && r->convention == Convention::Default) continue;
-        const Lexeme* name = !r->owner && r->at->kind == TK::Id ? r->at->word->folded : nullptr;
         Hash128& all = units.at(m).contracts[name];
         Hasher h;
         h.add_u64(all.lo).add_u64(all.hi).field(r->name).field(r->external ? r->cpp : String()).field(r->library);
@@ -97,20 +103,20 @@ Hash128 Groups::hash(Routine* r) const {
     auto* m = module_of(r);
     auto add = [&](Hash128 x) { h.add_u64(x.lo).add_u64(x.hi); };
     if (m) {
-        const auto& contracts = hashes(m).contracts;
+        const Unit& unit = hashes(m);
         At begin = m->tokens.data();
-        h.add_u64(hashes(m).place(begin, r->source.begin));
+        h.add_u64(unit.place(begin, r->source.begin));
         auto declared = [&](const Routine* x) {
             add(hash(x->header));
-            h.add_u64(x->sym->declared_at <= r->binding_limit).add_u64(hashes(m).place(begin, x->header.begin));
-            // See Compiler::follows.
-            if (x->saves_selector() && x->body && r->body) h.add_u64(x->body.begin < r->body.begin);
+            h.add_u64(x->sym->declared_at <= r->binding_limit).add_u64(unit.place(begin, x->header.begin));
+            // Delphi order can depend on which function comes first.
+            if (unit.delphi_order && x->body && x->saves_selector()) h.add_u64(x->body.begin < r->body.begin);
         };
-        for (auto* x : hashes(m).operators) declared(x);
-        if (auto it = contracts.find(nullptr); it != contracts.end()) add(it->second);
+        for (auto* x : unit.operators) declared(x);
+        if (auto it = unit.contracts.find(nullptr); it != unit.contracts.end()) add(it->second);
         for (At at = r->source.begin; at < r->source.end; ++at) {
             if (at->kind != TK::Id) continue;
-            if (auto it = contracts.find(at->word->folded); it != contracts.end()) add(it->second);
+            if (auto it = unit.contracts.find(at->word->folded); it != unit.contracts.end()) add(it->second);
             for (const Scope* scope : {m->impl, m->exports}) {
                 auto it = scope->names.find(at->text());
                 if (it == scope->names.end()) continue;
@@ -120,8 +126,6 @@ Hash128 Groups::hash(Routine* r) const {
                 }
             }
         }
-        for (usize i = 0; i < m->exported.size(); ++i)
-            if (!m->exported[i].name) add(hashes(m).exported[i]);
     }
     return h.finish();
 }
@@ -159,12 +163,14 @@ Hash128 Groups::visible(Module* unit) {
     add(unit->impl);
     for (usize i = 0; i < found.size(); ++i) add(found[i]->exports);
     ++query;
-    for (auto* word : hashes(unit).words) word->mentioned = query;
+    const Unit& caller = hashes(unit);
+    for (auto* word : caller.words) word->mentioned = query;
     Hasher h;
     for (auto* m : found) {
         const auto& hashed = hashes(m);
-        // Units that use each other can change places when only the program does.
-        h.field(m->name).add_u64(m->place < unit->place).add_u64(hashed.interface.lo).add_u64(hashed.interface.hi);
+        h.field(m->name).add_u64(hashed.interface.lo).add_u64(hashed.interface.hi);
+        // Reordering a uses clause can reverse two units that use each other.
+        if (caller.delphi_order) h.add_u64(m->place < unit->place);
         for (usize i = 0; i < m->exported.size(); ++i) {
             auto* name = m->exported[i].name;
             if (name && name->mentioned != query) continue;
@@ -210,16 +216,16 @@ String Groups::imported(const Vec<Routine*>& uses) {
         out += kind;
         out += " " + name + " " + value + "\n";
     };
-    UnorderedSet<Module*> copied, generic;
+    UnorderedSet<Module*> bodies, generic;
     for (auto* r : uses) {
         line('R', r->cpp, hash(r).hex() + " " + result(r));
-        if (r->share_body()) copied.insert(module_of(r));
+        if (r->share_body() || r->saves_selector()) bodies.insert(module_of(r));
     }
     for (usize i = known_functions; i < c.functions.size(); ++i)
         if (auto* m = module_of(c.functions[i])) generic.insert(m);
     UnorderedSet<const Type*> tested;
     for (auto* m : c.order) {
-        if (copied.contains(m)) line('D', m->name, hashes(m).declarations.hex() + visible(m).hex());
+        if (bodies.contains(m)) line('D', m->name, hashes(m).declarations.hex() + visible(m).hex());
         if (generic.contains(m)) line('G', m->name, own(m).hex() + visible(m).hex());
         for (auto* t : m->class_tests)
             if (t->class_count && tested.insert(t).second) line('C', t->tag, class_range(t));

@@ -674,7 +674,6 @@ class Parser : TokenCursor, ParseState, SoftState {
     friend struct PascalTree;
     Expr* tree_expr(const Token& t);
     struct PascalTreeNames* tree_names_ = nullptr;
-    u32 more_line_ = 0;
     void prepare_edits();
     void edit_bodies();
 

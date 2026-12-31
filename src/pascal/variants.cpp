@@ -74,7 +74,7 @@ static int element_type(const Type* t) {
 Optional<Expr> from_value(Parser& p, Expr e) {
     const Type* t = e.type;
     auto make = [&](const char* kind, const Vec<Code>& arguments) {
-        Expr r(p.b.variant, cpp::call("ps_variant_" + String(kind), arguments));
+        Expr r(p.b.variant, cpp::compute("ps_variant_" + String(kind), arguments));
         r.demand = e.demand;
         r.static_value = e.is_constant();
         return r;
@@ -90,11 +90,16 @@ Optional<Expr> from_value(Parser& p, Expr e) {
         bool wide = t->wide || (t->base && t->base->wide);
         return make(wide ? "wide" : "text", {p.convert(e, wide ? p.b.wide : p.b.str).code});
     }
-    if (t == p.b.nil) return make("wide", {cpp::call("PsWide")});
-    if (t->kind == Kind::Interface && !t->raw_interface) return make("interface", {p.convert(e, p.b.iinterface).code});
+    if (t == p.b.nil) return make("wide", {cpp::compute("PsWide")});
+    if (t->kind == Kind::Interface && !t->raw_interface) {
+        // The variant takes its own reference, which can run a user-defined _AddRef.
+        Expr r(p.b.variant, cpp::call("ps_variant_interface", {p.convert(e, p.b.iinterface).code}));
+        r.demand = e.demand;
+        return r;
+    }
     if (t->kind == Kind::Dynamic && element_type(t->base)) {
         Code array = cpp::name("ps_items");
-        Expr items(p.b.ptr, cpp::cast("void*", cpp::method(array, "raw"))), count(p.b.i64, cpp::method(array, "size"));
+        Expr items(p.b.ptr, cpp::cast("void*", cpp::query(array, "raw"))), count(p.b.i64, cpp::query(array, "size"));
         Expr r = call(p, where(p, e), "sysvarofitems", {items, count, number(p, element_type(t->base)), number(p, type_bytes(t->base))});
         r.code = cpp::splice(Level::Primary, {"[&](const " + t->cpp + "& ps_items){return ", r.code, ";}(", e.code, ")"});
         return r;
@@ -130,7 +135,7 @@ Optional<Expr> to_value(Parser& p, Expr e, Type* t) {
         case Kind::Dynamic: {
             int kind = element_type(t->base);
             if (!kind) return {};
-            Expr value(p.b.variant, "ps_from", true), items(p.b.ptr, cpp::cast("void*", cpp::method(cpp::name("ps_items"), "raw")));
+            Expr value(p.b.variant, "ps_from", true), items(p.b.ptr, cpp::cast("void*", cpp::query(cpp::name("ps_items"), "raw")));
             Expr r = call(p, at, "sysvarcopyitems", {value, items, number(p, kind), number(p, type_bytes(t->base))});
             Expr count = call(p, at, "sysvaritemcount", {value});
             Expr out(t, cpp::splice(Level::Primary, {"[&](const PsVariant& ps_from){" + t->cpp + " ps_items;ps_items.resize(", count.code, ");", r.code,
