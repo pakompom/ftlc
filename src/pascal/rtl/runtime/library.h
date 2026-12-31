@@ -33,8 +33,8 @@ inline uint8_t ps_random_byte() { return uint8_t(arc4random()); }
 PS_RTL bool ps_isnan(double v) { return std::isnan(v); }
 PS_RTL bool ps_isinfinite(double v) { return std::isinf(v); }
 PS_RTL double ps_hypot(double x, double y) { return std::hypot(x,y); }
-PS_RTL double ps_acos(double x) { return std::acos(x); }
-PS_RTL double ps_asin(double x) { return std::asin(x); }
+PS_RTL double ps_math_acos(double x) { return std::acos(x); }
+PS_RTL double ps_math_asin(double x) { return std::asin(x); }
 PS_RTL double ps_atan2(double y, double x) { return std::atan2(y,x); }
 PS_RTL double ps_tan(double x) { return std::tan(x); }
 PS_RTL float ps_sinh_single(float x) { return std::sinh(x); }

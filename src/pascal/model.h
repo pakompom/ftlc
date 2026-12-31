@@ -532,6 +532,8 @@ struct Routine {
     bool saved_selector = false;
     generic::Instance* instance = nullptr; // specialized routine, named by its own scope
     bool io_check = false; // a library routine that can set IOResult
+    static constexpr StringView math_prefix = "ps_math_"; // paired with ps_pc_ for PC24 calls
+    bool precision_math = false;
     bool class_init = false; // class constructor or destructor, run by its unit
     unsigned specialization_depth = 0;
     unsigned locals = 0;
@@ -673,6 +675,7 @@ struct Scoped : Context {
 struct Compiler : Context {
     const Options& options;
     Scanner scanner;
+    Optional<bool> pc24_math; // command-line override for the caller's precision mode
     Unique<Preload> preload;
     Vec<Resource> resources;
     Vec<Library> libraries;

@@ -311,8 +311,8 @@ inline double ps_pc_asin(double x) {
 }
 inline float ps_pc_acos_single(float x) { return float(ps_pc_acos(x)); }
 inline float ps_pc_asin_single(float x) { return float(ps_pc_asin(x)); }
-inline float ps_acos_single(float x) { return std::acos(x); }
-inline float ps_asin_single(float x) { return std::asin(x); }
+inline float ps_math_acos_single(float x) { return std::acos(x); }
+inline float ps_math_asin_single(float x) { return std::asin(x); }
 
 inline double ps_pc_exp(double x, double lo = 0) {
     // The multiplier is log2(e) rounded to a 64-bit significand. Round
@@ -346,7 +346,7 @@ inline double ps_pc_power(double base, double exponent) {
     return ps_pc_exp(ps_pc_mul(exponent, std::log(base)));
 }
 
-inline double ps_intpower(double base, int exponent) {
+inline double ps_math_intpower(double base, int exponent) {
     unsigned count = unsigned(exponent);
     if (exponent < 0) {
         base = 1 / base;
@@ -361,9 +361,9 @@ inline double ps_intpower(double base, int exponent) {
     return value;
 }
 
-inline double ps_power(double base, double exponent) {
+inline double ps_math_power(double base, double exponent) {
     if (std::fabs(exponent) <= 2147483647 && exponent == std::trunc(exponent))
-        return ps_intpower(base, int(exponent));
+        return ps_math_intpower(base, int(exponent));
     return std::pow(base, exponent);
 }
 

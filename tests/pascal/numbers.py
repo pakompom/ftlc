@@ -75,6 +75,23 @@ end.
 """)
 
 
+def test_pc24_math(compiler, work):
+    source = """
+program Powers;
+uses Math;
+var X: Double;
+begin
+  X := 16777217;
+  Write(Trunc(Power(X,1)), ' ');
+  {$legacypc24 on}
+  WriteLn(Trunc(IntPower(X,1)))
+end.
+"""
+    check(compiler, work, source, "16777217 16777216\n")
+    check(compiler, work, source, "16777216 16777216\n", flags=("-dFPC_USE_PC24_MATH",))
+    check(compiler, work, source, "16777217 16777217\n", flags=("-UFPC_USE_PC24_MATH",))
+
+
 def test_pc24_single_operands(compiler, work):
     check(compiler, work, """
 program single_precision;

@@ -751,8 +751,10 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
     if (r->external) {
         if (r->external_name.empty()) r->external_name = r->at->spelling();
         // Keep the unique Pascal name when several declarations share a native label.
-        if ((!s->module || s->module->builtin) && r->external_name.starts_with("ps_"))
+        if ((!s->module || s->module->builtin) && r->external_name.starts_with("ps_")) {
             r->cpp = r->external_name;
+            r->precision_math = r->external_name.starts_with(Routine::math_prefix);
+        }
     }
     r->sym->cpp = r->cpp;
     if (!header) open_routine(s, r);

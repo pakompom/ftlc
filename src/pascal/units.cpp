@@ -337,7 +337,10 @@ static void bind_program(Compiler& c, const String& path) {
     phases.next("layouts");
 }
 
-Compiler::Compiler(const Options& o) : options(o), scanner(o) {}
+Compiler::Compiler(const Options& o) : options(o), scanner(o) {
+    if (std::ranges::contains(o.undefines, "fpc_use_pc24_math")) pc24_math = false;
+    else if (std::ranges::contains(o.defines, "fpc_use_pc24_math")) pc24_math = true;
+}
 Compiler::~Compiler() = default;
 
 Program::Program(const String& path, const Options& options, bool separate)

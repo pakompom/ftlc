@@ -867,13 +867,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
             actuals[0] = cpp::compute("ps_jump_context", {actuals[0]});
             code = cpp::call(name.substr(3), actuals);
         }
-        if (name == "ps_power" || name == "ps_intpower" || name == "ps_acos" || name == "ps_asin" ||
-            name == "ps_acos_single" || name == "ps_asin_single") {
-            bool pc24_math = call_at->mode.pc24;
-            for (auto& s : c.options.defines) if (fold(s) == "fpc_use_pc24_math") pc24_math = true;
-            for (auto& s : c.options.undefines) if (fold(s) == "fpc_use_pc24_math") pc24_math = false;
-            if (pc24_math) code = cpp::compute("ps_pc_" + String(name.substr(3)), actuals);
-        }
+        if (r && r->precision_math && c.pc24_math.value_or(call_at->mode.pc24))
+            code = cpp::compute("ps_pc_" + String(name.substr(Routine::math_prefix.size())), actuals);
         if (!code) code = cpp::call(function, actuals);
     }
     if (r && r->io_check && call_at->mode.io_check) code = cpp::splice(Level::Primary, {"(", code, ",ps_io_check())"});
