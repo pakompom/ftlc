@@ -95,6 +95,38 @@ begin S := 'abc'; WriteLn(S.Split('!')) end.
 """)
 
 
+def test_counted_replace(compiler, work):
+    check(compiler, work, """
+program Counted;
+{$mode objfpc}{$H+}
+uses SysUtils;
+var
+  Count: SizeInt;
+  ShortCount: Integer;
+  Original, Updated: AnsiString;
+  Wide: UnicodeString;
+begin
+  Original := 'ab,AB,ab,zz';
+  Updated := StringReplace(Original,'ab','long',[rfReplaceAll,rfIgnoreCase],Count);
+  WriteLn(Count,' ',Updated,' ',Original);
+  Updated := StringReplace(Original,'ab','',[],ShortCount);
+  WriteLn(ShortCount,' ',Updated);
+  Wide := UnicodeString('aaaaa')+#$0416;
+  Wide := UnicodeStringReplace(Wide,'aa','xyz',[rfReplaceAll],Count);
+  WriteLn(Count,' ',Length(Wide),' ',Ord(Wide[8]));
+  Wide := WideStringReplace(Wide,'','q',[rfReplaceAll],Count);
+  WriteLn(Count,' ',Length(Wide));
+  Updated := StringReplace(StringOfChar('a',8193),'aa','x',[rfReplaceAll],Count);
+  WriteLn(Count,' ',Length(Updated),' ',Updated[Length(Updated)])
+end.
+""", """3 long,long,long,zz ab,AB,ab,zz
+1 ,AB,ab,zz
+2 8 1046
+0 8
+4096 4097 a
+""", flags=("--separate",))
+
+
 def test_wide_buffers(compiler, work):
     check(compiler, work, """
 program WideBuffer;

@@ -508,9 +508,18 @@ function StrPas(P: PAnsiChar): AnsiString; overload;
 function StrPas(P: PWideChar): UnicodeString; overload;
 function SameText(const A,B: string): Boolean;
 function SameStr(const A,B: string): Boolean;
-function StringReplace(const S,OldPattern,NewPattern: string; Flags: TReplaceFlags): string;
-function UnicodeStringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags): UnicodeString;
-function WideStringReplace(const S,OldPattern,NewPattern: WideString; Flags: TReplaceFlags): WideString;
+function StringReplace(const S,OldPattern,NewPattern: string; Flags: TReplaceFlags; out Count: SizeInt): string; overload;
+function StringReplace(const S,OldPattern,NewPattern: string; Flags: TReplaceFlags; out Count: Integer): string; overload;
+function StringReplace(const S,OldPattern,NewPattern: string; Flags: TReplaceFlags): string; overload;
+function UnicodeStringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags; out Count: SizeInt): UnicodeString; overload;
+function UnicodeStringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags; out Count: Integer): UnicodeString; overload;
+function UnicodeStringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags): UnicodeString; overload;
+function WideStringReplace(const S,OldPattern,NewPattern: WideString; Flags: TReplaceFlags; out Count: SizeInt): WideString; overload;
+function WideStringReplace(const S,OldPattern,NewPattern: WideString; Flags: TReplaceFlags; out Count: Integer): WideString; overload;
+function WideStringReplace(const S,OldPattern,NewPattern: WideString; Flags: TReplaceFlags): WideString; overload;
+function StringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags; out Count: SizeInt): UnicodeString; overload;
+function StringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags; out Count: Integer): UnicodeString; overload;
+function StringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags): UnicodeString; overload;
 function LastDelimiter(const Delimiters,S: string): Integer;
 function GetEnvironmentVariable(const Name: string): string; external name 'ps_getenv';
 function GetTickCount64: QWord; external name 'ps_ticks';
@@ -1758,47 +1767,81 @@ function AnsiUpperCase(const S: string): string;
 begin Result := UTF8Encode(WideUpperCase(UTF8Decode(S))) end;
 function SameStr(const A,B: string): Boolean;
 begin Result := A = B end;
-function StringReplace(const S,OldPattern,NewPattern: string; Flags: TReplaceFlags): string;
-var Haystack, Needle: string; I,Start: Integer;
+{ Count non-overlapping matches before allocating the result. Search may
+  be case-folded, but the copied spans always come from the original text. }
+function ReplaceMatches<T>(const S,Search,Needle,Replacement: T; All: Boolean; out Count: SizeInt): T;
+var First,I,J,Start,Dest,N,Delta: SizeInt;
 begin
-  if Length(OldPattern) = 0 then Exit(S);
-  Haystack := S;
-  Needle := OldPattern;
-  if rfIgnoreCase in Flags then begin
-    Haystack := UpperCase(S);
-    Needle := UpperCase(OldPattern)
-  end;
-  Result := '';
-  Start := 1;
+  Count := 0;
+  First := Pos(Needle,Search);
+  if First = 0 then Exit(S);
+  I := First;
   repeat
-    I := Pos(Needle,Haystack,Start);
-    if I = 0 then Break;
-    Result := Result + Copy(S,Start,I-Start) + NewPattern;
-    Start := I + Length(OldPattern)
-  until not (rfReplaceAll in Flags);
-  Result := Result + Copy(S,Start,Length(S))
+    Inc(Count);
+    if not All then Break;
+    I := Pos(Needle,Search,I+Length(Needle))
+  until I = 0;
+
+  Delta := Length(Replacement)-Length(Needle);
+  if (Delta > 0) and (Count > (High(SizeInt) div SizeOf(S[1])-Length(S)) div Delta) then
+    raise EOutOfMemory.Create('String too long');
+  SetLength(Result,Length(S)+Count*Delta);
+  Start := 1;
+  Dest := 1;
+  I := First;
+  for J := 1 to Count do begin
+    N := I-Start;
+    if N > 0 then Move(S[Start],Result[Dest],N*SizeOf(S[1]));
+    Inc(Dest,N);
+    if Length(Replacement) > 0 then
+      Move(Replacement[1],Result[Dest],Length(Replacement)*SizeOf(S[1]));
+    Inc(Dest,Length(Replacement));
+    Start := I+Length(Needle);
+    if J < Count then I := Pos(Needle,Search,Start)
+  end;
+  if Start <= Length(S) then Move(S[Start],Result[Dest],(Length(S)-Start+1)*SizeOf(S[1]))
+end;
+function StringReplace(const S,OldPattern,NewPattern: string; Flags: TReplaceFlags; out Count: SizeInt): string;
+begin
+  if rfIgnoreCase in Flags then
+    Result := ReplaceMatches<string>(S,UpperCase(S),UpperCase(OldPattern),NewPattern,rfReplaceAll in Flags,Count)
+  else Result := ReplaceMatches<string>(S,S,OldPattern,NewPattern,rfReplaceAll in Flags,Count)
+end;
+function StringReplace(const S,OldPattern,NewPattern: string; Flags: TReplaceFlags; out Count: Integer): string;
+var N: SizeInt;
+begin
+  Result := StringReplace(S,OldPattern,NewPattern,Flags,N);
+  Count := N
+end;
+function StringReplace(const S,OldPattern,NewPattern: string; Flags: TReplaceFlags): string;
+var Count: SizeInt;
+begin Result := StringReplace(S,OldPattern,NewPattern,Flags,Count) end;
+function UnicodeStringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags; out Count: SizeInt): UnicodeString;
+begin
+  if rfIgnoreCase in Flags then
+    Result := ReplaceMatches<UnicodeString>(S,UnicodeUpperCase(S),UnicodeUpperCase(OldPattern),NewPattern,rfReplaceAll in Flags,Count)
+  else Result := ReplaceMatches<UnicodeString>(S,S,OldPattern,NewPattern,rfReplaceAll in Flags,Count)
+end;
+function UnicodeStringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags; out Count: Integer): UnicodeString;
+var N: SizeInt;
+begin
+  Result := UnicodeStringReplace(S,OldPattern,NewPattern,Flags,N);
+  Count := N
 end;
 function UnicodeStringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags): UnicodeString;
-var Haystack, Needle: UnicodeString; I,Start: SizeInt;
-begin
-  if Length(OldPattern) = 0 then Exit(S);
-  Haystack := S;
-  Needle := OldPattern;
-  if rfIgnoreCase in Flags then begin
-    Haystack := UnicodeUpperCase(S);
-    Needle := UnicodeUpperCase(OldPattern)
-  end;
-  Result := '';
-  Start := 1;
-  repeat
-    I := Pos(Needle,Haystack,Start);
-    if I = 0 then Break;
-    Result := Result + Copy(S,Start,I-Start) + NewPattern;
-    Start := I + Length(OldPattern)
-  until not (rfReplaceAll in Flags);
-  Result := Result + Copy(S,Start,Length(S))
-end;
+var Count: SizeInt;
+begin Result := UnicodeStringReplace(S,OldPattern,NewPattern,Flags,Count) end;
+function WideStringReplace(const S,OldPattern,NewPattern: WideString; Flags: TReplaceFlags; out Count: SizeInt): WideString;
+begin Result := UnicodeStringReplace(S,OldPattern,NewPattern,Flags,Count) end;
+function WideStringReplace(const S,OldPattern,NewPattern: WideString; Flags: TReplaceFlags; out Count: Integer): WideString;
+begin Result := UnicodeStringReplace(S,OldPattern,NewPattern,Flags,Count) end;
 function WideStringReplace(const S,OldPattern,NewPattern: WideString; Flags: TReplaceFlags): WideString;
+begin Result := UnicodeStringReplace(S,OldPattern,NewPattern,Flags) end;
+function StringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags; out Count: SizeInt): UnicodeString;
+begin Result := UnicodeStringReplace(S,OldPattern,NewPattern,Flags,Count) end;
+function StringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags; out Count: Integer): UnicodeString;
+begin Result := UnicodeStringReplace(S,OldPattern,NewPattern,Flags,Count) end;
+function StringReplace(const S,OldPattern,NewPattern: UnicodeString; Flags: TReplaceFlags): UnicodeString;
 begin Result := UnicodeStringReplace(S,OldPattern,NewPattern,Flags) end;
 function LastDelimiter(const Delimiters,S: string): Integer;
 var I,J: Integer;
