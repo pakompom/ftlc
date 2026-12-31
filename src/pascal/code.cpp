@@ -292,6 +292,12 @@ Code field(Code x, bool pointer, Fragment name) {
     return n;
 }
 Code field(Code x, bool pointer, const Symbol* s) {
+    if (s->variant >= 0) {
+        s->scope->owner->visit_arm(s->variant, [&](const String& member) {
+            x = field(x, pointer, member);
+            pointer = false;
+        });
+    }
     Node* n = field(x, pointer);
     n->symbol = s;
     return n;

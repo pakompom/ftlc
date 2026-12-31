@@ -195,8 +195,8 @@ struct Describer {
                 // Flatten anonymous contains records into the enclosing record.
                 auto list = [&](auto& self, const Type* record, const String& path) -> void {
                     for (auto* f : record->fields) {
-                        if (f->name[0] == '$' && f->type->kind == Kind::Record) self(self, f->type, path + f->cpp + ".");
-                        else if (f->name[0] != '$') ++n, fields += "{" + cell(f->type) + ",__builtin_offsetof(" + t->cpp + "," + path + f->cpp + ")},";
+                        if (f->name[0] == '$' && f->type->kind == Kind::Record) self(self, f->type, path + f->field_path() + ".");
+                        else if (f->name[0] != '$') ++n, fields += "{" + cell(f->type) + ",__builtin_offsetof(" + t->cpp + "," + path + f->field_path() + ")},";
                     }
                 };
                 list(list, t, {});
@@ -229,7 +229,7 @@ static Access access(Compiler& c, const Property::Accessor& a) {
     }
     if (a.path.front()->role == Role::Var) return {Static, "0"};
     String path;
-    for (auto* s : a.path) path += (path.empty() ? "" : ".") + s->cpp;
+    for (auto* s : a.path) path += (path.empty() ? "" : ".") + s->field_path();
     return {Field, "(intptr_t)__builtin_offsetof(" + a.owner->tag + "," + path + ")"};
 }
 
@@ -312,7 +312,7 @@ static MemberTables members(Compiler& c, Type* t, const String& tag, const Strin
             get_value = adapter(c, s, false, item, linkage, out);
             set_value = adapter(c, s, true, item, linkage, out);
             place = "(intptr_t)&" + item;
-        } else place = "__builtin_offsetof(" + t->tag + "," + s->cpp + ")";
+        } else place = "__builtin_offsetof(" + t->tag + "," + s->field_path() + ")";
         auto attrs = c.attribute_list(s->at, item + "_attrs", linkage, out);
         bool strict = s->visibility == Visibility::StrictPrivate || s->visibility == Visibility::StrictProtected;
         int flags = published | (selected << 1) | (shared << 2) | (strict << 3);

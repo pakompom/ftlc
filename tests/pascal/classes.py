@@ -339,6 +339,35 @@ end.
 """, "5 131077 1\n")
 
 
+def test_nested_variant_fields(compiler, work):
+    source = """
+program VariantStrings;
+{$mode objfpc}{$H+}
+uses TypInfo;
+type
+  TData = packed record
+    case Byte of
+      0: (Pad: Byte;
+          case Byte of
+            0: (Name: string[3]; Flags: Word);
+            1: (Raw: array[1..6] of Byte));
+      1: (Bytes: array[0..6] of Byte);
+  end;
+const Initial: TData = (Pad: 7; Name: 'abc'; Flags: $1234);
+var V: TData; P: ^TData;
+begin
+  V := Initial;
+  P := @V;
+  WriteLn(SizeOf(V), ' ', V.Pad, ' ', P^.Raw[1], ' ', P^.Name);
+  P^.Bytes[3] := Ord('X');
+  WriteLn(V.Name, ' ', P^.Flags, ' ', V.Raw[6]);
+  WriteLn(GetTypeData(TypeInfo(TData))^.TotalFieldCount)
+end.
+"""
+    for flags in (), ("--separate",):
+        check(compiler, work, source, "7 7 3 abc\naXc 4660 18\n5\n", flags=flags)
+
+
 def test_covariant_override(compiler, work):
     check(compiler, work, """
 program Narrower;

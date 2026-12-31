@@ -29,6 +29,13 @@ void Compiler::setup_platform() {
     define(&system, heap->at, Role::Type, heap);
 }
 
+String Symbol::field_path() const {
+    if (variant < 0) return cpp;
+    String path;
+    scope->owner->visit_arm(variant, [&](const String& member) { path += member + "."; });
+    return path + cpp;
+}
+
 namespace objects {
 
 // Virtual method slots immediately follow the class table header.
@@ -56,7 +63,7 @@ static Layout layout(Type*, int, bool);
 
 // Find the direct child of enclosing on the path to arm.
 static int outer_arm(Type* t, int arm, int enclosing) {
-    while (arm >= 0 && t->arms[arm] != enclosing) arm = t->arms[arm];
+    while (arm >= 0 && t->arms[arm].parent != enclosing) arm = t->arms[arm].parent;
     return arm;
 }
 
@@ -179,13 +186,10 @@ static void emit_fields(Type* t, usize& i, int arm, String& out) {
             if (inner < 0) break;
             if (!variants) out += "union {\n";
             variants = true;
-            // A single field can be a direct union member. GCC rejects
-            // types with constructors inside an anonymous struct, even
-            // when the default constructor is trivial (e.g. Currency).
-            if (inner != f->variant || (i + 1 < t->fields.size() && outer_arm(t, t->fields[i + 1]->variant, arm) == inner)) {
+            if (!t->arms[inner].member.empty()) {
                 out += "struct {\n";
                 emit_fields(t, i, inner, out);
-                out += "};\n";
+                out += "} " + t->arms[inner].member + ";\n";
                 continue;
             }
         }

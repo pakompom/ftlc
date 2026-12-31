@@ -262,6 +262,7 @@ struct Symbol {
     Unique<Property> property;
     bool extends_overloads = false;
     int variant = -1; // index into the type's arms, -1 for regular fields
+    String field_path() const;
     // Static members of local types have global storage, outside the routine's frame.
     Routine* frame() const;
 };
@@ -306,7 +307,16 @@ struct Type {
     bool pointer_math = false; // retained from the ^T declaration, independent of the current switch
     int alignment = 8;
     Scope* members = nullptr;
-    Vec<int> arms; // enclosing arm of each variant arm, -1 at the outer level
+    struct Arm {
+        int parent;
+        String member; // named union member for a group of fields
+    };
+    Vec<Arm> arms;
+    template<class Visit> void visit_arm(int index, const Visit& visit) const {
+        const Arm& arm = arms[index];
+        if (arm.parent >= 0) visit_arm(arm.parent, visit);
+        if (!arm.member.empty()) visit(arm.member);
+    }
     Type* parent_helper = nullptr;
     Type* alias_of = nullptr; // strong alias, "type T"
     bool sealed = false;

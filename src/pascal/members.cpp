@@ -37,7 +37,8 @@ static void field_group(Parser& p, Type* t, int arm, StringView terminator) {
             Symbol* alias = p.c.define(t->members, site, member->role, member->type, member->name);
             alias->composed = child;
             alias->routine = member->routine;
-            alias->cpp = child->cpp + "." + member->cpp;
+            alias->variant = child->variant;
+            alias->cpp = child->cpp + "." + member->field_path();
         }
         if (!p.is(terminator)) p.expect(";");
         return;
@@ -85,12 +86,17 @@ static void variant_fields(Parser& p, Type* t, int arm, StringView terminator) {
         p.expect(":");
         p.expect("(");
         int inner = int(t->arms.size());
-        t->arms.push_back(arm);
+        usize first = t->fields.size();
+        t->arms.push_back({arm, {}});
         while (p.settle(), !p.take(")")) {
             if (p.take(";")) continue;
             if (p.take("case")) variant_fields(p, t, inner, ")");
             else field_group(p, t, inner, ")");
         }
+        // A single field can live directly in the union. Give a group its
+        // own member so C++ also accepts fields with converting constructors.
+        if (first < t->fields.size() && (first + 1 < t->fields.size() || t->fields[first]->variant != inner))
+            t->arms[inner].member = "ps_arm" + std::to_string(inner);
     } while (p.take(";") && !p.is(terminator));
 }
 

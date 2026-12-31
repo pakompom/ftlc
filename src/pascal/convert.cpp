@@ -809,7 +809,7 @@ Expr Parser::initialize(Type* t) {
             // Braces reject the implicit conversions that an assignment allows.
             Code value = initialize(member->type).code;
             if (!plain) parts.push_back(whole);
-            parts.push_back(cpp::name("." + member->cpp + "="));
+            parts.push_back(cpp::name("." + member->field_path() + "="));
             parts.push_back(plain ? value : cpp::assigned(value));
             parts.push_back(plain ? cpp::name(",") : cpp::name(";"));
             if (!take(";")) { expect(")"); break; }
