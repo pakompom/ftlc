@@ -184,17 +184,23 @@ end.
 def test_dynlibs(compiler, work):
     lib = "libprobe.dylib" if macos else "libprobe.so"
     flags = ["-dynamiclib"] if macos else ["-fPIC", "-shared"]
-    (work / "probe.c").write_text("int twice(int value) { return 2 * value; }\n")
+    (work / "probe.c").write_text("""
+#include <fenv.h>
+__attribute__((constructor)) static void init(void) { fesetround(FE_DOWNWARD); }
+int twice(int value) { return 2 * value; }
+""")
     subprocess.run(["cc", *flags, "probe.c", "-o", lib], cwd=work, check=True)
     check(compiler, work, """
 program Loader;
 {$mode delphi}
-uses DynLibs, CTypes;
+uses DynLibs, CTypes, Math;
 type TOperation = function(Value: cint): cint; cdecl;
 var Handle: TLibHandle;
     Twice: TOperation;
 begin
-  Handle := LoadLibrary(ParamStr(1));
+  SetRoundMode(rmNearest);
+  Handle := SafeLoadLibrary(ParamStr(1));
+  if GetRoundMode <> rmNearest then Halt(8);
   if Handle = NilHandle then Halt(1);
   Twice := TOperation(GetProcedureAddress(Handle, 'twice'));
   if not Assigned(Twice) then Halt(2);

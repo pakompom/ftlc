@@ -568,6 +568,13 @@ PS_RTL void ps_find_close(void* ctx) {
 }
 
 PS_RTL uintptr_t ps_load_library(const PsStr& name) { return uintptr_t(dlopen(name.data(),RTLD_LAZY)); }
+PS_RTL uintptr_t ps_safe_load_library(const PsStr& name) {
+    fenv_t saved{};
+    bool restore = fegetenv(&saved) == 0;
+    uintptr_t handle = ps_load_library(name);
+    if (restore) fesetenv(&saved);
+    return handle;
+}
 PS_RTL void* ps_get_proc(uintptr_t h,const PsStr& name) { return dlsym((void*)h,name.data()); }
 PS_RTL bool ps_unload_library(uintptr_t h) { return h && dlclose((void*)h)==0; }
 
