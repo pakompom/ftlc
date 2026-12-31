@@ -1,19 +1,26 @@
 // TValue, Rtti and FinalizeArray share storage and reflection metadata.
 // Keep this descriptor immediately before the public TTypeInfo.
 #ifdef PS_TVALUE
+enum PsFinalize { ps_unmanaged, ps_managed, ps_custom };
 struct PsValueOps {
     intptr_t size;
-    void (*manage)(void*, void*);
+    void (*manage)(void*, void*, intptr_t);
     const void* extra;
 };
-template<bool Custom, class T> void ps_manage_value(void* dst, void* src) {
-    if (!src) ::new(dst) T{};
-    else if (dst) {
-        if (dst != src) *(T*)dst = *(const T*)src;
-    } else if constexpr (Custom) ((T*)src)->ps_finish();
-    else if constexpr (!std::is_trivially_copyable_v<T>) ((T*)src)->ps_clear();
+template<PsFinalize Mode, class T> void ps_manage_value(void* dst, void* src, intptr_t count) {
+    // Explicit finalization clears managed slots but leaves the storage live.
+    // Releasing TValue storage also destroys C++-owned fields in Pascal files.
+    if (count) {
+        if constexpr (Mode == ps_custom) {
+            for (intptr_t i = 0; i < count; ++i) ((T*)dst)[i].ps_finish();
+        } else if constexpr (Mode == ps_managed) {
+            for (intptr_t i = 0; i < count; ++i) ((T*)dst)[i].ps_clear();
+        }
+    } else if (!src) ::new(dst) T{};
+    else if (!dst) ((T*)src)->~T();
+    else if (dst != src) *(T*)dst = *(const T*)src;
 }
-#define PS_VALUE_TYPE(extra, custom, ...) {sizeof(__VA_ARGS__),std::is_trivially_copyable_v<__VA_ARGS__> ? nullptr : ps_manage_value<custom,__VA_ARGS__>,extra},
+#define PS_VALUE_TYPE(extra, mode, ...) {sizeof(__VA_ARGS__),std::is_trivially_copyable_v<__VA_ARGS__> ? nullptr : ps_manage_value<mode,__VA_ARGS__>,extra},
 #define PS_EMPTY_VALUE {0,nullptr,nullptr},
 inline const PsValueOps& ps_value_ops(void* info) {
     return *(const PsValueOps*)((const char*)info - sizeof(PsValueOps));
@@ -22,13 +29,12 @@ PS_RTL void* ps_extended_info(void* info) { return (void*)ps_value_ops(info).ext
 PS_RTL intptr_t ps_raw_size(void* info) { return ps_value_ops(info).size; }
 PS_RTL void ps_raw_copy(void* info, void* dst, void* src) {
     const auto& ops = ps_value_ops(info);
-    if (ops.manage) ops.manage(dst, src);
+    if (ops.manage) ops.manage(dst, src, 0);
     else if (dst && src) memmove(dst, src, ops.size);
 }
 PS_RTL void ps_finalize_array(void* data, void* info, intptr_t count) {
     const auto& ops = ps_value_ops(info);
-    if (!ops.manage) return;
-    for (intptr_t i = 0; i < count; ++i) ops.manage(nullptr, (char*)data + i * ops.size);
+    if (ops.manage && count > 0) ops.manage(data, nullptr, count);
 }
 #else
 #define PS_VALUE_TYPE(...)

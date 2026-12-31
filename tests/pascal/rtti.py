@@ -573,6 +573,7 @@ def test_finalize_array(compiler, work):
 program FinalizeRows;
 {$mode objfpc}{$H+}
 type
+  TOutput = record F: Text end;
   TMarker = class(TInterfacedObject)
     ID: Integer;
     destructor Destroy; override;
@@ -588,6 +589,7 @@ begin
   inherited Destroy;
 end;
 var
+  OutputFile: TOutput;
   Rows: array[0..1] of TRow;
   M: TMarker;
   I: Integer;
@@ -599,6 +601,7 @@ begin
     Rows[I].N := I + 7;
     Rows[I].Name := 'row' + Chr(65 + I);
   end;
+  FinalizeArray(@OutputFile, TypeInfo(TOutput), 1);
   System.FinalizeArray(@Rows[0], TypeInfo(TRow), 2);
   FinalizeArray(@Rows[0].N, TypeInfo(Integer), 1);
   WriteLn(Rows[0].N, ' ', Rows[1].N, ' ', Length(Rows[0].Name), ' ', Rows[1].Marker = nil);
