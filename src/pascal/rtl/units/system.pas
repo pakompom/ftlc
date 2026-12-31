@@ -356,6 +356,7 @@ procedure Prefetch(const Data); external name 'ps_prefetch';
 function Align(Addr, Alignment: PtrUInt): PtrUInt; overload; inline;
 function Align(Addr: Pointer; Alignment: PtrUInt): Pointer; overload; inline;
 
+function InitMultiThreading: Boolean; inline;
 function BeginThread(Func: TThreadFunc; Param: Pointer = nil): TThreadHandle; overload;
 function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID): TThreadHandle; overload;
 function WaitForThreadTerminate(Handle: TThreadHandle; TimeoutMs: LongInt): DWord; external name 'ps_join_thread';
@@ -497,10 +498,15 @@ end;
 function Align(Addr: Pointer; Alignment: PtrUInt): Pointer;
 begin Result := Pointer(Align(PtrUInt(Addr), Alignment)) end;
 
+function InitMultiThreading: Boolean;
+begin
+  Result := IsMultiThread;
+  if not Result then IsMultiThread := True
+end;
 function StartThread(Func: TThreadFunc; Param: Pointer): TThreadHandle; external name 'ps_begin_thread';
 function BeginThread(Func: TThreadFunc; Param: Pointer): TThreadHandle;
 begin
-  IsMultiThread := True;
+  InitMultiThreading;
   Result := StartThread(Func, Param)
 end;
 function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID): TThreadHandle;

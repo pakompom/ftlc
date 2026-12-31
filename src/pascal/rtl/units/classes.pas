@@ -603,6 +603,7 @@ type
     FNative: Pointer;
     FConstructed, FStartOnCreate: Boolean;
     FPriority: TThreadPriority;
+    constructor CreateCurrent;
     procedure Run;
     function GetTerminated: Boolean;
     function GetFinished: Boolean;
@@ -655,11 +656,16 @@ function ThreadFailure(State: Pointer): TObject; external name 'ps_thread_failur
 function NativeThreadID(State: Pointer): PtrUInt; external name 'ps_thread_id';
 function WaitThread(State: Pointer): Boolean; external name 'ps_thread_wait';
 procedure SetNativePriority(State: Pointer; Value: Integer); external name 'ps_thread_priority';
-constructor TThread.Create(CreateSuspended: Boolean);
+constructor TThread.CreateCurrent;
 begin
   inherited Create;
   FNative := NewThread;
-  FPriority := tpNormal;
+  FPriority := tpNormal
+end;
+constructor TThread.Create(CreateSuspended: Boolean);
+begin
+  CreateCurrent;
+  InitMultiThreading;
   FStartOnCreate := not CreateSuspended
 end;
 procedure TThread.AfterConstruction;
@@ -716,7 +722,7 @@ procedure TThread.SetPriority(Value: TThreadPriority);
 begin FPriority := Value; SetNativePriority(FNative,Ord(Value)) end;
 class function TThread.CurrentThread: TThread;
 begin
-  if ActiveThread = nil then ActiveThread := TThread.Create(True);
+  if ActiveThread = nil then ActiveThread := TThread.CreateCurrent;
   Result := ActiveThread
 end;
 class procedure TThread.Sleep(Milliseconds: Cardinal);

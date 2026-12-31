@@ -678,6 +678,7 @@ PS_RTL bool ps_event_wait(void* event, int timeout) {
     return ready;
 }
 
+void ps_report_exception(const PsException& ex);
 struct PsThreadCall {
     int64_t (*run)(void*);
     void* arg;
@@ -685,7 +686,12 @@ struct PsThreadCall {
 PS_LOCAL void* ps_thread_call(void* p) {
     auto call = *(PsThreadCall*)p;
     delete (PsThreadCall*)p;
-    return (void*)(intptr_t)call.run(call.arg);
+    try {
+        return (void*)(intptr_t)call.run(call.arg);
+    } catch (const PsException& ex) {
+        ps_report_exception(ex);
+        ps_halt(217);
+    }
 }
 PS_RTL uint64_t ps_begin_thread(int64_t (*run)(void*), void* arg) {
     pthread_t id;

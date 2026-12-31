@@ -358,6 +358,24 @@ end.
 """, "17 42\n")
 
 
+def test_raw_thread_exception(compiler, work):
+    source = """
+program ThreadError;
+{$mode objfpc}
+uses CThreads, SysUtils;
+function Fail(Arg: Pointer): PtrInt;
+begin
+  raise Exception.Create('worker failed')
+end;
+begin
+  WaitForThreadTerminate(BeginThread(@Fail), 0);
+  Halt(1)
+end.
+"""
+    for flags in [(), ("--separate",)]:
+        check(compiler, work, source, status=217, stderr="Unhandled exception Exception: worker failed\n", flags=flags)
+
+
 def test_worker(compiler, work):
     check(compiler, work, """
 program Workers;
@@ -369,13 +387,15 @@ type
   end;
 procedure TWorker.Execute;
 begin
-  if (TThread.CurrentThread <> Self) or (GetCurrentThreadID = MainThreadID) then Halt(1);
+  if not IsMultiThread or (TThread.CurrentThread <> Self) or (GetCurrentThreadID = MainThreadID) then Halt(1);
   if Input < 0 then raise Exception.Create('background exception');
   ReturnValue := Input * 2
 end;
 var W: TWorker;
 begin
+  if (TThread.CurrentThread.ThreadID <> MainThreadID) or IsMultiThread then Halt(4);
   W := TWorker.Create(True);
+  if not IsMultiThread or not InitMultiThreading then Halt(5);
   W.Input := 21;
   W.Start;
   WriteLn(W.WaitFor);

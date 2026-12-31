@@ -438,10 +438,7 @@ static void* ps_resource_data(const PsStr& type, const PsStr& name, int64_t& siz
 }
 
 void Compiler::emit_startup(String& out, const String& run) {
-    out += "\n#line 1 \"<Pascal startup>\"\nint main(int argc,char** argv){\nps_argc=argc;ps_argv=argv;\n";
-    out += "static void (*finishers[" + std::to_string(order.size()) + "])();ps_finish=finishers;\n";
-    out += "try { try {\n" + run + "} catch (...) { ps_shutdown(); throw; }\n";
-    out += "ps_shutdown();\n} catch (PsException& ex) {\n";
+    out += "\n#line 1 \"<Pascal startup>\"\nvoid ps_report_exception(const PsException& ex){\n";
     out += "fprintf(stderr,\"Unhandled exception %s\",ex.object->vmt->name);\n";
     if (auto it = units.find("sysutils"); it != units.end()) {
         auto* exc = it->second->exports->local("exception");
@@ -451,7 +448,12 @@ void Compiler::emit_startup(String& out, const String& run) {
                 + t->member("message")->cpp + ".data());\n";
         }
     }
-    out += "fprintf(stderr,\"\\n\");return 217; }\nreturn ps_exitcode;\n}\n";
+    out += "fprintf(stderr,\"\\n\");}\n";
+    out += "int main(int argc,char** argv){\nps_argc=argc;ps_argv=argv;\n";
+    out += "static void (*finishers[" + std::to_string(order.size()) + "])();ps_finish=finishers;\n";
+    out += "try { try {\n" + run + "} catch (...) { ps_shutdown(); throw; }\n";
+    out += "ps_shutdown();\n} catch (PsException& ex) {\n";
+    out += "ps_report_exception(ex);return 217; }\nreturn ps_exitcode;\n}\n";
 }
 
 } // namespace Ftl::Pascal
