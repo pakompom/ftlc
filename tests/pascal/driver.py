@@ -567,6 +567,26 @@ end.
     build(1, "17\n")
 
 
+def test_mixed_overflow(compiler, work):
+    source = """
+program Wrap;
+{$Q-}
+function PlusOne(X: LongInt): LongInt; cdecl; external name 'plus_one';
+var N: LongInt;
+begin
+  N := High(LongInt) - ParamCount;
+  Inc(N);
+  if ParamCount > 0 then N := PlusOne(N);
+  WriteLn(N)
+end.
+"""
+    files = {"add.c": "int plus_one(int n) { return n+1; }\n"}
+    for mode in ((), ("--separate",)):
+        check(compiler, work, source, "-2147483648\n", flags=(*mode, "-ftrapv", "add.c"), files=files)
+        run = subprocess.run([work / "app", "overflow"], cwd=work, text=True, capture_output=True)
+        assert run.returncode == 1 and "add.c:" in run.stderr and "signed integer overflow" in run.stderr, run
+
+
 def test_mixed_sources(compiler, work):
     inc = work / "inc"
     inc.mkdir()

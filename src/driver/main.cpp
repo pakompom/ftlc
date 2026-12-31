@@ -196,6 +196,8 @@ WpArgs expand_wp_options(int argc, char** argv) {
     return r;
 }
 
+constexpr u32 wrap_checks = Ftl::SanSignedOverflow | Ftl::SanShiftBase;
+
 struct LinkFlags {
     bool strict_aliasing = true;
     bool delete_null_checks = true;
@@ -327,6 +329,7 @@ struct Options {
 
     void pascal_unit() {
         link.pascal();
+        Ftl::sanitize.checks &= ~wrap_checks;
         predefs.clear();
         include_dirs.clear();
         quote_count = system_from = builtin_from = 0;
@@ -1499,7 +1502,7 @@ Options parse_args(int argc, char** argv) {
         o.pascal.verbose = verbose;
         if (o.inputs.size() == 1) o.pascal_unit();
     }
-    if (o.link.wrapv) Ftl::sanitize.checks &= ~(Ftl::SanSignedOverflow | Ftl::SanShiftBase);
+    if (o.link.wrapv) Ftl::sanitize.checks &= ~wrap_checks;
     else if (trapv) Ftl::sanitize.checks |= Ftl::SanSignedOverflow, Ftl::sanitize.abort |= Ftl::SanSignedOverflow;
     if (o.link.hardened && !ssp_given) o.link.ssp_strong = true;
     // Build systems usually pass -fPIE only on the compile step and -pie
@@ -3925,6 +3928,16 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     lo.debug_vars = opt.link.debug && opt.opt_level == 0;
     lo.call_scan = opt.opt_level == 0;
     lo.nonnull = opt.opt_level >= 2 && !sanitize.checks && opt.link.delete_null_checks;
+    // A wrapping unit limits cross-unit optimizations, but overflow traps
+    // still apply to functions defined in the other units.
+    Vec<Pair<u32, u32>> unit_checks;
+    if (front_units && opt.link.wrapv && (sanitize.checks & wrap_checks)) {
+        for (usize i = 0; i < plan.unit_lines.size(); ++i) {
+            u32 mask = (*front_units)[i].link.wrapv ? sanitize.checks & ~wrap_checks : sanitize.checks;
+            unit_checks.emplace_back(plan.unit_lines[i], mask);
+        }
+        lo.unit_checks = unit_checks;
+    }
     Vec<String> unit_names;
     if (units && units->size() > 1) {
         String cwd = current_dir();

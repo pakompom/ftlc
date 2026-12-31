@@ -900,7 +900,7 @@ class Lowerer {
     Func* src_ = nullptr;
     Vec<Pair<Inst*, String>> ub_sites_;
     SrcLoc ub_stmt_loc_{};
-    bool ub_ = false;
+    u32 ub_ = 0;
     bool dbg_ = false;
     bool dbg_body_ = false;
     u32 dbg_line_ = 0;
@@ -1388,7 +1388,12 @@ class Lowerer {
     void lower_func(Func* src, Function* f) {
         f_ = f;
         src_ = src;
-        ub_ = prog_.ubsan && !src->runtime;
+        ub_ = prog_.ubsan && !src->runtime ? sanitize.checks : 0;
+        if (ub_ && !opts_.unit_checks.empty()) [[unlikely]] {
+            u32 line = src->def_loc.line ? src->def_loc.line : src->loc.line;
+            auto next = std::ranges::upper_bound(opts_.unit_checks, line, {}, &Pair<u32, u32>::first);
+            if (next != opts_.unit_checks.begin()) ub_ = (next - 1)->second;
+        }
         dbg_ = opts_.debug && !src->runtime;
         if (dbg_) [[unlikely]] {
             u32 decl = (src->def_loc.line ? src->def_loc : src->loc).line;
@@ -3093,7 +3098,7 @@ class Lowerer {
             SanNonnull, SanReturnsNonnull, SanEnum, SanAlignment, SanAlignment, SanAlignment, SanNull};
         return of[k];
     }
-    bool san(u32 check) const { return ub_ && (sanitize.checks & check); }
+    bool san(u32 check) const { return (ub_ & check) != 0; }
     Inst* ub_wide(Inst* v, bool is_unsigned) {
         if (!v) return iconst(0, Ty::I64);
         if (v->ty == Ty::I32) return emit(is_unsigned ? Op::ZExt : Op::SExt, Ty::I64, {v});

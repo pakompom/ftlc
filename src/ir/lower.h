@@ -23,6 +23,7 @@ struct LowerOptions {
     bool call_scan = false;
     bool nonnull = false;
     bool link = false;
+    Span<const Pair<u32, u32>> unit_checks; // First source line and enabled checks per unit.
     const Vec<String>* units = nullptr;
     UnorderedSet<const Func*>* reached = nullptr;
     Vec<UndefinedUse>* undefined = nullptr;
