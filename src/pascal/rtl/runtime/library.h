@@ -587,6 +587,87 @@ PS_RTL int ps_day_of_week(double value) {
 }
 inline void ps_prefetch(const void* data) { __builtin_prefetch(data); }
 
+struct PsEvent {
+    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+    bool signaled = false;
+};
+PS_RTL void* ps_event_create() { return new PsEvent{}; }
+PS_RTL void ps_event_destroy(void* event) {
+    auto* e = (PsEvent*)event;
+    pthread_cond_destroy(&e->cond);
+    pthread_mutex_destroy(&e->mutex);
+    delete e;
+}
+PS_RTL void ps_event_set(void* event) {
+    auto* e = (PsEvent*)event;
+    pthread_mutex_lock(&e->mutex);
+    e->signaled = true;
+    pthread_cond_signal(&e->cond);
+    pthread_mutex_unlock(&e->mutex);
+}
+PS_RTL void ps_event_reset(void* event) {
+    auto* e = (PsEvent*)event;
+    pthread_mutex_lock(&e->mutex);
+    e->signaled = false;
+    pthread_mutex_unlock(&e->mutex);
+}
+PS_LOCAL timespec ps_deadline(int ms) {
+    timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_nsec += (ms % 1000) * 1000000;
+    t.tv_sec += ms / 1000 + t.tv_nsec / 1000000000;
+    t.tv_nsec %= 1000000000;
+    return t;
+}
+PS_RTL bool ps_event_wait(void* event, int timeout) {
+    auto* e = (PsEvent*)event;
+    pthread_mutex_lock(&e->mutex);
+    timespec until{};
+    if (!e->signaled && timeout > 0) until = ps_deadline(timeout);
+    while (!e->signaled && timeout) {
+        int status = timeout < 0 ? pthread_cond_wait(&e->cond, &e->mutex)
+                                 : pthread_cond_timedwait(&e->cond, &e->mutex, &until);
+        if (status != 0) break;
+    }
+    bool ready = e->signaled;
+    e->signaled = false;
+    pthread_mutex_unlock(&e->mutex);
+    return ready;
+}
+
+struct PsThreadCall {
+    int64_t (*run)(void*);
+    void* arg;
+};
+PS_LOCAL void* ps_thread_call(void* p) {
+    auto call = *(PsThreadCall*)p;
+    delete (PsThreadCall*)p;
+    return (void*)(intptr_t)call.run(call.arg);
+}
+PS_RTL uint64_t ps_begin_thread(int64_t (*run)(void*), void* arg) {
+    pthread_t id;
+    auto* call = new PsThreadCall{run, arg};
+    if (pthread_create(&id, nullptr, ps_thread_call, call) == 0) return uintptr_t(id);
+    delete call;
+    return 0;
+}
+PS_RTL void ps_thread_yield() { sched_yield(); }
+PS_RTL uint32_t ps_join_thread(uint64_t id, int timeout) {
+    void* result;
+    if (!id) return uint32_t(-1);
+#if defined(__FTLC__) || defined(__linux__)
+    if (timeout > 0) {
+        auto until = ps_deadline(timeout);
+        if (pthread_timedjoin_np((pthread_t)id, &result, &until)) return uint32_t(-1);
+        return uint32_t(uintptr_t(result));
+    }
+#endif
+    // Native Darwin pthreads only support an untimed join.
+    if (pthread_join((pthread_t)id, &result)) return uint32_t(-1);
+    return uint32_t(uintptr_t(result));
+}
+
 struct PsThread {
     pthread_t id{};
     PsMethod<void(*)(void*)> run;

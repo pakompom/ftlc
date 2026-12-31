@@ -17,6 +17,9 @@ type
   PTime = ^TTime;
   IntegerArray = array[0..$effffff] of Integer;
   PIntegerArray = ^IntegerArray;
+  TThreadHandle = TThreadID;
+  TThreadFunc = function(Parameter: Pointer): PtrInt;
+  PRTLEvent = type Pointer;
   TMethod = record
     Code: CodePointer;
     Data: Pointer
@@ -337,6 +340,17 @@ procedure Prefetch(const Data); external name 'ps_prefetch';
 function Align(Addr, Alignment: PtrUInt): PtrUInt; overload; inline;
 function Align(Addr: Pointer; Alignment: PtrUInt): Pointer; overload; inline;
 
+function BeginThread(Func: TThreadFunc; Param: Pointer = nil): TThreadHandle; overload;
+function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID): TThreadHandle; overload;
+function WaitForThreadTerminate(Handle: TThreadHandle; TimeoutMs: LongInt): DWord; external name 'ps_join_thread';
+procedure ThreadSwitch; external name 'ps_thread_yield';
+function RTLEventCreate: PRTLEvent; external name 'ps_event_create';
+procedure RTLEventDestroy(Event: PRTLEvent); external name 'ps_event_destroy';
+procedure RTLEventSetEvent(Event: PRTLEvent); external name 'ps_event_set';
+procedure RTLEventResetEvent(Event: PRTLEvent); external name 'ps_event_reset';
+procedure RTLEventWaitFor(Event: PRTLEvent); overload;
+function RTLEventWaitFor(Event: PRTLEvent; Timeout: LongInt): Boolean; overload; external name 'ps_event_wait';
+
 function HexStr(Value: Int64; Count: Byte): ShortString; overload;
 function HexStr(Value: Pointer): ShortString; overload;
 function OctStr(Value: Int64; Count: Byte): ShortString;
@@ -447,6 +461,20 @@ begin
 end;
 function Align(Addr: Pointer; Alignment: PtrUInt): Pointer;
 begin Result := Pointer(Align(PtrUInt(Addr), Alignment)) end;
+
+function StartThread(Func: TThreadFunc; Param: Pointer): TThreadHandle; external name 'ps_begin_thread';
+function BeginThread(Func: TThreadFunc; Param: Pointer): TThreadHandle;
+begin
+  IsMultiThread := True;
+  Result := StartThread(Func, Param)
+end;
+function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID): TThreadHandle;
+begin
+  ID := BeginThread(Func, Param);
+  Result := ID
+end;
+procedure RTLEventWaitFor(Event: PRTLEvent);
+begin RTLEventWaitFor(Event, -1) end;
 
 procedure TObject.DefaultHandler(var Message);
 begin end;

@@ -274,6 +274,37 @@ end.
 """, "2 beta\nalpha\nbeta\nnotes.txt 11\n")
 
 
+def test_raw_thread(compiler, work):
+    check(compiler, work, """
+program Events;
+{$mode objfpc}
+uses CThreads;
+var E: PRTLEvent; T, ID: TThreadID; Data: LongInt;
+function Worker(Param: Pointer): PtrInt;
+begin
+  RTLEventWaitFor(E);
+  PLongInt(Param)^ := 42;
+  Result := 17
+end;
+begin
+  E := RTLEventCreate;
+  RTLEventSetEvent(E);
+  RTLEventSetEvent(E);
+  if not RTLEventWaitFor(E, 10) then Halt(1);
+  if RTLEventWaitFor(E, 1) then Halt(2);
+  RTLEventSetEvent(E);
+  RTLEventResetEvent(E);
+  if RTLEventWaitFor(E, 1) then Halt(3);
+  T := BeginThread(@Worker, @Data, ID);
+  if (PtrUInt(T) = 0) or (T <> ID) or not IsMultiThread then Halt(4);
+  ThreadSwitch;
+  RTLEventSetEvent(E);
+  WriteLn(WaitForThreadTerminate(T, 0), ' ', Data);
+  RTLEventDestroy(E)
+end.
+""", "17 42\n")
+
+
 def test_worker(compiler, work):
     check(compiler, work, """
 program Workers;
