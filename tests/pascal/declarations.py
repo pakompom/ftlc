@@ -618,7 +618,17 @@ def test_unit_redeclarations(compiler, work):
 
 
 def test_routine_declarations(compiler, work):
+    check(compiler, work, """
+{$mode objfpc}
+function Distance(A, B: Integer): Integer cdecl inline;
+begin Result := A - B end;
+procedure Show(N: Integer) cdecl;
+begin WriteLn(N) end;
+begin Show(Distance(45, 3)) end.
+""", "42\n")
     for declaration, diagnostic in (
+        ("procedure P cdecl begin end;", "expected ';'"),
+        ("procedure P begin end;", "expected ';'"),
         ("procedure Outer; procedure Inner; external; begin end;", "nested routine cannot be external"),
         ("procedure P; external; procedure P; begin end;", "external routine is already defined"),
         ("procedure P; varargs; begin end;", "varargs requires"),

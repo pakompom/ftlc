@@ -363,12 +363,13 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     if ((keyword->text() == "function" || operation) && take(":")) r->result = decl::signature_type(*this, true);
     if (operation && r->result == b.nothing && !r->lifetime) error(*r->at, "missing operator result type");
     scope = enclosing;
-    expect(";");
+    // A routine directive may follow the signature or another directive directly.
+    bool separated = take(";");
     At inline_at = nullptr, varargs_at = nullptr, abstract_at = nullptr;
     bool list = false;
     for (;;) {
         settle();
-        if (!list) list = take("[");
+        if (!list && separated) list = take("[");
         if (take("virtual") || take("dynamic")) r->is_virtual = true;
         else if (take("override")) r->is_override = r->is_virtual = true;
         else if (is("abstract")) { abstract_at = next(); r->abstract = true; }
@@ -409,10 +410,11 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
             r->external = true;
         } else if (decl::convention(peek()) != Convention::Default) {
             r->convention = decl::convention(next()->text());
-        } else if (take("reintroduce") || take("final") || take("near") || take("far") || decl::hint(*this)) {
+        } else if (take("reintroduce") || take("final") || take("near") || take("far") || (separated && decl::hint(*this))) {
             // These directives do not change the calling sequence.
         } else {
             if (list) fail("expected a routine directive");
+            if (!separated) fail("expected ';'");
             break;
         }
         if (list) {
@@ -420,7 +422,7 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
             expect("]");
             list = false;
         }
-        expect(";");
+        separated = take(";");
     }
     if (owner && !owner->objc_name.empty() && r->external_name.empty())
         error(*r->at, "Objective-C methods require a message selector");
