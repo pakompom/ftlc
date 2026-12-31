@@ -307,7 +307,12 @@ def test_pascal_link_libraries(compiler, work):
 
     (work / "main.pas").write_text("program Demo; uses Binding; begin Writeln(GetAnswer) end.")
     unit = work / "binding.pas"
-    for flags in ([], ["--separate"]):
+    # Also resolve a C++ caller through the library requested by Pascal.
+    (work / "bridge.cpp").write_text("""
+extern "C" int answer();
+extern "C" int bridge() { return answer(); }
+""")
+    for flags, symbol in (([], "answer"), (["--separate"], "answer"), (["--separate", "bridge.cpp"], "bridge")):
         cmd = [compiler, "--cache", *flags, "-Fl.", "-Wl,-rpath," + ("@loader_path" if macos else "$ORIGIN"),
                "main.pas", "-o", "app"]
         # Change only a directive. The IR and object code are identical.
@@ -320,7 +325,7 @@ type TMarker = LongInt;
 {{$else}}
   {{$linklib missing}}
 {{$endif}}
-function GetAnswer: Integer; cdecl; external name 'answer';
+function GetAnswer: Integer; cdecl; external name '{symbol}';
 implementation
 end.
 """)

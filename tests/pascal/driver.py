@@ -554,8 +554,9 @@ function Twice(N: LongInt): LongInt; cdecl;
 begin Result := N * 2 end;
 begin WriteLn(CallMap(Value, @Twice)) end.
 """)
-    header = inc / "common.h"
-    header.write_text("""
+    forced = inc / "config.h"
+    forced.write_text("#define BASE 1\n#define main renamed\n")
+    (inc / "common.h").write_text("""
 #ifdef PasOnly
 #error Pascal symbol leaked to native code
 #endif
@@ -563,7 +564,6 @@ begin WriteLn(CallMap(Value, @Twice)) end.
 extern "C"
 #endif
 int offset(void);
-#define BASE 1
 """)
     (work / "call.c").write_text("""
 #ifdef __cplusplus
@@ -578,7 +578,7 @@ int call_map(int n, int (*map)(int)) { return map(n) + offset(); }
 template<int N> constexpr int add() { return N + BASE; }
 extern "C" int offset(void) { return add<Amount>(); }
 """)
-    flags = [compiler, "-O3", "-j2", "-I", "inc", "-DAmount=1", "-dPasOnly", "-Dmain=renamed", "-o", "app"]
+    flags = [compiler, "-O3", "-j2", "-I", "inc", "-DAmount=1", "-dPasOnly", "-include", "config.h", "-o", "app"]
 
     def build(files, expected, compiled=None):
         cmd = [*flags, *files]
@@ -594,12 +594,13 @@ extern "C" int offset(void) { return add<Amount>(); }
 
     files = ["call.c", "app.lpr", "offset.cpp"]
     build(files, 42)
-    build(["app.lpr", "offset.cpp", "call.c"], 42)
+    (work / "source.txt").write_text((work / "app.lpr").read_text())
+    build(["-x", "pascal", "source.txt", "-x", "none", "offset.cpp", "call.c"], 42)
     build(files, 42, 4)
     build(files, 42, 0)
     cpp.write_text(cpp.read_text().replace("N + BASE", "N + 4 * BASE"))
     assert build(files, 45, 1)["pascal"] == 0
-    header.write_text(header.read_text().replace("BASE 1", "BASE 2"))
+    forced.write_text(forced.read_text().replace("BASE 1", "BASE 2"))
     assert build(files, 49, 2)["pascal"] == 0
     unit.write_text(unit.read_text().replace("20", "21"))
     build(files, 51, 1)
