@@ -609,9 +609,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast, At site) {
     }
     if (t->ordinal() && e.constant) {
         if (checked) {
-            bool negative = !from->uns && e.value < 0;
-            if ((negative && (t->uns || e.value < t->low)) ||
-                (!negative && ((t->low > 0 && e.value < t->low) || u64(e.value) > u64(t->high))))
+            __int128 value = from->wide_ordinal(e.value);
+            if (value < t->wide_ordinal(t->low) || value > t->wide_ordinal(t->high))
                 fail("constant outside range of '" + t->name + "'");
         }
         unsigned bits = t->bytes * 8;
@@ -624,9 +623,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast, At site) {
     }
     if (checked && from->ordinal() && t->ordinal() &&
         (t->bytes < from->bytes || t->uns != from->uns || t->base)) {
-        String lo = t->low == INT64_MIN ? "(-9223372036854775807LL-1)" : std::to_string(t->low);
-        String hi = t->uns ? std::to_string(u64(t->high)) + "ULL" : std::to_string(t->high);
-        return result(cpp::checked("ps_checked_cast<" + t->cpp + ">", {e.code, lo, hi}));
+        return result(cpp::checked("ps_checked_cast<" + t->cpp + ">",
+            {e.code, promoted_number(t, t->low), promoted_number(t, t->high)}));
     }
     if (!cast && t->pointer() && from->pointer() && from != b.ptr && t != b.ptr &&
         !e.untyped_address && !b.objc_conversion(from, t) &&

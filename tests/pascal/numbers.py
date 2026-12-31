@@ -584,6 +584,32 @@ end.
 """, "value\n19\nindex\n")
 
 
+def test_wide_subranges(compiler, work):
+    check(compiler, work, """
+program WideBounds;
+{$mode objfpc}{$R+}
+uses SysUtils;
+type TEnd = High(QWord)-2..High(QWord);
+     TPositive = 1..High(QWord);
+var Last: TEnd; N: TPositive; Input: QWord;
+begin
+  Input := High(QWord)-1;
+  Last := Input;
+  N := High(QWord);
+  WriteLn(SizeOf(Last), ' ', Low(TEnd), ' ', Last, ' ', N);
+  Input := 0;
+  try Last := Input except on ERangeError do WriteLn('end') end;
+  try N := Input except on ERangeError do WriteLn('positive') end
+end.
+""", """8 18446744073709551613 18446744073709551614 18446744073709551615
+end
+positive
+""")
+    reject(compiler, work, "type TBad = -1..High(QWord); begin end.", "invalid ordinal range")
+    reject(compiler, work, "{$R+} type TNeg = -8..-1; var N: TNeg; begin N := 0 end.",
+           "constant outside range")
+
+
 def test_range_switch_after_assignment(compiler, work):
     check(compiler, work, """
 program AssignmentModes;

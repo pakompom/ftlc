@@ -603,8 +603,7 @@ Expr Builtin::ordinal() {
     }
     if (step && a.constant && t->kind == Kind::Int) {
         // Infer the result width of constant Pred and Succ calls from the new value.
-        __int128 n = t->uns ? __int128(u64(a.value)) : a.value;
-        return c.integer_literal(a.origin ? a.origin : pos, n + step);
+        return c.integer_literal(a.origin ? a.origin : pos, t->wide_ordinal(a.value) + step);
     }
     if (step && a.constant && t->kind != Kind::Int && (step > 0 ? a.value >= t->high : a.value <= t->low))
         error(*(a.origin ? a.origin : pos), "constant outside range of '" + display_type(t) + "'");

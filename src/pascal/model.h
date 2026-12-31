@@ -366,6 +366,8 @@ struct Type {
     Code class_table() const;
     bool file() const { return kind == Kind::TextFile || kind == Kind::BinaryFile; }
     bool contains_file() const;
+    // A QWord in the upper half of its range has a negative i64 bit pattern.
+    __int128 wide_ordinal(i64 bits) const { return uns ? __int128(u64(bits)) : __int128(bits); }
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
     bool real() const { return kind == Kind::Float; }
     bool byte_string() const { return kind == Kind::String && !wide; }

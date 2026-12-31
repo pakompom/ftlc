@@ -398,8 +398,8 @@ void static_storage(Parser& p, Symbol* sym) {
     unit->vars.push_back(sym);
 }
 
-static Type* ordinal_type(Parser& p, Kind k, At at, i64 lo, i64 hi, int width) {
-    if (hi < lo) error(*at, "invalid ordinal range");
+static Type* ordinal_type(Parser& p, Kind k, At at, __int128 lo, __int128 hi, int width) {
+    if (hi < lo || (lo < 0 && hi > INT64_MAX)) error(*at, "invalid ordinal range");
     bool uns = lo >= 0;
     if (lo < INT32_MIN || hi > (uns ? i64(UINT32_MAX) : i64(INT32_MAX))) width = 8;
     else if (lo < INT16_MIN || hi > (uns ? UINT16_MAX : INT16_MAX)) width = max(width, 4);
@@ -407,8 +407,8 @@ static Type* ordinal_type(Parser& p, Kind k, At at, i64 lo, i64 hi, int width) {
     Type* base = p.c.integer(width, uns);
     Type* result = p.c.type(k, at, base->cpp);
     result->base = base;
-    result->low = lo;
-    result->high = hi;
+    result->low = i64(lo);
+    result->high = i64(hi);
     result->bytes = width;
     result->uns = uns;
     return result;
@@ -634,7 +634,8 @@ Type* Parser::parse_type(At named) {
     if (!low.constant || !high.constant || !compatible_ordinal(low.type, high.type))
         error(*start, "expected compatible ordinal constants");
     if (low.type->kind == Kind::Int)
-        return decl::ordinal_type(*this, Kind::Int, named ? named : start, low.value, high.value, 1);
+        return decl::ordinal_type(*this, Kind::Int, named ? named : start,
+                                  low.type->wide_ordinal(low.value), high.type->wide_ordinal(high.value), 1);
     if (low.value > high.value) error(*start, "invalid ordinal range");
     Type* base = low.type->bytes >= high.type->bytes ? low.type : high.type;
     Type* t = c.type(base->kind, named ? named : start, base->cpp);
