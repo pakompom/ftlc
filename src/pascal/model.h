@@ -154,6 +154,7 @@ struct ExprInfo {
     bool receiver_value : 1 = false; // the receiver is a temporary that is passed by address
     bool inherited : 1 = false;
     bool bound_routine : 1 = false;
+    bool indexed_accessor : 1 = false;
     bool type_receiver : 1 = false;
     bool array_constructor : 1 = false; // plain [a,b] can still bind as an open array
     bool address : 1 = false, untyped_address : 1 = false;

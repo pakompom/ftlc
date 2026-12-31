@@ -401,7 +401,8 @@ static Routine* resolve(Parser& p, const Expr& callee, const Vec<Expr>& args, At
             nearest = unit->exports;
     }
     auto accepts = [&](Symbol* item) {
-        if (item != sym && !p.scope->accessible(item, callee.owner)) return false;
+        Type* accessor = callee.indexed_accessor ? callee.owner : nullptr;
+        if (item != sym && !p.scope->accessible(item, callee.owner, accessor)) return false;
         auto& params = item->routine->params;
         if (args.size() > params.size()) return item->routine->varargs;
         return args.size() == params.size() || params[args.size()].def != nullptr;

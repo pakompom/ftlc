@@ -231,6 +231,57 @@ end.
         check(compiler, work, source, "25 27 23\n-17\n215 253 233\n", files=files, flags=flags)
 
 
+def test_indexed_accessor_overloads(compiler, work):
+    files = {"properties.pas": """
+unit Properties;
+{$mode objfpc}{$H+}
+interface
+type TTable = class
+private
+  function ReadValue(A: Integer): Integer; overload;
+  function ReadValue(A, B: Integer): Integer; overload;
+  procedure WriteValue(A, V: Integer); overload;
+  procedure WriteValue(A, B, V: Integer); overload;
+public
+  property Row[A: Integer]: Integer read ReadValue write WriteValue;
+private
+  function ReadValue(S: string): Integer; overload;
+public
+  property Cell[A, B: Integer]: Integer read ReadValue write WriteValue;
+end;
+implementation
+function TTable.ReadValue(A: Integer): Integer;
+begin Result := A end;
+function TTable.ReadValue(A, B: Integer): Integer;
+begin Result := A*10+B end;
+function TTable.ReadValue(S: string): Integer;
+begin Result := Length(S) end;
+procedure TTable.WriteValue(A, V: Integer);
+begin Writeln(A,' ',V) end;
+procedure TTable.WriteValue(A, B, V: Integer);
+begin Writeln(A,' ',B,' ',V) end;
+end.
+"""}
+    source = """
+program Test;
+{$mode objfpc}{$H+}
+uses Properties;
+var T: TTable;
+begin
+  T := TTable.Create;
+  WriteLn(T.Row[1,2], ' ', T.Cell[3]);
+  WriteLn(T.Row['foo']);
+  T.Row[4,5] := 6;
+  T.Cell[7] := 8;
+  T.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "12 3\n3\n4 5 6\n7 8\n", files=files, flags=flags)
+    reject(compiler, work, source.replace("T.Row[1,2]", "T.ReadValue(1,2)"),
+           "cannot access private member", files=files)
+
+
 def test_invalid_property_index(compiler, work):
     source = """program WrongIndex;
 var V: Integer;

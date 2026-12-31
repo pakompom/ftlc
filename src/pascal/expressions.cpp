@@ -265,7 +265,6 @@ static Expr property(Parser& p, Expr e, Expr* value = nullptr) {
     const auto& accessor = value ? spec.writer : spec.reader;
     if (accessor.empty()) p.fail(value ? "property is read-only" : "property is write-only");
     At at = e.origin ? e.origin : p.pos;
-    if (e.rest->items.size() != spec.indices.size()) error(*at, "wrong number of property indices");
     // Resolve inherited accessors in the declaring type to avoid shadowing.
     Type* declaring = accessor.owner;
     Expr dest(declaring, e.rest->receiver, !e.receiver_value);
@@ -276,7 +275,13 @@ static Expr property(Parser& p, Expr e, Expr* value = nullptr) {
     for (Symbol* field : accessor.path) dest = member(p, std::move(dest), field, at, declaring);
     dest.origin = at;
     if (dest.sym && dest.sym->role == Role::Routine) {
-        dest.bound_routine = true;
+        // Indexed properties select an accessor overload using the supplied indices.
+        dest.bound_routine = spec.indices.empty();
+        if (!dest.bound_routine) {
+            dest.indexed_accessor = true;
+            auto* group = declaring->members->visible_member(declaring, dest.sym->name);
+            if (group && group->routine) dest.sym = group;
+        }
         // Pass the fixed index after explicit indices and before the setter value.
         if (spec.fixed_index) e.rest.edit().items.push_back(*spec.fixed_index);
         if (value) e.rest.edit().items.push_back(*value);
