@@ -158,6 +158,35 @@ abc%5 => abc%5 ! Invalid format specifier : "abc%5"
 """)
 
 
+def test_float_to_decimal(compiler, work):
+    check(compiler, work, """
+program Decimal;
+{$mode objfpc}{$H+}
+uses SysUtils, Math;
+var R: TFloatRec; S: Single; C: Currency; X: Double;
+procedure Dump;
+begin WriteLn(R.Exponent, ' ', R.Negative, ' [', PAnsiChar(@R.Digits[0]), ']') end;
+begin
+  FloatToDecimal(R, -9.9999, 3, 2); Dump;
+  FloatToDecimal(R, -0.001, 2, 1); Dump;
+  S := 1.1; FloatToDecimal(R, S, fvSingle, 17, 9999); Dump;
+  C := 123.4567; FloatToDecimal(R, C, fvCurrency, 19, 3); Dump;
+  X := 0.1; FloatToDecimal(R, X, fvExtended, 17, 9999); Dump;
+  FloatToDecimal(R, X, fvDouble, 17, 9999); Dump;
+  FloatToDecimal(R, NaN, 17, 9999); Dump;
+  FloatToDecimal(R, NegInfinity, 17, 9999); Dump
+end.
+""", """2 TRUE [1]
+-2 TRUE []
+1 FALSE [1100000024]
+3 FALSE [123457]
+0 FALSE [10000000000000001]
+0 FALSE [1]
+-32768 FALSE []
+32767 TRUE []
+""")
+
+
 def test_format_float(compiler, work):
     check(compiler, work, """program FloatText;
 {$mode objfpc}{$H+}

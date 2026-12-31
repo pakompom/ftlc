@@ -238,6 +238,12 @@ type
   end;
   TDayTable = array[1..12] of Word;
   TFloatFormat = (ffGeneral,ffExponent,ffFixed,ffNumber,ffCurrency);
+  TFloatValue = (fvExtended, fvCurrency, fvSingle, fvReal, fvDouble, fvComp);
+  TFloatRec = record
+    Exponent: Integer;
+    Negative: Boolean;
+    Digits: array[0..20] of AnsiChar;
+  end;
   TMonthNameArray = array[1..12] of string;
   TWeekNameArray = array[1..7] of string;
   TFormatSettings = record
@@ -375,6 +381,8 @@ function StrToBool(const S: string): Boolean; overload;
 function StrToBool(const S: string; const Settings: TFormatSettings): Boolean; overload;
 function StrToBoolDef(const S: string; Default: Boolean): Boolean;
 
+procedure FloatToDecimal(out R: TFloatRec; const Value; ValueType: TFloatValue; Precision,Decimals: Integer); overload;
+procedure FloatToDecimal(out R: TFloatRec; Value: Extended; Precision,Decimals: Integer); overload;
 function FloatToStr(Value: Double): string; overload;
 function FloatToStr(Value: Single): string; overload;
 function FloatToStr(Value: Currency): string; overload;
@@ -917,6 +925,40 @@ begin
     end
   end else if Value <> Value then Result := 'NaN'
 end;
+procedure FloatToDecimal(out R: TFloatRec; const Value; ValueType: TFloatValue; Precision,Decimals: Integer);
+const MaxDigits: array[TFloatValue] of Integer = (17,19,10,16,16,17);
+var D: TDecimal; X: Double; Special: string; N: Integer; Limit: Int64;
+begin
+  { FPC interprets fvComp as scaled integer storage on non-x87 targets. }
+  if ValueType in [fvCurrency,fvComp] then
+    D := ToDecimal(PCurrency(@Value)^)
+  else begin
+    if ValueType = fvSingle then X := PSingle(@Value)^ else X := PDouble(@Value)^;
+    if not Finite(X,Special) then begin
+      if X <> X then R.Exponent := -32768 else R.Exponent := 32767;
+      R.Negative := X < 0;
+      R.Digits[0] := #0;
+      Exit
+    end;
+    D := ToDecimal(X,17,ValueType = fvSingle)
+  end;
+  R.Negative := D.Negative;
+  R.Exponent := D.Exponent;
+  if Precision > MaxDigits[ValueType] then Precision := MaxDigits[ValueType];
+  Limit := Int64(Decimals) + D.Exponent;
+  if Limit < 0 then Precision := -1 else if Limit < Precision then Precision := Limit;
+  RoundDigits(D,Precision);
+  N := Length(D.Digits);
+  if N > 0 then begin
+    R.Exponent := D.Exponent;
+    Move(D.Digits[1],R.Digits[0],N)
+  end;
+  R.Digits[N] := #0
+end;
+
+procedure FloatToDecimal(out R: TFloatRec; Value: Extended; Precision,Decimals: Integer);
+begin FloatToDecimal(R,Value,fvExtended,Precision,Decimals) end;
+
 function FloatToStr(Value: Double): string;
 begin Result := RealText(Value,False,ffGeneral,15,0,DefaultFormatSettings) end;
 function FloatToStrF(Value: Double; Style: TFloatFormat; Precision, Digits: Integer): string;
