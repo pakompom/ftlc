@@ -30,7 +30,7 @@ struct Dependencies {
     String changed, linked;
     Atomic<bool> refreshed = false;
 
-    void load(const String& path, Hash128 flags, Vec<String>& paths, bool discover = false) {
+    void load(const String& path, Hash128 flags, Vec<String>& paths, Vec<Pascal::Library>* libraries = nullptr) {
         String data;
         StringView body;
         if (!read_regular_file(path, data) || !unseal(data, magic, body)) return;
@@ -42,10 +42,12 @@ struct Dependencies {
             auto kind = Track::Kind(r.u());
             inputs.push_back({kind, String(r.field()), String(r.field())});
         }
+        if (libraries)
+            for (usize left = r.u(); r.ok && left; --left) libraries->push_back({String(r.field()), bool(r.u())});
         usize next = 0;
         while (r.ok && !r.in.empty()) {
             String file(r.field());
-            if (discover) paths.push_back(file);
+            if (libraries) paths.push_back(file);
             if (next >= paths.size() || paths[next] != file) output = {};
             ++next;
             uses.emplace(std::move(file), String(r.field()));
@@ -102,12 +104,18 @@ struct Dependencies {
         }
     }
 
-    void save(const String& path, Hash128 flags, const Vec<String>& paths, StringView output) {
+    void save(const String& path, Hash128 flags, const Vec<String>& paths, StringView output,
+              const Vec<Pascal::Library>* libraries) {
         String out(magic);
         put_u64(out, flags.lo), put_u64(out, flags.hi);
         BuildCache::put_field(out, output), put_u64(out, inputs.size());
         for (auto& e : inputs)
             put_u64(out, e.kind), BuildCache::put_field(out, e.path), BuildCache::put_field(out, e.value);
+        // Unchanged Pascal builds skip the frontend even when only the link needs updating.
+        if (libraries) {
+            put_u64(out, libraries->size());
+            for (const auto& lib : *libraries) BuildCache::put_field(out, lib.name), put_u64(out, lib.framework);
+        }
         // Explicit objects have no source dependencies, but their names
         // and order are still part of the link.
         for (const auto& file : paths)
@@ -209,6 +217,7 @@ static int compile_unit(Options& o, Vec<Unit>* units, const char* object, const 
 struct PascalBuild {
     Pascal::Program* program = nullptr; // retained until process exit
     Vec<String> names;
+    Vec<Pascal::Library> libraries;
     f64 seconds = 0;
 
     static String imports_path(const String& dir, usize k) { return dir + "/pascal" + std::to_string(k) + ".imports"; }
@@ -224,6 +233,8 @@ struct PascalBuild {
         options.import_accessors = opt.opt_level >= 2;
         options.source_lines = opt.link.debug;
         program = new Pascal::Program(opt.input, options, true);
+        if (libraries != program->libraries()) deps.linked.clear();
+        libraries = program->libraries();
         Track::recorder = nullptr;
         if (rec.uncacheable) rec.entries.clear();
         if (reuse) deps.replace(opt.input, rec.entries);
@@ -253,7 +264,7 @@ struct PascalBuild {
 // The normal -c format stores source for a whole-program build. Here the
 // driver's graph ends at machine code. The linker never opens a source file.
 // Each output owns one object per input, so old edits do not accumulate.
-static int build(const Options& opt, int argc, char** argv, int cache_flag) {
+static int build(Options& opt, int argc, char** argv, int cache_flag) {
     auto start = Clock::now();
     String dir = opt.output + ".ftlc";
     Vec<String> paths(opt.inputs.size());
@@ -283,8 +294,9 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     PascalBuild pascal;
     usize count = opt.inputs.size();
     if (opt.pascal_program) {
-        if (reuse) inputs.load(index, key, pascal.names, true);
+        if (reuse) inputs.load(index, key, pascal.names, &pascal.libraries);
         pascal.prepare(opt, inputs, reuse, dir);
+        pascal_libraries(opt, pascal.libraries);
         count = pascal.names.size() - 1;
         paths.resize(count);
         for (usize i = 0; i < count; ++i) paths[i] = dir + "/pascal" + std::to_string(i) + ".o";
@@ -438,7 +450,7 @@ static int build(const Options& opt, int argc, char** argv, int cache_flag) {
     auto loaded = built;
     if (!current && !standalone) loaded = link(opt, paths, objects, linker);
     if (reuse && (pascal.program || !dirty.empty() || (owned_link && (!linked || inputs.refreshed))))
-        inputs.save(index, key, names, owned_link ? link_stamp() : String{});
+        inputs.save(index, key, names, owned_link ? link_stamp() : String{}, opt.pascal_program ? &pascal.libraries : nullptr);
     if (opt.time_phases || opt.time_json) {
         auto ms = [](auto a, auto b) { return std::chrono::duration<f64, std::milli>(b - a).count(); };
         auto end = Clock::now();

@@ -198,6 +198,7 @@ Module* Compiler::load(const String& path, const String& builtin) {
     m->conditionals = std::move(text.conditionals);
     m->unit_dirs = std::move(text.unit_dirs);
     for (auto& r : text.resources) resources.push_back(std::move(r));
+    for (auto& lib : text.libraries) libraries.push_back(std::move(lib));
     bool root = m->builtin && path == "<system>";
     m->exports = root ? &system : scope(&system, m);
     if (root) system.module = m;
@@ -338,6 +339,7 @@ Program::Program(const String& path, const Options& options, bool separate)
 }
 
 Program::~Program() = default;
+const Vec<Library>& Program::libraries() const { return compiler_->libraries; }
 usize Program::groups() const { return groups_->count(); }
 usize Program::weight(usize group) const { return groups_->weight(group); }
 String Program::key(usize group, const String& imports) { return groups_->key(group, imports); }
@@ -398,6 +400,8 @@ Stream::Stream(const String& path, const Options& options, bool parallel)
     }, state.get());
     if (!state->threaded) state->run();
 }
+
+const Vec<Library>& Stream::libraries() const { return state->program.libraries(); }
 
 Stream::~Stream() {
     if (!state->threaded) return;

@@ -126,7 +126,7 @@ struct Resource {
 // Keep all branches of declaration-dependent directives such as $IF SizeOf(T) = 8.
 // Defer directive effects and dependent symbol lookups until parsing.
 struct Conditional : Lexeme {
-    enum Part : u8 { If, ElseIf, Else, End, Define, Undefine, Resources, Warning, Failure };
+    enum Part : u8 { If, ElseIf, Else, End, Define, Undefine, Resources, LinkLib, LinkFramework, Warning, Failure };
     Part part = End;
     Vec<Token> condition; // ends with an End token
     Optional<int> value; // optional integer in $DEFINE
@@ -142,6 +142,7 @@ Optional<bool> evaluate(const Token& at, const Vec<Token>& condition, const Defi
 struct Scanned {
     Vec<Token> tokens;
     Vec<Resource> resources;
+    Vec<Library> libraries;
     Vec<Unique<Conditional>> conditionals;
     Defines symbols; // initial values of symbols modified by deferred directives
     Vec<String> unit_dirs;

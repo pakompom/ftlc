@@ -1215,7 +1215,7 @@ struct State {
     static bool ignored(StringView cmd) {
         static const UnorderedSet<StringView> names = {
             "codepage", "apptype", "imagebase", "asmmode", "setpeflags", "setpeosversion",
-            "setpeuserversion", "setpesubsysversion", "optimization", "linkframework", "linklib",
+            "setpeuserversion", "setpesubsysversion", "optimization",
             "warn", "warnings", "notes", "hints", "note", "hint", "o", "d", "debuginfo", "l", "localsymbols", "y",
             "referenceinfo", "definitioninfo", "region", "endregion", "description", "copyright", "version",
             "screenname", "appid", "appname", "threadname", "smartlink", "s", "stackchecking", "v", "varstringchecks",
@@ -1378,6 +1378,14 @@ struct State {
             define(at, name, cmd == "define");
         } else if (cmd == "include" || (cmd == "i" && arg != "+" && arg != "-")) {
             include(at, path_argument(at, value), depth);
+        } else if (cmd == "linklib" || cmd == "linkframework") {
+            String name = path_argument(at, value);
+            bool framework = cmd == "linkframework";
+            if (name.empty()) fail(at, "expected library name");
+            else if (framework && !target_os_macos) fail(at, "$LINKFRAMEWORK requires a macOS target");
+            // Keep link order when an earlier conditional still needs type information.
+            else if (!result.conditionals.empty()) mark(at, framework ? Conditional::LinkFramework : Conditional::LinkLib, {}, name);
+            else result.libraries.push_back({std::move(name), framework});
         } else if (cmd == "unitpath") {
             String path = path_argument(at, value);
             if (path.empty()) error(at, "expected directory in $UNITPATH");

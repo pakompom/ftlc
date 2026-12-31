@@ -20,6 +20,12 @@ inline String fold(StringView s) {
     return result;
 }
 
+struct Library {
+    String name;
+    bool framework = false;
+    bool operator==(const Library&) const = default;
+};
+
 struct Compiler;
 struct Groups;
 struct Trees;
@@ -44,6 +50,7 @@ class Program {
 public:
     Program(const String& path, const Options& options, bool separate);
     ~Program();
+    const Vec<Library>& libraries() const;
 
     // Group zero owns global storage, type metadata, the built-in library,
     // unit initialization order and the program entry point.
@@ -79,6 +86,7 @@ class Stream {
 public:
     Stream(const String& path, const Options& options, bool parallel);
     ~Stream();
+    const Vec<Library>& libraries() const;
     // Text and trees stay valid until the stream is destroyed. At EOF,
     // print diagnostics and exit on error.
     bool next(StringView& text, Vec<const void*>& trees);

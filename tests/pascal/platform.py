@@ -215,3 +215,47 @@ begin
   WriteLn(NToHS(HToNS($ABCD)), ' ', HToNL(NToHL($ABCD1234)))
 end.
 """, "128 -1 -1 -1\n13330 2018915346\n43981 2882343476\n")
+
+
+def test_pascal_link_libraries(compiler, work):
+    for name, value in (("first", 25), ("second", 42)):
+        lib = "lib" + name + (".dylib" if macos else ".so")
+        flags = ["-dynamiclib", "-Wl,-install_name,@rpath/" + lib] if macos else ["-shared", "-fPIC"]
+        (work / "value.c").write_text(f"int answer(void) {{ return {value}; }}")
+        subprocess.run(["cc", *flags, "value.c", "-o", lib], cwd=work, check=True)
+
+    (work / "main.pas").write_text("program Demo; uses Binding; begin Writeln(GetAnswer) end.")
+    unit = work / "binding.pas"
+    for flags in ([], ["--separate"]):
+        cmd = [compiler, "--cache", *flags, "-Fl.", "-Wl,-rpath," + ("@loader_path" if macos else "$ORIGIN"),
+               "main.pas", "-o", "app"]
+        # Change only a directive. The IR and object code are identical.
+        for name, answer in (("libfirst", "25\n"), ("second", "42\n")):
+            unit.write_text(f"""unit Binding;
+interface
+type TMarker = LongInt;
+{{$if SizeOf(TMarker) = 4}}
+  {{$linklib '{name}'}}
+{{$else}}
+  {{$linklib missing}}
+{{$endif}}
+function GetAnswer: Integer; cdecl; external name 'answer';
+implementation
+end.
+""")
+            subprocess.run(cmd, cwd=work, check=True)
+            assert subprocess.check_output([work / "app"], cwd=work, text=True) == answer
+        # The unchanged source graph must still supply libraries for a fresh link.
+        (work / "app").unlink()
+        subprocess.run(cmd, cwd=work, check=True)
+        assert subprocess.check_output([work / "app"], cwd=work, text=True) == "42\n"
+
+
+@only(macos)
+def test_pascal_link_framework(compiler, work):
+    check(compiler, work, """
+program Framework;
+{$linkframework CoreFoundation}
+function CFStringGetTypeID: NativeUInt; cdecl; external;
+begin Writeln(CFStringGetTypeID <> 0) end.
+""", "TRUE\n")

@@ -136,8 +136,8 @@ static void native_libraries(Options& opt) {
             Ftl::fatal("cannot find framework '{}'", name);
         }
 #endif
-        bool dl = Ftl::target_os_linux && name == "dl" && !opt.static_link;
-        if (!dl && runtime_library(name)) return {};
+        bool libc = Ftl::target_os_linux && !opt.static_link && (name == "dl" || (opt.pascal_program && name == "c"));
+        if (!libc && runtime_library(name)) return {};
         auto search = [&](const String& d) -> String {
             if (name.starts_with(':')) {
                 String path = d + "/" + name.substr(1);
@@ -149,7 +149,7 @@ static void native_libraries(Options& opt) {
                 if (String path = base + suffix; file_exists(path)) return path;
 #else
             // New glibc distributions put the libdl entry points in libc.
-            if (dl) return file_exists(d + "/libc.so.6") ? d + "/libc.so.6" : String{};
+            if (libc) return file_exists(d + "/libc.so.6") ? d + "/libc.so.6" : String{};
             if (!opt.static_link && file_exists(base + ".so")) return base + ".so";
             if (file_exists(base + ".a")) return base + ".a";
 #endif
@@ -182,5 +182,29 @@ static void native_libraries(Options& opt) {
             opt.dylibs.push_back({std::move(path), lib.kind == LinkLibrary::Named});
         }
     }
+    opt.libs = std::move(archives);
+}
+
+static void pascal_libraries(Options& opt, Span<const Ftl::Pascal::Library> libraries) {
+    if (libraries.empty()) return;
+    Vec<LinkLibrary> archives = std::move(opt.libs);
+    opt.libs.clear();
+    for (const auto& lib : libraries) {
+        String name = lib.name;
+        auto kind = LinkLibrary::Named;
+        if (lib.framework) kind = LinkLibrary::Framework;
+        else if (name.find('/') != String::npos) kind = LinkLibrary::File;
+        else if (Ftl::target_os_linux && name.find(".so.") != String::npos) name.insert(0, ":");
+        else {
+            if (name.starts_with("lib") && name.size() > 3) name.erase(0, 3);
+            if (Ftl::target_os_macos && name.ends_with(".dylib")) name.resize(name.size() - 6);
+            if (Ftl::target_os_linux && name.ends_with(".so")) name.resize(name.size() - 3);
+            if (Ftl::target_os_macos && name == "c") name = "System";
+        }
+        opt.libs.push_back({opt.inputs.size(), std::move(name), kind});
+    }
+    native_libraries(opt);
+    for (const auto& lib : opt.libs)
+        if (!runtime_library(lib.name)) Ftl::fatal("$LINKLIB requires a shared library, found an archive for '{}'", lib.name);
     opt.libs = std::move(archives);
 }

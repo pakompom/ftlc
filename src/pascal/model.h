@@ -647,6 +647,7 @@ struct Compiler : Context {
     Scanner scanner;
     Unique<Preload> preload;
     Vec<Resource> resources;
+    Vec<Library> libraries;
     Builtins b{};
     Scope system;
     Vec<Unique<Token>> synthetics;

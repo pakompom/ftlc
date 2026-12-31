@@ -516,6 +516,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-Mdelphi\tDelphi mode (default), also -Mobjfpc and -Mfpc\n"
      "-Fu<dir>\tsearch for units in <dir>\n"
      "-Fi<dir>\tsearch for includes in <dir>\n"
+     "-Fl<dir>\tsearch for libraries in <dir> (same as -L)\n"
      "-I<dir>\tsearch for both units and includes\n"
      "-d<name>, -D<name>\tdefine a conditional symbol\n"
      "-U<name>\tundefine a conditional symbol\n"
@@ -914,7 +915,7 @@ bool takes_value(StringView a) {
         || a == "-isystem" || a == "-iquote" || a == "-idirafter" || a == "-D" || a == "-U" || a == "-include"
         || a == "--color" || a == "--colour" || a == "-Xlinker" || a == "-Xassembler" || a == "--param"
         || a == "--pgo-train" || a == "--embed-directory"
-        || a == "-Fu" || a == "-Fi" || a == "-d"
+        || a == "-Fu" || a == "-Fi" || a == "-Fl" || a == "-d"
         || (Ftl::target_os_macos && (a == "-arch" || a == "-isysroot" || a == "-F" || a == "-framework"
                                    || a == "-iframework" || a == "-rpath" || a == "--sysroot"
                                    || a == "-install_name" || a == "-current_version" || a == "-compatibility_version"));
@@ -927,7 +928,8 @@ bool pascal_extension(StringView path) {
     return ext == "pas" || ext == "pp" || ext == "p" || ext == "lpr" || ext == "dpr";
 }
 
-bool pascal_option(Ftl::Pascal::Options& p, const String& a, int& i, int argc, char** argv) {
+bool pascal_option(Options& o, const String& a, int& i, int argc, char** argv) {
+    auto& p = o.pascal;
     auto value = [&](usize prefix) -> String {
         if (a.size() > prefix) return a.substr(prefix);
         if (++i == argc || !*argv[i]) option_error("'%s': missing argument", a.c_str());
@@ -935,6 +937,7 @@ bool pascal_option(Ftl::Pascal::Options& p, const String& a, int& i, int argc, c
     };
     if (a.starts_with("-Fu")) p.unit_dirs.push_back(value(3));
     else if (a.starts_with("-Fi")) p.include_dirs.push_back(value(3));
+    else if (a.starts_with("-Fl")) o.lib_dirs.push_back(value(3));
     else if (a.starts_with("-I")) {
         String d = value(2);
         p.include_dirs.push_back(d);
@@ -962,7 +965,7 @@ bool pascal_option(Ftl::Pascal::Options& p, const String& a, int& i, int argc, c
     return true;
 }
 
-// A Pascal -Fu or -Fi looks like a Darwin -F path. Determine the input
+// Pascal -Fu, -Fi and -Fl look like Darwin -F paths. Determine the input
 // language before interpreting any of these switches or -D definitions.
 bool pascal_input(int argc, char** argv) {
     StringView lang = "none";
@@ -1062,7 +1065,7 @@ Options parse_args(int argc, char** argv) {
             flag = on != no;
             return true;
         };
-        if (o.pascal_program && pascal_option(o.pascal, a, i, argc, argv)) continue;
+        if (o.pascal_program && pascal_option(o, a, i, argc, argv)) continue;
         if (a.starts_with("--live=")) {
             if (a.size() == 7) option_error("--live requires a source path");
             o.live = a.substr(7);
@@ -3797,6 +3800,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (pascal) {
         diag_clear_added_sources();
         Vec<const void*>().swap(lx.trees);
+        if (native_link && !opt.syntax_only && !opt.emit_ir && !diag_errors()) pascal_libraries(opt, pascal->libraries());
         pascal.reset();
     }
 #endif
@@ -4006,6 +4010,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         h.field("ftlc program 1").field(cache_session->pack.funcs.salt);
         // The Mach-O signature includes the output basename.
         if constexpr (target_os_macos) h.field(StringView(opt.output).substr(opt.output.rfind('/') + 1));
+#if defined(FTL_NATIVE_LINK)
+        // Pascal link directives can change the executable without changing its IR.
+        if (opt.pascal_program)
+            for (const auto& lib : opt.dylibs) h.field(lib.path).add_u64(lib.by_name).field(Track::stat_sig(lib.path.c_str(), false));
+#endif
         for (Hash128 k : {cache_session->pack.key, cache_session->program}) h.add_u64(k.lo).add_u64(k.hi);
         for (const LinkFlagField& f : link_flag_fields) h.add_u64(opt.link.*f.flag);
         h.add_u64(u64(opt.opt_level)).add_u64(opt.isa).add_u64(u64(opt.zmm) | u64(cxx) << 1 | u64(x87_long_double) << 2);

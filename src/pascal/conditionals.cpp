@@ -87,6 +87,8 @@ void Parser::advance(ConditionOperands* operands) {
         case Conditional::Define: symbols[entry.spelling] = entry.value; break;
         case Conditional::Undefine: symbols.erase(entry.spelling); break;
         case Conditional::Resources: c.resources.insert(c.resources.end(), entry.resources.begin(), entry.resources.end()); break;
+        case Conditional::LinkLib:
+        case Conditional::LinkFramework: c.libraries.push_back({entry.spelling, entry.part == Conditional::LinkFramework}); break;
         case Conditional::Warning: warn_at(Warn::Cpp, t, entry.spelling); break;
         case Conditional::Failure: error(t, entry.spelling);
         }
