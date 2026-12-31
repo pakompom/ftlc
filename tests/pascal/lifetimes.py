@@ -119,6 +119,7 @@ var A, B, C: TRow; P: ^TRow;
 class operator TField.Copy(constref Src: TField; var Dst: TField);
 begin Dst.N := Src.N; P := @C; Q := @Z end;
 begin
+  WriteLn(IsManagedType(TField), ' ', IsManagedType(TRow), ' ', IsManagedType(TItems));
   A.First.N := 5; A.Last := 10; C.Last := 20;
   P := @A; B := P^;
   WriteLn(B.First.N, ' ', B.Last);
@@ -132,7 +133,7 @@ begin
 end.
 """
     for flags in BOTH:
-        check(compiler, work, source, "5 10\n30 20\n6 11\n31 21\n", flags=flags)
+        check(compiler, work, source, "TRUE TRUE TRUE\n5 10\n30 20\n6 11\n31 21\n", flags=flags)
 
 
 def test_temporary_finalizer_and_local_assignment(compiler, work):

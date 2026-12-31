@@ -75,12 +75,12 @@ static bool checked_width(const Type* t, const Mode& mode) {
     return mode.overflow_check && t->kind == Kind::Int && t->bytes == 8;
 }
 
-// A bitwise copy would bypass reference counting for these types.
-static bool holds_references(Type* t) {
-    if (t->kind == Kind::Array) return holds_references(t->base);
+// Type inquiries can occur in declarations before prepare_types propagates field lifetimes.
+static bool is_managed(Type* t) {
+    if (t->kind == Kind::Array) return is_managed(t->base);
     if (t->kind == Kind::Record)
-        return (t->base && holds_references(t->base)) ||
-               std::ranges::any_of(t->fields, [](Symbol* f) { return holds_references(f->type); });
+        return objects::own_lifetime(t) || (t->base && is_managed(t->base)) ||
+               std::ranges::any_of(t->fields, [](Symbol* f) { return is_managed(f->type); });
     return t->kind == Kind::String || t->kind == Kind::Dynamic || t->kind == Kind::Variant || (t->kind == Kind::Interface && !t->raw_interface) ||
            (t->kind == Kind::Proc && t->reference);
 }
@@ -1112,7 +1112,7 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"exceptframes", {0, 0, PS_VALUE(Expr(f.c.pointer(f.b.ptr), cpp::cast("void**", cpp::name("nullptr"))))}},
         {"exceptframecount", {0, 0, PS_VALUE(Expr(f.b.i32, "0"))}},
         {"dumpexceptionbacktrace", {1, 1, PS_VALUE(f.action(cpp::call("ps_dump_exception", {f.file(Builtin::Text)})))}},
-        {"ismanagedtype", {1, 1, PS_VALUE(ordinal_value(f.b.boolean, intr::holds_references(f.t), false)), type_only}},
+        {"ismanagedtype", {1, 1, PS_VALUE(ordinal_value(f.b.boolean, intr::is_managed(f.t), false)), type_only}},
         {"gettypekind", {1, 1, PS_VALUE(ordinal_value(f.c.system.local("ttypekind")->type, rtti::kind(f.t), false)), type_only}},
         {"setmultibyteconversioncodepage", {1, 1, PS_VALUE(f.assign(cpp::name("ps_default_codepage"), f.as(0, f.b.u16)))}},
         {"stringcodepage", {1, 1, PS_VALUE(f.pure(f.b.u16, cpp::compute("ps_string_code_page", {f.as(0, f.t->wide ? f.b.wide : f.b.raw)})))}},
