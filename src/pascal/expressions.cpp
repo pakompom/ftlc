@@ -708,10 +708,13 @@ Expr Parser::lookup(At at, Designator context) {
         Scope* frame = scope;
         while (frame && !frame->owner) frame = frame->parent;
         if (!frame) error(*at, "member requires an object");
-        Expr self = frame->local("self") ? expr::symbol(*this, frame->local("self"), at) : Expr(frame->owner, expr::type_code(frame->owner));
-        // A static method only has its class.
-        self.is_type |= !self.sym && frame->routine;
-        return expr::member(*this, self, sym, at);
+        if (Symbol* self = frame->local("self"))
+            return expr::member(*this, expr::symbol(*this, self, at), sym, at);
+        // A static helper method has the extended type as its implicit receiver.
+        Type* owner = frame->owner->kind == Kind::Helper ? frame->owner->base : frame->owner;
+        Expr receiver(owner, expr::type_code(owner));
+        receiver.is_type = frame->routine != nullptr;
+        return expr::member(*this, std::move(receiver), sym, at);
     }
     if (sym->role == Role::Type) sym = where->type(at, generic_arity(true), binding_limit, qualified);
     Expr e = expr::symbol(*this, sym, at);

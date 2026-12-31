@@ -959,6 +959,24 @@ begin Display() end.
            "select helper members through 'TBase'")
 
 
+def test_static_helper_overload(compiler, work):
+    source = """
+program StaticHelper;
+{$mode delphi}
+type TIntHelper = record helper for Integer
+  class function Twice: Integer; overload; static;
+  class function Twice(N: Integer): Integer; overload; static;
+end;
+class function TIntHelper.Twice: Integer;
+begin Result := Twice(21) end;
+class function TIntHelper.Twice(N: Integer): Integer;
+begin Result := N * 2 end;
+begin WriteLn(Integer.Twice) end.
+"""
+    check(compiler, work, source, "42\n")
+    check(compiler, work, source, "42\n", flags=("--separate",))
+
+
 def test_helper_fields(compiler, work):
     reject(compiler, work, """
 program Bad;
