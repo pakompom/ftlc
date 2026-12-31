@@ -259,3 +259,37 @@ end.
      "-128 67305985 1735880461161533969\n"
      "33152 336794129 578437695752307201\n"
      "-1.5 0.125 54\nshort read\n")
+
+
+def test_buffered_file_stream(compiler, work):
+    source = """
+program Buffered;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes, BufStream;
+var F:TBufferedFileStream; B:array[0..15] of Byte; I:Integer;
+begin
+  F:=TBufferedFileStream.Create('bf.dat',fmCreate);
+  F.InitializeCache(16,2);
+  for I:=0 to 99 do F.WriteByte(I);
+  WriteLn(F.Size,' ',F.Position);
+  F.Seek(-15,soCurrent);
+  F.WriteWord($FFFF);
+  F.Position:=80;
+  F.ReadBuffer(B,16);
+  WriteLn(B[4],' ',B[5],' ',B[6],' ',B[7],' ',F.Position);
+  F.Flush;
+  WriteLn(F.Position,' ',F.Size);
+  F.Seek(0,soEnd);
+  F.WriteByte(64);
+  F.Free;
+  F:=TBufferedFileStream.Create('bf.dat',fmOpenRead);
+  WriteLn(F.Size,' ',F.Position);
+  F.Position:=95;
+  WriteLn(F.Read(B,16),' ',B[0],' ',B[2],' ',B[5]);
+  WriteLn(F.Read(B,16),' ',F.Position);
+  F.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "100 100\n84 255 255 87 96\n96 100\n101 0\n"
+              "6 95 97 64\n0 101\n", flags=flags)

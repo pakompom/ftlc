@@ -344,7 +344,7 @@ type
   end;
   TFileStream = class(THandleStream)
   public
-    constructor Create(const FileName: string; Mode: Integer);
+    constructor Create(const FileName: string; Mode: Integer; Rights: Cardinal = &666);
     destructor Destroy; override;
   end;
   TCustomMemoryStream = class(TStream)
@@ -1512,11 +1512,11 @@ begin
 end;
 function THandleStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
 begin Result := FileSeek(FHandle,Offset,Ord(Origin)) end;
-constructor TFileStream.Create(const FileName: string; Mode: Integer);
+constructor TFileStream.Create(const FileName: string; Mode: Integer; Rights: Cardinal);
 begin
   inherited Create(-1);
   if (Mode and fmCreate) = fmCreate then begin
-    FHandle := FileCreate(FileName,Mode and $70,&666);
+    FHandle := FileCreate(FileName,Mode and $70,Rights);
     if FHandle < 0 then raise EFCreateError.CreateFmt(SFCreateError,[FileName])
   end else begin
     FHandle := FileOpen(FileName,Mode);
