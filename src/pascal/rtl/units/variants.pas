@@ -130,7 +130,9 @@ function SysVarLoad(Place: Pointer; Kind: TVarType): Variant;
 procedure SysVarStore(Place: Pointer; Kind: TVarType; const Value: Variant);
 { Return zero for unsupported element types. }
 function SysVarElementSize(Kind: TVarType): Integer;
-procedure VarCastError(const V: Variant; const Target: string);
+procedure VarCopyNoInd(var Dest: Variant; const Source: Variant);
+procedure VarCastError; overload;
+procedure VarCastError(const V: Variant; const Target: string); overload;
 procedure SysVarMismatch;
 
 function SysVarOfInteger(Kind: Integer; Value: Int64): Variant; external name 'ps_variant_integer';
@@ -214,6 +216,13 @@ begin
     else Result := '$' + IntToHex(Kind,4)
   end
 end;
+procedure VarCopyNoInd(var Dest: Variant; const Source: Variant);
+begin
+  if KindOf(Source) and varByRef <> 0 then Dest := Direct(Source)
+  else Dest := Source
+end;
+procedure VarCastError;
+begin raise EVariantTypeCastError.Create('Invalid variant type cast') end;
 procedure VarCastError(const V: Variant; const Target: string);
 begin
   if VarIsNull(V) and not NullStrictConvert then Exit;

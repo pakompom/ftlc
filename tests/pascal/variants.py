@@ -1,6 +1,33 @@
 from pascal.support import check, reject
 
 
+def test_variant_copy(compiler, work):
+    check(compiler, work, """
+program VariantCopy;
+{$mode objfpc}{$H+}
+uses Variants, SysUtils;
+var
+  A: Integer;
+  Source, Dest: Variant;
+begin
+  A := 7;
+  TVarData(Source).VType := varByRef or varInteger;
+  TVarData(Source).VPointer := @A;
+  VarCopyNoInd(Dest,Source);
+  A := 9;
+  WriteLn(VarType(Dest),' ',Integer(Dest));
+  Source := 'copy';
+  VarCopyNoInd(Dest,Source);
+  Source := 1;
+  WriteLn(string(Dest));
+  try VarCastError except on E:Exception do WriteLn(E.ClassName,' ',E.Message) end
+end.
+""", """3 7
+copy
+EVariantTypeCastError Invalid variant type cast
+""")
+
+
 def test_variant_values(compiler, work):
     check(compiler, work, """{$mode objfpc}{$H+}
 program VarStore;
