@@ -462,10 +462,14 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         if (cast && from == b.ptr) {
             Type* chars = t->wide ? b.pwide : b.pchar;
             if (t->kind == Kind::String) {
-                // A Pointer holds the string handle. Reading it retains the
-                // original length, including any embedded zeroes.
+                // Index writes must detach the original handle, not a retained copy.
+                if (e.lvalue) {
+                    Expr r = result(reinterpret(e.target()));
+                    r.lvalue = true;
+                    return r;
+                }
                 Code data = cpp::cast(chars, cpp::call("ps_retain", {e.code}));
-                return hard_cast(cpp::make(t, {cpp::name("nullptr"), data}));
+                return result(cpp::make(t, {cpp::name("nullptr"), data}));
             }
             return result(cpp::make(t, {cpp::cast(chars, e.code)}));
         }

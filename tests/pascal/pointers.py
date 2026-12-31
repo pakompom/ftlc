@@ -445,3 +445,30 @@ begin
   WriteLn(Length(S),' ',Length(T));
 end.
 """, "4\n7 4\n")
+
+
+def test_string_handle_index(compiler, work):
+    source = """
+program IndexHandle;
+{$mode objfpc}{$H+}
+var S, T: AnsiString; P: Pointer; Calls: Integer;
+function Slot: PPointer;
+begin Inc(Calls); Result := @P end;
+procedure Replace(var C: AnsiChar);
+begin C := '!' end;
+begin
+  S := 'abc';
+  UniqueString(S);
+  P := Pointer(S);
+  Pointer(S) := nil;
+  T := AnsiString(P);
+  AnsiString(Slot^)[1] := 'x';
+  Replace(AnsiString(Slot^)[3]);
+  Pointer(S) := P;
+  P := nil;
+  WriteLn(S, ' ', T, ' ', Calls)
+end.
+"""
+    check(compiler, work, source, "xb! abc 2\n")
+    checked = source.replace("{$H+}", "{$H+}{$R+}").replace("AnsiString", "UnicodeString").replace("AnsiChar", "WideChar")
+    check(compiler, work, checked, "xb! abc 2\n", flags=("--separate",))
