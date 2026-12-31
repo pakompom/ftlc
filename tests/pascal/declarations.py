@@ -1298,3 +1298,32 @@ end.
     ):
         reject(compiler, work, "program Bad; type T = class Field: " + typ + ";"
                "property Value: " + typ + " read Field default " + value + "; end; begin end.", message)
+
+
+def test_recursive_result_name(compiler, work):
+    source = """
+{$mode delphi}
+type TItem = record Value: Integer end;
+var Calls: Integer;
+function ReadValue: Integer;
+begin
+  Inc(Calls);
+  ReadValue := 1;
+  if Calls = 3 then Exit(5);
+  ReadValue := ReadValue + 1
+end;
+function ReadItem: TItem;
+begin
+  Inc(Calls);
+  ReadItem.Value := 1;
+  if Calls = 2 then ReadItem.Value := 42
+  else ReadItem.Value := ReadItem.Value + 1
+end;
+begin
+  WriteLn(ReadValue, ' ', Calls);
+  Calls := 0;
+  WriteLn(ReadItem.Value, ' ', Calls)
+end.
+"""
+    check(compiler, work, source, "7 3\n43 2\n")
+    check(compiler, work, source.replace("mode delphi", "mode objfpc"), "2 1\n2 1\n")

@@ -620,7 +620,7 @@ Expr Parser::generic_member(const Expr* base, Symbol* found, At at) {
     return e;
 }
 
-Expr Parser::lookup(At at) {
+Expr Parser::lookup(At at, Designator context) {
     const String& name = at->text();
     if (c.generic_routines && !is(".")) {
         auto* found = find_generic(at);
@@ -652,8 +652,9 @@ Expr Parser::lookup(At at) {
         qualified = true;
     }
     const String& id = at->text();
-    if (!qualified) {
-        // Inside a function, its unqualified name can refer to Result.
+    // A bare function name in a Delphi expression calls the function.
+    // Assignment targets still refer to its result, including fields and elements.
+    if (!qualified && (!at->mode.delphi || context == Designator::Target)) {
         if (!is("(")) {
             for (auto* s = scope; s && s->routine; s = s->parent) {
                 if (s->routine->scope == s && s->routine->name == id && s->routine->result_var)
@@ -740,7 +741,7 @@ i64 Parser::ordinal() {
     return e.value;
 }
 
-Expr Parser::primary(Type* expected) {
+Expr Parser::primary(Type* expected, Designator context) {
     At at = pos;
     if (!at->mode.delphi && is("specialize")) {
         next();
@@ -892,7 +893,7 @@ Expr Parser::primary(Type* expected) {
         e.text = s;
         return e;
     }
-    if (at->kind == TK::Id) return lookup(next());
+    if (at->kind == TK::Id) return lookup(next(), context);
     fail("expected expression");
 }
 
@@ -1081,7 +1082,7 @@ Code Compiler::read_property(Type* owner, Code self, Symbol* prop, Type* as) {
 
 Expr Parser::expression(int min_precedence, Type* expected, Designator context) {
     At start = pos;
-    Expr e = primary(expected);
+    Expr e = primary(expected, context);
     if (!e.origin) e.origin = start;
     // Skip implicit calls for resolved routine addresses.
     if (!e.address) e = postfix(std::move(e), expected, context);

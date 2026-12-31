@@ -78,7 +78,7 @@ inline Convention procedure_abi(Convention cc) {
         ? Convention::Default : cc;
 }
 enum class Pass : u8 { Value, Const, Var, Out, ConstRef };
-enum class Designator : u8 { Value, TypeOf, TypeQuery };
+enum class Designator : u8 { Value, Target, TypeOf, TypeQuery };
 
 struct Param {
     At at = nullptr;
@@ -891,10 +891,10 @@ struct Parser {
     Range capture_body();
     i64 ordinal();
     Expr expression(int min_precedence = 0, Type* expected = nullptr, Designator context = Designator::Value);
-    Expr primary(Type* expected = nullptr);
+    Expr primary(Type* expected = nullptr, Designator context = Designator::Value);
     Expr anonymous(At keyword);
     Expr postfix(Expr e, Type* expected = nullptr, Designator context = Designator::Value);
-    Expr lookup(At name);
+    Expr lookup(At name, Designator context = Designator::Value);
     Expr generic_member(const Expr* base, Symbol* found, At name);
     Symbol* find_generic(At name, Type* receiver = nullptr) const;
     Expr field(Expr base, At name, bool type_query = false);

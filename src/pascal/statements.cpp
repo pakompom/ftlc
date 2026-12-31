@@ -259,7 +259,7 @@ struct Binder {
             s.parts.push_back(std::move(loop));
             return;
         }
-        Expr var = p.expression(5);
+        Expr var = p.expression(5, nullptr, Designator::Target);
         if (!var.writable()) error(*at, "expected a writable loop variable");
         auto target = [&](Type*) {
             p.access(var, Access::Write);
@@ -400,7 +400,7 @@ struct Binder {
 
     void simple(Statement& s) {
         At start = p.pos;
-        Expr lhs = p.expression(5);
+        Expr lhs = p.expression(5, nullptr, Designator::Target);
         if (p.take(":=")) {
             s.op = Op::Store;
             At rhs = p.pos;
