@@ -881,10 +881,19 @@ Expr Builtin::set_code_page() {
 Expr Builtin::copy() {
     Type* ret = t;
     Code source = x;
+    if (character_array(t)) {
+        // Fixed character buffers select the string overload. Open and dynamic arrays do not.
+        ret = t->base->wide ? b.wide : t->bytes <= 255 ? b.shortstr : b.str;
+        Vec<Code> list{x, cpp::flag(t->low == 0)};
+        for (usize i = 1; i < n; ++i) list.push_back(integer(i));
+        return pure(ret, cpp::compute("ps_copy_chars<" + ret->cpp + ">", list));
+    }
     if (t->array()) {
         if (t->kind != Kind::Dynamic) ret = c.array(Kind::Dynamic, t->base);
-    } else if (!t->str() || t->kind == Kind::ShortString) {
-        ret = t->wide ? b.wide : b.str;
+    } else if (t->kind == Kind::ShortString) {
+        ret = b.shortstr;
+    } else if (!t->str()) {
+        ret = t->wide_text() ? b.wide : b.str;
         source = as(0, ret);
     }
     Vec<Code> list{source, n > 1 ? integer(1) : cpp::number(cpp::literal_int, !t->array())};

@@ -471,13 +471,29 @@ void ps_setstring(PsText<C>& s, const void* ptr, intptr_t count) {
     s = PsText<C>((const C*)ptr, count < 0 ? 0 : count);
 }
 
+template<class R, class C>
+R ps_copy_span(const C* data, intptr_t size, intptr_t start, intptr_t count, bool terminated = false) {
+    intptr_t i = start <= 1 ? 0 : start - 1;
+    if (count > size - i) count = size - i;
+    if (count <= 0) return {};
+    if (terminated) {
+        intptr_t n = 0;
+        while (n < i + count && data[n]) ++n;
+        if (n <= i) return {};
+        count = n - i;
+    }
+    return R(data + i, count);
+}
+
+template<class R, class C, intptr_t N>
+R ps_copy_chars(const PsArray<C,N>& a, bool terminated, intptr_t start = 1, intptr_t count = INTPTR_MAX) {
+    return ps_copy_span<R>(a.data(), N, start, count, terminated);
+}
+
 template<class C>
 PsText<C> ps_copy(const PsText<C>& s, intptr_t start, intptr_t count = INTPTR_MAX) {
-    intptr_t i = start <= 1 ? 0 : start - 1;
-    intptr_t available = s.size() - i;
-    if (available <= 0 || count <= 0) return {};
-    PsText<C> result(s.ptr + i, count < available ? count : available);
-    result.header()->codepage = s.header()->codepage;
+    auto result = ps_copy_span<PsText<C>>(s.ptr, s.size(), start, count);
+    if (result.ptr) result.header()->codepage = s.header()->codepage;
     return result;
 }
 
@@ -552,8 +568,8 @@ template<int N> void ps_store_short(PsShort<N>& to, const PsShort<N>& from) {
 template<int N> void ps_setstring(PsShort<N>& dst, const void* src, intptr_t count) {
     ps_store_short(dst, PsShort<N>((const char*)src, count < 0 ? 0 : count));
 }
-template<int N> PsStr ps_copy(const PsShort<N>& s, intptr_t start, intptr_t count = INTPTR_MAX) {
-    return ps_copy(PsStr(s), start, count);
+template<int N> PsShort<255> ps_copy(const PsShort<N>& s, intptr_t start, intptr_t count = INTPTR_MAX) {
+    return ps_copy_span<PsShort<255>>(s.data(), s.size(), start, count);
 }
 template<int N> void ps_delete(PsShort<N>& s, intptr_t start, intptr_t count) {
     PsStr text(s);

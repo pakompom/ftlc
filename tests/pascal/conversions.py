@@ -193,6 +193,31 @@ end.
 """, "FALSE TRUE FALSE TRUE\n3 1\n")
 
 
+def test_copy_character_buffer(compiler, work):
+    check(compiler, work, """
+program CopyText;
+{$mode objfpc}{$H+}
+var
+  Buf: packed array[0..4] of AnsiChar = 'abc'#0'd';
+  Code: array[1..4] of Char = 'xy'#0'z';
+  Wide: array[0..2] of WideChar = 'xyz';
+  Long: array[0..255] of AnsiChar;
+  Dyn: array of Char = ('a', 'b', 'c');
+  S: String;
+  Short: String[3] = 'xyz';
+procedure Show(const A: array of Char);
+begin WriteLn(Copy(A, 1, 2)[0]) end;
+begin
+  S := Copy(Buf, 2, 4);
+  WriteLn(S, ' ', Copy(Buf, 2, 2) = S, ' ', Length(Copy(Buf, 4, 1)));
+  WriteLn(Length(Copy(Code, 1, 4)), ' ', Copy(Code, 4, 1), ' ', Copy(Wide, 2, 2));
+  WriteLn(SizeOf(Copy(Buf, 1, 2)), ' ', SizeOf(Copy(Long, 1, 2)), ' ', SizeOf(Copy(Short, 2, 2)));
+  WriteLn(Copy(Short, 2, 2), ' ', Copy(Dyn, 1, 2)[0]);
+  Show(Buf)
+end.
+""", "bc TRUE 0\n4 z yz\n256 8 256\nyz b\nb\n")
+
+
 def test_text_to_character_array(compiler, work):
     check(compiler, work, """program Characters;
 {$mode objfpc}{$H+}
