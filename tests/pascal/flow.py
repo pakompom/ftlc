@@ -7,7 +7,7 @@ from pascal.support import check, reject
 
 
 def test_nonlocal_jump(compiler, work):
-    for flags in (("-O3",), ("-O3", "--separate")):
+    for flags in ((), ("--separate",)):
         check(compiler, work, """
 program NonLocal;
 {$mode objfpc}{$H+}

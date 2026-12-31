@@ -230,7 +230,7 @@ type
   HMODULE = PtrInt;
   TExitCode = LongInt;
   jmp_buf = record
-    Context: array[0..31] of QWord;
+    Context: array[0..39] of QWord; { glibc on Linux AArch64 needs 312 bytes }
   end;
   pjmp_buf = ^jmp_buf;
   TTextLineBreakStyle = (tlbsLF, tlbsCRLF, tlbsCR);
