@@ -446,7 +446,7 @@ def test_statement_diagnostics(compiler, work):
         ("I", 3, "expected assignment or procedure call"),
         ("(I + F())", 3, "expected assignment or procedure call"),
         ("F() := 3", 3, "expected writable assignment target"),
-        ("'abc'[1] := 'a'", 3, "expected writable assignment target"),
+        ("'abc'[1] := 'a'", 3, "cannot modify a read-only value"),
         ("Continue", 3, "Break and Continue require a loop"),
         ("Exit(7)", 3, "Exit with a value requires a function"),
         ("raise TObject", 9, "raise requires an exception object"),
