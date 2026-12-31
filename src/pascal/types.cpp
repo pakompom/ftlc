@@ -261,6 +261,16 @@ static String emit_struct(Type* t) {
     // an out parameter untouched, including padding and variant storage.
     String clear, start, finish;
     FinalizationOrder order;
+    // An old-style object includes the ancestor's fields before its own.
+    // Explicit cleanup of an embedded object skips C++ base destructors.
+    if (t->object_type && t->base && t->base->managed) {
+        start = t->base->tag + "::ps_start();";
+        finish = t->base->tag + (t->base->custom_lifetime ? "::ps_finish();" : "::ps_clear();");
+        if (!t->base->custom_lifetime) {
+            clear = finish;
+            order.add(t->base);
+        }
+    }
     for (auto* f : t->fields) {
         if (!f->type->managed) continue;
         bool lives = f->type->custom_lifetime;
@@ -280,7 +290,8 @@ static String emit_struct(Type* t) {
         out += "void ps_start(){" + start + "}\nvoid ps_finish(){" + finish + "}\nvoid ps_clear(){ps_finish();ps_start();}\n";
         if (order.required()) out += "~" + t->tag + (operators ? "_data" : "") + "(){" + clear + "}\n";
     } else if (!clear.empty()) {
-        out += "void ps_clear(){" + clear + (t->base && t->base->managed ? t->base->tag + "::ps_clear();" : "") + "}\n";
+        if (t->object_type) out += "void ps_start(){" + start + "}\n";
+        out += "void ps_clear(){" + clear + "}\n";
         if (order.required()) out += "~" + t->tag + "(){ps_clear();}\n";
     }
     if (t->kind == Kind::Class || t->object_type) {

@@ -198,6 +198,56 @@ end.
         check(compiler, work, source, "1 0 TRUE 1\n2 0 TRUE 2\n", flags=flags)
 
 
+def test_inherited_object_cleanup(compiler, work):
+    source = """
+program ManagedFields;
+{$mode objfpc}{$modeswitch advancedrecords}
+type
+  TGuard = class(TInterfacedObject)
+    Id: Integer;
+    destructor Destroy; override;
+  end;
+  TMarker = record
+    Id: Integer;
+    class operator Finalize(var R: TMarker);
+  end;
+  TParent = object
+    First: IInterface;
+  end;
+  TChild = object(TParent)
+    Marker: TMarker;
+  end;
+  TLeaf = object(TChild)
+    Last: IInterface;
+  end;
+  TBase = class
+    BaseGuard: IInterface;
+  end;
+  TEntry = class(TBase)
+    Data: TLeaf;
+  end;
+destructor TGuard.Destroy;
+begin Write(Id); inherited end;
+procedure Guard(var Target: IInterface; Id: Integer);
+var G: TGuard;
+begin G := TGuard.Create; G.Id := Id; Target := G end;
+class operator TMarker.Finalize(var R: TMarker);
+begin Write(R.Id) end;
+var X: TEntry;
+begin
+  X := TEntry.Create;
+  Guard(X.BaseGuard, 4);
+  Guard(X.Data.First, 1);
+  X.Data.Marker.Id := 2;
+  Guard(X.Data.Last, 3);
+  X.Free;
+  WriteLn
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "1234\n", flags=flags)
+
+
 def test_failing_lifetime_hooks(compiler, work):
     check(compiler, work, """
 program FailingHooks;
