@@ -440,6 +440,8 @@ procedure Assign(out F: Text; const Name: AnsiString); overload;
 procedure Assign(out F: File; const Name: AnsiString); overload; external name 'ps_assign';
 procedure AssignFile(out F: Text; const Name: AnsiString); overload; inline;
 procedure AssignFile(out F: File; const Name: AnsiString); overload; external name 'ps_assign';
+function GetTextCodePage(var F: Text): TSystemCodePage; inline;
+procedure SetTextCodePage(var F: Text; Page: TSystemCodePage);
 procedure SetTextLineEnding(var F: Text; Ending: ShortString);
 { With $I+, the caller checks I/O status after each call. }
 procedure Erase(var F: Text); overload; iocheck; external name 'ps_erase';
@@ -739,6 +741,14 @@ procedure AssignFile(out F: Text; const Name: AnsiString);
 begin Assign(F,Name) end;
 procedure SetTextLineEnding(var F: Text; Ending: ShortString);
 begin TextRec(F).LineEnd := Ending end;
+function GetTextCodePage(var F: Text): TSystemCodePage;
+begin Result := TextRec(F).CodePage end;
+procedure SetTextCodePage(var F: Text; Page: TSystemCodePage);
+begin
+  if Page = CP_ACP then Page := DefaultSystemCodePage;
+  TextRec(F).CodePage := Page;
+  TextRec(F).UTF16Rest[0] := 0
+end;
 
 procedure GetDir(Drive: Byte; var Path: AnsiString); begin Path := CurrentDir end;
 procedure GetDir(Drive: Byte; var Path: ShortString); begin Path := CurrentDir end;

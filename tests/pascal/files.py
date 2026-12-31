@@ -270,3 +270,36 @@ end.
     for flags in ((), ("--separate",)):
         check(compiler, work, source, flags=flags)
         assert (work / "endings.txt").read_bytes() == b"one\r\ntwo\rthreeabcfour"
+
+
+def test_text_code_page(compiler, work):
+    check(compiler, work, """
+program Encoding;
+{$mode objfpc}{$H+}
+uses CWString;
+var F: Text; A: RawByteString; W: UnicodeString; C: AnsiChar;
+begin
+  SetMultiByteConversionCodePage(CP_UTF8);
+  SetLength(A, 1);
+  A[1] := AnsiChar(192);
+  SetCodePage(A, 1251, False);
+  AssignFile(F, 'encoded.txt');
+  SetTextCodePage(F, CP_UTF8);
+  Rewrite(F);
+  WriteLn(F, A:2);
+  SetTextCodePage(F, 1251);
+  WriteLn(F, WideChar(1040));
+  WriteLn(F, UTF8Encode(WideChar(1040)));
+  Close(F);
+  Reset(F);
+  WriteLn(GetTextCodePage(F));
+  SetTextCodePage(F, CP_ACP);
+  ReadLn(F, W);
+  WriteLn(GetTextCodePage(F), ' ', Length(W), ' ', Ord(W[2]));
+  ReadLn(F, C);
+  SetTextCodePage(F, 1251);
+  ReadLn(F, A);
+  WriteLn(Ord(C), ' ', Length(A), ' ', Ord(A[1]), ' ', Ord(A[2]));
+  Close(F)
+end.
+""", "1251\n65001 2 1040\n192 2 208 144\n")

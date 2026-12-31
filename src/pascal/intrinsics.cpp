@@ -147,13 +147,8 @@ static Code io(Parser& p, const String& name, const Vec<Expr>& args, Code ck) {
             Code width = nullptr;
             Steps operands;
             Code text = format(p, e, operands, width);
-            if (t->wide_text()) {
-                // A wide field occupies UTF-16 code units before output encoding.
-                if (e.rest->format) text = cpp::compute("ps_pad", {text, width});
-                text = cpp::compute("PsStr", {text});
-                width = cpp::number(cpp::literal_int, 0);
-            }
-            run(cpp::order(operands, cpp::call("ps_write", {file, text, width, ck})));
+            StringView writer = t->kind == Kind::String || t->wide_text() ? "ps_write_text" : "ps_write";
+            run(cpp::order(operands, cpp::call(writer, {file, text, width, ck})));
         } else {
             At at = e.origin ? e.origin : p.pos;
             if (!e.writable()) error(*at, "read requires a variable");

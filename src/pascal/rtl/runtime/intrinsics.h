@@ -255,6 +255,7 @@ inline void PsFile::setup() {
 }
 inline PsFile::PsFile(int handle) {
     setup();
+    codepage = ps_default_codepage;
     fd = handle;
     mode = fd ? ps_fm_output : ps_fm_input;
     ps_text_device(*this);
@@ -298,6 +299,7 @@ PS_RTL void ps_open(PsFile& file, int mode, bool check) {
     if (ps_ioerror) return;
     file.pos = file.end = 0;
     file.mode = mode;
+    if (!file.codepage) file.codepage = ps_default_codepage;
     file.open_fn(file);
     if (ps_ioerror) {
         file.mode = ps_fm_closed;
@@ -330,13 +332,27 @@ PS_LOCAL void ps_put(PsFile& file, const char* text, intptr_t n, bool check) {
         n -= count;
     }
 }
+// Field widths count the source string's code units, before transcoding.
+PS_LOCAL bool ps_field(PsFile& file, intptr_t n, int width, bool check) {
+    if (!ps_text_ready(file, true, check)) return false;
+    if (width > n) ps_put(file, nullptr, width - n, check);
+    return !ps_ioerror && n;
+}
 PS_RTL void ps_write(PsFile& file, const PsStr& text, int width, bool check) {
-    if (!ps_text_ready(file, true, check)) return;
-    if (width > text.size()) {
-        ps_put(file, nullptr, width - text.size(), check);
-        if (ps_ioerror) return;
+    if (ps_field(file, text.size(), width, check)) ps_put(file, text.data(), text.size(), check);
+}
+template<class C> void ps_write_text(PsFile& file, const PsText<C>& text, int width, bool check) {
+    if (!ps_field(file, text.size(), width, check)) return;
+    if constexpr (sizeof(C) == 1) {
+        if (file.codepage == text.code_page() || file.codepage == 65535) {
+            ps_put(file, text.data(), text.size(), check);
+            return;
+        }
     }
-    ps_put(file, text.data(), text.size(), check);
+    uint16_t cp = file.codepage == 65535 ? ps_default_codepage : file.codepage;
+    if (cp != 65001 && cp != 1251 && cp != 1252) { ps_io_fail(106, check); return; }
+    PsStr bytes = ps_encode_text(PsWide(text), cp);
+    ps_put(file, bytes.data(), bytes.size(), check);
 }
 // Write and WriteLn invoke FlushFunc once, after all their arguments.
 PS_RTL void ps_end_write(PsFile& file, bool line, bool check) {
@@ -607,7 +623,13 @@ PS_RTL void ps_line(PsFile& file, PsStr* out, bool check, intptr_t limit = INTPT
         if (next != EOF && next != '\n') --file.pos;
     }
 }
-PS_RTL void ps_read(PsFile& file, PsStr& out, bool check) { ps_line(file, &out, check); }
+PS_RTL void ps_read(PsFile& file, PsStr& out, bool check) {
+    ps_line(file, &out, check);
+    if (out.ptr && file.codepage != 65535) {
+        out.header()->codepage = file.codepage;
+        if (file.codepage != ps_default_codepage) ps_set_code_page(out, ps_default_codepage, true);
+    }
+}
 template<int N> void ps_read(PsFile& file, PsShort<N>& out, bool check) {
     PsStr s;
     ps_line(file, &s, check, N);
@@ -616,6 +638,7 @@ template<int N> void ps_read(PsFile& file, PsShort<N>& out, bool check) {
 PS_RTL void ps_read(PsFile& file, PsWide& out, bool check) {
     PsStr s;
     ps_line(file, &s, check);
+    if (s.ptr) s.header()->codepage = file.codepage;
     out = PsWide(s);
 }
 PS_RTL void ps_read(PsFile& file, char& out, bool check) {
@@ -637,6 +660,10 @@ PS_RTL void ps_read_wide(PsFile& file, char16_t& out, bool multibyte, bool check
     char bytes[4];
     ps_read(file, bytes[0], check);
     unsigned first = (unsigned char)bytes[0];
+    if (file.codepage == 1251 || file.codepage == 1252) {
+        out = char16_t(ps_decode_byte(first, file.codepage));
+        return;
+    }
     if (!multibyte || first < 128) { out = char16_t(first); return; }
     if (first < 194 || first > 244) { ps_io_fail(106, check); return; }
     int n = first < 224 ? 2 : first < 240 ? 3 : 4;
