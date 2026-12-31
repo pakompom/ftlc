@@ -427,7 +427,14 @@ Expr Builtin::assigned() {
 }
 
 Expr Builtin::size_of() {
-    if (t->kind == Kind::Void) return ordinal_value(b.i64, 0, false);
+    if (t->kind == Kind::Void || t->kind == Kind::Untyped) return ordinal_value(b.i64, 0, false);
+    if (t->kind == Kind::Open) {
+        // SizeOf reports the bytes in the caller's buffer, excluding the open array descriptor.
+        Code size = cpp::query(x, "size");
+        i64 stride = type_bytes(t->base);
+        if (stride != 1) size = cpp::infix(size, "*", promoted_number(b.i64, stride));
+        return pure(b.i64, size);
+    }
     if (a.literal && !a.typed_text && t->str()) {
         auto units = utf16_literal(a.text);
         i64 size = units.size() == a.text.size() ? max<i64>(1, i64(a.text.size())) : units.size() == 1 ? 2 : 8;

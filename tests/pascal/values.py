@@ -80,6 +80,34 @@ end.
 """, "63 21\n")
 
 
+def test_parameter_size(compiler, work):
+    check(compiler, work, """
+program ParameterSize;
+{$mode objfpc}
+type TCell = packed record I: LongInt; B: Byte end;
+var Cells: array of TCell; Words: array[-2..2] of Word;
+procedure Count(const A: array of TCell; var Buffer; const Other);
+begin
+  WriteLn(SizeOf(A), ' ', BitSizeOf(A), ' ', SizeOf(Buffer), ' ', SizeOf(Other))
+end;
+procedure Fill(var A: array of Word);
+begin
+  if SizeOf(A) <> 10 then Halt(1);
+  FillChar(A[0], SizeOf(A), $AA)
+end;
+begin
+  Count(Cells, Words, Words);
+  SetLength(Cells, 3);
+  Count(Cells, Words, Cells);
+  Fill(Words);
+  WriteLn(Words[-2], ' ', Words[2], ' ', SizeOf(Cells))
+end.
+""", """0 0 0 0
+15 120 0 0
+43690 43690 8
+""")
+
+
 def test_sets(compiler, work):
     check(compiler, work, """
 program Sets;
