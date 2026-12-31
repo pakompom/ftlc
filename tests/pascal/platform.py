@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+from pathlib import Path
 
 from pascal.support import check
 from separate_support import macos, only
@@ -135,7 +136,7 @@ begin
   Writeln(SizeOf(cint), ' ', SizeOf(clong), ' ', SizeOf(csize_t));
   Writeln(SizeOf(ov_callbacks), ' ', SizeOf(vorbis_info), ' ', SizeOf(OggVorbis_File))
 end.
-""", "4 8 8\n32 56 944\n")
+""", "4 8 8\n32 56 944\n", flags=("-Fu", Path(__file__).resolve().parents[2] / "packages/vorbis"))
 
 
 def test_heap_status(compiler, work):

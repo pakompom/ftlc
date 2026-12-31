@@ -1,4 +1,7 @@
 unit Vorbis;
+{$mode delphi}
+{$packrecords c}
+
 interface
 uses CTypes;
 type
