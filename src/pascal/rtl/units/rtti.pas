@@ -58,6 +58,7 @@ type
     FProperties: TRttiPropertyArray;
     function GetKind: TTypeKind;
     function GetBase: TRttiType;
+    function GetIsOrdinal: Boolean;
     procedure Load(Info: PTypeInfo; PublishedOnly: Boolean);
   public
     destructor Destroy; override;
@@ -65,10 +66,12 @@ type
     function GetDeclaredProperties: TRttiPropertyArray;
     function GetFields: TRttiFieldArray;
     function GetProperties: TRttiPropertyArray;
+    function GetPropertiesInDeclOrder: TRttiPropertyArray;
     function GetField(const AName: String): TRttiField;
     function GetProperty(const AName: String): TRttiProperty;
     property BaseType: TRttiType read GetBase;
     property TypeKind: TTypeKind read GetKind;
+    property IsOrdinal: Boolean read GetIsOrdinal;
     property Handle: PTypeInfo read FInfo;
   end;
 
@@ -117,7 +120,11 @@ type
   TRttiProperty = class(TRttiDataMember)
   private
     FClassProperty: Boolean;
+    function GetDefault: Integer;
+    function GetIndex: Integer;
   public
+    property Default: Integer read GetDefault;
+    property Index: Integer read GetIndex;
     property IsClassProperty: Boolean read FClassProperty;
     property PropertyType: TRttiType read GetDataType;
   end;
@@ -338,6 +345,9 @@ end;
 function TRttiType.GetKind: TTypeKind;
 begin Result := FInfo^.Kind end;
 
+function TRttiType.GetIsOrdinal: Boolean;
+begin Result := TypeKind in [tkInteger,tkChar,tkWChar,tkEnumeration] end;
+
 function TRttiType.GetBase: TRttiType;
 begin
   if TypeKind = tkClass then Result := TPool(FPool).Find(GetTypeData(FInfo)^.ParentInfo)
@@ -372,6 +382,14 @@ begin
   Result := Concat(FProperties,Base.GetProperties)
 end;
 
+function TRttiType.GetPropertiesInDeclOrder: TRttiPropertyArray;
+var Base: TRttiType;
+begin
+  Base := BaseType;
+  if Base = nil then Exit(FProperties);
+  Result := Concat(Base.GetPropertiesInDeclOrder,FProperties)
+end;
+
 function TRttiType.GetField(const AName: String): TRttiField;
 var F: TRttiField;
 begin
@@ -385,6 +403,12 @@ begin
   for P in GetProperties do if SameText(P.Name,AName) then Exit(P);
   Result := nil
 end;
+
+function TRttiProperty.GetDefault: Integer;
+begin Result := PPropInfo(Handle)^.Default end;
+
+function TRttiProperty.GetIndex: Integer;
+begin Result := PPropInfo(Handle)^.Index end;
 
 function TRttiDataMember.GetDataType: TRttiType;
 var Cell: PPTypeInfo;

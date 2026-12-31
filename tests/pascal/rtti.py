@@ -790,3 +790,33 @@ begin
   C.Free
 end.
 """, "tkUnknown tkUnknown\nData tkUnknown\nLines tkUnknown\nValues tkUnknown\n")
+
+
+def test_property_declaration_order(compiler, work):
+    check(compiler, work, """{$mode objfpc}{$M+}
+uses Rtti;
+type
+  TBase = class
+  private
+    F: Integer;
+  published
+    property A: Integer read F default 7;
+    property B: Integer read F default 8;
+  end;
+  TChild = class(TBase)
+  published
+    property B default 9;
+    property A default 10;
+  end;
+var C: TRttiContext; T: TRttiType; P: TRttiProperty;
+begin
+  C := TRttiContext.Create;
+  T := C.GetType(TChild);
+  for P in T.GetPropertiesInDeclOrder do
+    if P.PropertyType.IsOrdinal then Write(P.Name,P.Default);
+  WriteLn;
+  for P in T.GetProperties do Write(P.Name,P.Default);
+  WriteLn;
+  C.Free
+end.
+""", "A7B8B9A10\nB9A10A7B8\n")
