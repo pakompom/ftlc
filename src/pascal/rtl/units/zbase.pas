@@ -6,6 +6,14 @@ unit ZBase;
 interface
 uses CTypes;
 const
+  MAX_WBITS = 15;
+  DEF_WBITS = MAX_WBITS;
+  MAX_MEM_LEVEL = 9;
+  DEF_MEM_LEVEL = 8;
+  Z_DEFLATED = 8;
+  Z_DEFAULT_STRATEGY = 0;
+  Z_FILTERED = 1;
+  Z_HUFFMAN_ONLY = 2;
   Z_NO_FLUSH = 0;
   Z_PARTIAL_FLUSH = 1;
   Z_SYNC_FLUSH = 2;
@@ -45,5 +53,17 @@ type
   end;
   z_streamp = ^z_stream;
 function zlibVersion: PAnsiChar; cdecl; external 'z' name 'zlibVersion';
+function zError(err: Integer): string;
 implementation
+function NativeError(err: cint): PAnsiChar; cdecl; external 'z' name 'zError';
+function zError(err: Integer): string;
+begin
+  { zlib indexes its message table without checking the code. }
+  if (err >= Z_VERSION_ERROR) and (err <= Z_NEED_DICT) then
+    Result := NativeError(err)
+  else begin
+    Str(err, Result);
+    Result := 'Unknown zlib error ' + Result
+  end
+end;
 end.
