@@ -396,6 +396,12 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             if (Symbol* method = type->methods[known_methods]->sym; method->visibility == Visibility::Published)
                 type->published.push_back(method);
     };
+    // A visibility change can end a section even when all its declarations
+    // were excluded by conditionals.
+    auto empty_section = [&] {
+        p.settle();
+        return visibility(p);
+    };
     while (publish(), p.settle(), !p.take("end")) {
         if (p.take(";") || method_resolution(p, type)) continue;
         bool strict = (p.peek(1) == "private" || p.peek(1) == "protected") && p.take("strict");
@@ -412,11 +418,11 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             continue;
         }
         if (p.take("type")) {
-            type_section(p, true);
+            if (!empty_section()) type_section(p, true);
             continue;
         }
         if (p.take("const")) {
-            constants(p, true);
+            if (!empty_section()) constants(p, true);
             continue;
         }
         if (p.take("case")) {
@@ -431,11 +437,11 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             p.parse_routine(true, type, class_member);
         else if (class_member && (p.is("threadvar") || p.is("var"))) {
             bool threadvar = p.next()->text() == "threadvar";
-            variables(p, threadvar, true);
+            if (!empty_section()) variables(p, threadvar, true);
         } else if (class_member) p.fail("expected class member");
         else if (k == Kind::Helper) p.fail("a helper cannot add fields");
         else {
-            if (p.take("var") && p.is("case")) continue;
+            if (p.take("var") && (empty_section() || p.is("case"))) continue;
             field_group(p, type, -1, "end");
         }
     }

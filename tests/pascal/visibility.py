@@ -463,3 +463,29 @@ end.
         for name, message in (("Unknown", "no inherited property"), ("Secret", "cannot access strict private")):
             reject(compiler, work, f"program Bad; uses Items; type T = class(TBase) property {name}; end; begin end.",
                    message, files=files, flags=(mode,))
+
+
+def test_empty_member_sections(compiler, work):
+    check(compiler, work, """
+program Sections;
+{$mode objfpc}
+type
+  TCounter = class
+  private const
+    {$if declared(Extra)} Limit = 7; {$endif}
+  private type
+  protected var
+  public class var
+  public
+    Count: Integer;
+  end;
+var C: TCounter;
+begin
+  C := TCounter.Create;
+  C.Count := 42;
+  WriteLn(C.Count);
+  C.Free
+end.
+""", "42\n")
+    reject(compiler, work, "program Empty; type T = class const end; begin end.",
+           "expected constant declaration")
