@@ -77,6 +77,31 @@ end.
         check(compiler, work, source, "0 1\n", flags=flags, files={"Streams.pas": streams})
 
 
+def test_native_array_label(compiler, work):
+    # A byte at a linker label and the C array behind it share storage.
+    source = """
+program ImportArray;
+var First: Byte; external name 'payload';
+function Change: LongInt; cdecl; external name 'change';
+begin
+  WriteLn(First, ' ', PByte(@First)[1]);
+  First := 11;
+  WriteLn(Change);
+  WriteLn(First)
+end.
+"""
+    files = {"data.c": """
+unsigned char payload[] = {7, 9};
+int change(void) {
+    int result = payload[0] + payload[1];
+    payload[0] = 42;
+    return result;
+}
+"""}
+    for flags in (("data.c",), ("--separate", "data.c")):
+        check(compiler, work, source, "7 9\n20\n42\n", flags=flags, files=files)
+
+
 def test_variadic_conversion(compiler, work):
     source = """
 program Varargs;

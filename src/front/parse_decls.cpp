@@ -7761,11 +7761,23 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     if (link_name && label) link_name = label;
     Override init_owner(lambda_init_, {link_name, 0});
     Override cx_init(c_constexpr_init_, !cxx() && ds.is_constexpr);
-    if (label && unit_hidden_vars_.contains(label) && !asm_label_target(label))
-        outer_var(label, 0, ty, ds.is_tls, false, loc);
-    if (const Entry* te = asm_label_target(label))
-        if (const Entry* own = lookup(name); !own || own->depth != 0 || own->ns != cur_ns_)
-            declare(name, EntryKind::Var, te->p, 0, loc);
+    if (label) {
+        const Entry* target = asm_label_target(label);
+        // Keep native imports in their declared type. The same label can
+        // name a byte in one unit and an array in another. Runtime globals
+        // still need a direct reference to keep their definitions live.
+        if (link_name && ds.is_extern && (is(Tok::Semi) || is(Tok::Comma)) && (!target || !target->rt)) {
+            lx_.asm_labels.erase(u64{name} << 32 | loc.line);
+        } else {
+            if (!target && unit_hidden_vars_.contains(label)) {
+                outer_var(label, 0, ty, ds.is_tls, false, loc);
+                target = asm_label_target(label);
+            }
+            if (target)
+                if (const Entry* own = lookup(name); !own || own->depth != 0 || own->ns != cur_ns_)
+                    declare(name, EntryKind::Var, target->p, 0, loc);
+        }
+    }
     if (!in_runtime() && (cxx() ? user_extern_c_ : !extern_c_vars_.empty())) [[unlikely]]
         if (auto [it, fresh] = extern_c_vars_.try_emplace(name, cur_ns_);
             (fresh && cur_ns_ ? 0 : it->second) != cur_ns_ && !lookup_in(cur_ns_, name, false)
