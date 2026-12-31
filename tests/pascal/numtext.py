@@ -517,3 +517,19 @@ begin
   WriteLn(Format('%.2t!',['éclair']))
 end.
 """, " 𝄞/  𝄞/2,5\néc!\n", flags=("--separate",))
+
+
+def test_wide_strcomp(compiler, work):
+    check(compiler, work, """
+program WCmp;
+{$mode delphiunicode}
+uses CWString, SysUtils;
+var A, B:PWideChar;
+begin
+ A:='Écx'; B:='éCy';
+ WriteLn(StrComp(A,B),' ',StrIComp(A,B),' ',StrLComp(A,B,2),' ',StrLIComp(A,B,2));
+ WriteLn(StrLComp(A,B,0),' ',StrLIComp(A,B,3));
+ A:='x'#0'other'; B:='X'#0'more';
+ WriteLn(StrIComp(A,B),' ',StrLIComp(A,B,7));
+end.
+""", "-32 -32 -32 0\n0 -1\n0 0\n")

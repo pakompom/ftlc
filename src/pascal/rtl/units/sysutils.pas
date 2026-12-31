@@ -533,13 +533,16 @@ function StrCat(Dest,Source: PAnsiChar): PAnsiChar;
 function StrLCat(Dest,Source: PAnsiChar; MaxLen: SizeInt): PAnsiChar;
 function StrComp(A,B: PAnsiChar): SizeInt; overload;
 function StrComp(A,B: PWideChar): SizeInt; overload;
-function StrIComp(A,B: PAnsiChar): SizeInt;
+function StrIComp(A,B: PAnsiChar): SizeInt; overload;
+function StrIComp(A,B: PWideChar): SizeInt; overload;
 function AnsiStrComp(A,B: PAnsiChar): Integer;
 function AnsiStrIComp(A,B: PAnsiChar): Integer;
 function AnsiStrLComp(A,B: PAnsiChar; MaxLen: SizeUInt): Integer;
 function AnsiStrLIComp(A,B: PAnsiChar; MaxLen: SizeUInt): Integer;
-function StrLComp(A,B: PAnsiChar; MaxLen: SizeInt): SizeInt;
-function StrLIComp(A,B: PAnsiChar; MaxLen: SizeInt): SizeInt;
+function StrLComp(A,B: PAnsiChar; MaxLen: SizeInt): SizeInt; overload;
+function StrLComp(A,B: PWideChar; MaxLen: SizeInt): SizeInt; overload;
+function StrLIComp(A,B: PAnsiChar; MaxLen: SizeInt): SizeInt; overload;
+function StrLIComp(A,B: PWideChar; MaxLen: SizeInt): SizeInt; overload;
 function StrScan(P: PAnsiChar; C: AnsiChar): PAnsiChar;
 function StrRScan(P: PAnsiChar; C: AnsiChar): PAnsiChar;
 function StrPos(P,Part: PAnsiChar): PAnsiChar;
@@ -1929,11 +1932,37 @@ function StrLCat(Dest,Source: PAnsiChar; MaxLen: SizeInt): PAnsiChar;
 begin Result := Strings.StrLCat(Dest,Source,MaxLen) end;
 function StrComp(A,B: PAnsiChar): SizeInt;
 begin Result := Strings.StrComp(A,B) end;
-function StrComp(A,B: PWideChar): SizeInt;
+type TWideComparison = (wcOrdinal, wcAscii, wcUnicode);
+function CompareWideChars(A,B: PWideChar; MaxLen: SizeInt; Mode: TWideComparison): SizeInt;
+  function AsciiUpper(C: WideChar): SizeInt;
+  begin
+    Result := Ord(C);
+    if (C >= 'a') and (C <= 'z') then Dec(Result,32)
+  end;
 begin
-  while (A^ <> #0) and (A^ = B^) do begin Inc(A); Inc(B) end;
-  Result := Ord(A^) - Ord(B^)
+  while MaxLen > 0 do begin
+    if A^ <> B^ then begin
+      case Mode of
+        wcOrdinal: Exit(Ord(A^) - Ord(B^));
+        wcAscii: Result := AsciiUpper(A^) - AsciiUpper(B^);
+        wcUnicode: Result := Ord(UpCase(A^)) - Ord(UpCase(B^))
+      end;
+      if Result <> 0 then Exit
+    end;
+    if A^ = #0 then Break;
+    Inc(A); Inc(B); Dec(MaxLen)
+  end;
+  Result := 0
 end;
+function StrComp(A,B: PWideChar): SizeInt;
+begin Result := CompareWideChars(A,B,High(SizeInt),wcOrdinal) end;
+function StrLComp(A,B: PWideChar; MaxLen: SizeInt): SizeInt;
+begin Result := CompareWideChars(A,B,MaxLen,wcOrdinal) end;
+// FPC folds only ASCII in StrIComp. The bounded variant handles wide case pairs.
+function StrIComp(A,B: PWideChar): SizeInt;
+begin Result := CompareWideChars(A,B,High(SizeInt),wcAscii) end;
+function StrLIComp(A,B: PWideChar; MaxLen: SizeInt): SizeInt;
+begin Result := CompareWideChars(A,B,MaxLen,wcUnicode) end;
 function StrIComp(A,B: PAnsiChar): SizeInt;
 begin Result := Strings.StrIComp(A,B) end;
 function AnsiStrComp(A,B: PAnsiChar): Integer;
