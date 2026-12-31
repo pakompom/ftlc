@@ -213,3 +213,45 @@ EListError
 -one -drei\x20
 -12 ~X ~Y\x20
 """)
+
+
+def test_fgl_range_release(compiler, work):
+    source = """
+program RangeRelease;
+{$mode objfpc}{$H+}
+uses SysUtils, FGL;
+type
+  TWords = specialize TFPGList<string>;
+  TTracked = class(TWords)
+    Released: Integer;
+    procedure Deref(Item: Pointer); override;
+  end;
+  TMap = specialize TFPGMap<string, Integer>;
+procedure TTracked.Deref(Item: Pointer);
+begin Inc(Released); inherited Deref(Item) end;
+var W: TTracked; M: TMap; Raw: TFPSList; N: Integer;
+begin
+  W := TTracked.Create;
+  M := TMap.Create;
+  Raw := TFPSList.Create(SizeOf(Integer));
+  for N := 1 to 5 do begin
+    W.Add('word' + IntToStr(N));
+    M.Add(IntToStr(N), N * 10);
+    Raw.Add(@N)
+  end;
+  W.DeleteRange(1, 3);
+  W.Count := 4;
+  WriteLn(W[0], W[1], Length(W[2]), W.Released);
+  W.Clear;
+  WriteLn(W.Released);
+  M.DeleteRange(1, 3);
+  WriteLn(M.Count, M.Keys[1], M.Data[1]);
+  Raw.DeleteRange(2, 3);
+  Raw.Exchange(0, 2);
+  Raw.Move(1, 0);
+  WriteLn(PInteger(Raw[0])^, PInteger(Raw[1])^, PInteger(Raw[2])^);
+  Raw.Free; M.Free; W.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "word1word503\n7\n2550\n251\n", flags=flags)

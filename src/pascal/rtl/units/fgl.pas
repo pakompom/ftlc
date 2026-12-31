@@ -6,23 +6,31 @@ uses SysUtils, Types;
 const MaxListSize = MaxInt div 4;
 type
   EListError = class(Exception) end;
-  { Non-generic list interface. }
   TFPSList = class
+  private
+    FBytes: array of Byte;
   protected
-    FCount: Integer;
+    FCount, FItemSize: Integer;
+    function AddItem(Item: Pointer): Integer; virtual;
+    procedure Deref(Item: Pointer); virtual; overload;
+    procedure Deref(First, Last: Integer); virtual; overload;
     procedure CheckIndex(Index: Integer);
-    function AddressOf(Index: Integer): Pointer; virtual; abstract;
+    function AddressOf(Index: Integer): Pointer; virtual;
     function GetItem(Index: Integer): Pointer;
-    function GetCapacity: Integer; virtual; abstract;
-    procedure SetCapacity(Value: Integer); virtual; abstract;
-    procedure SetCount(Value: Integer); virtual; abstract;
+    function GetCapacity: Integer; virtual;
+    procedure SetCapacity(Value: Integer); virtual;
+    procedure SetCount(Value: Integer); virtual;
   public
+    constructor Create(AItemSize: Integer = SizeOf(Pointer));
     destructor Destroy; override;
+    function Add(Item: Pointer): Integer;
+    procedure DeleteRange(First, Last: Integer);
+    property ItemSize: Integer read FItemSize;
     class procedure Error(const Msg: string; Data: PtrInt);
     procedure Clear;
-    procedure Delete(Index: Integer); virtual; abstract;
-    procedure Exchange(A, B: Integer); virtual; abstract;
-    procedure Move(CurIndex, NewIndex: Integer); virtual; abstract;
+    procedure Delete(Index: Integer); virtual;
+    procedure Exchange(A, B: Integer); virtual;
+    procedure Move(CurIndex, NewIndex: Integer); virtual;
     property Count: Integer read FCount write SetCount;
     property Capacity: Integer read GetCapacity write SetCapacity;
     property Items[Index: Integer]: Pointer read GetItem; default;
@@ -64,19 +72,19 @@ type
     function AddressOf(Index: Integer): Pointer; override;
     function GetCapacity: Integer; override;
     procedure SetCapacity(Value: Integer); override;
-    procedure SetCount(Value: Integer); override;
+    function AddItem(Item: Pointer): Integer; override;
+    procedure Deref(Item: Pointer); override;
     { Remove without calling Dropped. }
     function Release(Index: Integer): T;
     { Move the original item at First + Order[I] to First + I. }
     procedure Rearrange(First: Integer; const Order: array of Integer);
   public
+    constructor Create;
     function Add(const Item: T): Integer;
     procedure AddList(Source: TFPGCustomList);
     procedure Assign(Source: TFPGCustomList);
     procedure Insert(Index: Integer; const Item: T);
-    procedure Delete(Index: Integer); override;
     procedure Exchange(A, B: Integer); override;
-    procedure Move(CurIndex, NewIndex: Integer); override;
     function Extract(const Item: T): T;
     function IndexOf(const Item: T): Integer;
     function Remove(const Item: T): Integer;
@@ -151,6 +159,7 @@ type
     procedure InsertKeyData(Index: Integer; const Key: TKey; const Data: TData);
     procedure Clear;
     procedure Delete(Index: Integer);
+    procedure DeleteRange(First, Last: Integer);
     procedure Exchange(A, B: Integer);
     procedure Move(CurIndex, NewIndex: Integer);
     function Remove(const Key: TKey): Integer;
@@ -224,6 +233,81 @@ begin
   end
 end;
 
+procedure MoveItems(Items: Pointer; Size, Source, Dest, Count: NativeInt); external name 'ps_move_items';
+
+constructor TFPSList.Create(AItemSize: Integer);
+begin
+  if AItemSize < 1 then Error('Invalid item size %d', AItemSize);
+  FItemSize := AItemSize
+end;
+function TFPSList.AddressOf(Index: Integer): Pointer;
+begin Result := @FBytes[SizeInt(Index) * FItemSize] end;
+function TFPSList.GetCapacity: Integer;
+begin Result := Length(FBytes) div FItemSize end;
+procedure TFPSList.SetCapacity(Value: Integer);
+begin
+  if (Value < FCount) or (Value > MaxListSize) then Error('A list cannot have the capacity %d',Value);
+  SetLength(FBytes, SizeInt(Value) * FItemSize)
+end;
+function TFPSList.AddItem(Item: Pointer): Integer;
+var Old: array of Byte;
+begin
+  Result := FCount;
+  if FCount = Capacity then begin
+    Old := FBytes; // Item may point into the old buffer.
+    SetCapacity(FCount + FCount div 2 + 4)
+  end;
+  System.Move(Item^, AddressOf(FCount)^, FItemSize);
+  Inc(FCount)
+end;
+function TFPSList.Add(Item: Pointer): Integer;
+begin Result := AddItem(Item) end;
+procedure TFPSList.Deref(Item: Pointer);
+begin FillChar(Item^, FItemSize, 0) end;
+procedure TFPSList.Deref(First, Last: Integer);
+var I: Integer;
+begin
+  for I := First to Last do Deref(AddressOf(I))
+end;
+procedure TFPSList.SetCount(Value: Integer);
+var Old: Integer;
+begin
+  if (Value < 0) or (Value > MaxListSize) then Error('A list cannot have %d items',Value);
+  if (Value > FCount) and (Value > Capacity) then SetCapacity(Value);
+  Old := FCount;
+  FCount := Value;
+  if Value < Old then Deref(Value, Old - 1)
+end;
+procedure TFPSList.DeleteRange(First, Last: Integer);
+var N: Integer;
+begin
+  CheckIndex(First);
+  CheckIndex(Last);
+  if First > Last then Exit;
+  N := Last - First + 1;
+  MoveItems(AddressOf(0), FItemSize, First, FCount - N, N);
+  SetCount(FCount - N)
+end;
+procedure TFPSList.Delete(Index: Integer);
+begin DeleteRange(Index, Index) end;
+procedure TFPSList.Move(CurIndex, NewIndex: Integer);
+begin
+  CheckIndex(CurIndex);
+  CheckIndex(NewIndex);
+  MoveItems(AddressOf(0), FItemSize, CurIndex, NewIndex, 1)
+end;
+procedure TFPSList.Exchange(A, B: Integer);
+var Left, Right: PByte; Temp: Byte; I: Integer;
+begin
+  Left := GetItem(A);
+  Right := GetItem(B);
+  for I := 0 to FItemSize - 1 do begin
+    Temp := Left[I];
+    Left[I] := Right[I];
+    Right[I] := Temp
+  end
+end;
+
 class procedure TFPSList.Error(const Msg: string; Data: PtrInt);
 begin raise EListError.CreateFmt(Msg,[Data]) end;
 procedure TFPSList.CheckIndex(Index: Integer);
@@ -270,18 +354,14 @@ begin
   if (Value < FCount) or (Value > MaxListSize) then Error('A list cannot have the capacity %d',Value);
   SetLength(FItems,Value)
 end;
-procedure TFPGCustomList.SetCount(Value: Integer);
-var I, Old: Integer; Item: T;
+constructor TFPGCustomList.Create;
+begin inherited Create(SizeOf(T)) end;
+function TFPGCustomList.AddItem(Item: Pointer): Integer;
+begin Result := Add(TTypeList(Item)^) end;
+procedure TFPGCustomList.Deref(Item: Pointer);
 begin
-  if (Value < 0) or (Value > MaxListSize) then Error('A list cannot have %d items',Value);
-  if Value > Length(FItems) then SetLength(FItems,Value);
-  Old := FCount;
-  FCount := Value;
-  for I := Value to Old-1 do begin
-    Item := FItems[I];
-    FItems[I] := Default(T);
-    Dropped(Item)
-  end
+  Dropped(TTypeList(Item)^);
+  TTypeList(Item)^ := Default(T)
 end;
 function TFPGCustomList.Get(Index: Integer): T;
 begin
@@ -295,7 +375,7 @@ begin
   Old := FItems[Index];
   FItems[Index] := Item;
   Taken(FItems[Index]);
-  Dropped(Old)
+  Deref(@Old)
 end;
 function TFPGCustomList.GetList: PTypeList;
 begin Result := PTypeList(@FItems) end;
@@ -308,7 +388,7 @@ begin Put(0,Item) end;
 procedure TFPGCustomList.SetLast(const Item: T);
 begin Put(FCount-1,Item) end;
 procedure TFPGCustomList.Insert(Index: Integer; const Item: T);
-var I, Room: Integer; Value: T;
+var Room: Integer; Value: T;
 begin
   if (Index < 0) or (Index > FCount) then Error('There is no list item %d',Index);
   Value := Item; { Item may alias an element invalidated by insertion }
@@ -317,7 +397,7 @@ begin
     if (Room > MaxListSize) and (FCount < MaxListSize) then Room := MaxListSize;
     SetCapacity(Room)
   end;
-  for I := FCount downto Index+1 do FItems[I] := FItems[I-1];
+  if Index < FCount then MoveItems(Pointer(FItems), SizeOf(T), FCount, Index, 1);
   FItems[Index] := Value;
   Inc(FCount);
   Taken(Value)
@@ -340,16 +420,12 @@ begin
   AddList(Source)
 end;
 function TFPGCustomList.Release(Index: Integer): T;
-var I: Integer;
 begin
-  CheckIndex(Index);
-  Result := FItems[Index];
+  Move(Index, FCount-1);
   Dec(FCount);
-  for I := Index to FCount-1 do FItems[I] := FItems[I+1];
+  Result := FItems[FCount];
   FItems[FCount] := Default(T)
 end;
-procedure TFPGCustomList.Delete(Index: Integer);
-begin Dropped(Release(Index)) end;
 procedure TFPGCustomList.Exchange(A, B: Integer);
 var Item: T;
 begin
@@ -359,23 +435,9 @@ begin
   FItems[A] := FItems[B];
   FItems[B] := Item
 end;
-procedure TFPGCustomList.Move(CurIndex, NewIndex: Integer);
-var Item: T; Step: Integer;
-begin
-  CheckIndex(CurIndex);
-  CheckIndex(NewIndex);
-  Item := FItems[CurIndex];
-  if NewIndex > CurIndex then Step := 1 else Step := -1;
-  while CurIndex <> NewIndex do begin
-    FItems[CurIndex] := FItems[CurIndex+Step];
-    Inc(CurIndex,Step)
-  end;
-  FItems[NewIndex] := Item
-end;
 function TFPGCustomList.IndexOf(const Item: T): Integer;
 var I: Integer;
 begin
-  { Records only need to define <>. }
   for I := 0 to FCount-1 do if not (FItems[I] <> Item) then Exit(I);
   Result := -1
 end;
@@ -428,7 +490,7 @@ function TFPGCustomList.GetEnumerator: TEnumerator;
 begin Result := TEnumerator.Create(Self) end;
 
 constructor TFPGObjectList.Create(AFreeObjects: Boolean);
-begin FFreeObjects := AFreeObjects end;
+begin inherited Create; FFreeObjects := AFreeObjects end;
 procedure TFPGObjectList.Dropped(const Item: T);
 begin if FFreeObjects then Item.Free end;
 procedure TFPGInterfacedObjectList.Taken(const Item: T);
@@ -563,6 +625,11 @@ procedure TFPGCustomMap.Delete(Index: Integer);
 begin
   FKeys.Delete(Index);
   FValues.Delete(Index)
+end;
+procedure TFPGCustomMap.DeleteRange(First, Last: Integer);
+begin
+  FKeys.DeleteRange(First, Last);
+  FValues.DeleteRange(First, Last)
 end;
 procedure TFPGCustomMap.Exchange(A, B: Integer);
 begin
