@@ -1,6 +1,17 @@
 import subprocess
 
-from separate_support import check
+from separate_support import arm64, check, launch, only
+
+
+@only(arm64)
+def test_stack_tail_calls(compiler, work):
+    # Require a tail call even when the last two stack arguments change places.
+    args = [compiler, "-O3", "-Werror=musttail", "forward.c"]
+    subprocess.run([*args, "-o", "whole"], cwd=work, check=True)
+    launch(work, "whole", (0, "", ""))
+    subprocess.run([*args, "--separate", "-c", "-o", "unit.o"], cwd=work, check=True)
+    subprocess.run([compiler, "--separate", "unit.o", "-o", "linked"], cwd=work, check=True)
+    launch(work, "linked", (0, "", ""))
 
 
 def test_record_abi(compiler, work):
