@@ -450,14 +450,19 @@ static Vec<Expr> arguments(Parser& p, StringView close, Expr* callee = nullptr) 
                 a.use = 0;
             }
         }
-        bool write = intrinsic && (sym->name == "write" || sym->name == "writeln");
+        bool write = intrinsic && (sym->name == "write" || sym->name == "writeln" ||
+                                   (sym->name == "writestr" && !args.empty()));
         if (write && a.type->kind == Kind::Proc && !a.is_type)
             a = p.call(std::move(a), {});
         if (p.is(":")) {
             if (!write && !(intrinsic && sym->name == "str" && args.empty()))
-                p.fail("formatting is only allowed in Write, WriteLn and the first argument of Str");
+                p.fail("formatting is only allowed in Write, WriteLn, WriteStr and the first argument of Str");
             if (write && args.empty() && a.type->file())
                 p.fail("a file argument cannot have a field width");
+            // Untyped text constants use their UTF-16 length for a field width.
+            if (write && a.literal && !a.typed_text && a.type->str() &&
+                std::ranges::any_of(a.text, [](char c) { return u8(c) >= 128; }))
+                a = p.convert(std::move(a), p.b.wide);
             auto qualifier = [&](const char* name) {
                 p.expect(":");
                 At at = p.pos;

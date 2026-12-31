@@ -61,6 +61,44 @@ end.
 """, "[  2.00]123\n[  2.00]4321\n[  2.00]\n")
 
 
+def test_write_str(compiler, work):
+    source = """
+program OutStr;
+{$mode objfpc}{$H+}{$codepage utf8}
+uses cwstring;
+type TColor = (red, Green, Blue);
+var Wide: UnicodeString; Dest: string; Col: TColor; T: string[6]; Trace: integer; A: array[0..1] of string;
+function Step(I,V:Integer): Integer;
+begin Trace := Trace*10+I; Result := V end;
+function Number: Double;
+begin Result := Step(2,7) end;
+function Mutate: Integer;
+begin Dest := 'new'; Result := Step(5,3) end;
+begin
+  Dest := 'old'; Col := Green;
+  System.WriteStr(Dest, '[', Dest, '][', Col:8, '][', 42:5, '][', 2.5:5:2,']',False);
+  Writeln(Dest);
+  WriteStr(T, 'abc',42,'zdef'); Writeln('[',T,']');
+  WriteStr(A[Step(1,1)], Number:Step(3,5):Step(4,2), Mutate);
+  Writeln('[',A[1],'] ',Trace);
+  Dest := 'old'; WriteStr(Dest, 'A', Dest, Mutate, Dest, 'B');
+  Writeln(Dest);
+  Wide := 'Ω'; WriteStr(Wide,Wide:3,'|',#$3B2:3);
+  Writeln('[',Wide,']');
+  Writeln('[','Ω':3,']')
+end.
+"""
+    expected = """[old][Green   ][   42][ 2.50]FALSE
+[abc42z]
+[ 7.003] 12345
+Aold3newB
+[  Ω|  β]
+[  Ω]
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, expected, flags=flags)
+
+
 def test_intrinsic_values(compiler, work):
     check(compiler, work, """
 program Values;
@@ -91,6 +129,8 @@ def test_intrinsic_argument_diagnostics(compiler, work):
         ("DumpExceptionBacktrace(I)", "I", "'dumpexceptionbacktrace' requires a text file variable"),
         ("ReadLn(I:3)", ":", "formatting is only allowed"),
         ("Str(1, S:3)", ":", "formatting is only allowed"),
+        ("WriteStr(S:3, 1)", ":", "formatting is only allowed"),
+        ("WriteStr(I, 1)", "I", "WriteStr requires a string destination"),
         ("Call(5:12)", ":", "formatting is only allowed"),
         ("I := Succ(2:2)", ":", "formatting is only allowed"),
         ("I := Integer(2:4)", ":", "formatting is only allowed"),

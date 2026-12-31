@@ -341,9 +341,9 @@ PS_RTL void ps_dump_exception(PsFile& file) {
     ps_put(file, text, n, false);
     ps_end_write(file, true, false);
 }
-PS_RTL PsStr ps_pad(const PsStr& s, int width) {
+template<class C> PsText<C> ps_pad(const PsText<C>& s, int width) {
     if (s.size() >= width) return s;
-    return ps_repeat(' ', width - s.size()) + s;
+    return ps_repeat(C(' '), width - s.size()) + s;
 }
 PS_RTL PsStr ps_fmt_enum(int64_t value, int width, std::initializer_list<PsEnumName> names) {
     for (auto item : names) if (item.value == value) {

@@ -121,11 +121,10 @@ static Code format(Parser& p, const Expr& e, Steps& steps, Code& width, bool str
     if (t->kind == Kind::Int)
         return t->uns ? cpp::compute("ps_uint_to_str", {x}) : cpp::compute("ps_int_to_str", {x});
     if (str) error(*at, "Str requires a number, Boolean or enumeration");
-    if (t->kind == Kind::Char) {
-        return cpp::compute("PsStr", {t->wide ? cpp::compute("PsWide", {x}) : x});
-    }
-    if (t->str()) return cpp::compute("PsStr", {x});
-    if (t == p.b.variant || t->characters()) return p.convert(Expr(t, x), p.b.str).code;
+    if (t->kind == Kind::Char || t->str())
+        return t->wide ? cpp::compute("PsWide", {x}) : cpp::compute("PsStr", {x});
+    if (t == p.b.variant || t->characters())
+        return p.convert(Expr(t, x), t->wide_text() ? p.b.wide : p.b.str).code;
     error(*at, "cannot write value of type '" + display_type(t) + "'");
 }
 
@@ -148,6 +147,12 @@ static Code io(Parser& p, const String& name, const Vec<Expr>& args, Code ck) {
             Code width = nullptr;
             Steps operands;
             Code text = format(p, e, operands, width);
+            if (t->wide_text()) {
+                // A wide field occupies UTF-16 code units before output encoding.
+                if (e.rest->format) text = cpp::compute("ps_pad", {text, width});
+                text = cpp::compute("PsStr", {text});
+                width = cpp::number(cpp::literal_int, 0);
+            }
             run(cpp::order(operands, cpp::call("ps_write", {file, text, width, ck})));
         } else {
             At at = e.origin ? e.origin : p.pos;
@@ -327,14 +332,30 @@ Expr Builtin::random() {
 }
 
 Expr Builtin::str() {
-    if (!args[1].type->str()) error(site(1), "Str requires a string destination");
-    Code dst = var(1), width = nullptr;
+    bool is_str = name == "str";
+    usize dest = is_str ? 1 : 0;
+    Type* out = args[dest].type;
+    if (!out->str()) error(site(dest), is_str ? "Str requires a string destination" : "WriteStr requires a string destination");
+    Code dst = var(dest), text = nullptr;
+    for (usize i = 0; i < n; ++i) {
+        if (i == dest) continue;
+        const Expr& e = args[i];
+        Steps operands;
+        Code width;
+        Code part = intr::format(p, e, operands, width, is_str);
+        if (e.rest->format) part = cpp::compute("ps_pad", {part, width});
+        if (e.type->wide_text() != out->wide)
+            part = out->wide ? cpp::compute("PsWide", {part}) : cpp::compute("PsStr", {part});
+        part = cpp::order(operands, part);
+        // Emit fields from left to right, then assign once. A field can read the destination.
+        text = text ? cpp::join(cpp::slot(text), cpp::slot(part), out->wide) : part;
+    }
     Steps steps;
-    if (args[1].acts()) steps.push_back(dst = p.operand(args[1], dst, SlotFlag::Always | SlotFlag::Reference));
-    Code text = intr::format(p, a, steps, width, true);
-    text = cpp::make(args[1].type, {cpp::compute("ps_pad", {text, width})});
-    return action(cpp::order(steps, args[1].type->kind == Kind::ShortString ? cpp::call("ps_store_short", {dst, text})
-                                                                              : cpp::splice(Level::Assign, {dst, "=", text})));
+    if (dst->op != Op::Name && (args[dest].acts() || cpp::acts(text)))
+        steps.push_back(dst = p.operand(args[dest], dst, SlotFlag::Always | SlotFlag::Reference));
+    Code store = out->kind == Kind::ShortString ? cpp::call("ps_store_short", {dst, cpp::make(out, {text})})
+                                                : cpp::splice(Level::Assign, {dst, "=", text});
+    return action(cpp::order(steps, store));
 }
 
 Expr Builtin::val() {
@@ -929,6 +950,7 @@ static const UnorderedMap<StringView, BuiltinEntry>& builtins() {
         {"getfpcheapstatus", {0, 0, PS_CALL(heap_status)}},
         {"random", {0, 1, PS_CALL(random)}},
         {"str", {2, 2, PS_CALL(str), {.writes = 2}}},
+        {"writestr", {2, any, PS_CALL(str), first}},
         {"val", {2, 3, PS_CALL(val), {.writes = 6}}},
         {"close", {1, 1, PS_CALL(close)}},
         {"closefile", {1, 1, PS_CALL(close)}},
