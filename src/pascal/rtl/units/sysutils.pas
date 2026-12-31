@@ -465,6 +465,8 @@ function WrapText(const Line,BreakStr: string; const BreakChars: TSysCharSet; Ma
 function WrapText(const Line: string; MaxCol: Integer = 78): string; overload;
 function BytesOf(const S: AnsiString): TBytes; overload;
 function BytesOf(C: AnsiChar): TBytes; overload;
+function BytesOf(const S: UnicodeString): TBytes; overload;
+function BytesOf(C: WideChar): TBytes; overload;
 function StringOf(const B: TBytes): AnsiString;
 function WideBytesOf(const S: UnicodeString): TBytes;
 function WideStringOf(const B: TBytes): UnicodeString;
@@ -494,9 +496,13 @@ function StrUpper(P: PAnsiChar): PAnsiChar;
 function StrLower(P: PAnsiChar): PAnsiChar;
 { StrAlloc stores the buffer size immediately before the returned pointer. }
 function StrAlloc(Size: Cardinal): PAnsiChar;
-function StrBufSize(P: PAnsiChar): Cardinal;
-function StrNew(P: PAnsiChar): PAnsiChar;
-procedure StrDispose(P: PAnsiChar);
+function WideStrAlloc(Size: Cardinal): PWideChar;
+function StrBufSize(P: PAnsiChar): Cardinal; overload;
+function StrBufSize(P: PWideChar): Cardinal; overload;
+function StrNew(P: PAnsiChar): PAnsiChar; overload;
+function StrNew(P: PWideChar): PWideChar; overload;
+procedure StrDispose(P: PAnsiChar); overload;
+procedure StrDispose(P: PWideChar); overload;
 function StrPLCopy(Dest: PAnsiChar; const S: string; MaxLen: SizeInt): PAnsiChar; external name 'ps_strplcopy';
 function StrPas(P: PAnsiChar): AnsiString; overload;
 function StrPas(P: PWideChar): UnicodeString; overload;
@@ -1633,6 +1639,10 @@ begin
   SetLength(Result,1);
   Result[0] := Ord(C)
 end;
+function BytesOf(const S: UnicodeString): TBytes;
+begin Result := BytesOf(AnsiString(S)) end;
+function BytesOf(C: WideChar): TBytes;
+begin Result := BytesOf(UnicodeString(C)) end;
 function StringOf(const B: TBytes): AnsiString;
 begin
   SetLength(Result,Length(B));
@@ -1717,6 +1727,13 @@ begin
   PCardinal(Result)^ := Size;
   Inc(Result,SizeOf(Cardinal))
 end;
+function WideStrAlloc(Size: Cardinal): PWideChar;
+begin
+  if Size > High(Cardinal) div SizeOf(WideChar) then raise EOutOfMemory.Create('String too long');
+  Result := PWideChar(StrAlloc(Size*SizeOf(WideChar)))
+end;
+function StrBufSize(P: PWideChar): Cardinal;
+begin Result := StrBufSize(PAnsiChar(P)) end;
 function StrBufSize(P: PAnsiChar): Cardinal;
 begin if P = nil then Result := 0 else Result := PCardinal(P-SizeOf(Cardinal))^ end;
 function StrNew(P: PAnsiChar): PAnsiChar;
@@ -1724,6 +1741,13 @@ begin
   Result := nil;
   if P <> nil then Result := StrCopy(StrAlloc(StrLen(P)+1),P)
 end;
+function StrNew(P: PWideChar): PWideChar;
+begin
+  Result := nil;
+  if P <> nil then Result := StrCopy(WideStrAlloc(StrLen(P)+1),P)
+end;
+procedure StrDispose(P: PWideChar);
+begin StrDispose(PAnsiChar(P)) end;
 procedure StrDispose(P: PAnsiChar);
 begin if P <> nil then FreeMem(P-SizeOf(Cardinal)) end;
 function SameText(const A,B: string): Boolean;

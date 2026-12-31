@@ -95,6 +95,35 @@ begin S := 'abc'; WriteLn(S.Split('!')) end.
 """)
 
 
+def test_wide_buffers(compiler, work):
+    check(compiler, work, """
+program WideBuffer;
+{$mode objfpc}{$H+}
+uses SysUtils;
+procedure See(B:TBytes);
+var I: Integer;
+begin
+  Write(Length(B),' ');
+  for I:=0 to High(B) do Write(IntToHex(B[I],2));
+  WriteLn
+end;
+var P:PWideChar; S:UnicodeString;
+begin
+  S := 'A'#$03B1;
+  See(BytesOf(S));
+  See(BytesOf(S[2]));
+  See(WideBytesOf(S));
+  P := WideStrAlloc(4);
+  StrCopy(P,PWideChar(S));
+  WriteLn(StrBufSize(P),' ',Ord(P[1]),' ',StrLen(P));
+  StrDispose(P);
+  P := StrNew(PWideChar(S));
+  WriteLn(StrBufSize(P),' ',Ord(P[2]));
+  StrDispose(P)
+end.
+""", "3 41CEB1\n2 CEB1\n4 4100B103\n8 945 2\n6 0\n")
+
+
 def test_sysutils_slices(compiler, work):
     check(compiler, work, """
 program Slices;
