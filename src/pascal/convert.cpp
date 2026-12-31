@@ -697,15 +697,20 @@ static bool plain_record(const Type* t) {
 }
 
 Expr Parser::initialize(Type* t) {
-    if (t->kind == Kind::Array && take("(")) {
+    bool dynamic = t->kind == Kind::Dynamic;
+    bool brackets = dynamic && pos->mode.delphi;
+    if ((dynamic || t->kind == Kind::Array) && take(brackets ? "[" : "(")) {
+        const char* close = brackets ? "]" : ")";
         Vec<Code> items;
-        i64 n = 0;
-        do {
-            if (++n > t->high - t->low + 1) fail("too many elements in array initializer");
+        u64 count = u64(t->high) - u64(t->low) + 1;
+        while (!is(close)) {
+            if (!dynamic && items.size() == count) fail("too many elements in array initializer");
             items.push_back(initialize(t->base).code);
-        } while (take(",") && !is(")"));
-        expect(")");
-        if (n != t->high - t->low + 1) fail("incomplete array initializer");
+            if (!take(",")) break;
+        }
+        expect(close);
+        if (dynamic) return Expr(t, cpp::braces(t, items));
+        if (items.size() != count) fail("incomplete array initializer");
         return Expr(t, cpp::braces(t, {cpp::list(items)}));
     }
     if (t->kind == Kind::Record && take("(")) {

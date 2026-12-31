@@ -356,6 +356,54 @@ end.
 """, "42 0 FALSE\n1 0 255\n")
 
 
+def test_dynamic_array_initializers(compiler, work):
+    check(compiler, work, """
+program Tables;
+{$mode objfpc}{$H+}
+type
+  TEntry = record Name: string; Values: array of Byte end;
+  TGrid = array of array of Integer;
+const
+  Entries: array of TEntry = ((Name: 'left'; Values: (4,2)), (Name: 'right'; Values: ()));
+var
+  Empty: TGrid = ();
+  Row: TGrid = (());
+  Grid: TGrid = ((7), (), (8,9));
+procedure Run;
+var Names: array of string = ('first', 'second');
+begin
+  WriteLn(Length(Names), ' ', Names[0]);
+  SetLength(Names, 3);
+  Names[0] := 'changed'
+end;
+begin
+  WriteLn(Length(Empty), ' ', Length(Row), ' ', Length(Row[0]));
+  WriteLn(Grid[0][0], ' ', Length(Grid[1]), ' ', Grid[2][1]);
+  WriteLn(Entries[0].Name, ' ', Entries[0].Values[1], ' ', Length(Entries[1].Values));
+  Run;
+  Run
+end.
+""", "0 1 0\n7 0 9\nleft 2 0\n2 first\n2 first\n")
+    check(compiler, work, """
+program Pairs;
+{$mode delphi}
+type TPair = record X, Y: Integer end;
+const Data: array of TPair = [(X: 2; Y: 3), (X: 4; Y: 5)];
+begin WriteLn(Data[0].Y + Data[1].X) end.
+""", "7\n")
+    reject(compiler, work, """
+program Bad;
+{$mode objfpc}
+const A: array of Integer = (1, 'abc');
+begin end.
+""", "incompatible types")
+    reject(compiler, work, """
+program Bad;
+const A: array[0..1] of Integer = (42);
+begin end.
+""", "incomplete array initializer")
+
+
 def test_default_arguments(compiler, work):
     check(compiler, work, """
 program Defaults;
