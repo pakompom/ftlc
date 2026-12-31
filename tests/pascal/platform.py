@@ -174,3 +174,23 @@ begin
   WriteLn(SizeOf(TTimeVal), ' ', SizeOf(Now.tv_sec), ' ', SizeOf(Now.tv_usec))
 end.
 """, "16 8 4\n" if macos else "16 8 8\n")
+
+
+def test_unix_stat(compiler, work):
+    (work / "link").symlink_to("data")
+    check(compiler, work, """
+program FileInfo;
+uses BaseUnix;
+var Info: Stat; Fd: Integer;
+begin
+  if (FpStat('missing', Info) <> -1) or (FpGetErrno = 0) then Halt(1);
+  if (FpStat('link', Info) <> 0) or not FpS_ISREG(Info.st_mode) then Halt(2);
+  WriteLn(Info.st_size, ' ', Info.st_nlink, ' ', Ord(Info.st_mtime > 0));
+  if (FpLStat(AnsiString('link'), Info) <> 0) or not FpS_ISLNK(Info.st_mode) then Halt(3);
+  WriteLn(Info.st_size, ' ', FpReadLink('link'));
+  if (FpStat(AnsiString('.'), Info) <> 0) or not FpS_ISDIR(Info.st_mode) then Halt(4);
+  Fd := FpOpen('data', O_RDONLY);
+  if (Fd < 0) or (FpFStat(Fd,Info) <> 0) or (Info.st_size <> 3) then Halt(5);
+  FpClose(Fd)
+end.
+""", "3 1 1\n4 data\n", files={"data": "xyz"})
