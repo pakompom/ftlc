@@ -423,3 +423,29 @@ begin
 end.
 """, "00FF 0010 00000101 123456789ABCDEF0\n18 52 13330 2018915346\n4660 22136 2014458966 13 2018915346\n"
      "2\n2\nEInOutError 2\n[   ]\nabc0\n579\n3\n4\n")
+
+
+def test_list_assign(compiler, work):
+    check(compiler, work, """
+{$mode objfpc}{$H+}
+uses Classes;
+var A, B, D: TList;
+    Op: TListAssignOp;
+procedure Dump;
+var I: Integer;
+begin
+  for I:=0 to D.Count-1 do Write(PtrUInt(D[I]));
+  WriteLn
+end;
+begin
+  A:=TList.Create; B:=TList.Create; D:=TList.Create;
+  A.Add(Pointer(1)); A.Add(Pointer(2)); A.Add(Pointer(2)); A.Add(Pointer(3)); A.Add(Pointer(1));
+  B.Add(Pointer(2)); B.Add(Pointer(4)); B.Add(Pointer(4)); B.Add(Pointer(1));
+  for Op:=Low(Op) to High(Op) do begin
+    Write(Ord(Op),' ');
+    D.Clear; D.Add(Pointer(7)); D.Assign(A,Op,B); Dump;
+    D.Assign(A); D.Assign(B,Op); Dump
+  end;
+  D.Free; B.Free; A.Free
+end.
+""", "0 2441\n2441\n1 1221\n1221\n2 122314\n122314\n3 344\n344\n4 3\n3\n5 44\n44\n")

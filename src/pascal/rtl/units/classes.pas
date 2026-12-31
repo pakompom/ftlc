@@ -51,6 +51,7 @@ type
   TNotifyEvent = procedure(Sender: TObject) of object;
   TThreadMethod = procedure of object;
   EListError = SysUtils.EListError;
+  TListAssignOp = (laCopy, laAnd, laOr, laXor, laSrcUnique, laDestUnique);
   TPointerList = array[0..268435454] of Pointer;
   PPointerList = ^TPointerList;
   TListSortCompare = function(Item1,Item2: Pointer): Integer;
@@ -86,6 +87,7 @@ type
     procedure Exchange(A,B: Integer);
     function First: Pointer;
     function Last: Pointer;
+    procedure Assign(ListA: TList; AOperator: TListAssignOp = laCopy; ListB: TList = nil);
     function GetEnumerator: TListEnumerator;
     property Capacity: Integer read GetCapacity write SetCapacity;
     property Count: Integer read FCount write SetCount;
@@ -872,6 +874,48 @@ function TList.First: Pointer;
 begin if FCount=0 then Result := nil else Result := FItems[0] end;
 function TList.Last: Pointer;
 begin if FCount=0 then Result := nil else Result := FItems[FCount-1] end;
+procedure TList.Assign(ListA: TList; AOperator: TListAssignOp; ListB: TList);
+var I,N: Integer; Temp: TList; Extra: array of Pointer;
+begin
+  if ListB <> nil then begin
+    if AOperator = laCopy then Assign(ListB)
+    else begin
+      // Neither input changes while the result is being built.
+      Temp := TList.Create;
+      try
+        Temp.Assign(ListA);
+        Temp.Assign(ListB,AOperator);
+        Assign(Temp)
+      finally
+        Temp.Free
+      end
+    end;
+    Exit
+  end;
+  case AOperator of
+    laCopy: begin
+      if Self = ListA then Exit;
+      Clear;
+      Capacity := ListA.Count;
+      for I := 0 to ListA.Count-1 do Add(ListA[I])
+    end;
+    laOr:
+      for I := 0 to ListA.Count-1 do
+        if IndexOf(ListA[I]) < 0 then Add(ListA[I]);
+    laAnd,laSrcUnique:
+      for I := Count-1 downto 0 do
+        if (ListA.IndexOf(FItems[I]) < 0) = (AOperator = laAnd) then Delete(I);
+    laXor,laDestUnique: begin
+      // Test membership before deleting any old items. Keep source duplicates.
+      SetLength(Extra,ListA.Count);
+      N := 0;
+      for I := 0 to ListA.Count-1 do
+        if IndexOf(ListA[I]) < 0 then begin Extra[N] := ListA[I]; Inc(N) end;
+      if AOperator = laXor then Assign(ListA,laSrcUnique) else Clear;
+      for I := 0 to N-1 do Add(Extra[I])
+    end
+  end
+end;
 function TList.GetEnumerator: TListEnumerator;
 begin
   Result := TListEnumerator.Create;
