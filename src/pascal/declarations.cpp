@@ -555,7 +555,7 @@ void constants(Parser& p, bool member) {
             sym->typed_const = true;
             sym->readonly = !id->mode.writable_const;
             if (p.is(";")) p.fail("expected constant initializer");
-            sym->init = p.initialize(t).code;
+            sym->init = p.initialize(t).code.assigned();
             if (member) static_storage(p, sym);
         } else {
             Expr value = p.constant_value();
@@ -594,19 +594,19 @@ void variables(Parser& p, bool threadvar, bool member) {
         if (p.take("=")) {
             if (threadvar) error(*ids.front(), "cannot initialize a thread variable");
             if (ids.size() != 1) error(*ids[1], "only one variable can have an initializer");
-            sym->init = p.initialize(t).code;
+            sym->init = p.initialize(t).code.assigned();
         } else if (!member && p.take("absolute")) {
             if (ids.size() != 1) error(*ids[1], "absolute requires a single variable");
             At target = p.pos;
             Expr e = p.expression();
             if (e.storage == sym) error(*target, "absolute variable cannot refer to itself");
-            String address;
-            if (e.lvalue && e.storage) address = "&(" + e.code + ")";
-            else if (e.constant && e.type->kind == Kind::Int) address = "(uintptr_t)(" + e.code + ")";
+            Code address;
+            if (e.lvalue && e.storage) address = cpp::address(e.code);
+            else if (e.constant && e.type->kind == Kind::Int) address = cpp::cast("uintptr_t", e.code);
             else error(*target, "expected a fixed storage location for absolute");
             sym->absolute = true;
             sym->absolute_target = e.storage;
-            sym->cpp = "(*(" + t->cpp + "*)" + address + ")";
+            sym->cpp = cpp::prefix('*', cpp::cast(t->cpp + "*", address)).primary();
         }
         while (hint(p)) {}
         p.expect(";");

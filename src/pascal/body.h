@@ -46,6 +46,7 @@ inline u8 transfer_bit(Op op) {
 
 void analyze(Statement& root, Routine* proc);
 bool accessor(const Statement& root, Routine* proc);
-String lower(const Statement& root);
+// Start at the given source position and leave it at the end of the text.
+String lower(const Statement& root, Routine* proc, Lines& lines);
 
 } // namespace Ftl::Pascal::body

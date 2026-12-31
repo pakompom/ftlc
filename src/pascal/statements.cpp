@@ -56,7 +56,7 @@ struct Binder {
         if (!value) return s;
         auto* old = p.uses_in_statement;
         p.uses_in_statement = &s.uses;
-        Expr target(type, s.symbol->cpp, true);
+        Expr target(type, Code(s.symbol->cpp), true);
         target.sym = target.storage = s.symbol;
         target.origin = name;
         s.assign(p.assignment(std::move(target), std::move(*value)));
@@ -127,7 +127,7 @@ struct Binder {
         Expr value = p.expression(0, t);
         p.expect(")");
         auto* result = p.proc->scope->local("result");
-        Expr cell(t, result->cpp, true);
+        Expr cell(t, Code(result->cpp), true);
         cell.sym = cell.storage = result;
         cell.origin = s.at;
         s.assign(p.assignment(std::move(cell), std::move(value)));
@@ -147,10 +147,10 @@ struct Binder {
 
     String retain(Expr& value, bool ref, bool write = false) {
         String prefix;
-        if (value.borrow) {
+        if (value.rest->borrow) {
             value.code = p.capture(prefix, value, value.type, write ? value.target() : value.code, ref);
-            value.write.clear();
-            value.borrow.reset();
+            value.rest.edit().write.clear();
+            value.rest.edit().borrow.reset();
         }
         return prefix;
     }
@@ -169,7 +169,7 @@ struct Binder {
         };
         s.op = Op::Enumerator;
         s.temp = p.fresh("ps_seq");
-        Expr init = member(Expr(values.type, s.temp, true), "getenumerator");
+        Expr init = member(Expr(values.type, Code(s.temp), true), "getenumerator");
         if (!init.type || (init.type->kind != Kind::Class && init.type->kind != Kind::Record && init.type->kind != Kind::Interface))
             error(*at, "GetEnumerator must return an object, record or interface");
         Expr cursor(init.type, s.temp + "_iter", true);
@@ -213,12 +213,12 @@ struct Binder {
         q.binding_limit = p.binding_limit;
         // Construct an array for nonordinal elements. The temporary owns its
         // managed elements, while fixed array variables are borrowed.
-        if (t == p.b.set && values.set_element == p.b.untyped && !values.items.empty()) {
-            Type* item_type = target(p.c.value_type(values.items[0])).type;
-            t = p.c.array(Kind::Array, item_type, 0, i64(values.items.size()) - 1);
+        if (t == p.b.set && values.set_element == p.b.untyped && !values.rest->items.empty()) {
+            Type* item_type = target(p.c.value_type(values.rest->items[0])).type;
+            t = p.c.array(Kind::Array, item_type, 0, i64(values.rest->items.size()) - 1);
             String items;
-            for (auto& item : values.items) items += q.convert(std::move(item), item_type).code + ",";
-            values = Expr(t, t->cpp + "{{" + items + "}}");
+            for (auto& item : values.rest.edit().items) items += q.convert(std::move(item), item_type).code.text + ",";
+            values = Expr(t, cpp::call(t->cpp + "{{" + items + "}}"));
         }
         s.op = Op::Elements;
         s.temp = p.fresh("ps_seq");
@@ -255,7 +255,7 @@ struct Binder {
                     s.parts.push_back(variable(name, type ? type : element, nullptr));
                 }
                 Symbol* sym = s.parts[0].symbol;
-                Expr var(sym->type, sym->cpp, true);
+                Expr var(sym->type, Code(sym->cpp), true);
                 var.sym = var.storage = sym;
                 var.origin = name;
                 return var;
@@ -339,7 +339,7 @@ struct Binder {
                            && e.type->kind != Kind::Interface))
                 error(*at, "expected a record or object after 'with'");
             String local = s.temp + "_" + std::to_string(s.args.size());
-            p.withs.push_back({p.scope, Expr(e.type, local, true)});
+            p.withs.push_back({p.scope, Expr(e.type, Code(local), true)});
             p.withs.back().value.readonly = e.readonly;
             p.withs.back().value.is_type = e.is_type;
             s.preparations.push_back(retain(e, e.lvalue && e.type->kind == Kind::Record));
@@ -428,7 +428,7 @@ struct Binder {
             Token op = *p.next();
             op.word = p.c.scanner.words.literal(StringView(op.text()).substr(0, 1));
             s.temp = p.fresh();
-            Expr target(lhs.type, s.temp, true);
+            Expr target(lhs.type, Code(s.temp), true);
             Expr value = p.binary(&op, target, p.expression());
             p.access(lhs, Access::Update);
             s.preparations.push_back(retain(lhs, true, true));
@@ -506,7 +506,7 @@ struct Binder {
 String Parser::statement_list() {
     auto root = body::Binder{*this}.list();
     body::analyze(root, proc);
-    return body::lower(root);
+    return body::lower(root, proc, lines);
 }
 
 String Parser::routine_body() {
@@ -516,7 +516,8 @@ String Parser::routine_body() {
     body::analyze(root, proc);
     if (c.import_accessors && proc && proc->held.empty() && c.inline_uses && c.inline_uses->empty())
         proc->accessor_body = body::accessor(root, proc);
-    return body::lower(root);
+    lines = {begin->file, u32(begin->line)};
+    return body::lower(root, proc, lines);
 }
 
 } // namespace Ftl::Pascal

@@ -558,3 +558,89 @@ end.
     for flags in ((), ("--separate",)):
         check(compiler, work, source,
               "big\nbig\n7 TRUE FALSE 8\nalive\nfree 7\nhello\nfree both\ndone\n", flags=flags)
+
+
+def test_dispatch_with_class_arguments(compiler, work):
+    # Overrides take narrower class types and records through the same slot.
+    source = """
+program Dispatch;
+{$mode objfpc}
+type
+  TSize = record W, H: Integer; Name: AnsiString end;
+  TNode = class Tag: Integer; constructor Create(T: Integer); end;
+  TLeaf = class(TNode) end;
+  IScale = interface ['{5A1C5E0C-7F43-4C0B-9C6A-0D3E3D3F1A01}']
+    function Scale(N: TNode; S: TSize; var Total: Integer): TNode;
+  end;
+  TBase = class(TInterfacedObject, IScale)
+    function Scale(N: TNode; S: TSize; var Total: Integer): TNode; virtual;
+    class function Make(N: TNode): TNode; virtual;
+  end;
+  TChild = class(TBase)
+    function Scale(N: TNode; S: TSize; var Total: Integer): TNode; override;
+    class function Make(N: TNode): TNode; override;
+  end;
+  TKind = class of TBase;
+constructor TNode.Create(T: Integer); begin Tag := T end;
+function TBase.Scale(N: TNode; S: TSize; var Total: Integer): TNode;
+begin
+  S.Name := S.Name + '!';
+  Total := Total + S.W * S.H; N.Tag := N.Tag + Length(S.Name); Result := N
+end;
+class function TBase.Make(N: TNode): TNode; begin Result := N end;
+function TChild.Scale(N: TNode; S: TSize; var Total: Integer): TNode;
+begin Total := -Total; Result := inherited Scale(N, S, Total) end;
+class function TChild.Make(N: TNode): TNode;
+begin if N = nil then Result := TLeaf.Create(7) else Result := N end;
+var B: TBase; I: IScale; K: TKind; N, M: TNode; S: TSize; T: Integer;
+begin
+  S.W := 3; S.H := 4; S.Name := 'ab'; T := 5;
+  B := TChild.Create; I := B; K := TChild;
+  N := K.Make(nil);
+  M := B.Scale(N, S, T);
+  Writeln(M is TLeaf, ' ', M.Tag, ' ', T, ' ', S.Name);
+  M := I.Scale(K.Make(N), S, T);
+  Writeln(M = N, ' ', M.Tag, ' ', T, ' ', S.Name);
+  N.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "TRUE 10 7 ab\nTRUE 13 5 ab\n", flags=flags)
+
+
+def test_dispatch_record_lifetime(compiler, work):
+    # One interface variable, two fields and one by-value copy of each field.
+    # Moving a second copy of TItem would also run Initialize and Finalize.
+    source = """
+program DispatchRecords;
+{$mode objfpc}{$modeswitch advancedrecords}
+type
+  TPair = record Left, Right: IInterface end;
+  TItem = record
+    N: Integer;
+    class operator Initialize(var R: TItem);
+    class operator Finalize(var R: TItem);
+  end;
+  IProbe = interface
+    procedure Check(P: TPair);
+  end;
+  TProbe = class(TInterfacedObject, IProbe)
+    constructor Create(R: TItem); virtual;
+    procedure Check(P: TPair); virtual;
+    class procedure Show(R: TItem); virtual;
+  end;
+class operator TItem.Initialize(var R: TItem); begin R.N := 7; Writeln('init') end;
+class operator TItem.Finalize(var R: TItem); begin Writeln('finish') end;
+constructor TProbe.Create(R: TItem); begin Writeln(R.N) end;
+procedure TProbe.Check(P: TPair); begin Writeln(RefCount) end;
+class procedure TProbe.Show(R: TItem); begin Writeln(R.N) end;
+procedure Run;
+var A: TProbe; I: IProbe; P: TPair; R: TItem;
+begin
+  A := TProbe.Create(R); I := A; P.Left := I; P.Right := I;
+  A.Check(P); I.Check(P); A.Show(R)
+end;
+begin Run end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "init\n7\nfinish\n5\n5\n7\nfinish\nfinish\n", flags=flags)

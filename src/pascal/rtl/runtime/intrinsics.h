@@ -110,7 +110,7 @@ PS_RTL intptr_t ps_compare_byte(const void* a, const void* b, intptr_t count) {
     int result = count > 0 ? memcmp(a, b, size_t(count)) : 0;
     return (result > 0) - (result < 0);
 }
-PS_RTL int ps_free_mem(void* p, intptr_t size = 0) { ps_dealloc(p); return 0; }
+PS_RTL int64_t ps_free_mem(void* p, intptr_t size = 0) { ps_dealloc(p); return 0; }
 template<class T> T* ps_realloc(T*& p, intptr_t bytes) {
     if (bytes <= 0) { ps_dealloc(p); p = nullptr; }
     else {

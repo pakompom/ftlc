@@ -5,6 +5,18 @@ from pascal.support import check
 from separate_support import macos, only
 
 
+def test_variadic_conversion(compiler, work):
+    check(compiler, work, """
+program Varargs;
+function Print(Fmt: PChar): LongInt; cdecl; varargs; external name 'printf';
+var N: LongInt;
+begin
+  N := 258;
+  Print('%d'#10, Byte(N))
+end.
+""", "2\n")
+
+
 @only(shutil.which("c++"))
 def test_host_cpp(compiler, work):
     # Compile emitted text against the host headers and C++ runtime.

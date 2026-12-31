@@ -115,7 +115,7 @@ generic::Instance* Compiler::instantiate(Generic* declaration, Vec<generic::Argu
     instance->declaration = declaration;
     instance->arguments = std::move(arguments);
     String key;
-    for (const auto& argument : instance->arguments) key += type_key(argument.type) + "=" + argument.value.code + ";";
+    for (const auto& argument : instance->arguments) key += type_key(argument.type) + "=" + argument.value.code.text + ";";
     char suffix[24];
     std::snprintf(suffix, sizeof suffix, "_%016llx_", (unsigned long long)Words::hash(key));
     instance->names.prefix = declaration->binding->type->tag + suffix;
@@ -363,7 +363,7 @@ Expr Parser::specialized_routine(Symbol* first, At at) {
 }
 
 Expr Parser::overload_set(Vec<Symbol*> found, At at) {
-    Expr e(found[0]->type, found[0]->cpp);
+    Expr e(found[0]->type, Code(found[0]->cpp));
     e.sym = found[0];
     e.origin = at;
     if (found.size() > 1) {
@@ -426,7 +426,7 @@ struct Deduction {
         if (at->text() == "^" && t->kind == Kind::Pointer) return match(at + 1, end, t->base);
         if (at->text() == "array" && at[1].text() == "of") {
             if (e && t == c.b.set) {
-                for (const auto& item : e->items)
+                for (const auto& item : e->rest->items)
                     if (!match(at + 2, end, c.value_type(item), &item)) return false;
                 return true;
             }

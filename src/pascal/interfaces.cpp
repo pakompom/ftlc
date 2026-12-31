@@ -108,7 +108,7 @@ Expr Compiler::interface_value(Type* iface, At at) {
 }
 
 Expr Compiler::guid_value(const String& guid) {
-    Expr e(b.guid, "std::bit_cast<" + b.guid->cpp + ">(PsGuid{" + guid_bytes(guid) + "})");
+    Expr e(b.guid, cpp::call("std::bit_cast<" + b.guid->cpp + ">(PsGuid{" + guid_bytes(guid) + "})"));
     e.static_value = true;
     return e;
 }
@@ -123,9 +123,9 @@ Expr Parser::hold(Expr e) {
     // its operands.
     auto& held = proc->held;
     auto at = held.end();
-    while (at != held.begin() && e.code.find("(" + at[-1] + ",") != String::npos) --at;
+    while (at != held.begin() && e.code.text.find("(" + at[-1] + ",") != String::npos) --at;
     String name = fresh("held");
-    e.code = "ps_hold(" + name + "," + e.code + ")";
+    e.code = cpp::call("ps_hold(" + name + "," + e.code.text + ")");
     held.insert(at, name);
     return e;
 }
@@ -200,7 +200,7 @@ String interface_tables(Compiler& c, Type* t, const String& linkage) {
         }
         String name = t->tag + "_gives_" + iface->tag;
         tables += linkage + "void " + name + "(PsObject* self,void* out){*(" + iface->cpp + "*)out=" +
-                  c.read_property(t, "((" + t->cpp + ")self)", d->property, iface) + ";}\n";
+                  c.read_property(t, "(" + t->cpp + ")self", d->property, iface).text + ";}\n";
         add(iface, "nullptr", name, true);
     }
     for (auto* iface : t->interfaces) {

@@ -1,6 +1,7 @@
 // MIT License, see LICENSE
 #pragma once
 
+#include "pascal/code.h"
 #include "pascal/scanner.h"
 #include "pascal/order.h"
 
@@ -28,6 +29,18 @@ public:
     bool contains(StringView name) const { return !name.starts_with("u") || names.contains(name); }
     const UnorderedSet<StringView>& all() const { return names; }
 };
+
+// The Pascal source line in effect at the end of generated text.
+struct Lines {
+    const String* file = nullptr;
+    u32 line = 0; // 0 if only the file is known
+    void move(String& out, const Token* at);
+    void skip(StringView text); // account for text without markers of its own
+};
+
+// An argument for a PsObject* parameter. Class pointers convert implicitly.
+struct Expr;
+String object(const Expr& e);
 
 struct Parser;
 struct DefaultArgument;
@@ -76,10 +89,36 @@ struct Param {
 struct PrintFormat;
 struct Projection;
 struct Concat;
+struct ExprDetails {
+    Code write; // alternate writable lvalue, e.g. detached string element
+    Shared<const Projection> borrow; // storage backing a projected view or address
+    Code receiver;
+    Shared<const Expr> receiver_value; // record storage needed by a scheduled receiver
+    Vec<Expr> items; // constructor elements, property indices or the two Slice operands
+    Shared<const PrintFormat> format;
+    Shared<const Concat> concat; // operands pending concatenation
+};
+
+// Expressions move often and few have these details. Keep them behind one
+// pointer, which is null while all of them have their default values.
+class ExprRest {
+    Unique<ExprDetails> details;
+    static const ExprDetails none;
+
+public:
+    ExprRest() = default;
+    ExprRest(const ExprRest& x);
+    ExprRest(ExprRest&&) = default;
+    ExprRest& operator=(ExprRest x) noexcept { details.swap(x.details); return *this; }
+    const ExprDetails* operator->() const { return details ? details.get() : &none; }
+    ExprDetails& edit();
+    void clear_write() { if (details) details->write.clear(); }
+};
+
 struct Expr {
     Type* type = nullptr;
     At origin = nullptr;
-    String code;
+    Code code;
     // Only scalar loads, casts and simple scalar operations propagate cost estimates.
     u8 accessor_cost = 255;
     bool accessor_projection = false;
@@ -113,22 +152,16 @@ struct Expr {
     bool array_constructor = false; // plain [a,b] can still bind as an open array
     bool address = false, untyped_address = false;
     Demand demand;
-    String write; // alternate writable lvalue, e.g. detached string element
-    Shared<const Projection> borrow; // storage backing a projected view or address
-    String receiver;
-    Shared<const Expr> receiver_value; // record storage needed by a scheduled receiver
+    ExprRest rest;
     Type* owner = nullptr;
     const Vec<Symbol*>* candidates = nullptr; // only when overloads span lexical scopes
-    Vec<Expr> items; // constructor elements, property indices or the two Slice operands
     bool slice = false;
     Type* set_element = nullptr; // inferred ordinal type, untyped for mixed open-array constructors
     At duplicate_element = nullptr;
-    Shared<const PrintFormat> format;
-    Shared<const Concat> concat; // operands pending concatenation
     bool runtime_call = false; // calls the runtime, which cannot write Pascal variables
     Expr() = default;
-    Expr(Type* t, String c, bool lv = false) : type(t), code(std::move(c)), lvalue(lv) {}
-    String target() const { return write.empty() ? code : write; }
+    Expr(Type* t, Code c, bool lv = false) : type(t), code(std::move(c)), lvalue(lv) {}
+    const Code& target() const { return rest->write.empty() ? code : rest->write; }
     bool writable() const { return lvalue && !is_type && !readonly; }
     bool writable_argument(Type* formal) const;
     bool is_constant() const;
@@ -153,12 +186,12 @@ struct Projection {
     Vec<Expr> operands;
     Vec<String> names;
     // Bind names during lowering to avoid textual substitution in generated C++.
-    String code, write;
+    Code code, write;
     Projection() = default;
     Projection(Type* t, Access a, String init) : owner(t), access(a), initializer(std::move(init)) {}
     Shared<const Projection> offset(Type* ptr, String index, bool subtract, bool index_first) const;
     String capture(Parser& p, String& prefix, const String& held) const;
-    String project(Parser& p, Type* pointer) const;
+    Code project(Parser& p, Type* pointer) const;
 };
 
 // Allocate once per concatenation. Preserve left-to-right evaluation by
@@ -331,7 +364,8 @@ struct Type {
             else if (ch != '{' && ch != '}') id += ch == '-' ? '_' : ch >= 'a' && ch <= 'z' && !raw_interface ? char(ch - 32) : ch;
         return id;
     }
-    String class_table() const { return "((PsVmt*)&" + tag + "_vmt)"; }
+    String vmt() const { return "&" + tag + "_vmt"; }
+    Code class_table() const { return cpp::cast("PsVmt*", Code(vmt(), Level::Unary), true); }
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
     bool real() const { return kind == Kind::Float; }
     bool str() const { return kind == Kind::String || kind == Kind::ShortString; }
@@ -440,12 +474,26 @@ inline bool passes_address(const Expr& e, Type* pointer, Type* t, bool delphi) {
     return t == pointer && !delphi && e.type->kind == Kind::Proc && e.type->plain_code() && !e.bare_routine();
 }
 
+// The arithmetic type C++ computes with after promoting a value of a Pascal
+// type. A subrange can use signed storage, so read it off the C++ name.
+struct Native {
+    u8 bytes = 0; // 0 if the type is not arithmetic
+    bool uns = false, real = false;
+    bool operator==(const Native&) const = default;
+};
+Native native(const Type* t);
+Native common(Native a, Native b); // usual arithmetic conversions
+// A negative i64 can also hold the high half of the QWord range. Only
+// spell a promoted literal as a plain C++ int if that preserves its value.
+inline bool fits_int(const Type* t, i64 value) {
+    return value > INT32_MIN && value <= INT32_MAX && (value >= 0 || !t->uns);
+}
+Code number_code(const Type* t, i64 value);
+Code promoted_number(const Type* t, i64 value);
+
 // Typed values such as High(Cardinal) retain their declared width.
 inline Expr ordinal_value(Type* t, i64 value, bool literal = true) {
-    String code;
-    if (t->kind == Kind::Bool && !t->wide_bool()) code = value ? "true" : "false";
-    else code = "((" + t->cpp + ")" + std::to_string(u64(value)) + "ULL)";
-    Expr e(t, std::move(code));
+    Expr e(t, number_code(t, value));
     e.constant = e.demand.constant = true;
     e.unsigned_bits = t->uns;
     e.literal = literal;
@@ -664,9 +712,11 @@ struct Compiler : Context {
     Type* meta(Type* base);
     Type* integer(int bytes, bool uns);
     // Name literals by content to deduplicate them and keep unrelated names stable.
-    StringMap<String> literals;
-    String literal(StringView text);
-    String literal(const Vec<u16>& units);
+    StringMap<String> literals; // definitions by C++ name
+    StringMap<u32> literal_numbers;
+    Code literal(StringView bytes, usize length, const String& quoted, bool wide);
+    Code literal(StringView text);
+    Code literal(const Vec<u16>& units);
     Expr text(const String& s);
     Expr integer_literal(At at, __int128 value, bool unsigned_bits = false);
     Type* array(Kind k, Type* base, i64 lo = 0, i64 hi = -1);
@@ -678,7 +728,7 @@ struct Compiler : Context {
     void setup_objects();
     Expr guid_value(const String& guid);
     Expr interface_value(Type* iface, At at);
-    String read_property(Type* owner, const String& self, Symbol* prop, Type* as);
+    Code read_property(Type* owner, const Code& self, Symbol* prop, Type* as);
     void setup_platform();
     struct TypeInfo { String declaration, definition; };
     StringMap<TypeInfo> type_infos;
@@ -700,9 +750,10 @@ struct Compiler : Context {
     void emit_startup(String& out, const String& run);
     String signature(Routine* r, bool names = true);
     String prototype(Routine* r);
-    String emit_routine(Routine* r);
+    // The text follows a marker for r->at. Return the position at its end.
+    String emit_routine(Routine* r, Lines& lines);
     String boxes(Routine* r);
-    String closure(Routine* r, Type* t, bool plain);
+    Code closure(Routine* r, Type* t, bool plain);
     String emit_late_storage();
     String emit_scope(Scope* s, bool global);
     static String start_variable(const Symbol* v);
@@ -765,7 +816,7 @@ struct Parser {
         } else use.mode = mode;
     }
     void intrinsic_access(const String& name, const Vec<Expr>& args);
-    struct PreparedCall { String prefix, value; Demand demand; };
+    struct PreparedCall { String prefix; Code value; Demand demand; };
     Vec<PreparedCall> prepared_calls;
     // Apply the wrapper to both the direct and prepared values. The enclosing
     // expression emits only one path.
@@ -838,9 +889,9 @@ struct Parser {
     Expr field(Expr base, At name, bool type_query = false);
     Expr call(Expr callee, Vec<Expr> args);
     Optional<Expr> operator_call(At at, StringView operation, Vec<Expr> args, Type* target = nullptr);
-    String capture(String& prefix, const Expr& e, Type* t, const String& value, bool ref = false);
+    Code capture(String& prefix, const Expr& e, Type* t, const Code& value, bool ref = false);
     Expr project(Expr e, Vec<Expr> operands, Vec<String> names);
-    String sequenced(const String& prefix, const String& code) const;
+    Code sequenced(const String& prefix, const Code& code) const;
     Expr unary(At op, Expr value);
     Expr binary(At op, Expr left, Expr right);
     Expr concatenate(Expr left, Expr right, Type* t);
@@ -851,9 +902,10 @@ struct Parser {
     Expr constant_value(Type* expected = nullptr);
     Assignment assignment(Expr dest, Expr value);
     Expr hold(Expr e);
+    Lines lines;          // position at the end of the last lowered body
     String statement_list();
     String routine_body();
-    String emit_call(Routine* r, Expr callee, const Vec<String>& args);
+    Code emit_call(Routine* r, Expr callee, const Vec<String>& args);
 };
 
 // A case statement and a case expression parse identical label lists.
@@ -874,6 +926,7 @@ struct CaseLabels {
 Type* signature_type(Parser& p);
 Convention routine_convention(Parser& p);
 i64 type_bytes(Type* t);
+namespace objects { bool own_lifetime(const Type* t); } // declares lifetime operators
 i64 delphi_stride(Type* t);
 bool renamed(const Type* a, const Type* b);
 bool same_parameter_types(const Vec<Param>& a, const Vec<Param>& b);

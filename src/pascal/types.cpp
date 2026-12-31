@@ -207,11 +207,11 @@ static void emit_fields(Type* t, usize& i, int arm, String& out) {
     if (variants) out += "};\n";
 }
 
-static Routine* lifetime(Type* t, StringView operation) {
+static Routine* lifetime(const Type* t, StringView operation) {
     Symbol* s = t->kind == Kind::Record && t->members ? t->members->local("$operator" + String(operation)) : nullptr;
     return s ? s->routine : nullptr;
 }
-static bool own_lifetime(Type* t) {
+bool own_lifetime(const Type* t) {
     for (auto* name : {"initialize", "finalize", "addref", "copy"}) if (lifetime(t, name)) return true;
     return false;
 }
@@ -425,7 +425,7 @@ String Compiler::emit_vtables(usize begin, usize end) {
         out += info;
         out += linkage;
         out += objects::class_table(t) + " = {{";
-        out += t->base && (t->base->has_vmt || !t->object_type) ? t->base->class_table() + "," : "nullptr,";
+        out += t->base && (t->base->has_vmt || !t->object_type) ? t->base->vmt() + "," : "nullptr,";
         // The owner of an old-style object manages its storage.
         out += quoted(t->at->spelling()) + "\"\\0\"" + quoted(rtti::unit_title(t)) + ",sizeof(" + tag + ")," +
                (t->object_type ? "nullptr,nullptr" : "ps_initialize<" + tag + ">,ps_finalize<" + tag + ">")
@@ -447,7 +447,7 @@ String Compiler::emit_vtables(usize begin, usize end) {
         auto* field = sym ? sym->type->member("message") : nullptr;
         if (field && field->role == Role::Field && field->type == b.str) {
             Type* t = sym->type;
-            out += "auto* ex = ps_initialize<" + t->tag + ">(" + t->class_table() + ");\n"
+            out += "auto* ex = ps_initialize<" + t->tag + ">(" + t->vmt() + ");\n"
                 "((" + t->cpp + ")ex)->" + field->cpp + " = " + text + ";\n";
             if (!status)
                 if (auto* code = t->member("errorcode"); code && code->role == Role::Field)
@@ -469,56 +469,73 @@ String Compiler::emit_vtables(usize begin, usize end) {
     return out;
 }
 
-String Parser::emit_call(Routine* r, Expr callee, const Vec<String>& args) {
+// Share the call signature for classes passed by value. References still
+// need the exact pointer type, and allocation always returns PsObject*.
+static String call_types(const Routine* r, bool allocate = false) {
+    String types;
+    if (!allocate) types = r->result->kind == Kind::Class ? "PsObject*" : r->result->cpp;
+    for (const Param& p : r->params) {
+        if (!types.empty()) types += ",";
+        bool value = p.pass == Pass::Value || p.pass == Pass::Const;
+        types += value && p.type->kind == Kind::Class ? "PsObject*" : param_type(p);
+    }
+    return types;
+}
+
+Code Parser::emit_call(Routine* r, Expr callee, const Vec<String>& args) {
     String list;
     for (const String& a : args) list += "," + a;
     bool meta = callee.owner && callee.owner->kind == Kind::ClassRef;
-    String self = callee.receiver;
-    if (self.empty()) self = "ps_self";
+    String self = callee.rest->receiver.empty() ? "ps_self" : callee.rest->receiver.text;
+    // Indirect calls return class instances as PsObject*.
+    auto returned = [&](String call) {
+        return r->result->kind == Kind::Class ? cpp::cast(r->result->cpp, cpp::call(std::move(call))) : cpp::call(std::move(call));
+    };
+    auto virtual_call = [&](bool instance) {
+        String slot = std::to_string(r->slot);
+        if (instance && r->owner->object_type) {
+            // The table pointer of an old-style object has no fixed offset.
+            String sig = r->result->cpp + "(*)(" + r->owner->tag + "*";
+            for (auto& p : r->params) sig += "," + param_type(p);
+            return cpp::call("ps_object_virtual<" + sig + ")>(" + self + "," + slot + list + ")");
+        }
+        return returned(String(instance ? "ps_virtual<" : "ps_class_virtual<") + call_types(r) + ">(" + self + "," + slot + list + ")");
+    };
     if (r->owner->kind == Kind::Interface && !r->external) {
-        String sig = r->result->cpp + "(*)(PsObject*";
-        for (auto& p : r->params) sig += "," + param_type(p);
-        return "ps_interface_call<" + sig + ")>(" + self + "," + r->owner->interface_id() + ","
-            + std::to_string(r->slot) + list + ")";
+        return returned("ps_interface_call<" + call_types(r) + ">(" + self + "," + r->owner->interface_id() + ","
+            + std::to_string(r->slot) + list + ")");
     }
     if (!r->owner->objc_name.empty()) {
         if (!r->class_method || !args.empty() || r->result != b.nothing)
             error(*r->at, "only parameterless Objective Pascal class procedures are supported");
-        return "objc_msgSend(objc_getClass(" + quoted(r->owner->objc_name) + "),sel_registerName("
-            + quoted(r->external_name) + "))";
+        return cpp::call("objc_msgSend(objc_getClass(" + quoted(r->owner->objc_name) + "),sel_registerName("
+            + quoted(r->external_name) + "))");
     }
-    if (r->is_static) return r->cpp + "(" + (list.empty() ? list : list.substr(1)) + ")";
+    if (r->is_static) return cpp::call(r->cpp + "(" + (list.empty() ? list : list.substr(1)) + ")");
     if (r->constructor && callee.type_receiver && callee.owner->kind == Kind::Record) {
         // An advanced record's constructor names the value it initializes.
         String cell = fresh("record");
-        return sequenced(callee.owner->cpp + " " + cell + "{};" + r->cpp + "(&" + cell + list + ");", cell);
+        return sequenced(callee.owner->cpp + " " + cell + "{};" + r->cpp + "(&" + cell + list + ");", cpp::call(cell));
     }
     if (r->constructor && r->owner->object_type && !callee.inherited && self != "(*ps_self)")
-        return "ps_object_init(" + self + "," + callee.owner->class_table() + ",&" + r->cpp + list + ")";
+        return cpp::call("ps_object_init(" + self + "," + callee.owner->vmt() + ",&" + r->cpp + list + ")");
     if (r->constructor && meta && !callee.inherited) {
-        // Use plain pointers so constructors with matching signatures share the helper.
-        String types;
-        for (const Param& p : r->params) {
-            bool object = p.type->kind == Kind::Class && p.pass != Pass::Var && p.pass != Pass::Out && p.pass != Pass::ConstRef;
-            types += (types.empty() ? "" : ",") + (object ? "PsObject*" : param_type(p));
-        }
-        return "((" + callee.owner->base->cpp + ")ps_construct<" + types + ">(" + self + ",(void(*)(PsObject*" +
-            (types.empty() ? "" : "," + types) + "))&" + r->cpp + "," + std::to_string(r->slot) + list + "))";
+        return cpp::cast(callee.owner->base->cpp, cpp::call("ps_construct<" + call_types(r, true) + ">(" +
+            callee.rest->receiver.assigned() + ",(PsCode)&" + r->cpp + "," + std::to_string(r->slot) + list + ")"));
     }
     if (r->constructor && !callee.inherited && !r->owner->object_type && callee.owner->kind == Kind::Record &&
         self != "ps_self" && self != "(*ps_self)") {
         String cell = fresh("record");
-        return sequenced("auto& " + cell + "=(" + self + ");" + r->cpp + "(&" + cell + list + ");", cell);
+        return sequenced("auto& " + cell + "=" + self + ";" + r->cpp + "(&" + cell + list + ");", cpp::call(cell));
     }
-    if (r->class_method && !meta) self = callee.owner->object_type ? "(" + self + ").vmt" : "ps_class(" + self + ")";
-    if (r->class_method) return r->slot >= 0 && !callee.inherited
-        ? "ps_virtual<decltype(&" + r->cpp + ")>(" + self + "," + std::to_string(r->slot) + list + ")"
-        : r->cpp + "(" + self + list + ")";
-    if (r->owner->record_receiver() && self != "ps_self") self = "ps_record_self(" + self + ")";
-    if (r->destructor && !callee.inherited && !r->owner->object_type) return "ps_free(" + self + ")";
+    if (r->class_method && !meta) self = callee.owner->object_type ? callee.rest->receiver.primary() + ".vmt" : "ps_class(" + self + ")";
+    if (r->class_method) return r->slot >= 0 && !callee.inherited ? virtual_call(false) : cpp::call(r->cpp + "(" + self + list + ")");
+    if (r->owner->record_receiver() && self != "ps_self")
+        self = self.starts_with("*") || self == "(*ps_self)" ? cpp::address(callee.rest->receiver).text : "ps_record_self(" + self + ")";
+    if (r->destructor && !callee.inherited && !r->owner->object_type) return cpp::call("ps_free(" + self + ")");
     if (r->slot >= 0 && !callee.inherited && r->owner->kind != Kind::Interface)
-        return "ps_virtual<decltype(&" + r->cpp + ")>(" + self + "," + std::to_string(r->slot) + list + ")";
-    return r->cpp + "(" + self + list + ")";
+        return virtual_call(true);
+    return cpp::call(r->cpp + "(" + self + list + ")");
 }
 
 } // namespace Ftl::Pascal

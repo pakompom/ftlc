@@ -38,24 +38,22 @@ static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& funct
     return count + 1;
 }
 
-static bool word(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
-
 bool mentions(StringView code, StringView name) {
     for (usize i = 0; (i = code.find(name, i)) != StringView::npos; ++i) {
         usize after = i + name.size();
-        if ((!i || !word(code[i - 1])) && (after == code.size() || !word(code[after]))) return true;
+        if ((!i || !cpp::name_char(code[i - 1])) && (after == code.size() || !cpp::name_char(code[after]))) return true;
     }
     return false;
 }
 
 void Mentions::scan(StringView text) {
     for (usize i = 0; i < text.size();) {
-        if (!word(text[i])) {
+        if (!cpp::name_char(text[i])) {
             ++i;
             continue;
         }
         usize begin = i;
-        while (i < text.size() && word(text[i])) ++i;
+        while (i < text.size() && cpp::name_char(text[i])) ++i;
         if (text[begin] == 'u') names.insert(text.substr(begin, i - begin));
     }
 }
@@ -102,6 +100,15 @@ bool Groups::importable(const Routine* r) const {
     return r->body && !r->no_inline && (r->inline_hint || (c.import_accessors && r->accessor_candidate()));
 }
 
+void Groups::append(Body& out, const Routine* r, const Body& routine) {
+    if (routine.text.empty()) return;
+    out.text += '\n';
+    out.lines.line = 0;
+    out.lines.move(out.text, r->at);
+    out.text += routine.text;
+    out.lines = routine.lines;
+}
+
 void Groups::bind(Routine* r, Body& out) {
     if (!bound.insert(r).second) return;
     Scoped restore(c);
@@ -113,13 +120,13 @@ void Groups::bind(Routine* r, Body& out) {
     // Buffer the body until we know its cost.
     Body body;
     c.inline_uses = &body.calls;
-    body.text = c.emit_routine(r);
+    body.text = c.emit_routine(r, body.lines);
     if (!whole && r->share_body()) {
         inlines.emplace(r, std::move(body));
         out.calls.push_back(r);
         return;
     }
-    out.text += body.text;
+    append(out, r, body);
     out.calls.insert(out.calls.end(), body.calls.begin(), body.calls.end());
 }
 
@@ -183,12 +190,11 @@ struct Types {
 };
 
 static String literals(const StringMap<String>& known, InitList<StringView> texts) {
-    constexpr usize length = 4 + 24; // see literal_name
     OrderedMap<StringView, const String*> used;
     for (StringView text : texts)
         for (usize i = 0; (i = text.find("LITERAL(ps_", i)) != StringView::npos;) {
             i += 8;
-            auto it = known.find(String(text.substr(i, length)));
+            auto it = known.find(String(text.substr(i, text.find("_p)", i) - i)));
             if (it != known.end()) used.emplace(it->first, &it->second);
         }
     String out;
@@ -209,7 +215,7 @@ static String unit_block(Compiler& compiler, Module* m, Range range, const Strin
     if (!p.done()) p.fail("unexpected input in unit or program body");
     String held;
     for (const String& slot : main.held) held += "PsHeld " + slot + ";\n";
-    return "void " + name + "(){\n" + compiler.boxes(&main) + held + "{\n" + body + "}\nps_return:return;\n}\n";
+    return "\nvoid " + name + "(){\n" + compiler.boxes(&main) + held + body + "}\n";
 }
 
 } // namespace groups
@@ -229,6 +235,7 @@ String Groups::startup(usize group, Body& out) {
             c.active_module = m;
             c.temporary = 0;
             c.current_order = UINT32_MAX;
+            out.lines = {};
             try { out.text += groups::unit_block(c, m, range, name); }
             catch (const Error&) {}
         };
@@ -300,7 +307,8 @@ String Groups::declarations(usize group, const Vec<Routine*>& uses, const Unorde
 
     for (auto* r : c.functions) {
         if (whole) {
-            out += c.prototype(r);
+            // Unused library routines have no body.
+            if (r->external || bound.contains(r)) out += c.prototype(r);
             continue;
         }
         if (local_prototype(r) || !used.contains(r->cpp)) continue;
@@ -409,7 +417,7 @@ Program::Group Groups::translate(usize group) {
         if (local_prototype(r) || r->share_body()) uses.push_back(r);
         auto it = inlines.find(r);
         if (!r->share_body() || it == inlines.end()) continue;
-        body.text += it->second.text;
+        append(body, r, it->second);
         body.calls.insert(body.calls.end(), it->second.calls.begin(), it->second.calls.end());
     }
     output = nullptr;

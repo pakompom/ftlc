@@ -18,7 +18,7 @@ String display_type(const Type* t) {
         for (const auto& argument : t->instance->arguments) {
             if (&argument != &t->instance->arguments[0]) name += ", ";
             if (!argument.constant) name += display_type(argument.type);
-            else name += argument.value.constant ? std::to_string(argument.value.value) : argument.value.code;
+            else name += argument.value.constant ? std::to_string(argument.value.value) : argument.value.code.text;
         }
         return name + ">";
     }
@@ -333,8 +333,12 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
     // In separate builds, declare() assigns routine names. A temporary
     // name here would renumber unrelated globals after a body edit.
     if (!split_units || role != Role::Routine) {
-        if (s->routine && role != Role::Field)
-            sym->cpp = s->routine->cpp + "_v" + std::to_string(++s->routine->locals);
+        if (s->routine && role != Role::Field) {
+            // Nested routines see the variables of the enclosing ones.
+            Routine* outermost = s->routine;
+            while (outermost->parent) outermost = outermost->parent;
+            sym->cpp = "l" + std::to_string(++outermost->locals);
+        }
         else if (Names* own = names ? names : s->module; split_units && own) {
             sym->cpp = own->prefix + (role == Role::Field ? "m" : "v") + std::to_string(++own->symbols);
         }
@@ -416,6 +420,45 @@ Type* Compiler::integer(int bytes, bool uns) {
     }
 }
 
+Native native(const Type* t) {
+    StringView name = t->cpp;
+    if (name == "double") return {8, false, true};
+    if (name == "float") return {4, false, true};
+    if (name == "bool" || name == "char" || name == "char16_t") return {4};
+    bool uns = name.starts_with('u');
+    if (uns) name.remove_prefix(1);
+    if (name == "int64_t") return {8, uns};
+    if (name == "int32_t") return {4, uns};
+    return name == "int16_t" || name == "int8_t" ? Native{4} : Native{};
+}
+
+Native common(Native a, Native b) {
+    if (a.real || b.real) return a.real && (!b.real || a.bytes > b.bytes) ? a : b;
+    if (a.bytes != b.bytes) return a.bytes > b.bytes ? a : b;
+    return {a.bytes, a.uns || b.uns};
+}
+
+// A literal of exactly the given type. Int and unsigned literals already
+// have the type of the 32-bit integers.
+Code number_code(const Type* t, i64 value) {
+    const String& type = t->cpp;
+    if (type == "bool") return value ? "true" : "false";
+    if (t->kind == Kind::Bool && !t->wide_bool()) value = value != 0;
+    if (type == "uint32_t") return cpp::call(std::to_string(u32(value)) + "u");
+    if (t->kind == Kind::Char && !t->wide && value >= ' ' && value < 127 && value != '\'' && value != '\\')
+        return cpp::call("'" + String(1, char(value)) + "'");
+    bool small = fits_int(t, value);
+    Code number(small ? std::to_string(value) : std::to_string(u64(value)) + "ULL", value < 0 && small ? Level::Unary : Level::Primary);
+    return small && type == "int32_t" ? number : cpp::cast(type, number, native(t).bytes != 0);
+}
+
+// In comparisons and subscripts no destination requires an exact storage type.
+Code promoted_number(const Type* t, i64 value) {
+    if (fits_int(t, value) && t->kind != Kind::Bool)
+        return {std::to_string(value), value < 0 ? Level::Unary : Level::Primary};
+    return number_code(t, value);
+}
+
 // Use the smallest ordinal type for folded literals, preferring signed types.
 Expr Compiler::integer_literal(At at, __int128 value, bool unsigned_bits) {
     for (int bytes = 1; bytes <= 8; bytes *= 2) {
@@ -429,37 +472,45 @@ Expr Compiler::integer_literal(At at, __int128 value, bool unsigned_bits) {
 }
 
 // Combine two hashes to reduce collisions between literals.
-static String literal_name(const char* prefix, StringView bytes) {
+static String literal_hash(StringView bytes) {
     u64 a = 0xcbf29ce484222325 ^ bytes.size(), b = 0x9e3779b97f4a7c15;
     for (u8 c : bytes) {
         a = (a ^ c) * 0x100000001b3;
         b = (b + c) * 0xff51afd7ed558ccd;
         b ^= b >> 32;
     }
-    char name[40];
-    std::snprintf(name, sizeof name, "%s%016llx%08x", prefix, (unsigned long long)a, unsigned(b));
+    char name[32];
+    std::snprintf(name, sizeof name, "%016llx%08x", (unsigned long long)a, unsigned(b));
     return name;
 }
 
-String Compiler::literal(StringView text) {
-    String name = literal_name("ps_s", text);
-    String& def = literals[name];
-    if (def.empty())
-        def = "static const PsLiteral<char," + std::to_string(text.size()) + "> " + name + "{{65001,1,-1," +
-              std::to_string(text.size()) + "}," + quoted(text) + "};\n"
-              "static const char* const " + name + "_p=" + (text.empty() ? String("nullptr") : name + ".text") + ";\n";
-    return "PS_LITERAL(" + name + "_p)";
+// `bytes` identifies the text and `quoted` is its C++ spelling.
+Code Compiler::literal(StringView bytes, usize length, const String& quoted, bool wide) {
+    String name = (wide ? "w" : "s") + literal_hash(bytes);
+    // Separate objects need names that do not depend on unrelated literals.
+    if (!split_units) {
+        u32& number = literal_numbers[name];
+        if (!number) number = u32(literal_numbers.size());
+        name = (wide ? "w" : "s") + std::to_string(number);
+    }
+    name = "ps_" + name;
+    String& definition = literals[name];
+    if (definition.empty()) {
+        String n = std::to_string(length);
+        String unit = wide ? "char16_t" : "char";
+        // Keep the pointer separate. The C++ frontend folds it, while a member
+        // of the literal leaves a load for every use to the optimizer.
+        definition = "static const PsLiteral<" + unit + "," + n + "> " + name + "{{" + (wide ? "1200,2" : "65001,1") + ",-1," + n + "}," +
+                     quoted + "};static const " + unit + "*const " + name + "_p=" + (length ? name + ".text" : String("nullptr")) + ";\n";
+    }
+    return cpp::call((wide ? "PS_WIDE_LITERAL(" : "PS_LITERAL(") + name + "_p)");
 }
 
-String Compiler::literal(const Vec<u16>& units) {
+Code Compiler::literal(StringView text) { return literal(text, text.size(), quoted(text), false); }
+
+Code Compiler::literal(const Vec<u16>& units) {
     StringView bytes(reinterpret_cast<const char*>(units.data()), units.size() * 2);
-    String name = literal_name("ps_w", bytes);
-    String& def = literals[name];
-    if (def.empty())
-        def = "static const PsLiteral<char16_t," + std::to_string(units.size()) + "> " + name + "{{1200,2,-1," +
-              std::to_string(units.size()) + "}," + wide_literal(units) + "};\n"
-              "static const char16_t* const " + name + "_p=" + (units.empty() ? String("nullptr") : name + ".text") + ";\n";
-    return "PS_WIDE_LITERAL(" + name + "_p)";
+    return literal(bytes, units.size(), wide_literal(units), true);
 }
 
 Expr Compiler::text(const String& s) {
@@ -538,7 +589,7 @@ static bool same_default(const Expr& a, const Expr& b) {
     if (a.literal && b.literal && a.type->str() && b.type->str()) return a.text == b.text;
     if (a.type->kind == Kind::Set && b.type->kind == Kind::Set && !a.text.empty() && !b.text.empty())
         return a.text == b.text;
-    return a.code == b.code;
+    return a.code == b.code.text;
 }
 
 // Base linkage names on declarations so unrelated edits leave them stable.
@@ -698,14 +749,13 @@ void Compiler::open_routine(Scope* s, Routine* r) {
         auto* param = define(body, p.at, Role::Var, p.type, p.name);
         param->readonly = p.pass == Pass::Const || p.pass == Pass::ConstRef;
         body->vars.pop_back(); // storage belongs to the parameter
-        if (p.type == b.untyped) param->value = std::make_unique<Expr>(b.untyped, "(*(unsigned char*)" + param->cpp + ")", true);
+        if (p.type == b.untyped) param->value = std::make_unique<Expr>(b.untyped, Code("*(unsigned char*)" + param->cpp, Level::Unary), true);
     }
     if (r->result != b.nothing) {
         if (auto* param = body->local("result"))
             error(*param->at, "duplicate identifier '" + param->at->spelling() + "'",
                   r->at, "function implicitly declares Result");
         auto* result = define(body, r->at, Role::Result, r->result, "result");
-        result->cpp = r->cpp + "_result";
         if (!r->operator_result.empty() && r->operator_result != "result") {
             if (body->local(r->operator_result)) error(*r->at, "duplicate operator result identifier");
             body->names.emplace(r->operator_result, result);
@@ -840,14 +890,14 @@ void Compiler::setup() {
         return *sym->value;
     };
     auto number = [&](const char* name, Type* t, i64 n) {
-        auto& e = constant(name, Expr(t, std::to_string(n)));
+        auto& e = constant(name, Expr(t, number_code(t, n)));
         e.value = n;
         e.constant = e.literal = e.demand.constant = true;
         if (t == b.ch) e.text += char(n);
     };
     number("nilhandle", b.u64, 0);
     auto resource = [&](const char* name, int id) {
-        auto& e = constant(name, Expr(b.pchar, "((char*)(uintptr_t)" + std::to_string(id) + ")"));
+        auto& e = constant(name, Expr(b.pchar, "(char*)(uintptr_t)" + std::to_string(id)));
         e.value = id;
         e.numeric_address = e.static_value = e.demand.constant = true;
     };

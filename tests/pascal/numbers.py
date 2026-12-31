@@ -102,6 +102,29 @@ end.
 """, "0 1 1\n")
 
 
+def test_pc24_function_operands(compiler, work):
+    # A rounded product fits in Single, but functions of it return Double.
+    check(compiler, work, """
+program Operands;
+{$legacypc24 on}
+var a, b: Single; d, x, y: Double;
+begin
+  a := 1.1; b := 2.3;
+  x := a * b; y := a / b; d := 0;
+  if x <> a * b then Halt(1);
+  if Sin(a * b) <> Sin(x) then Halt(2);
+  if Cos(a * b + 1) <> Cos(Double(a * b + 1)) then Halt(3);
+  if ArcTan(-(a * b)) <> ArcTan(-x) then Halt(4);
+  if Ln(a / b) <> Ln(y) then Halt(5);
+  {$pc24compact on}
+  if Sin(a * b) <> Sin(x) then Halt(6);
+  d := Cos(Sqr(a)); x := Sqr(a);
+  if d <> Cos(x) then Halt(7);
+  if Single(Sin(x)) = Sin(x) then Halt(8)
+end.
+""")
+
+
 def test_pc24_constant_sqrt(compiler, work):
     check(compiler, work, """
 program ConstantRoots;
@@ -178,7 +201,7 @@ def test_integer_width(compiler, work):
     check(compiler, work, """
 program widths;
 {$Q-}{$R-}
-var a: Integer; n: Cardinal; v: Int64;
+var a: Integer; n: Cardinal; v: Int64; b: Boolean; p: Pointer;
 begin
   a := 65536;
   {$delphiinteger32 on}
@@ -189,9 +212,13 @@ begin
   Writeln(v, ' ', n shr 33);
   {$delphiinteger32 off}
   v := a * a;
-  Writeln(v)
+  Writeln(v);
+  b := True;
+  Writeln(Ord(Boolean64(b)) shl 40, ' ', not Ord(Boolean32(b)));
+  p := nil;
+  Writeln(FreeMem(p) + 2147483647 + 1)
 end.
-""", "0 4294967296\n0 2147483647\n4294967296\n")
+""", "0 4294967296\n0 2147483647\n4294967296\n1099511627776 4294967294\n2147483648\n")
 
 
 def test_integer_constant_width(compiler, work):
@@ -431,6 +458,20 @@ begin
   Writeln(calls)
 end.
 """, "0\n1\n")
+
+
+def test_sar_function_argument(compiler, work):
+    check(compiler, work, """
+program Shift;
+{$mode delphi}
+type TAmount = function: LongInt;
+var GetAmount: TAmount;
+function Amount: LongInt; begin Result := 2 end;
+begin
+  GetAmount := Amount;
+  WriteLn(SarLongInt(-16, GetAmount))
+end.
+""", "-4\n")
 
 
 def test_coordinate_equality(compiler, work):

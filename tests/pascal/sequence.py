@@ -1,6 +1,22 @@
 from pascal.support import check, reject
 
 
+def test_indirect_call_order(compiler, work):
+    check(compiler, work, """
+program Indirect;
+{$mode objfpc}
+var Target: procedure(N: Integer);
+procedure Old(N: Integer); begin Halt(1) end;
+procedure NewTarget(N: Integer); begin WriteLn(N) end;
+function Change: Integer;
+begin Target := @NewTarget; Result := 42 end;
+begin
+  Target := @Old;
+  Target(Change())
+end.
+""", "42\n")
+
+
 def test_open_argument_order(compiler, work):
     check(compiler, work, """
 program OpenArguments;
@@ -496,13 +512,15 @@ end.
 program Sharing;
 {$mode delphi}
 type TA = array of Integer;
-var A, B, E: TA;
+var A, B, E: TA; P: ^TA;
 begin
   E := nil;
   A := [4]; B := A + E; B[0] := 5; WriteLn(A[0]);
   A := [4]; B := Concat(E, A); B[0] := 5; WriteLn(A[0]);
   A := [4]; B := Concat(E, A, E); B[0] := 5; WriteLn(A[0]);
   A := [4]; B := A + []; B[0] := 5; WriteLn(A[0]);
-  A := [4]; B := A + A; B[0] := 5; WriteLn(A[0])
+  A := [4]; B := A + A; B[0] := 5; WriteLn(A[0]);
+  P := @B;
+  WriteLn(Length(Concat(P^)), ' ', Concat(P^)[1])
 end.
-""", "5\n5\n5\n5\n4\n")
+""", "5\n5\n5\n5\n4\n2 4\n")

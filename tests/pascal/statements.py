@@ -38,6 +38,8 @@ begin
     Inc(total);
     if total > 11 then Halt(4)
   end;
+  for u := High(QWord) to 1 do Halt(8);
+  for u := 1 downto High(QWord) do Halt(9);
   for b := 0 to 255 do begin
     if b = 13 then Break;
     Inc(total);

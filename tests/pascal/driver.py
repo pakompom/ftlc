@@ -55,7 +55,15 @@ begin WriteLn(N) end.
 
 
 def test_emit_cpp(compiler, work):
-    (work / "demo.pp").write_text("program Demo; begin WriteLn(33) end.")
+    # Keep begin on the declaration line so the first #line directive for
+    # the include must supply its own newline after the prologue.
+    check(compiler, work, """
+program Demo;
+function Scale(X, Y: Integer): Integer; begin
+  {$I first.inc}
+end;
+begin WriteLn(Scale(9, 2)) end.
+""", "33\n", name="demo.pp", files={"first.inc": "Result := (X + Y) * (X div (Y + 1));\n"})
     cmd = [compiler, "--emit-cpp", "demo.pp"]
     text = subprocess.check_output(cmd, cwd=work)
     subprocess.run([*cmd, "-o", "demo.cpp"], cwd=work, check=True)

@@ -26,7 +26,7 @@ struct Actual {
     }
     bool split_bound() const {
         return (form == Dynamic && operand.lvalue && !operand.effect) ||
-               (form == Slice && !operand.items[1].constant);
+               (form == Slice && !operand.rest->items[1].constant);
     }
     Demand bound_demand() const;
     String bound_value() const;

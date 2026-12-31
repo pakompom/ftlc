@@ -238,7 +238,7 @@ static bool untyped_pointer(Compiler& c, const Type* a, const Type* t) {
 static Fit fit_list(Parser& p, const Expr& arg, Type* t) {
     if (t->base == p.b.vararg) return Conversion{Loss::Widened};
     Loss worst = Loss::None;
-    for (const Expr& item : arg.items) {
+    for (const Expr& item : arg.rest->items) {
         Fit element = fit(p, item, t->base, false);
         if (!element) return {};
         worst = max(worst, item.type == p.b.nil ? min(element->loss, Loss::Adapted) : element->loss);
@@ -471,7 +471,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
     if (t->kind == Kind::Open) {
         if (e.is_type) error(*at, "an open array requires a value");
         if (e.array_constructor) {
-            for (auto& item : e.items) {
+            for (auto& item : e.rest.edit().items) {
                 item = p.convert(std::move(item), t->base);
                 e.demand.score |= item.demand.score;
                 e.effect |= item.effect;
@@ -482,7 +482,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
             Expr text = std::move(e);
             e = Expr(t, {});
             e.origin = at;
-            auto add = [&](i64 ch) { e.items.push_back(ordinal_value(t->base, ch, false)); };
+            auto add = [&](i64 ch) { e.rest.edit().items.push_back(ordinal_value(t->base, ch, false)); };
             if (t->base->wide) for (char16_t ch : utf16_literal(text.text)) add(ch);
             else for (char ch : text.text) add(u8(ch));
             return {e, t, pass, Actual::Elements};
@@ -495,7 +495,7 @@ static Actual bind(Parser& p, Expr& e, const Param* param) {
             e.effect = item.effect;
             e.demand = item.demand;
             e.origin = at;
-            e.items.push_back(std::move(item));
+            e.rest.edit().items.push_back(std::move(item));
             return {e, t, pass, Actual::Elements};
         }
         if (!e.type->array() || !same_storage(e.type->base, t->base))
@@ -553,7 +553,7 @@ static Routine* find_operator(Parser& p, At at, StringView operation, const Vec<
         if (hidden && !probe) p.scope->require_access(hidden, at);
         return {};
     }
-    Expr callee(candidates.front()->type, candidates.front()->cpp);
+    Expr callee(candidates.front()->type, Code(candidates.front()->cpp));
     callee.origin = at;
     callee.sym = candidates.front();
     callee.candidates = &candidates;
@@ -565,7 +565,7 @@ static Routine* find_operator(Parser& p, At at, StringView operation, const Vec<
 Optional<Expr> Parser::operator_call(At at, StringView operation, Vec<Expr> args, Type* target) {
     auto* r = calls::find_operator(*this, at, operation, args, target, false);
     if (!r) return {};
-    Expr callee(r->result, r->cpp);
+    Expr callee(r->result, Code(r->cpp));
     callee.origin = at;
     callee.sym = r->sym;
     callee.bound_routine = true;
@@ -581,7 +581,7 @@ Shared<const Projection> Projection::offset(Type* ptr, String index, bool subtra
 String Projection::capture(Parser& p, String& prefix, const String& held) const {
     auto save = [&](const String& value) {
         String name = p.fresh();
-        prefix += "auto " + name + "=(" + value + ");";
+        prefix += "auto " + name + "=" + value + ";";
         return name;
     };
     // Save indices scheduled before their base from outermost to innermost.
@@ -589,23 +589,23 @@ String Projection::capture(Parser& p, String& prefix, const String& held) const 
     Vec<String> early(offsets.size());
     for (usize i = offsets.size(); i; --i)
         if (offsets[i - 1].index_first) early[i - 1] = save(offsets[i - 1].index);
-    prefix += "auto " + held + "=(" + initializer + ");";
+    prefix += "auto " + held + "=" + initializer + ";";
     String value = held + (access == Access::Raw ? ".raw()" : ".data()");
     for (usize i = 0; i < offsets.size(); ++i) {
         const auto& step = offsets[i];
         const String& index = step.index_first ? early[i] : step.index;
         String type = step.pointer == p.b.ptr ? "unsigned char*" : step.pointer->cpp;
-        value = save("((" + type + ")" + value + ")" + (step.subtract ? "-" : "+") + "(" + index + ")");
+        value = save("(" + type + ")" + value + (step.subtract ? "-" : "+") + Code(index).primary());
     }
     return value;
 }
 
-String Projection::project(Parser& p, Type* pointer) const {
+Code Projection::project(Parser& p, Type* pointer) const {
     // Return the owner with the pointer so it outlives the statement expression.
     String prefix, held = p.fresh();
     String ptr = capture(p, prefix, held);
     String pair = "PsProjected<" + owner->cpp + ">{std::move(" + held + ")," + ptr + "}";
-    return "((" + pointer->cpp + ")" + p.sequenced(prefix, pair) + ".address)";
+    return cpp::cast(pointer->cpp, cpp::call(p.sequenced(prefix, cpp::call(pair)).text + ".address"));
 }
 
 Expr Parser::project(Expr e, Vec<Expr> operands, Vec<String> names) {
@@ -613,54 +613,55 @@ Expr Parser::project(Expr e, Vec<Expr> operands, Vec<String> names) {
     plan->operands = std::move(operands);
     plan->names = std::move(names);
     plan->code = e.code;
-    plan->write = e.write;
-    auto inline_view = [&](String code, bool write) {
+    plan->write = e.rest->write;
+    auto inline_view = [&](Code code, bool write) {
         if (code.empty()) return code;
         String values, bindings;
         for (usize i = 0; i < plan->operands.size(); ++i) {
             const Expr& operand = plan->operands[i];
-            const String& value = write ? operand.target() : operand.code;
+            const Code& value = write ? operand.target() : operand.code;
             if (i) values += ",";
             // Braces preserve operand order. Deduce cv-qualifiers from each operand once.
-            values += "ps_operand<" + String(operand.lvalue ? "true" : "false") + ">(" + value + ")";
+            values += "ps_operand<" + String(operand.lvalue ? "true" : "false") + ">(" + value.text + ")";
             bindings += "auto&& " + plan->names[i] + "=ps_view." + (i ? "second" : "first") + ".value;";
         }
-        return "ps_project(PsOperands{" + values + "},[](auto& ps_view)->decltype(auto){" + bindings +
-            "return (" + code + ");}).get()";
+        // The parentheses make decltype(auto) return a reference to an lvalue.
+        return cpp::call("ps_project(PsOperands{" + values + "},[](auto& ps_view)->decltype(auto){" + bindings +
+            "return (" + code.text + ");}).get()");
     };
     e.code = inline_view(e.code, false);
-    e.write = inline_view(e.write, true);
-    e.borrow = std::move(plan);
+    e.rest.edit().write = inline_view(e.rest->write, true);
+    e.rest.edit().borrow = std::move(plan);
     return e;
 }
 
-String Parser::capture(String& prefix, const Expr& e, Type* t, const String& value, bool ref) {
+Code Parser::capture(String& prefix, const Expr& e, Type* t, const Code& value, bool ref) {
     String temp = fresh();
-    if (e.borrow && e.borrow->access == Projection::Access::Expression) {
-        const auto& plan = *e.borrow;
-        bool write = !e.write.empty() && value == e.write;
-        String code = write ? plan.write : plan.code;
+    if (e.rest->borrow && e.rest->borrow->access == Projection::Access::Expression) {
+        const auto& plan = *e.rest->borrow;
+        bool write = !e.rest->write.empty() && value == e.rest->write.text;
+        const Code& code = write ? plan.write : plan.code;
         for (usize i = 0; i < plan.operands.size(); ++i) {
             const Expr& base = plan.operands[i];
-            String held = capture(prefix, base, base.type, write ? base.target() : base.code, base.lvalue);
-            prefix += "auto&& " + plan.names[i] + "=(" + held + ");";
+            Code held = capture(prefix, base, base.type, write ? base.target() : base.code, base.lvalue);
+            prefix += "auto&& " + plan.names[i] + "=" + held.text + ";";
         }
-        prefix += String(ref ? "auto&& " : "auto ") + temp + "=(" + code + ");";
-        return temp;
+        prefix += String(ref ? "auto&& " : "auto ") + temp + "=" + code.text + ";";
+        return cpp::call(temp);
     }
     // Keep the temporary string or array alive while the pointer is in use.
-    if (e.borrow) {
-        if (e.lvalue && ref) return "(*(" + t->cpp + "*)" + e.borrow->capture(*this, prefix, temp) + ")";
+    if (e.rest->borrow) {
+        if (e.lvalue && ref) return cpp::prefix('*', cpp::cast(t->cpp + "*", e.rest->borrow->capture(*this, prefix, temp)));
         if (!e.lvalue && t->kind == Kind::Pointer)
-            return "((" + t->cpp + ")" + e.borrow->capture(*this, prefix, temp) + ")";
+            return cpp::cast(t->cpp, e.rest->borrow->capture(*this, prefix, temp));
     }
-    prefix += String(ref ? "auto&& " : "auto ") + temp + "=(" + value + ");";
-    return temp;
+    prefix += String(ref ? "auto&& " : "auto ") + temp + "=" + value.text + ";";
+    return cpp::call(temp);
 }
 
-String Parser::sequenced(const String& prefix, const String& code) const {
+Code Parser::sequenced(const String& prefix, const Code& code) const {
     // Inside functions, use a statement expression to avoid generating a lambda.
-    return proc ? "({" + prefix + code + ";})" : "([&](){" + prefix + "return " + code + ";}())";
+    return proc ? cpp::sequence(prefix, code) : cpp::call("[&](){" + prefix + "return " + code.text + ";}()");
 }
 
 String nested_frame(Routine* caller, Routine* target, At at) {
@@ -769,7 +770,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         }
         effects |= e.effect;
         actual.push_back(calls::bind(*this, e, i < params.size() ? &params[i] : nullptr));
-        if (actual.back().open()) demand = e.slice ? e.items[0].demand : e.demand;
+        if (actual.back().open()) demand = e.slice ? e.rest->items[0].demand : e.demand;
         info.push_back({demand, reg, real});
         effects |= e.effect;
     }
@@ -792,8 +793,8 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
     // Preserve argument order and keep references bound to the original storage.
     String prefix, finalize;
     Vec<String> saved, output_locations;
-    bool receiver = delphi && r && reserved && !callee.receiver.empty() &&
-        callee.receiver != "ps_self" && !r->constructor;
+    bool receiver = delphi && r && reserved && !callee.rest->receiver.empty() &&
+        !(callee.rest->receiver == "ps_self") && !r->constructor;
     bool sequence = effects && (args.size() > 1 ||
         (!args.empty() && (!r || receiver || (delphi && actual[0].split_bound()))));
     // Normally, clear managed out arguments first. In Delphi order,
@@ -805,9 +806,9 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         bool untyped = t->kind == Kind::Untyped;
         String temp = fresh("ps_out");
         String bind;
-        String place = untyped ? capture(bind, args[i], args[i].type, args[i].target(), true)
+        String place = untyped ? capture(bind, args[i], args[i].type, args[i].target(), true).text
                                : actual[i].lower(*this, &bind);
-        bind += String(actual[i].open() ? "auto " : "auto& ") + temp + "=(" + place + ");";
+        bind += String(actual[i].open() ? "auto " : "auto& ") + temp + "=" + place + ";";
         if (sequence && delphi) {
             if (output_locations.empty()) output_locations.resize(args.size());
             output_locations[i] = std::move(bind);
@@ -831,19 +832,23 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
                 }
             }
         }
+        // Leave the last operand inline only for a known callee. C++ reads
+        // a procedure variable before its arguments, which can reassign it.
+        bool settled = r && saved.empty() && finalize.empty() && output_locations.empty() &&
+            (receiver || callee.rest->receiver.empty() || callee.rest->receiver == "ps_self" || callee.type_receiver);
         for (usize n = 0; n < steps.size(); ++n) {
             auto step = steps[n];
             usize i = step.index;
             if (step.part == calls::Step::Receiver) {
                 if (n + 1 != steps.size()) {
                     String temp = fresh("self");
-                    if (callee.receiver_value) {
-                        const Expr& base = *callee.receiver_value;
-                        callee.receiver = capture(prefix, base, base.type, base.code, base.lvalue);
+                    if (callee.rest->receiver_value) {
+                        const Expr& base = *callee.rest->receiver_value;
+                        callee.rest.edit().receiver = capture(prefix, base, base.type, base.code, base.lvalue);
                     } else {
                         prefix += String(r->owner->record_receiver() ? "auto&& " : "auto ") + temp +
-                            "=(" + callee.receiver + ");";
-                        callee.receiver = temp;
+                            "=" + callee.rest->receiver.text + ";";
+                        callee.rest.edit().receiver = cpp::call(temp);
                     }
                 }
                 continue;
@@ -862,31 +867,41 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
                 }
                 continue;
             }
-            if (early(i) || args[i].constant || args[i].literal || args[i].is_type) continue;
+            if (early(i) || args[i].is_constant() || args[i].is_type) continue;
+            if (settled && step.part == calls::Step::Operand && lengths[i].empty()) {
+                auto rest = steps.begin() + n + 1;
+                if (std::all_of(rest, steps.end(), [&](const calls::Step& s) {
+                        return s.part == calls::Step::Operand && (args[s.index].is_constant() || args[s.index].is_type);
+                    })) break;
+            }
             usize start = prefix.size();
             if (step.part == calls::Step::Bound) {
                 if (lengths[i].empty()) continue;
-                prefix += "auto " + lengths[i] + "=(" + actual[i].bound_value() + ");";
+                prefix += "auto " + lengths[i] + "=" + actual[i].bound_value() + ";";
             } else if (actuals[i].empty()) actuals[i] = actual[i].lower(*this, &prefix, lengths[i]);
             if (!saved.empty()) saved[i] += prefix.substr(start);
         }
     }
+    // Only a declared parameter supplies the destination conversion. Keep
+    // casts for C varargs and for runtime helpers that deduce argument types.
+    bool declared = r && (!r->external || !unit || !unit->builtin);
     for (usize i = 0; i < actual.size(); ++i) {
         if (!actuals[i].empty()) continue;
-        actuals[i] = actual[i].lower(*this);
+        actuals[i] = declared && i < params.size() && actual[i].form == calls::Actual::Value
+            ? args[i].code.assigned() : actual[i].lower(*this);
         if (calls::overwritten(actual, i)) actuals[i] = actual[i].formal->cpp + "(" + actuals[i] + ")";
     }
     Type* ret = r ? r->result : callee.type->result;
     c.reference(r);
-    String code;
+    Code code;
     if (r && r->owner) {
         if (r->constructor && callee.owner && callee.owner->kind == Kind::ClassRef && !callee.inherited)
             ret = callee.owner->base;
         else if (r->constructor && !callee.inherited && !r->owner->object_type && callee.owner->kind == Kind::Record &&
-                 callee.receiver != "(*ps_self)") ret = callee.owner;
+                 !(callee.rest->receiver == "(*ps_self)")) ret = callee.owner;
         code = emit_call(r, callee, actuals);
     } else {
-        String name = r ? r->cpp : "(" + callee.code + ")";
+        String name = r ? r->cpp : callee.code.primary();
         if (r && r->nested && !r->external) name = nested_frame(proc, r, call_at) + "." + name;
         if (name == "ps_power" || name == "ps_intpower" || name == "ps_acos" || name == "ps_asin" ||
             name == "ps_acos_single" || name == "ps_asin_single") {
@@ -895,14 +910,14 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
             for (auto& s : c.options.undefines) if (fold(s) == "fpc_use_pc24_math") pc24_math = false;
             if (pc24_math) name.insert(3, "pc_");
         }
-        code = name + "(";
+        name += "(";
         for (usize i = 0; i < args.size(); ++i) {
-            if (i) code += ",";
-            code += actuals[i];
+            if (i) name += ",";
+            name += actuals[i];
         }
-        code += ")";
+        code = cpp::call(name + ")");
     }
-    if (r && r->io_check && call_at->mode.io_check) code = "(" + code + ",ps_io_check())";
+    if (r && r->io_check && call_at->mode.io_check) code = cpp::call("(" + code.text + ",ps_io_check())");
     prefix += finalize;
     u32 plan = 0;
     if (delphi && selector) {
@@ -910,10 +925,10 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         for (auto& s : saved) preparation += s;
         preparation += saved.empty() ? prefix : finalize;
         String temp = fresh();
-        preparation += "auto " + temp + "=(" + code + ");";
+        preparation += "auto " + temp + "=" + code.text + ";";
         Demand stored;
         stored.selector = true;
-        prepared_calls.push_back({std::move(preparation), std::move(temp), stored});
+        prepared_calls.push_back({std::move(preparation), cpp::call(std::move(temp)), stored});
         plan = prepared_calls.size();
     }
     if (!prefix.empty()) code = sequenced(prefix, code);

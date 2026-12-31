@@ -101,6 +101,36 @@ def test_record_lifetime(compiler, work):
         check(compiler, work, HANDLES, "77 5 5 8 12\n9 8\n33 z 33 4\n67\n44\n76\n8\ncaught 2\ncaught 3\n0\n", flags=flags)
 
 
+def test_temporary_finalizer_and_local_assignment(compiler, work):
+    # A temporary's finalizer can reach the assignment destination through a pointer.
+    check(compiler, work, """
+program LocalAssignment;
+{$mode objfpc}{$modeswitch advancedrecords}
+type TItem = record
+  Id: Integer;
+  class operator Finalize(var R: TItem);
+end;
+var Target: ^Integer;
+class operator TItem.Finalize(var R: TItem); begin Target^ := 99 end;
+function Make: TItem; begin Result.Id := 3 end;
+function Sum(const R: TItem; N: Integer): Integer; begin Result := R.Id + N end;
+function Leave: Integer;
+begin
+  Target := @Result;
+  with Make do Exit(Id)
+end;
+procedure Work;
+var A, B: Integer;
+begin
+  A := 10; B := 4;
+  Target := @A;
+  A := Sum(Make, B);
+  WriteLn(A)
+end;
+begin Work; WriteLn(Leave) end.
+""", "7\n99\n")
+
+
 def test_lifetime_order(compiler, work):
     # Unit globals outlive the finalization block. Locals finalize in declaration order.
     (work / "Traced.pas").write_text(TRACE)

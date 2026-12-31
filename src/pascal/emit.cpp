@@ -122,7 +122,7 @@ String Compiler::emit_scope(Scope* s, bool global) {
         if (!global && v->typed_const) out += "static ";
         out += storage(v);
         if (global) out += global_value(v);
-        else out += v->init.empty() ? "{};\n" : " = " + v->init + ";\n";
+        else out += v->init.empty() ? "{};" : "=" + v->init + ";";
     }
     return out;
 }
@@ -170,7 +170,7 @@ static String local_cleanup(Routine* r) {
     if (!order.required() && !ends) return {};
     String out;
     auto guard = [&](Symbol* v) {
-        out += (scheduled(v) ? "PsEnd<" : "PsOrderedClear<") + v->type->cpp + "> " + v->cpp + "_clear{" + v->cpp + "};\n";
+        out += (scheduled(v) ? "PsEnd<" : "PsOrderedClear<") + v->type->cpp + "> " + v->cpp + "_clear{" + v->cpp + "};";
     };
     auto& vars = r->scope->vars;
     for (usize i = vars.size(); i; --i) {
@@ -213,11 +213,14 @@ static String unbox(Routine* r) {
 }
 
 // Generate a local class that retains the enclosing routines' boxes.
-String Compiler::closure(Routine* r, Type* t, bool plain) {
+Code Compiler::closure(Routine* r, Type* t, bool plain) {
     Vec<Routine*> owners;
     if (plain && !r->outer.empty())
         error(*r->at, "an anonymous routine that uses enclosing variables needs a function reference type");
-    String text = emit_routine(r);
+    Lines position;
+    String text = "\n";
+    position.move(text, r->at);
+    text += emit_routine(r, position);
     for (auto* s : r->outer) {
         Routine* owner = s->frame();
         s->boxed = true;
@@ -245,34 +248,39 @@ String Compiler::closure(Routine* r, Type* t, bool plain) {
         fields += "PsBox<" + owner->cpp + "_boxed> " + box + ";\n";
         init += "," + box;
     }
-    String out = "([&]{struct " + name + ":" + base + "{\n" + fields + text;
+    String out = "[&]{struct " + name + ":" + base + "{\n" + fields + text;
     if (plain) {
         // A captureless closure can use a plain function pointer.
         out += "static " + r->result->cpp + " plain(" + (args.empty() ? args : args.substr(1)) + "){" + name +
                " self{};return self." + r->cpp + "(" + names + ");}\n";
-        return out + "};return &" + name + "::plain;}())";
+        return cpp::call(out + "};return &" + name + "::plain;}()");
     }
     out += "static " + r->result->cpp + " enter(" + base + "* self" + args + "){return ((" + name + "*)self)->" + r->cpp + "(" + names + ");}\n";
     out += "static void destroy(" + base + "* self){delete (" + name + "*)self;}\n";
-    return out + "};return " + t->cpp + "(new " + name + "{{&" + name + "::enter,&" + name + "::destroy}" + init + "});}())";
+    return cpp::call(out + "};return " + t->cpp + "(new " + name + "{{&" + name + "::enter,&" + name + "::destroy}" + init + "});}()");
 }
 
-String Compiler::emit_routine(Routine* r) {
+String Compiler::emit_routine(Routine* r, Lines& lines) {
     if (!r->body) {
         if (r->external || r->abstract || (r->owner && (!r->owner->objc_name.empty() || r->owner->kind == Kind::Interface))) return {};
         error(*r->at, "missing body of '" + r->name + "'");
     }
     // Bind nested routines and the body before allocating captured variables.
     String methods, body;
-    for (auto* child : r->children) methods += emit_routine(child);
+    Lines end; // after the nested routines
+    for (auto* child : r->children) {
+        end.move(methods, child->at);
+        methods += emit_routine(child, end);
+    }
     {
         Parser p(*this, r->scope, r->body);
         p.binding_limit = r->binding_limit;
         body = p.routine_body();
         if (!p.done()) p.fail("unexpected input in routine body");
+        lines = p.lines;
     }
     String out = unbox(r);
-    String cell = r->cpp + "_result";
+    String cell = r->result != b.nothing ? r->scope->local("result")->cpp : String();
     if (!r->boxed.empty()) {
         out += boxes(r);
         String shadow;
@@ -289,15 +297,15 @@ String Compiler::emit_routine(Routine* r) {
     }
     if (r->result != b.nothing) {
         auto* result = r->scope->local("result");
-        out += result && result->boxed ? result->box_reference() + "\n" : r->result->cpp + " " + cell + "{};\n";
+        out += result && result->boxed ? result->box_reference() : r->result->cpp + " " + cell + "{};";
     }
     for (auto& p : r->params) {
         auto name = r->scope->local(p.name)->cpp;
         if (p.type->kind == Kind::Open && p.pass == Pass::Value) {
-            out += "auto " + name + "_copy=ps_copy(" + name + "); " + name + "=" + p.type->cpp + "(" + name + "_copy);\n";
+            out += "auto " + name + "_copy=ps_copy(" + name + ");" + name + "=" + p.type->cpp + "(" + name + "_copy);";
         } else if (p.pass == Pass::Out && p.type->managed && !p.type->custom_lifetime) {
             // Another argument may have assigned to the out parameter after cleanup.
-            out += name + ".ps_clear();\n";
+            out += name + ".ps_clear();";
         }
     }
     out += emit_scope(r->scope, false);
@@ -326,21 +334,24 @@ String Compiler::emit_routine(Routine* r) {
         for (auto* owner : boxes) field("PsBox<" + owner->cpp + "_boxed>& " + owner->cpp + "_box", owner->cpp + "_box");
         out += methods + "} " + r->cpp + "_env{" + init + "};\n";
     }
-    for (const String& slot : r->held) out += "PsHeld " + slot + ";\n";
-    out += body;
+    for (const String& slot : r->held) out += "PsHeld " + slot + ";";
+    String text = signature(r) + "{" + out;
+    if (r->at->file) {
+        Lines start{r->at->file, u32(r->at->line)};
+        start.skip(text);
+        start.move(text, r->body.begin);
+    }
+    text += body;
     // Check for unused variables after binding all nested routines.
     for (auto* v : r->scope->vars)
         if (v->role == Role::Var && !v->referenced && !v->absolute && v->external_name.empty())
             warn_at(Warn::UnusedVariable, *v->at, "unused variable '" + v->at->spelling() + "'");
-    out += "ps_return: ";
     // Trap on return because the caller may omit code after a noreturn call.
     if (never_returns(r))
-        out += "fprintf(stderr,\"noreturn routine %s returned\\n\"," + quoted(r->at->spelling()) + ");exit(255);\n}";
-    else out += r->result == b.nothing ? "return;\n}" : "return " + cell + ";\n}";
-    if (!r->boxed.empty()) out += "}";
-    String prefix;
-    if (r->at->file) prefix += "\n#line " + std::to_string(r->at->line) + " " + quoted(*r->at->file) + "\n";
-    return prefix + signature(r) + "{\n" + out + "\n";
+        text += "fprintf(stderr,\"noreturn routine %s returned\\n\"," + quoted(r->at->spelling()) + ");exit(255);}";
+    else text += r->result == b.nothing ? "}" : "return " + cell + ";}";
+    if (!r->boxed.empty()) text += "}";
+    return text;
 }
 
 // Emit all resources in the root object to avoid invalidating other cache keys.
@@ -396,7 +407,7 @@ void Compiler::emit_startup(String& out, const String& run) {
         auto* exc = it->second->exports->local("exception");
         if (exc && exc->type->member("message")) {
             auto* t = exc->type;
-            out += "if(ps_is(ex.object," + t->class_table() + ")) fprintf(stderr,\": %s\",((" + t->cpp + ")ex.object)->"
+            out += "if(ps_is(ex.object," + t->vmt() + ")) fprintf(stderr,\": %s\",((" + t->cpp + ")ex.object)->"
                 + t->member("message")->cpp + ".data());\n";
         }
     }

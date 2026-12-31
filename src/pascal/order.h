@@ -2,6 +2,7 @@
 #pragma once
 
 #include "front/ldouble.h"
+#include "pascal/code.h"
 
 namespace Ftl::Pascal {
 
@@ -163,13 +164,18 @@ inline X87Bits real_literal(StringView text) {
     return {bits.lo, u16(bits.hi | (neg ? 0x8000 : 0))};
 }
 
-inline String real_code(X87Bits v) {
+inline Code real_code(X87Bits v, bool single = false) {
     double d = x87_to_f64(v);
-    if (std::isinf(d)) return d < 0 ? "(-__builtin_huge_val())" : "__builtin_huge_val()";
-    if (std::isnan(d)) return "__builtin_nan(\"\")";
+    Level level = std::signbit(d) ? Level::Unary : Level::Primary;
+    if (std::isnan(d)) return cpp::call(single ? "__builtin_nanf(\"\")" : "__builtin_nan(\"\")");
+    if (std::isinf(d)) return {String(d < 0 ? "-" : "") + (single ? "__builtin_huge_valf()" : "__builtin_huge_val()"), level};
+    // Use hexadecimal unless a short decimal has the same value.
     char buf[64];
-    std::snprintf(buf, sizeof buf, "(%a)", d);
-    return buf;
+    std::snprintf(buf, sizeof buf, "%.9g", d);
+    if (std::strtod(buf, nullptr) != d) std::snprintf(buf, sizeof buf, "%a", d);
+    String text = buf;
+    if (text.find_first_of(".ep") == String::npos) text += ".0";
+    return {single ? text + "f" : text, level};
 }
 
 inline X87Bits real_residual(X87Bits v, double high) {

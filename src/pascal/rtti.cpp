@@ -278,7 +278,7 @@ String Compiler::type_cell(Type* t) {
 
 // Return nullopt for types without RTTI.
 Optional<Expr> Compiler::type_info(Type* t) {
-    if (t->kind == Kind::Class) return Expr(b.ptr, "ps_class_info(" + t->class_table() + ")");
+    if (t->kind == Kind::Class) return Expr(b.ptr, "ps_class_info(" + t->vmt() + ")");
     String cell = type_cell(t);
     if (cell == "nullptr") return {};
     Expr e(b.ptr, "((void*)" + cell.substr(0, cell.size() - 5) + ".info)");
@@ -347,7 +347,7 @@ String Compiler::class_info(Type* t, const String& linkage) {
     String places = table("const PsPublished", "_places", fields, "{}");
     String name = t->at->spelling(), unit = unit_name(t);
     out += linkage + "PsType<" + std::to_string(name.size() + 1) + ",PsClassData<" + std::to_string(unit.size() / 4 + 1) + ">> " + t->tag +
-           "_info={nullptr,{15," + std::to_string(name.size()) + "," + quoted(name) + ",{{" + t->class_table() + "," +
+           "_info={nullptr,{15," + std::to_string(name.size()) + "," + quoted(name) + ",{{" + t->vmt() + "," +
            (t->base ? type_cell(t->base) : String("nullptr")) + "," + props + "," + procs + "," + places + "," + std::to_string(own) + ",0," +
            std::to_string(all.size()) + "},\"" + unit + "\"}}};\n";
     return out;

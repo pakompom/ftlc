@@ -126,8 +126,6 @@ inline PsObject* ps_as(PsObject* obj, PsVmt* c) {
 }
 // Abstract slots point to a shared error handler.
 inline PsCode ps_method(PsVmt* cls, int slot) { return cls->slots()[slot]; }
-template<class T> PsVmt* ps_table(T* p) { return p->vmt; }
-inline PsVmt* ps_table(PsVmt* c) { return c; }
 inline PsCode ps_method(PsObject* p, int slot) { return ps_method(p->vmt, slot); }
 
 inline PsCode ps_slot_code(PsObject* obj, const PsInterfaceSlot& entry) {
@@ -325,9 +323,17 @@ inline PsCode ps_interface_code(PsObject* obj, const PsInterfaceId* id, int slot
     if (!table) ps_invalid_cast();
     return ps_slot_code(obj, table->methods[slot]);
 }
-template<class F, class... A>
-decltype(auto) ps_interface_call(PsObject* obj, const PsInterfaceId* id, int slot, A&&... args) {
-    return ((F)ps_interface_code(obj, id, slot))(obj, (A&&)args...);
+// P describes the slot, with class pointers erased to PsObject*. Forward the
+// actual arguments separately so only the method copies by-value records.
+template<class R, class... P, class... A>
+R ps_interface_call(PsObject* obj, const PsInterfaceId* id, int slot, A&&... args) {
+    return ((R(*)(PsObject*, P...))ps_interface_code(obj, id, slot))(obj, (A&&)args...);
+}
+template<class R, class... P, class... A> R ps_virtual(PsObject* p, int slot, A&&... args) {
+    return ((R(*)(PsObject*, P...))ps_method(p, slot))(p, (A&&)args...);
+}
+template<class R, class... P, class... A> R ps_class_virtual(PsVmt* c, int slot, A&&... args) {
+    return ((R(*)(PsVmt*, P...))ps_method(c, slot))(c, (A&&)args...);
 }
 
 // Destroy inside the catch handler so a destructor exception can replace
@@ -336,13 +342,13 @@ decltype(auto) ps_interface_call(PsObject* obj, const PsInterfaceId* id, int slo
     ps_destroy(p, constructed);
     throw;
 }
-template<class... P> __attribute__((noinline))
-PsObject* ps_construct(PsVmt* cls, void (*fn)(PsObject*, P...), int slot, P... args) {
+template<class... P, class... A> __attribute__((noinline))
+PsObject* ps_construct(PsVmt* cls, PsCode fn, int slot, A&&... args) {
     auto* p = ((PsAllocator)ps_method(cls, 1))(cls);
     bool constructed = false;
     try {
-        if (slot >= 0) fn = (void(*)(PsObject*, P...))ps_method(cls, slot);
-        fn(p, std::forward<P>(args)...);
+        if (slot >= 0) fn = ps_method(cls, slot);
+        ((void(*)(PsObject*, P...))fn)(p, (A&&)args...);
         // AfterConstruction may raise, but its object is fully constructed
         // and must receive BeforeDestruction during unwinding.
         constructed = true;
@@ -350,8 +356,8 @@ PsObject* ps_construct(PsVmt* cls, void (*fn)(PsObject*, P...), int slot, P... a
     } catch (...) { ps_abandon(p, constructed); }
     return p;
 }
-template<class F, class T, class... A> decltype(auto) ps_virtual(T* p, int slot, A&&... args) {
-    F fn = (F)ps_method(ps_table(p), slot);
+template<class F, class T, class... A> decltype(auto) ps_object_virtual(T* p, int slot, A&&... args) {
+    F fn = (F)ps_method(p->vmt, slot);
     return fn(p, (A&&)args...);
 }
 // The first ancestor that requires a VMT determines its offset in an old-style object.

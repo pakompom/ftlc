@@ -48,6 +48,31 @@ bool exact_double_scale(const Optional<X87Bits>& v) {
     return exponent >= -1074 && exponent <= 1023;
 }
 
+// A constant that fits int needs no cast in arithmetic. Promotion gives the
+// same type to every smaller operand.
+bool plain_constant(const Expr& e) {
+    return e.constant && fits_int(e.type, e.value);
+}
+
+Code char_value(const Expr& e) {
+    return e.type->kind == Kind::Char && e.type->bytes == 1 ? cpp::cast("unsigned char", e.code) : e.code;
+}
+
+struct Operand {
+    Code code;
+    Native type;
+    explicit Operand(const Expr& e) : code(char_value(e)), type(native(e.type)) {
+        if (!plain_constant(e)) return;
+        code = {std::to_string(e.value), e.value < 0 ? Level::Unary : Level::Primary};
+        type = {4};
+    }
+    void to(const Type* t) {
+        if (type == native(t)) return;
+        code = cpp::cast(t->cpp, code);
+        type = native(t);
+    }
+};
+
 String pc24_tail(At at, X87Bits v, bool comparison) {
     double high = x87_to_f64(v);
     if (!std::isfinite(high)) error(*at, "LEGACYPC24 literal outside the Double exponent range");
@@ -57,7 +82,7 @@ String pc24_tail(At at, X87Bits v, bool comparison) {
     if (comparison) return low.se & 0x8000 ? "-1.0" : "1.0";
     if (x87_cmp(low, x87_from_double(x87_to_f64(low))) != 0)
         error(*at, "LEGACYPC24 literal requires a wider exponent range");
-    return real_code(low);
+    return real_code(low).text;
 }
 
 bool constant_compare(StringView op, bool eq, bool lt, bool gt) {
@@ -137,12 +162,12 @@ Expr Parser::unary(At at, Expr e) {
     if (overloadable(at->text(), t, t))
         if (auto overloaded = operator_call(at, at->text(), {e})) return std::move(*overloaded);
     if (t == b.variant) return variant::unary(*this, at, std::move(e));
-    if (e.borrow) {
+    if (e.rest->borrow) {
         Expr source = e;
         String name = fresh("view");
-        e.borrow.reset();
-        e.code = name;
-        e.write.clear();
+        e.rest.edit().borrow.reset();
+        e.code = cpp::call(name);
+        e.rest.clear_write();
         source.lvalue = false;
         return project(unary(at, std::move(e)), {std::move(source)}, {name});
     }
@@ -150,7 +175,7 @@ Expr Parser::unary(At at, Expr e) {
     e.accessor_projection = false;
     e.sym = nullptr;
     e.lvalue = false;
-    e.write.clear();
+    e.rest.clear_write();
     if (at->text() == "not") {
         if (t->kind != Kind::Int && t->kind != Kind::Bool) error(*at, "expected integer or Boolean after 'not'");
         bool logical = t->kind == Kind::Bool;
@@ -158,7 +183,10 @@ Expr Parser::unary(At at, Expr e) {
             if (logical) return ordinal_value(t, e.value ? 0 : t->wide_bool() ? -1 : 1);
             return ordinal_value(t->uns && t->bytes == 8 ? b.u64 : b.i64, ~e.value, false);
         }
-        e.code = "((" + t->cpp + ")" + (t->wide_bool() ? "-!" : logical ? "!" : "~") + "(" + e.code + "))";
+        e.code = cpp::prefix(logical ? '!' : '~', e.code);
+        if (t->wide_bool()) e.code = cpp::prefix('-', e.code);
+        // Both operators can produce a different type from their operand.
+        if (logical ? t->cpp != "bool" : t->bytes < 4) e.code = cpp::cast(t->cpp, e.code, true);
         e.nonnegative = false;
         e.demand.score |= t->bytes == 8 ? 0xc00 : 0x44;
         return e;
@@ -167,7 +195,7 @@ Expr Parser::unary(At at, Expr e) {
     if (at->text() == "+") {
         if (!e.constant && t->kind == Kind::Int && t->bytes < 4 && at->mode.integer32) {
             e.type = b.i32;
-            e.code = "((int32_t)(" + e.code + "))";
+            e.code = cpp::cast("int32_t", e.code, true);
             e.demand.score |= 0x40;
         }
         return e;
@@ -175,7 +203,7 @@ Expr Parser::unary(At at, Expr e) {
     if (t->real()) {
         if (e.real) e.real->se ^= 0x8000;
         else e.demand.score |= 0x40;
-        e.code = "(-(" + e.code + "))";
+        e.code = cpp::prefix('-', e.code);
         return e;
     }
     if (e.constant) return negate_integer(c, at, e);
@@ -186,11 +214,13 @@ Expr Parser::unary(At at, Expr e) {
         else if (!t->uns && !e.nonnegative) dest = b.i32;
     }
     if (at->mode.overflow_check) {
-        e.code = "ps_checked_sub<" + dest->cpp + ">(0," + e.code + ")";
+        e.code = cpp::call("ps_checked_sub<" + dest->cpp + ">(0," + e.code.text + ")");
         e.effect = true;
     } else {
-        String u = c.integer(dest->bytes, true)->cpp;
-        e.code = "((" + dest->cpp + ")(0-(" + u + ")(" + e.code + ")))";
+        // Generated code wraps on signed overflow.
+        Operand value(e);
+        value.to(dest);
+        e.code = cpp::prefix('-', value.code);
     }
     e.type = dest;
     e.nonnegative = false;
@@ -219,33 +249,39 @@ Expr Parser::concatenate(Expr left, Expr right, Type* t) {
             for (auto& part : plan->parts) {
                 if (part.stable) continue;
                 String name = fresh();
-                plan->prefix += "auto " + name + "=(" + part.code + ");";
+                plan->prefix += "auto " + name + "=" + part.code + ";";
                 part = {std::move(name), true};
             }
-        if (e.concat) {
-            plan->prefix += e.concat->prefix;
-            plan->parts.insert(plan->parts.end(), e.concat->parts.begin(), e.concat->parts.end());
-        } else plan->parts.push_back({e.code, e.literal});
+        if (e.rest->concat) {
+            plan->prefix += e.rest->concat->prefix;
+            plan->parts.insert(plan->parts.end(), e.rest->concat->parts.begin(), e.rest->concat->parts.end());
+        } else plan->parts.push_back({e.code.text, e.literal});
     };
     bool effect = left.effect || right.effect, runtime = (!left.effect || left.runtime_call) && (!right.effect || right.runtime_call);
     // For two operands, the reference compiler reads a simple left variable
     // after evaluating the right operand. Longer concatenations save it first.
     String late;
-    if (left.lvalue && left.type == t && !left.effect && !left.borrow && right.effect && !right.runtime_call && !right.concat)
-        late = left.code;
+    if (left.lvalue && left.type == t && !left.effect && !left.rest->borrow && right.effect && !right.runtime_call && !right.rest->concat)
+        late = left.code.text;
     append(std::move(left));
     append(std::move(right));
     String join = "ps_concat<" + String(t->wide ? "char16_t" : "char") + ">(";
-    String sum = join + plan->list() + ")";
+    Code sum = cpp::call(join + plan->list() + ")");
     if (!late.empty()) {
         String name = fresh();
-        sum = sequenced("auto " + name + "=(" + plan->parts[1].code + ");", join + "{" + late + "," + name + "})");
+        sum = sequenced("auto " + name + "=" + plan->parts[1].code + ";", cpp::call(join + "{" + late + "," + name + "})"));
     } else if (!plan->prefix.empty()) sum = sequenced(plan->prefix, sum);
     Expr out(t, std::move(sum));
     out.effect = effect;
     out.runtime_call = effect && runtime;
-    out.concat = std::move(plan);
+    out.rest.edit().concat = std::move(plan);
     return out;
+}
+
+String object(const Expr& e) {
+    // An outer cast from PsObject* back to the class changes nothing.
+    if (e.type->kind == Kind::Class && !e.is_type) return e.code.text;
+    return cpp::cast("PsObject*", e.code).text;
 }
 
 static bool address_kind(const Type* t) {
@@ -262,7 +298,7 @@ struct Operation {
     const Mode& mode;
     Expr &left, &right;
     Type *&l, *&r;
-    String cpp;
+    String symbol; // C++ operator
     const bool cmp, boolean, lazy;
     bool first = false, saved = false, borrowed_offset = false, effect = false;
     Demand demand{};
@@ -270,8 +306,8 @@ struct Operation {
 
     [[noreturn]] void invalid() const { error(*at, "incompatible operands for '" + op + "'"); }
     Expr convert(Expr e, Type* t) { return p.convert(std::move(e), t); }
-    String infix(const String& x, const String& y) const { return "((" + x + ")" + cpp + "(" + y + "))"; }
-    Expr result(Type* t, String code) const {
+    Code infix(const Code& x, const Code& y) const { return cpp::infix(x, symbol, y); }
+    Expr result(Type* t, Code code) const {
         if (!prefix.empty()) code = p.sequenced(prefix, code);
         Expr out(t, std::move(code));
         out.effect = effect;
@@ -303,10 +339,10 @@ Expr Operation::type_test() {
         if (r->guid.empty()) error(*at, "interface '" + display_type(r) + "' has no GUID to ask for");
         if (l->kind == Kind::Interface && (l->raw_interface || r->raw_interface)) error(*at, "a CORBA interface cannot be asked for another one");
         String iid = r->interface_id();
-        String args = "((PsObject*)(" + left.code + ")," + iid + ")";
-        if (op == "is") return result(b.boolean, "ps_supports" + args);
+        String args = "(" + object(left) + "," + iid + ")";
+        if (op == "is") return result(b.boolean, cpp::call("ps_supports" + args));
         effect = true;
-        Expr out = result(r, (l->kind == Kind::Interface ? "ps_other_interface<" : "ps_class_interface<") + r->cpp + ">" + args);
+        Expr out = result(r, cpp::call((l->kind == Kind::Interface ? "ps_other_interface<" : "ps_class_interface<") + r->cpp + ">" + args));
         out.interface_result = !r->raw_interface;
         return p.hold(std::move(out));
     }
@@ -315,13 +351,13 @@ Expr Operation::type_test() {
     if (l->kind == Kind::Class && !inherits(l, target, p.binding_limit) && !inherits(target, l, p.binding_limit)) invalid();
     if (op == "is" && right.is_type && c.active_module) {
         c.active_module->class_tests.push_back(target);
-        return result(b.boolean, target->tag + "_is((PsObject*)(" + left.code + "))");
+        return result(b.boolean, cpp::call(target->tag + "_is(" + object(left) + ")"));
     }
-    String table = right.is_type ? target->class_table() : right.code;
-    String args = "((PsObject*)(" + left.code + ")," + table + ")";
-    if (op == "is") return result(b.boolean, "ps_is" + args);
+    String table = right.is_type ? target->vmt() : right.code.text;
+    String args = "(" + object(left) + "," + table + ")";
+    if (op == "is") return result(b.boolean, cpp::call("ps_is" + args));
     effect = true;
-    return result(target, "((" + target->cpp + ")ps_as" + args + ")");
+    return result(target, cpp::cast(target->cpp, cpp::call("ps_as" + args)));
 }
 
 Expr Operation::membership() {
@@ -336,8 +372,7 @@ Expr Operation::membership() {
         u64 n = u64(left.value);
         return ordinal_value(b.boolean, n < 256 && (u8(right.text[n / 8]) & (1u << (n % 8))), false);
     }
-    String value = left.code;
-    if (l->kind == Kind::Char && l->bytes == 1) value = "(unsigned char)(" + value + ")";
+    Code value = char_value(left);
     if (r == b.set && right.text.size() == 32 && !right.effect) {
         // Use range checks for up to two runs and the constant bitmap otherwise.
         auto member = [&](unsigned i) { return u8(right.text[i / 8]) & (1u << (i % 8)); };
@@ -351,19 +386,19 @@ Expr Operation::membership() {
         }
         // FPC folds membership in [] before evaluating the left operand.
         if (!n) return ordinal_value(b.boolean, 0, false);
-        String x = "((uint32_t)(" + value + "))";
+        Code x = cpp::cast("uint32_t", value);
         if (n > 1) x = p.capture(prefix, left, l, x);
         auto range = [&](unsigned j) {
-            String start = std::to_string(lo[j]);
-            if (hi[j] == lo[j]) return "(" + x + "==" + start + ")";
-            return "(" + x + "-" + start + "<=" + std::to_string(hi[j] - lo[j]) + ")";
+            Code start = cpp::call(std::to_string(lo[j]));
+            if (hi[j] == lo[j]) return cpp::infix(x, "==", start);
+            return cpp::infix(lo[j] ? cpp::infix(x, "-", start) : x, "<=", cpp::call(std::to_string(hi[j] - lo[j])));
         };
         if (n == 1) return result(b.boolean, range(0));
-        if (n == 2) return result(b.boolean, "(" + range(0) + "||" + range(1) + ")");
-        return result(b.boolean, "(" + x + "<256 && ((uint8_t)" + quoted(right.text) + "[" + x
-            + ">>3] & (1u<<(" + x + "&7))))");
+        if (n == 2) return result(b.boolean, cpp::infix(range(0), "||", range(1)));
+        String bit = x.primary(); // a name
+        return result(b.boolean, Code(bit + "<256&&((uint8_t)" + quoted(right.text) + "[" + bit + ">>3]&1u<<(" + bit + "&7))!=0", Level::LogAnd));
     }
-    return result(b.boolean, "(" + right.code + ").has(" + value + ")");
+    return result(b.boolean, cpp::call(right.code.primary() + ".has(" + value.text + ")"));
 }
 
 Expr Operation::coordinates() {
@@ -378,14 +413,14 @@ Expr Operation::coordinates() {
         compare += "a." + field->cpp + "==b." + field->cpp;
     }
     String args = "const " + l->cpp + "& a,const " + l->cpp + "& b";
-    String eq = "([](" + args + "){return " + compare + ";}(" + left.code + "," + right.code + "))";
-    return result(b.boolean, op == "=" ? eq : "!" + eq);
+    Code eq = cpp::call("[](" + args + "){return " + compare + ";}(" + left.code.text + "," + right.code.text + ")");
+    return result(b.boolean, op == "=" ? eq : cpp::prefix('!', eq));
 }
 
 Expr Operation::join_arrays() {
     Type* t = l->kind == Kind::Dynamic ? l : r;
-    String first = convert(std::move(left), t).code;
-    return result(t, "ps_concat(" + first + "," + convert(std::move(right), t).code + ")");
+    String first = convert(std::move(left), t).code.text;
+    return result(t, cpp::call("ps_concat(" + first + "," + convert(std::move(right), t).code.text + ")"));
 }
 
 Expr Operation::sets() {
@@ -411,8 +446,8 @@ Expr Operation::sets() {
     else if (op == "*") t = l->bytes <= r->bytes ? l : r;
     else if (r != b.set && holds(r, left) && (l == b.set || l->bytes < r->bytes || !holds(l, right))) t = r;
     else if (l != b.set && holds(l, right)) t = l;
-    String x = l == t ? left.code : t->cpp + "(" + left.code + ")";
-    String y = r == t ? right.code : t->cpp + "(" + right.code + ")";
+    Code x = l == t ? left.code : cpp::call(t->cpp + "(" + left.code.text + ")");
+    Code y = r == t ? right.code : cpp::call(t->cpp + "(" + right.code.text + ")");
     auto out = result(cmp ? b.boolean : t, infix(x, y));
     if (!cmp) out.set_element = a ? a : b_elem;
     // Fold identical set types only. Narrowing a 256-bit constructor can drop bits.
@@ -438,13 +473,13 @@ Expr Operation::text() {
             if (e->literal && e->type->kind == Kind::ShortString) *e = c.text(e->text);
     l = left.type, r = right.type;
     if (cmp && l->kind == Kind::ShortString && r->kind == Kind::ShortString)
-        return result(b.boolean, "((" + left.code + ").compare(" + right.code + ")" + cpp + "0)");
+        return result(b.boolean, infix(cpp::call(left.code.primary() + ".compare(" + right.code.text + ")"), "0"));
     if (cmp && (op == "=" || op == "<>")) {
         // Empty managed strings have a nil data pointer.
         bool empty_left = left.literal && left.text.empty(), empty_right = right.literal && right.text.empty();
         const Expr& other = empty_left ? right : left;
         if (empty_left != empty_right && other.type->kind == Kind::String)
-            return result(b.boolean, "((" + other.code + ").raw()" + cpp + "nullptr)");
+            return result(b.boolean, infix(cpp::call(other.code.primary() + ".raw()"), "nullptr"));
     }
     Type* t = l->wide_text() || r->wide_text() ? b.wide : b.str;
     Expr x = convert(left, t), y = convert(right, t);
@@ -478,14 +513,16 @@ Expr Operation::compare_addresses() {
     if (fat(l) || fat(r)) {
         if (op != "=" && op != "<>") invalid();
         if (!fat(l)) swap(left, right);
-        cpp = "==";
-        String eq = infix(left.code, right.code);
-        return result(b.boolean, op == "=" ? eq : "!" + eq);
+        symbol = "==";
+        Code eq = infix(left.code, right.code);
+        return result(b.boolean, op == "=" ? eq : cpp::prefix('!', eq));
     }
+    // C++ compares two pointers of the same type, and any pointer with nil.
+    auto plain = [&](const Expr& e) { return !e.is_type && e.type->pointer(); };
+    if (equality && plain(left) && plain(right) && (l == b.nil || r == b.nil || l->cpp == r->cpp))
+        return result(b.boolean, infix(left.code, right.code));
     auto addr = [&](const Expr& e) {
-        if (e.is_type && e.type->kind == Kind::Class) return "(uintptr_t)" + e.type->class_table();
-        if (e.type->kind == Kind::Dynamic) return "(uintptr_t)(" + e.code + ").raw()";
-        return "(uintptr_t)(" + e.code + ")";
+        return cpp::cast("uintptr_t", e.type->kind == Kind::Dynamic ? cpp::call(e.code.primary() + ".raw()") : e.code);
     };
     return result(b.boolean, infix(addr(left), addr(right)));
 }
@@ -496,8 +533,10 @@ Expr Operation::offset_pointer() {
         if (op != "-") invalid();
         check_pointers(false);
         // FPC divides by the right operand's element size (1 for raw pointers and nil).
-        String stride = raw_pointer(right) ? "1" : "(intptr_t)sizeof(" + r->base->cpp + ")";
-        Expr diff = result(b.i64, "((intptr_t)((uintptr_t)(" + left.code + ")-(uintptr_t)(" + right.code + "))/" + stride + ")");
+        Code bytes = cpp::infix(cpp::cast("uintptr_t", left.code), "-", cpp::cast("uintptr_t", right.code));
+        Code count = cpp::cast(b.i64->cpp, bytes);
+        if (!raw_pointer(right)) count = cpp::infix(count, "/", "(int64_t)sizeof(" + r->base->cpp + ")");
+        Expr diff = result(b.i64, count);
         diff.static_value = false; // pointer differences are not Pascal constant expressions
         return diff;
     }
@@ -514,16 +553,17 @@ Expr Operation::offset_pointer() {
     if (left.numeric_address && right.constant) {
         u64 step = u64(right.value) * (l == b.ptr ? 1 : max<i64>(1, type_bytes(l->base)));
         u64 address = u64(left.value) + (op == "-" ? -step : step);
-        Expr out = result(l, "((" + l->cpp + ")" + std::to_string(address) + "ULL)");
+        Expr out = result(l, cpp::cast(l->cpp, cpp::call(std::to_string(address) + "ULL")));
         out.numeric_address = true;
         out.value = i64(address);
         return out;
     }
-    String x = l == b.ptr ? "(unsigned char*)(" + left.code + ")" : left.code;
-    Expr out = result(l, "((" + l->cpp + ")" + infix(x, right.code) + ")");
+    Code x = l == b.ptr ? cpp::cast("unsigned char*", left.code) : left.code;
+    Code sum = infix(x, plain_constant(right) ? Operand(right).code : right.code);
+    Expr out = result(l, l == b.ptr || left.type != l ? cpp::cast(l->cpp, sum) : sum);
     if (borrowed_offset) {
-        out.borrow = left.borrow->offset(l, std::move(right.code), op == "-", !first);
-        if (saved) out.code = out.borrow->project(p, l);
+        out.rest.edit().borrow = left.rest->borrow->offset(l, std::move(right.code.text), op == "-", !first);
+        if (saved) out.code = out.rest->borrow->project(p, l);
     }
     return out;
 }
@@ -551,7 +591,7 @@ Expr Operation::reals() {
             double value = op == "+" ? a + d : op == "-" ? a - d : op == "*" ? a * d : a / d;
             folded = x87_from_double(single ? double(float(value)) : value);
         }
-        Expr out(single ? b.single : b.extended, real_code(folded));
+        Expr out(single ? b.single : b.extended, real_code(folded, single));
         out.real = folded;
         out.demand = {0, true, true};
         return out;
@@ -559,18 +599,26 @@ Expr Operation::reals() {
     if (exact && op != "/")
     {
         // Avoid overflow from scaling the integer factor by 10000.
-        auto scaled = [&](Expr& e) { return op == "*" && !e.type->currency ? "(int64_t)(" + e.code + ")" : convert(e, b.currency).code; };
-        String a = scaled(left), d = scaled(right);
-        if ((op == "+" || op == "-" || op == "*") && mode.overflow_check) return result(b.currency, "ps_currency_checked<'" + op + "'>(" + a + "," + d + ")");
-        return result(cmp ? b.boolean : b.currency, op == "*" && !l->currency ? "(" + d + "*" + a + ")" : infix(a, d));
+        auto scaled = [&](Expr& e) { return op == "*" && !e.type->currency ? cpp::cast("int64_t", e.code) : convert(e, b.currency).code; };
+        Code a = scaled(left), d = scaled(right);
+        if ((op == "+" || op == "-" || op == "*") && mode.overflow_check) return result(b.currency, cpp::call("ps_currency_checked<'" + op + "'>(" + a.text + "," + d.text + ")"));
+        return result(cmp ? b.boolean : b.currency, op == "*" && !l->currency ? infix(d, a) : infix(a, d));
     }
     // For runtime equality tests, round the real operand to Currency.
     if ((op == "=" || op == "<>") && (l->currency || r->currency) && !x && !y)
         return result(b.boolean, infix(convert(left, b.currency).code, convert(right, b.currency).code));
-    String xa = left.code, ya = right.code;
-    if (single) return result(cmp ? b.boolean : b.single, "((float)" + infix("(float)(" + xa + ")", "(float)(" + ya + ")") + ")");
-    if (l->currency) xa = "(double)(" + xa + ")";
-    if (r->currency) ya = "(double)(" + ya + ")";
+    // One operand of the result type is enough to convert the other. Currency
+    // only converts explicitly.
+    auto compute = [&](Code x, Code y, Native type) {
+        const char* name = type.bytes == 4 ? "float" : "double";
+        if (l->currency || (native(l) != type && native(r) != type)) x = cpp::cast(name, x);
+        if (r->currency) y = cpp::cast(name, y);
+        return infix(x, y);
+    };
+    Code xa = left.code, ya = right.code;
+    if (single) return result(cmp ? b.boolean : b.single, compute(xa, ya, {4, false, true}));
+    if (l->currency) xa = cpp::cast("double", xa);
+    if (r->currency) ya = cpp::cast("double", ya);
     if (mode.pc24) {
         String xt = x ? pc24_tail(left.origin ? left.origin : at, *x, cmp) : "0.0";
         String yt = y ? pc24_tail(right.origin ? right.origin : at, *y, cmp) : "0.0";
@@ -579,15 +627,14 @@ Expr Operation::reals() {
             if (op == ">" || op == ">=") {
                 swap(xa, ya);
                 swap(xt, yt);
-                cpp[0] = '<';
+                symbol[0] = '<';
             }
-            return result(b.boolean, "(ps_pc_cmp(" + xa + "," + ya + "," + xt + "," + yt + ")" + cpp + "0)");
+            return result(b.boolean, infix(cpp::call("ps_pc_cmp(" + xa.text + "," + ya.text + "," + xt + "," + yt + ")"), "0"));
         }
         // Convert to Single only when exact. Promote larger integers to Double.
-        auto promote = [](String& code, Type* t, const Optional<X87Bits>& value) {
-            if (value ? exact_single(*value) : t->kind == Kind::Int && t->bytes <= 2)
-                code = "((float)(" + code + "))";
-            else if (t->kind == Kind::Int) code = "((double)(" + code + "))";
+        auto promote = [](Code& code, Type* t, const Optional<X87Bits>& value) {
+            if (value) code = real_code(*value, exact_single(*value));
+            else if (t->kind == Kind::Int) code = cpp::cast(t->bytes <= 2 ? "float" : "double", code);
         };
         promote(xa, l, x);
         promote(ya, r, y);
@@ -595,16 +642,16 @@ Expr Operation::reals() {
         // Scaling by a power of two does not affect rounding near a Single midpoint.
         if ((op == "*" && exact_double_scale(x)) ||
             ((op == "*" || op == "/") && exact_double_scale(y)))
-            return result(b.extended, "((float)" + infix(xa, ya) + ")");
+            return result(b.extended, cpp::cast("float", infix(xa, ya)));
         String fn = op == "+" ? "add" : op == "-" ? "sub" : op == "*" ? "mul" : "div";
         if (mode.compact) fn = "shared_" + fn;
         String tails = split ? "," + xt + "," + yt : "";
-        return result(b.extended, "ps_pc_" + fn + "(" + xa + "," + ya + tails + ")");
+        return result(b.extended, cpp::call("ps_pc_" + fn + "(" + xa.text + "," + ya.text + tails + ")"));
     }
     // Preserve the first wide real operand's declared type, e.g. TDateTime.
     Type* named = wide_real(l) ? l : r;
     if (!wide_real(named) || !named->alias_of) named = b.extended;
-    return result(cmp ? b.boolean : named, infix("(double)(" + xa + ")", "(double)(" + ya + ")"));
+    return result(cmp ? b.boolean : named, compute(xa, ya, {8, false, true}));
 }
 
 Expr Operation::compare_ordinals() {
@@ -616,16 +663,18 @@ Expr Operation::compare_ordinals() {
         bool eq = xn == yn && left.value == right.value;
         return ordinal_value(b.boolean, constant_compare(op, eq, lt, !lt && !eq));
     }
-    auto operand = [&](const Expr& e) {
-        String value = e.code;
-        if (e.type->kind == Kind::Char && e.type->bytes == 1) value = "(unsigned char)(" + value + ")";
-        if (l->uns != r->uns) {
-            bool full = (l->uns && l->bytes == 8) || (r->uns && r->bytes == 8);
-            return String(full ? "(__int128)(" : "(int64_t)(") + value + ")";
-        }
-        return value;
+    if (l->cpp == r->cpp && (op == "=" || op == "<>") && !left.constant && !right.constant)
+        return result(b.boolean, infix(left.code, right.code));
+    Operand x(left), y(right);
+    // Widen if the common type is unsigned and an operand can be negative.
+    auto signed_value = [](const Operand& v, const Expr& e) {
+        return !v.type.uns && !e.type->uns && !(plain_constant(e) && e.value >= 0);
     };
-    return result(b.boolean, infix(operand(left), operand(right)));
+    if (common(x.type, y.type).uns && (signed_value(x, left) || signed_value(y, right))) {
+        bool full = x.type == Native{8, true} || y.type == Native{8, true};
+        x.code = cpp::cast(full ? "__int128" : "int64_t", x.code);
+    }
+    return result(b.boolean, infix(x.code, y.code));
 }
 
 Expr Operation::logic() {
@@ -633,8 +682,11 @@ Expr Operation::logic() {
         bool x = left.value, y = right.value;
         return ordinal_value(b.boolean, op == "and" ? x && y : op == "or" ? x || y : x != y);
     }
-    if (lazy) cpp = op == "and" ? "&&" : "||";
-    Expr out = result(b.boolean, "(bool)" + infix("(bool)(" + left.code + ")", "(bool)(" + right.code + ")"));
+    if (lazy) symbol = op == "and" ? "&&" : "||";
+    else if (op == "xor") symbol = "!=";
+    auto truth = [](const Expr& e) { return e.type->cpp == "bool" ? e.code : cpp::cast("bool", e.code); };
+    Code value = infix(truth(left), truth(right));
+    Expr out = result(b.boolean, lazy || op == "xor" ? value : cpp::cast("bool", value));
     if (l->wide_bool() && r->wide_bool()) return convert(std::move(out), l->bytes >= r->bytes ? l : r);
     return out;
 }
@@ -649,36 +701,49 @@ Expr Operation::integers() {
     Type* t = c.integer(width.bytes, width.uns);
     if (left.constant && right.constant) return fold_integer(c, at, t, left, right);
     String checked = mode.overflow_check ? "true" : "false";
-    String args = "<" + t->cpp + ">(" + left.code + "," + right.code;
-    auto arithmetic_result = [&](String code) {
+    String args = "<" + t->cpp + ">(" + left.code.text + "," + right.code.text;
+    auto arithmetic_result = [&](Code code) {
         Expr value = result(t, std::move(code));
         value.nonnegative = width.nonnegative;
         return value;
     };
     if (divide) {
-        effect = true;
         if (right.constant) {
             // Only zero and signed -1 can trap. Check the divisor at the
             // promoted width used by the runtime operation.
             u64 mask = ~u64{0} >> (64 - 8 * t->bytes);
             u64 divisor = u64(right.value) & mask;
             if (divisor && (t->uns || divisor != mask)) {
-                String cast = "(" + t->cpp + ")";
-                return arithmetic_result(infix(cast + "(" + left.code + ")", cast + "(" + right.code + ")"));
+                Operand x(left), y(right);
+                x.to(t);
+                if (common(x.type, y.type) != native(t)) y.to(t);
+                return arithmetic_result(infix(x.code, y.code));
             }
         }
-        return arithmetic_result("ps_divmod" + args + (op == "mod" ? ",true," : ",false,") + checked + ")");
+        effect = true;
+        return arithmetic_result(cpp::call("ps_divmod" + args + (op == "mod" ? ",true," : ",false,") + checked + ")"));
     }
     if (mode.overflow_check && arithmetic) {
         effect = true;
         String fn = op == "+" ? "add" : op == "-" ? "sub" : "mul";
-        return arithmetic_result("ps_checked_" + fn + args + ")");
+        return arithmetic_result(cpp::call("ps_checked_" + fn + args + ")"));
     }
-    String u = c.integer(width.bytes, true)->cpp;
-    String x = "(" + u + ")(" + left.code + ")";
-    String y = "(" + u + ")(" + right.code + ")";
-    if (shift) y = "(" + y + "&" + std::to_string(width.bytes * 8 - 1) + ")";
-    return arithmetic_result("((" + t->cpp + ")" + infix(x, y) + ")");
+    // Generated code wraps on signed overflow, so C++ computes the same bits
+    // in either signedness. Cast only where its result type would differ.
+    Operand x(left), y(right);
+    if (shift) {
+        int mask = width.bytes * 8 - 1;
+        y.code = right.constant ? cpp::call(std::to_string(right.value & mask))
+                                : cpp::infix(y.code, "&", cpp::call(std::to_string(mask)));
+        // Shr fills with zeros even for negative values.
+        x.to(op == "shr" ? c.integer(width.bytes, true) : t);
+        Code bits = infix(x.code, y.code);
+        return arithmetic_result(x.type == native(t) ? bits : cpp::cast(t->cpp, bits, true));
+    }
+    if (common(x.type, y.type).bytes < width.bytes) x.to(t);
+    Code value = infix(x.code, y.code);
+    bool exact = t->bytes >= 4 && common(x.type, y.type) == native(t);
+    return arithmetic_result(exact ? value : cpp::cast(t->cpp, value, true));
 }
 
 Expr Operation::variants() {
@@ -745,6 +810,8 @@ Expr Parser::binary(At at, Expr left, Expr right) {
     }
     Demand demand = binary_demand(op, a, d, real, wide);
     demand.narrow_result = !real && !cmp && !wide;
+    a.constant |= left.is_constant();
+    d.constant |= right.is_constant();
 
     // Save the first operand across side effects unless evaluation short-circuits.
     String prefix;
@@ -753,14 +820,14 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         ((l->kind == Kind::Pointer && r->kind == Kind::Int) ||
          (r->kind == Kind::Pointer && l->kind == Kind::Int));
     bool first = offset || !mode.delphi_order || left_first(op, a, d, real, wide);
-    if (!lazy && ((left.borrow && left.borrow->access == Projection::Access::Expression) ||
-                  (right.borrow && right.borrow->access == Projection::Access::Expression))) {
+    if (!lazy && ((left.rest->borrow && left.rest->borrow->access == Projection::Access::Expression) ||
+                  (right.rest->borrow && right.rest->borrow->access == Projection::Access::Expression))) {
         Expr x = left, y = right;
         String xn = fresh("left"), yn = fresh("right");
-        left.borrow.reset();
-        right.borrow.reset();
-        left.code = xn;
-        right.code = yn;
+        left.rest.edit().borrow.reset();
+        right.rest.edit().borrow.reset();
+        left.code = cpp::call(xn);
+        right.code = cpp::call(yn);
         // Capture operand values even when a projection refers to an lvalue.
         x.lvalue = y.lvalue = false;
         Expr out = binary(at, std::move(left), std::move(right));
@@ -774,8 +841,8 @@ Expr Parser::binary(At at, Expr left, Expr right) {
         return out;
     }
     bool sequence = effect && !lazy && !a.constant && !d.constant && !left.is_type && !right.is_type;
-    bool borrowed_offset = offset && (l->kind == Kind::Pointer ? left.borrow && !left.lvalue
-                                                               : right.borrow && !right.lvalue);
+    bool borrowed_offset = offset && (l->kind == Kind::Pointer ? left.rest->borrow && !left.lvalue
+                                                               : right.rest->borrow && !right.lvalue);
     if (sequence && !borrowed_offset) {
         Expr& e = first ? left : right;
         e.code = capture(prefix, e, e.type, e.code);

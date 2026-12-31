@@ -22,6 +22,7 @@ struct Groups {
 private:
     struct Body {
         String text;
+        Lines lines; // position at its end
         Vec<Routine*> calls;
     };
     // Class tables and global variables of the whole program.
@@ -72,6 +73,7 @@ private:
     bool local_prototype(const Routine* r) const;
     bool importable(const Routine* r) const;
     bool on_demand(Routine* r) const;
+    static void append(Body& out, const Routine* r, const Body& routine);
     void bind(Routine* r, Body& out);
     void examine(Routine* r);
     void check_unused_generics(usize group);

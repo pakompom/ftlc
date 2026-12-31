@@ -150,29 +150,28 @@ static bool character_pointer(Type* t) {
     return t->kind == Kind::Pointer && t->base->kind == Kind::Char;
 }
 
-static String typed_string(Compiler& c, Expr& e, bool wide) {
+static Code typed_string(Compiler& c, Expr& e, bool wide) {
     Type* from = e.type;
     if (e.literal && wide) {
         return c.literal(utf16_literal(e.text));
     }
     if (e.constant && from == c.b.ch && !e.text.empty() && !wide) return c.literal(e.text);
-    String code = e.code;
+    Code code = e.code;
     bool input_wide = from->wide;
     if (from->kind == Kind::Pointer || from->kind == Kind::Array) input_wide = from->base->wide;
     if (from->kind != Kind::String) {
-        if (from->kind == Kind::Char) code = String(input_wide ? "(char16_t)" : "(char)") + "(" + code + ")";
         // Only a zero-based character array has C-string semantics. Other
         // lower bounds preserve the whole array, including embedded NULs.
         if (from->kind == Kind::Array && from->low != 0)
-            code = "(" + code + ").data()," + std::to_string(from->high - from->low + 1);
-        code = String(input_wide ? "PsWide(" : "PsStr(") + code + ")";
+            code = {code.primary() + ".data()," + std::to_string(from->high - from->low + 1), Level::Loose};
+        code = cpp::call((input_wide ? "PsWide(" : "PsStr(") + code.text + ")");
     }
-    if (input_wide != wide) code = String(wide ? "PsWide(" : "ps_narrow(") + code + ")";
+    if (input_wide != wide) code = cpp::call((wide ? "PsWide(" : "ps_narrow(") + code.text + ")");
     return code;
 }
 
-static String method_value(Routine* r, const Expr& e, Type* t) {
-    String self = e.receiver.empty() ? "ps_self" : e.receiver;
+static Code method_value(Routine* r, const Expr& e, Type* t) {
+    String self = e.rest->receiver.empty() ? "ps_self" : e.rest->receiver.text;
     if (r->class_method && e.owner && e.owner->kind == Kind::Class) self = "ps_class(" + self + ")";
     else if (!r->class_method && r->owner->record_receiver() && self != "ps_self") self = "ps_record_self(" + self + ")";
     String fn = "(PsCode)&" + r->cpp;
@@ -182,15 +181,15 @@ static String method_value(Routine* r, const Expr& e, Type* t) {
             return iface ? "ps_interface_code(" + obj + "," + r->owner->interface_id() + "," + std::to_string(r->slot) + ")"
                          : "ps_method(" + obj + "," + std::to_string(r->slot) + ")";
         };
-        if (iface) self = "((PsObject*)(" + self + "))";
-        if (e.effect) return "([&](){auto ps_obj=(" + self + ");return " + t->cpp + "(" + get("ps_obj") + ",ps_obj);}())";
+        if (iface) self = cpp::cast("PsObject*", Code(self)).text;
+        if (e.effect) return cpp::call("[&](){auto ps_obj=" + self + ";return " + t->cpp + "(" + get("ps_obj") + ",ps_obj);}()");
         fn = get(self);
     }
-    return t->cpp + "(" + fn + "," + self + ")";
+    return cpp::call(t->cpp + "(" + fn + "," + self + ")");
 }
 
 // Only nested routines use the adapter's frame pointer.
-static String nested_value(Routine* r, Routine* caller, Type* t, At at) {
+static Code nested_value(Routine* r, Routine* caller, Type* t, At at) {
     String params = "void* ps_env", args, frame, target = r->cpp;
     for (usize i = 0; i < r->params.size(); ++i) {
         String name = "a" + std::to_string(i);
@@ -201,8 +200,8 @@ static String nested_value(Routine* r, Routine* caller, Type* t, At at) {
         frame = nested_frame(caller, r, at);
         target = "((" + r->parent->cpp + "_frame*)ps_env)->" + target;
     }
-    return t->cpp + "((PsCode)+[](" + params + ")->" + r->result->cpp + "{return " + target + "(" + args + ");}," +
-           (frame.empty() ? "nullptr" : "(void*)&" + frame) + ")";
+    return cpp::call(t->cpp + "((PsCode)+[](" + params + ")->" + r->result->cpp + "{return " + target + "(" + args + ");}," +
+           (frame.empty() ? "nullptr" : "(void*)&" + frame) + ")");
 }
 
 } // namespace convert_impl
@@ -211,18 +210,18 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     Type* from = e.type;
     if (!from || !t) fail("missing type in conversion");
     // Preserve the owner across casts, including pointer-to-integer round trips.
-    if (e.borrow && from != t && t != b.untyped &&
+    if (e.rest->borrow && from != t && t != b.untyped &&
         !(from->pointer() && t->pointer() && !e.lvalue &&
-          e.borrow->access != Projection::Access::Expression)) {
+          e.rest->borrow->access != Projection::Access::Expression)) {
         Expr source = e;
         String name = fresh("view");
-        e.borrow.reset();
-        e.code = name;
-        if (!e.write.empty()) e.write = name;
+        e.rest.edit().borrow.reset();
+        e.code = cpp::call(name);
+        if (!e.rest->write.empty()) e.rest.edit().write = e.code;
         return project(convert(std::move(e), t, cast), {std::move(source)}, {name});
     }
     if (t != from) e = hold(std::move(e));
-    auto result = [&](String code) {
+    auto result = [&](Code code) {
         Expr r(t, std::move(code));
         r.effect = e.effect;
         r.demand = e.demand;
@@ -238,12 +237,15 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         }
         if (from->pointer() && t->pointer()) {
             if (!e.lvalue) r.storage = e.storage;
-            r.borrow = e.borrow;
+            if (e.rest->borrow) r.rest.edit().borrow = e.rest->borrow;
         }
         return r;
     };
     if (t->kind != Kind::Proc && e.address && e.sym && e.sym->routine && e.sym->routine->nested && !e.sym->routine->external)
         error(*(e.origin ? e.origin : pos), "the address of a nested routine needs a nested procedural type");
+    auto reinterpret = [&](const Code& place) {
+        return cpp::prefix('*', cpp::cast(t->cpp + "*", cpp::address(place)));
+    };
     auto invalid = [&]() -> void {
         error(*(e.origin ? e.origin : pos), "incompatible types, expected '" + display_type(t) +
               "' but got '" + display_type(from) + "'");
@@ -261,7 +263,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             return e;
         }
         if (t->of_object || t->nested) error(*e.origin, "an anonymous routine needs a function reference type");
-        return result("((" + t->cpp + ")" + c.closure(e.closure, t, true) + ")");
+        return result(cpp::cast(t->cpp, c.closure(e.closure, t, true)));
     }
     if (t->kind == Kind::Proc && e.sym && e.sym->routine) {
         Routine* r = callback_target(e, t);
@@ -287,12 +289,13 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             for (const Param& p : t->params) args += (args.empty() ? "" : ",") + param_type(p);
             plain.cpp = t->result->cpp + "(*)(" + args + ")";
             if (plain.of_object) plain.cpp = "PsMethod<" + plain.cpp + ">";
-            Expr r2 = result(t->cpp + "(" + (plain.of_object ? convert_impl::method_value(r, e, &plain) : "((" + plain.cpp + ")&" + r->cpp + ")") + ")");
+            Code target = plain.of_object ? convert_impl::method_value(r, e, &plain) : cpp::cast(plain.cpp, "&" + r->cpp);
+            Expr r2 = result(cpp::call(t->cpp + "(" + target.text + ")"));
             r2.effect = true;
             return r2;
         }
         if (t->of_object) return result(convert_impl::method_value(r, e, t));
-        Expr proc = result("((" + t->cpp + ")&" + r->cpp + ")");
+        Expr proc = result(cpp::cast(t->cpp, "&" + r->cpp));
         proc.storage = r->sym;
         return proc;
     }
@@ -348,62 +351,64 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     }
     if (from->object_type && object_upcast(from, t)) {
         // Assign only the base subobject.
-        Expr r = result("static_cast<const " + t->cpp + "&>(" + e.code + ")");
-        r.borrow = e.borrow;
+        Expr r = result(cpp::call("static_cast<const " + t->cpp + "&>(" + e.code.text + ")"));
+        if (e.rest->borrow) r.rest.edit().borrow = e.rest->borrow;
         return r;
     }
     if (t->kind == Kind::Interface) {
-        if (from == b.nil) return result(t->cpp + "{}");
-        if (cast && from->kind == Kind::Pointer) return result(t->cpp + "((PsObject*)(" + e.code + "))");
+        auto object = [&] { return cpp::cast("PsObject*", e.code).text; };
+        if (from == b.nil) return result(cpp::call(t->cpp + "{}"));
+        if (cast && from->kind == Kind::Pointer) return result(cpp::call(t->cpp + "(" + object() + ")"));
         if (from->kind != Kind::Class && from->kind != Kind::Interface) invalid();
         if (from->kind == Kind::Class ? !implements(from, t, binding_limit) : !cast && !inherits(from, t, binding_limit)) invalid();
         // An interface upcast reuses the object pointer without a lookup.
-        if (from->kind == Kind::Interface && inherits(from, t)) return result(t->cpp + "((PsObject*)(" + e.code + "))");
-        Expr r = result((from->kind == Kind::Interface ? "ps_other_interface<" : "ps_interface<") + t->cpp + ">((PsObject*)(" + e.code + ")," + t->interface_id() + ")");
+        if (from->kind == Kind::Interface && inherits(from, t)) return result(cpp::call(t->cpp + "(" + object() + ")"));
+        Expr r = result(cpp::call((from->kind == Kind::Interface ? "ps_other_interface<" : "ps_interface<") + t->cpp + ">(" + object() + "," + t->interface_id() + ")"));
         r.interface_result = cast && !t->raw_interface;
         return r;
     }
     if (cast && from->kind == Kind::Interface && (t->kind == Kind::Pointer || (t->kind == Kind::Int && t->bytes == 8))) {
         // Interface storage contains only the object pointer.
-        Expr r = result((e.lvalue ? "(*(" + t->cpp + "*)&(" : "((" + t->cpp + ")(PsObject*)(") + e.code + "))");
+        Expr r = result(e.lvalue ? cpp::prefix('*', cpp::cast(t->cpp + "*", cpp::address(e.code)))
+                                 : cpp::cast(t->cpp, cpp::cast("PsObject*", e.code)));
         r.lvalue = e.lvalue;
         return r;
     }
     if (from == b.nil) {
-        if (t->kind == Kind::Dynamic || (t->kind == Kind::Proc && !t->plain_code())) return result(t->cpp + "{}");
-        if (t->pointer() || t->kind == Kind::Proc || (cast && t->ordinal())) return result("((" + t->cpp + ")nullptr)");
+        if (t->kind == Kind::Dynamic || (t->kind == Kind::Proc && !t->plain_code())) return result(cpp::call(t->cpp + "{}"));
+        if (t->pointer() || t->kind == Kind::Proc || (cast && t->ordinal())) return result(cpp::cast(t->cpp, "nullptr", !t->ordinal()));
         invalid();
     }
     if (t->kind == Kind::Dynamic && e.array_constructor) {
         String items;
-        for (Expr& item : e.items) items += (items.empty() ? "" : ",") + convert(std::move(item), t->base).code;
-        return result(t->cpp + "{" + items + "}");
+        for (Expr& item : e.rest.edit().items) items += (items.empty() ? "" : ",") + convert(std::move(item), t->base).code.text;
+        return result(cpp::call(t->cpp + "{" + items + "}"));
     }
     // Fixed arrays use nominal typing. Open array conversions occur at the call site.
     if (!cast && t->kind == Kind::Array && from->kind == Kind::Array) invalid();
     // Truncate or zero-pad text to the array length.
     if (!cast && character_array(t) && (from->str() || (from->kind == Kind::Char && (e.constant || !(from->wide || t->base->wide)))))
-        return result("ps_char_array<" + t->cpp + ">(" + convert_impl::typed_string(c, e, t->base->wide) + ")");
+        return result(cpp::call("ps_char_array<" + t->cpp + ">(" + convert_impl::typed_string(c, e, t->base->wide).text + ")"));
     if (!cast && t->kind == Kind::Dynamic && from->kind == Kind::Dynamic && !same_storage(t, from)) invalid();
     if (!cast && t->kind == Kind::Array && from->kind == Kind::Pointer && from->base && same_storage(from->base, t->base))
-        return result("(*(" + t->cpp + "*)(" + e.code + "))");
+        return result(cpp::prefix('*', cpp::cast(t->cpp + "*", e.code)));
     if (t->kind == Kind::Set && from->kind == Kind::Set) {
         Type* element = e.set_base(b.set);
         if (!cast && element && !compatible_ordinal(t->base, element)) invalid();
-        return result(t->cpp + "(" + e.code + ")");
+        return result(cpp::call(t->cpp + "(" + e.code.text + ")"));
     }
     if (t->str()) {
         if (from->str() || from->kind == Kind::Char || convert_impl::character_pointer(from) ||
             (from->kind == Kind::Array && from->base->kind == Kind::Char)) {
-            String code = convert_impl::typed_string(c, e, t->wide);
-            if (t->kind == Kind::ShortString) code = t->cpp + "(" + code + ")";
+            Code code = convert_impl::typed_string(c, e, t->wide);
+            if (t->kind == Kind::ShortString) code = cpp::call(t->cpp + "(" + code.text + ")");
             Expr r = result(code);
             r.literal = e.literal;
             r.typed_text = e.typed_text;
             r.text = e.text;
             return r;
         }
-        if (cast && from == b.ptr) return result(t->cpp + "((" + (t->wide ? b.pwide : b.pchar)->cpp + ")" + e.code + ")");
+        if (cast && from == b.ptr) return result(cpp::call(t->cpp + "(" + cpp::cast((t->wide ? b.pwide : b.pchar)->cpp, e.code).text + ")"));
         invalid();
     }
     if (t->kind == Kind::Char && from->str() && e.literal) {
@@ -415,46 +420,46 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     }
     if (convert_impl::character_pointer(t) && from->kind == Kind::Char && e.constant) {
         if (t->base->wide)
-            return result("((char16_t*)" + wide_literal({u16(e.value)}) + ")");
+            return result(cpp::cast("char16_t*", cpp::call(wide_literal({u16(e.value)}))));
         String bytes;
         if (from->wide) put_utf8(bytes, u16(e.value));
         else bytes += char(e.value);
-        return result("((char*)" + quoted(bytes) + ")");
+        return result(cpp::cast("char*", cpp::call(quoted(bytes))));
     }
     if (convert_impl::character_pointer(t) && from->str() && (e.literal || from->wide == t->base->wide)) {
         if (e.literal) {
             if (cast && constant_context) invalid();
-            if (t->base->wide) return result("((char16_t*)" + wide_literal(utf16_literal(e.text)) + ")");
-            return result("((char*)" + quoted(e.text) + ")");
+            if (t->base->wide) return result(cpp::cast("char16_t*", cpp::call(wide_literal(utf16_literal(e.text)))));
+            return result(cpp::cast("char*", cpp::call(quoted(e.text))));
         }
         if (!cast || from->kind == Kind::ShortString) invalid();
-        String owner = convert_impl::typed_string(c, e, t->base->wide);
-        Expr r = result("(" + owner + ").data()");
-        r.borrow = std::make_shared<Projection>(t->base->wide ? b.wide : b.str,
-                                               Projection::Access::Data, std::move(owner));
+        Code owner = convert_impl::typed_string(c, e, t->base->wide);
+        Expr r = result(cpp::call(owner.primary() + ".data()"));
+        r.rest.edit().borrow = std::make_shared<Projection>(t->base->wide ? b.wide : b.str,
+                                               Projection::Access::Data, std::move(owner.text));
         return r;
     }
     // Cross-width string casts and array casts expose the raw buffer (nil if empty).
     if (t->kind == Kind::Pointer && (from->str() || from->array())) {
         if (!cast && !(from->kind == Kind::Array && from->low == 0 && same_storage(from->base, t->base)) &&
             !(from->kind == Kind::Dynamic && t == b.ptr)) invalid();
-        Expr r = result("((" + t->cpp + ")(" + e.code + ").raw())");
+        Expr r = result(cpp::cast(t->cpp, cpp::call(e.code.primary() + ".raw()")));
         if (from->kind == Kind::String || from->kind == Kind::Dynamic)
-            r.borrow = std::make_shared<Projection>(from, Projection::Access::Raw, std::move(e.code));
+            r.rest.edit().borrow = std::make_shared<Projection>(from, Projection::Access::Raw, std::move(e.code.text));
         return r;
     }
     // Reinterpret lvalues in place and bit-copy temporaries.
     if (cast && (from == b.untyped || t->kind == Kind::Record || from->kind == Kind::Record ||
                  t->kind == Kind::Array || t->kind == Kind::Set || from->kind == Kind::Set)) {
         if (from != b.untyped && type_bytes(t) != type_bytes(from)) invalid();
-        if (!e.lvalue) return result("std::bit_cast<" + t->cpp + ">(" + e.code + ")");
-        Expr r = result("(*(" + t->cpp + "*)&(" + e.code + "))");
+        if (!e.lvalue) return result(cpp::call("std::bit_cast<" + t->cpp + ">(" + e.code.text + ")"));
+        Expr r = result(reinterpret(e.code));
         r.lvalue = true;
         return r;
     }
     if (!cast && t->ordinal() && from->ordinal() && !compatible_ordinal(t, from)) invalid();
     if (t->real() && from->ordinal() && from->kind != Kind::Int) invalid();
-    if (cast && t->kind == Kind::Int && from->currency) return result("((" + t->cpp + ")(" + e.code + "))");
+    if (cast && t->kind == Kind::Int && from->currency) return result(cpp::cast(t->cpp, e.code));
     if (t->ordinal() && from->real()) {
         // Delphi hard casts reinterpret bits. Use Trunc or Round for numeric conversion.
         if (!cast || t->kind != Kind::Int || (t->bytes != 4 && t->bytes != 8) ||
@@ -465,10 +470,10 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
                 t->uns ? i64(std::bit_cast<u32>(float(d))) : i64(std::bit_cast<i32>(float(d)));
             return ordinal_value(t, bits, false);
         }
-        Expr r = result("std::bit_cast<" + t->cpp + ">((" + from->cpp + ")(" + e.code + "))");
+        Expr r = result(cpp::call("std::bit_cast<" + t->cpp + ">(" + cpp::cast(from->cpp, e.code).text + ")"));
         if (e.lvalue) {
             r.lvalue = true;
-            r.write = "(*(" + t->cpp + "*)&(" + e.target() + "))";
+            r.rest.edit().write = reinterpret(e.target());
         }
         return r;
     }
@@ -483,7 +488,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             double scaled = x87_to_f64(v) * 10000;
             i64 n = e.constant || (e.literal && e.real) ? convert_impl::currency_literal(v)
                   : scaled >= 0x1p63 ? INT64_MAX : scaled < -0x1p63 ? INT64_MIN : i64(std::nearbyint(scaled));
-            Expr r = result("PsCurrency::raw(" + (n == INT64_MIN ? String("INT64_MIN") : std::to_string(n) + "LL") + ")");
+            Expr r = result(cpp::call("PsCurrency::raw(" + (n == INT64_MIN ? String("INT64_MIN") : std::to_string(n) + "LL") + ")"));
             X87Bits exact;
             x87_fold('/', x87_from_u64(n < 0 ? 0 - u64(n) : u64(n), n < 0), x87_from_u64(10000, false), &exact);
             r.real = exact;
@@ -494,7 +499,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
             bool legacy = (e.origin ? e.origin : pos)->mode.pc24;
             v = x87_from_double(legacy ? convert_impl::single_constant(v) : float(x87_to_f64(v)));
         } else if (!t->extended) v = x87_from_double(x87_to_f64(v));
-        Expr r = result("((" + t->cpp + ")" + real_code(v) + ")");
+        Expr r = result(real_code(v, t->bytes == 4));
         r.real = v;
         r.demand.constant = true;
         return r;
@@ -505,11 +510,15 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
                 fail("constant outside range of '" + t->name + "'");
             return ordinal_value(t, !e.value ? 0 : t->wide_bool() ? -1 : 1, false);
         }
-        String value = "(bool)(" + e.code + ")";
-        Expr r = result(t->wide_bool() ? "((" + t->cpp + ")-(int)" + value + ")" : "(" + value + ")");
+        Code value = from->cpp == "bool" ? e.code : cpp::cast("bool", e.code);
+        // Ord uses the Boolean's storage type. Keep its width even when
+        // true is 1 (Boolean16/32/64) rather than -1 (WordBool etc.).
+        if (t->wide_bool()) value = cpp::prefix('-', value);
+        if (t->cpp != "bool") value = cpp::cast(t->cpp, value, true);
+        Expr r = result(std::move(value));
         if (cast && e.lvalue && t->bytes == from->bytes) {
             r.lvalue = true;
-            r.write = "(*(" + t->cpp + "*)&(" + e.target() + "))";
+            r.rest.edit().write = reinterpret(e.target());
         }
         return r;
     }
@@ -532,14 +541,14 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         (t->bytes < from->bytes || t->uns != from->uns || t->base)) {
         String lo = t->low == INT64_MIN ? "(-9223372036854775807LL-1)" : std::to_string(t->low);
         String hi = t->uns ? std::to_string(u64(t->high)) + "ULL" : std::to_string(t->high);
-        return result("ps_checked_cast<" + t->cpp + ">(" + e.code + "," + lo + "," + hi + ")");
+        return result(cpp::call("ps_checked_cast<" + t->cpp + ">(" + e.code.text + "," + lo + "," + hi + ")"));
     }
     if (!cast && t->pointer() && from->pointer() && from != b.ptr && t != b.ptr &&
         !e.untyped_address && !convert_impl::pointer_assignment(from, t, binding_limit)) invalid();
     if (!cast && t->kind == Kind::Class && from->kind == Kind::Interface) invalid();
     if (t->kind == Kind::Proc && t->reference && from->kind == Kind::Proc && !from->reference &&
         matching(t->params, from->params) && same_storage(t->result, from->result))
-        return result(t->cpp + "(" + e.code + ")");
+        return result(cpp::call(t->cpp + "(" + e.code.text + ")"));
     if (!cast && t->kind == Kind::Proc && !same_storage(t, from) &&
         (!t->plain_code() || (from != b.ptr && !e.untyped_address))) invalid();
     if (t->cpp == from->cpp) {
@@ -548,22 +557,26 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return e;
     }
     if (t->kind == Kind::Class && from->kind == Kind::Interface)
-        return result("((" + t->cpp + ")(PsObject*)(" + e.code + "))");
+        return result(cpp::cast(t->cpp, cpp::cast("PsObject*", e.code)));
     if (t->kind == Kind::Proc && from->kind == Kind::Proc && ((t->of_object && from->of_object) || (t->nested && from->nested))) {
-        return result(t->cpp + "(" + e.code + ")");
+        return result(cpp::call(t->cpp + "(" + e.code.text + ")"));
     }
     if (((t->ordinal() || t->real()) && (from->ordinal() || from->real())) ||
         (t->pointer() && from->pointer()) || (t->kind == Kind::Proc && (from->pointer() || from->kind == Kind::Proc)) ||
         (t == b.ptr && from->kind == Kind::Proc) ||
         (cast && (t->ordinal() || t->pointer()) && (from->ordinal() || from->pointer() || from->kind == Kind::Proc))) {
-        String value = e.code;
-        if (from == b.ch && t->bytes > 1) value = "(unsigned char)(" + value + ")";
-        if ((from->pointer() && t->ordinal()) || (from->ordinal() && t->pointer())) value = "(uintptr_t)(" + value + ")";
-        Expr r = result("((" + t->cpp + ")(" + value + "))");
+        Code value = e.code;
+        if (from == b.ch && t->bytes > 1) value = cpp::cast("unsigned char", value);
+        if ((from->pointer() && t->ordinal()) || (from->ordinal() && t->pointer())) value = cpp::cast("uintptr_t", value);
+        // C++ performs these conversions by itself, except for a cast to Boolean.
+        bool numeric = native(t).bytes && native(from).bytes && t->kind != Kind::Bool;
+        bool upcast = (from->kind == Kind::Class && t->kind == Kind::Class && inherits(from, t)) ||
+                      (t == b.ptr && (from->kind == Kind::Class || from->kind == Kind::Pointer));
+        Expr r = result(cpp::cast(t->cpp, value, numeric || upcast));
         // Delphi permits writable typecasts, for example Inc(PByte(p)).
         if (cast && e.lvalue && t->bytes == from->bytes && !t->real() && !from->real()) {
             r.lvalue = true;
-            r.write = "(*(" + t->cpp + "*)&(" + e.target() + "))";
+            r.rest.edit().write = reinterpret(e.target());
         }
         return r;
     }
@@ -620,7 +633,7 @@ Expr Parser::variant_argument(Expr e) {
     bool checked = e.constant && !pos->mode.delphi;
     if (as != t) e = convert(std::move(e), as, t->kind == Kind::Proc || (t->kind == Kind::Int && !checked));
     auto item = [&](const String& value) {
-        return String(address ? "ps_vararg_at<" : "ps_vararg<") + b.vararg->cpp + ">(" + std::to_string(kind) + "," + value + ")";
+        return cpp::call((address ? "ps_vararg_at<" : "ps_vararg<") + b.vararg->cpp + ">(" + std::to_string(kind) + "," + value + ")");
     };
     // Save the converted operand if argument evaluation precedes the call.
     auto plan = std::make_shared<Projection>();
@@ -629,10 +642,10 @@ Expr Parser::variant_argument(Expr e) {
     plan->operands[0].lvalue = false;
     plan->names = {name};
     plan->code = item(name);
-    Expr r(b.vararg, item(e.code));
+    Expr r(b.vararg, item(e.code.text));
     r.effect = e.effect;
     r.demand = e.demand;
-    if (!e.is_constant()) r.borrow = std::move(plan);
+    if (!e.is_constant()) r.rest.edit().borrow = std::move(plan);
     r.static_value = e.is_constant();
     return r;
 }
@@ -654,20 +667,31 @@ Expr Parser::constant_value(Type* expected) {
     return value;
 }
 
+// A record that C++ can initialize member by member: no variant parts and
+// no constructors for lifetime operators, here or in a field.
+static bool plain_record(const Type* t) {
+    if (t->kind == Kind::Array) return plain_record(t->base);
+    if (t->kind != Kind::Record) return true;
+    if (t->base || t->object_type || t->custom_lifetime || objects::own_lifetime(t)) return false;
+    return none_of(t->fields, [](const Symbol* f) { return f->variant >= 0 || !plain_record(f->type); });
+}
+
 Expr Parser::initialize(Type* t) {
     if (t->kind == Kind::Array && take("(")) {
         String list;
         i64 n = 0;
         do {
             if (++n > t->high - t->low + 1) fail("too many elements in array initializer");
-            list += initialize(t->base).code + ",";
+            list += initialize(t->base).code.text + ",";
         } while (take(",") && !is(")"));
         expect(")");
         if (n != t->high - t->low + 1) fail("incomplete array initializer");
-        return Expr(t, t->cpp + "{{" + list + "}}");
+        return Expr(t, cpp::call(t->cpp + "{{" + list + "}}"));
     }
     if (t->kind == Kind::Record && take("(")) {
-        String tmp = fresh(), init = "([&](){" + t->cpp + " " + tmp + "{};";
+        bool plain = plain_record(t);
+        String tmp = plain ? String() : fresh();
+        String init = plain ? t->cpp + "{" : "[&](){" + t->cpp + " " + tmp + "{};";
         usize field = 0;
         while (!take(")")) {
             At id = ident();
@@ -682,10 +706,12 @@ Expr Parser::initialize(Type* t) {
                 ++field;
             }
             expect(":");
-            init += tmp + "." + member->cpp + "=" + initialize(member->type).code + ";";
+            // Braces reject the implicit conversions that an assignment allows.
+            Code value = initialize(member->type).code;
+            init += plain ? "." + member->cpp + "=" + value.text + "," : tmp + "." + member->cpp + "=" + value.assigned() + ";";
             if (!take(";")) { expect(")"); break; }
         }
-        return Expr(t, init + "return " + tmp + ";}())");
+        return Expr(t, cpp::call(init + (plain ? "}" : "return " + tmp + ";}()")));
     }
     At at = pos;
     Expr value = constant_value(t);
@@ -698,7 +724,7 @@ Expr Parser::initialize(Type* t) {
         if (i64(units.size()) > t->high - t->low + 1) error(*at, "string initializer too long");
         String list;
         for (u16 x : units) list += std::to_string(t->base->wide ? int(x) : int(char(x))) + ",";
-        return Expr(t, t->cpp + "{{" + list + "}}");
+        return Expr(t, cpp::call(t->cpp + "{{" + list + "}}"));
     }
     // Textual GUID literals are valid only in declarations.
     if (t == b.guid && value.literal && !value.typed_text && value.type->str()) {
