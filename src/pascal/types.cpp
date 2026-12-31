@@ -327,6 +327,8 @@ void Compiler::prepare_types() {
         t->releases_interfaces = t->kind == Kind::Variant || (t->kind == Kind::Interface && !t->raw_interface);
         t->custom_lifetime = objects::own_lifetime(t);
         t->managed = t->custom_lifetime || t->releases_interfaces || t->reference || t->kind == Kind::String || t->kind == Kind::Dynamic;
+        // Packed writes merge bits and ShortString resize reads the old length.
+        t->needs_init = t->managed || t->file() || t->element_bits || t->kind == Kind::ShortString;
     }
     // Inline fields and array elements propagate lifetime requirements,
     // including across cycles such as a record with a dynamic array of Self.
@@ -341,6 +343,7 @@ void Compiler::prepare_types() {
                 if (slot->custom_lifetime && !t->custom_lifetime && (t->kind == Kind::Record || t->kind == Kind::Array))
                     t->custom_lifetime = changed = true;
                 if (slot->managed && !t->managed) t->managed = changed = true;
+                if (slot->needs_init && !t->needs_init) t->needs_init = changed = true;
                 if (slot->releases_interfaces && !t->releases_interfaces) t->releases_interfaces = changed = true;
             };
             if (t->array()) inherit(t->base);

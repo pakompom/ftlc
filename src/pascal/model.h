@@ -321,6 +321,7 @@ struct Type {
     // Managed slots require initialization and finalization. Interface
     // release is special because it can synchronously run user code.
     bool managed = false, releases_interfaces = false;
+    bool needs_init = true; // includes unmanaged storage read by partial writes
     bool custom_lifetime = false; // contains a record with an operator such as Initialize
     u32 class_id = 0, class_count = 0;
     u32 completed_at = 0; // forward class/interface completion in declaration order

@@ -1,4 +1,45 @@
+import re
+import subprocess
+
 from pascal.support import check, reject
+
+
+def test_local_array_initialization(compiler, work):
+    check(compiler, work, """
+program LocalArrays;
+{$mode objfpc}{$H+}
+type
+  TCell = record A, B: LongInt end;
+  TCells = array[0..255] of TCell;
+  TFlags = bitpacked array[0..7] of Boolean;
+  TEntry = record Flags: TFlags end;
+var Global: TCells;
+procedure Fill(var Buffer: TCells; N: Integer);
+var I: Integer;
+begin
+  for I := 0 to N-1 do begin Buffer[I].A := I; Buffer[I].B := I+2 end
+end;
+procedure Probe(N: Integer);
+var
+  A: TCells;
+  Strings: array[0..3] of AnsiString;
+  Entries: array[1..3] of TEntry;
+  Initial: array[1..2] of Integer = (7,9);
+  I: Integer;
+begin
+  Fill(A,N);
+  Strings[0] := Strings[3] + 'ok';
+  for I := 0 to 7 do Entries[2].Flags[I] := Odd(I);
+  WriteLn(A[N-1].A,' ',A[N-1].B,' ',Strings[0],' ',Global[1].A,' ',
+          Initial[1],' ',PByte(@Entries[2])^)
+end;
+begin
+  Probe(32); Probe(66)
+end.
+""", "31 33 ok 0 7 170\n65 67 ok 0 7 170\n")
+    # Check that the scratch array has no initializer without reading unused elements.
+    cpp = subprocess.check_output([compiler, "--emit-cpp", "main.pas"], cwd=work, text=True)
+    assert re.search(r"PsArray<\w+,256> l\d+;", cpp)
 
 
 def test_bitpacked_arrays(compiler, work):

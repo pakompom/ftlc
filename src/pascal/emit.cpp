@@ -135,7 +135,10 @@ String Compiler::emit_scope(Scope* s, bool global) {
         if (!global && v->typed_const) out += "static ";
         out += storage(v);
         if (global) out += global_value(v);
-        else out += v->init.empty() ? "{};" : "=" + v->init + ";";
+        else if (!v->init.empty()) out += "=" + v->init + ";";
+        // Pascal leaves ordinary local array elements uninitialized.
+        else if (v->type->kind == Kind::Array && !v->type->needs_init) out += ";";
+        else out += "{};";
     }
     return out;
 }
