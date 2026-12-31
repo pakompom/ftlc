@@ -369,3 +369,18 @@ int Original(int n) { return n-2; }
         check(compiler, work, source, "42 4\n", flags=(*flags, "provider.c"), files=files)
     unresolved = subprocess.run([compiler, "main.pas"], cwd=work, text=True, capture_output=True)
     assert unresolved.returncode != 0 and "index_42" in unresolved.stderr, unresolved
+
+
+def test_shared_import_label(compiler, work):
+    source = """
+program SharedImport;
+{$mode objfpc}{$H+}
+function AsText: PAnsiChar; cdecl; external name 'get_name';
+function AsPointer: Pointer; cdecl; external name 'get_name';
+begin
+  WriteLn(AsText(), ' ', AsText() = AsPointer())
+end.
+"""
+    files = {"name.c": 'const char *get_name(void) { return "hello"; }\n'}
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "hello TRUE\n", flags=(*flags, "name.c"), files=files)
