@@ -133,5 +133,7 @@ Triac resolves Pascal types, layouts and overloads before passing generated
 C++ to the optimizer in memory. To inspect the whole program and runtime,
 use `triac --emit-cpp main.pas -o main.cpp` or omit `-o` for standard output.
 
-For a comparison build with GNU C++23, use the same native libraries and
-`-ffp-contract=off -fwrapv -fno-delete-null-pointer-checks -fno-strict-aliasing`.
+For a comparison build with Clang or GCC, use C++23, the same native
+libraries and `-ffp-contract=off -fwrapv -fno-delete-null-pointer-checks -fno-strict-aliasing`.
+On macOS, if the linker rejects an unaligned pointer in a packed record,
+pass `-Wl,-no_fixup_chains`.
