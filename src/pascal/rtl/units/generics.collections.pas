@@ -138,6 +138,7 @@ type
     function Peek: T;
   end;
 
+  TEmptyRecord = record end;
   TPair<TKey, TValue> = record
     Key: TKey;
     Value: TValue;
@@ -209,7 +210,9 @@ type
     FOnValueNotify: TCollectionNotifyEvent<TValue>;
     function HashOf(const Key: TKey): Integer;
     function Find(const Key: TKey; Hash: Integer; out Slot: Integer): Integer;
+    function GetCapacity: Integer;
     procedure Resize(Size: Integer);
+    function DeleteKey(const Key: TKey): Boolean;
     procedure Append(const Key: TKey; const Value: TValue; Hash, Slot: Integer);
     procedure Take(Entry, Slot: Integer; Action: TCollectionNotification);
     procedure Replace(Entry: Integer; const Value: TValue);
@@ -238,6 +241,7 @@ type
     function ContainsValue(const Value: TValue): Boolean;
     property Items[const Key: TKey]: TValue read GetItem write SetItem; default;
     property Count: Integer read FCount;
+    property Capacity: Integer read GetCapacity write Resize;
     property Keys: TKeyCollection read GetKeys;
     property Values: TValueCollection read GetValues;
     property OnKeyNotify: TCollectionNotifyEvent<TKey> read FOnKeyNotify write FOnKeyNotify;
@@ -255,19 +259,31 @@ type
 
   THashSet<T> = class(TEnumerable<T>)
   private
-    FItems: TDictionary<T, Boolean>;
+    FItems: TDictionary<T, TEmptyRecord>;
+    function GetCapacity: Integer;
+    procedure SetCapacity(Value: Integer);
     function GetCount: Integer;
   protected
     function DoGetEnumerator: TEnumerator<T>; override;
   public
     constructor Create; overload;
     constructor Create(const AComparer: IEqualityComparer<T>); overload;
+    constructor Create(Collection: TEnumerable<T>); overload;
     destructor Destroy; override;
     function Add(const Value: T): Boolean;
-    procedure Remove(const Value: T);
+    function AddRange(const Values: array of T): Boolean; overload;
+    function AddRange(Collection: TEnumerable<T>): Boolean; overload;
+    function Remove(const Value: T): Boolean;
+    function Extract(const Value: T): T;
     procedure Clear;
+    procedure TrimExcess;
     function Contains(const Value: T): Boolean;
+    procedure UnionWith(Other: THashSet<T>);
+    procedure ExceptWith(Other: THashSet<T>);
+    procedure IntersectWith(Other: THashSet<T>);
+    procedure SymmetricExceptWith(Other: THashSet<T>);
     property Count: Integer read GetCount;
+    property Capacity: Integer read GetCapacity write SetCapacity;
   end;
 
 implementation
@@ -725,6 +741,8 @@ begin
     Slot := (Slot + 1) and Mask
   until False
 end;
+function TDictionary<TKey, TValue>.GetCapacity: Integer;
+begin Result := Length(FEntries) end;
 procedure TDictionary<TKey, TValue>.Resize(Size: Integer);
 var Slots, I, Slot: Integer;
 begin
@@ -834,12 +852,15 @@ begin
   if Entry < 0 then Append(Key, Value, Hash, Slot)
   else Replace(Entry, Value)
 end;
-procedure TDictionary<TKey, TValue>.Remove(const Key: TKey);
+function TDictionary<TKey, TValue>.DeleteKey(const Key: TKey): Boolean;
 var Entry, Slot: Integer;
 begin
   Entry := Find(Key, HashOf(Key), Slot);
-  if Entry >= 0 then Take(Entry, Slot, cnRemoved)
+  Result := Entry >= 0;
+  if Result then Take(Entry, Slot, cnRemoved)
 end;
+procedure TDictionary<TKey, TValue>.Remove(const Key: TKey);
+begin DeleteKey(Key) end;
 function TDictionary<TKey, TValue>.ExtractPair(const Key: TKey): TPair<TKey, TValue>;
 var Entry, Slot: Integer;
 begin
@@ -966,12 +987,17 @@ end;
 constructor THashSet<T>.Create;
 begin
   inherited Create;
-  FItems := TDictionary<T, Boolean>.Create
+  FItems := TDictionary<T, TEmptyRecord>.Create
 end;
 constructor THashSet<T>.Create(const AComparer: IEqualityComparer<T>);
 begin
   inherited Create;
-  FItems := TDictionary<T, Boolean>.Create(AComparer)
+  FItems := TDictionary<T, TEmptyRecord>.Create(AComparer)
+end;
+constructor THashSet<T>.Create(Collection: TEnumerable<T>);
+begin
+  Create;
+  AddRange(Collection)
 end;
 destructor THashSet<T>.Destroy;
 begin
@@ -982,12 +1008,66 @@ function THashSet<T>.GetCount: Integer;
 begin Result := FItems.Count end;
 function THashSet<T>.DoGetEnumerator: TEnumerator<T>;
 begin Result := FItems.Keys.GetEnumerator end;
+function THashSet<T>.GetCapacity: Integer;
+begin Result := FItems.Capacity end;
+procedure THashSet<T>.SetCapacity(Value: Integer);
+begin FItems.Capacity := Value end;
 function THashSet<T>.Add(const Value: T): Boolean;
-begin Result := FItems.TryAdd(Value, True) end;
-procedure THashSet<T>.Remove(const Value: T);
-begin FItems.Remove(Value) end;
+begin Result := FItems.TryAdd(Value, Default(TEmptyRecord)) end;
+function THashSet<T>.AddRange(const Values: array of T): Boolean;
+var Item: T;
+begin
+  Result := True;
+  for Item in Values do
+    if not Add(Item) then Result := False
+end;
+function THashSet<T>.AddRange(Collection: TEnumerable<T>): Boolean;
+var Item: T;
+begin
+  Result := True;
+  for Item in Collection do
+    if not Add(Item) then Result := False
+end;
+function THashSet<T>.Remove(const Value: T): Boolean;
+begin Result := FItems.DeleteKey(Value) end;
+function THashSet<T>.Extract(const Value: T): T;
+var Entry, Slot: Integer;
+begin
+  Entry := FItems.Find(Value, FItems.HashOf(Value), Slot);
+  if Entry < 0 then Exit(Default(T));
+  Result := FItems.FEntries[Entry].Pair.Key;
+  FItems.Take(Entry, Slot, cnExtracted)
+end;
 procedure THashSet<T>.Clear;
 begin FItems.Clear end;
+procedure THashSet<T>.TrimExcess;
+begin FItems.TrimExcess end;
 function THashSet<T>.Contains(const Value: T): Boolean;
 begin Result := FItems.ContainsKey(Value) end;
+procedure THashSet<T>.UnionWith(Other: THashSet<T>);
+begin
+  if Other <> Self then AddRange(Other)
+end;
+procedure THashSet<T>.ExceptWith(Other: THashSet<T>);
+var Item: T;
+begin
+  if Other = Self then Clear
+  else for Item in Other do Remove(Item)
+end;
+procedure THashSet<T>.IntersectWith(Other: THashSet<T>);
+var I: Integer;
+begin
+  if Other = Self then Exit;
+  // Removal replaces the entry with the last one. Visit that one first.
+  for I := Count - 1 downto 0 do
+    if not Other.Contains(FItems.FEntries[I].Pair.Key) then
+      Remove(FItems.FEntries[I].Pair.Key)
+end;
+procedure THashSet<T>.SymmetricExceptWith(Other: THashSet<T>);
+var Item: T;
+begin
+  if Other = Self then Clear
+  else for Item in Other do
+    if not Remove(Item) then Add(Item)
+end;
 end.

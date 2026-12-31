@@ -341,3 +341,44 @@ end.
 """
     for flags in BOTH:
         check(compiler, work, source, "TRUE -1 21 300\n3 25 TRUE\nTRUE 0 26 1\n3 3\n29\n", flags=flags)
+
+
+def test_hash_set_algebra(compiler, work):
+    source = """
+program HashSets;
+{$mode delphi}
+uses Generics.Collections;
+type TNames = THashSet<string>;
+var A, B, C: TNames;
+begin
+  A := TNames.Create;
+  B := TNames.Create;
+  A.Capacity := 20;
+  WriteLn(A.AddRange(['w','x','w','y']), A.Count, B.AddRange(['y','z']));
+  C := TNames.Create(A);
+  C.UnionWith(B);
+  WriteLn(C.Count, C.Contains('x'), C.Contains('z'));
+  C.ExceptWith(A);
+  WriteLn(C.Count, C.Extract('z'), C.Remove('z'), C.Extract('missing'));
+  C.AddRange(A);
+  C.SymmetricExceptWith(B);
+  WriteLn(C.Count, C.Contains('w'), C.Contains('y'), C.Contains('z'));
+  C.IntersectWith(B);
+  C.TrimExcess;
+  C.IntersectWith(C);
+  C.UnionWith(C);
+  WriteLn(C.Count, C.Contains('z'), C.Remove('z'));
+  B.ExceptWith(B);
+  A.SymmetricExceptWith(A);
+  WriteLn(A.Count, B.Count, C.Count);
+  C.Free; B.Free; A.Free
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, """FALSE3TRUE
+4TRUETRUE
+1zFALSE
+3TRUEFALSETRUE
+1TRUETRUE
+000
+""", flags=flags)
