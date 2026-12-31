@@ -141,6 +141,23 @@ begin writeln(SizeOf(TIndex) - 2 * SizeOf(Pointer)) end.
     reject(compiler, work, source.replace("1 + SizeOf", "2 + SizeOf"), "unexpected record layout")
 
 
+def test_conditional_symbol_names(compiler, work):
+    check(compiler, work, """
+program Symbols;
+{$define A}
+{$define Legacy(x) x := x + 1}
+type T = LongWord;
+{$if SizeOf(T) = 4}{$define 32Bit}{$endif}
+begin
+  {$ifdef A and B}Write('A ');{$endif}
+  {$ifdef Legacy)}Write('Legacy ');{$endif}
+  {$ifdef 32BIT}Write('32');{$endif}
+  {$undef 32Bit}
+  {$ifndef 32bit}WriteLn('!');{$endif}
+end.
+""", "A Legacy 32!\n")
+
+
 def test_scanner_reject(compiler, work):
     for fragment, message in [
         ("{ comment", "unterminated Pascal comment"),
@@ -148,7 +165,7 @@ def test_scanner_reject(compiler, work):
         ("{$mode delphi", "unterminated compiler directive"),
         ("(*$ifdef FPC", "unterminated compiler directive"),
         ("{$ifdef Never}", "unterminated conditional"),
-        ("{$ifdef A and B}{$endif}", "invalid conditional symbol"),
+        ("{$ifdef )}{$endif}", "expected conditional symbol"),
         ("{$endif}", "unmatched $endif"),
         ("{$if true}{$else}{$else}{$endif}", "after $ELSE"),
         ("{$if 18446744073709551616}{$endif}", "exceeds 64 bits"),

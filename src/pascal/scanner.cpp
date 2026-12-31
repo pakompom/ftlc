@@ -321,10 +321,13 @@ static bool flag(const Token& at, StringView value) {
     error(at, "expected +, -, ON or OFF in compiler directive");
 }
 
-static void check_symbol(const Token& at, const String& name) {
-    if (name.empty() || !letter(name.front())) error(at, "expected conditional symbol");
-    for (char c : name)
-        if (!letter(c) && !digit(c)) error(at, "invalid conditional symbol '" + name + "'");
+// FPC reads one word in $DEFINE and $IFDEF. It can start with a digit,
+// and only a := immediately following that word introduces a macro body.
+static StringView conditional_symbol(const Token& at, StringView text) {
+    usize n = 0;
+    while (n < text.size() && (letter(text[n]) || digit(text[n]))) ++n;
+    if (!n) error(at, "expected conditional symbol");
+    return text.substr(0, n);
 }
 
 static String path_argument(const Token& at, StringView value) {
@@ -1033,16 +1036,9 @@ struct State {
     }
 
     bool test(const Token& at, StringView cmd, StringView source, Branch& branch, Vec<Token>* tokens = nullptr) {
-        String arg = fold(source);
-        if (arg.empty()) error(at, "expected conditional expression");
-        String symbol;
-        if (cmd == "ifdef" || cmd == "ifndef") {
-            check_symbol(at, arg);
-            if (!unsettled.contains(arg)) return defines.contains(arg) == (cmd == "ifdef");
-            symbol = (cmd == "ifdef" ? "defined(" : "not defined(") + arg + ")";
-            source = symbol;
-        }
+        if (source.empty()) error(at, "expected conditional expression");
         if (cmd == "ifopt") {
+            String arg = fold(source);
             if (arg.size() == 2) {
                 if (auto option = switch_flag(mode, StringView(arg).substr(0, 1)))
                     return *option == flag(at, StringView(arg).substr(1));
@@ -1050,8 +1046,28 @@ struct State {
             error(at, "unsupported $IFOPT switch '" + arg + "'");
         }
         Condition condition{at, defines, {scanner.words, at.file, source, 0, at.line, at.column}};
-        condition.unsettled = &unsettled;
-        bool result = condition.evaluate();
+        bool result = false;
+        if (cmd == "ifdef" || cmd == "ifndef") {
+            String name = fold(conditional_symbol(at, source));
+            if (!unsettled.contains(name)) return defines.contains(name) == (cmd == "ifdef");
+            // Keep the entire name as one token when replaying the condition.
+            auto add = [&](TK kind, StringView text) {
+                Token t = at;
+                t.kind = kind;
+                t.word = kind == TK::Id ? scanner.words.identifier(text) : scanner.words.literal(text);
+                condition.tokens.push_back(t);
+            };
+            if (cmd == "ifndef") add(TK::Id, "not");
+            add(TK::Id, "defined");
+            add(TK::Symbol, "(");
+            add(TK::Id, name);
+            add(TK::Symbol, ")");
+            condition.tokens.emplace_back();
+            condition.undecided = true;
+        } else {
+            condition.unsettled = &unsettled;
+            result = condition.evaluate();
+        }
         if (condition.undecided && !branch.deferred) {
             branch.deferred = true;
             branch.mode = mode;
@@ -1086,7 +1102,6 @@ struct State {
     }
 
     void define(const Token& at, const String& name, bool defined, Optional<int> value = {}, Optional<StringView> macro = {}) {
-        check_symbol(at, name);
         if (waiting() || unsettled.contains(name)) {
             // Macro expansion runs before the parser selects a branch.
             if (lexical.macros && (macro || macros.contains(name)))
@@ -1351,16 +1366,16 @@ struct State {
             if (b.deferred) mark(at, Conditional::End);
         } else if (!active) return;
         else if (cmd == "define" || cmd == "undef") {
-            usize assign = cmd == "define" ? value.find(":=") : StringView::npos;
-            if (assign != StringView::npos) {
-                String name = fold(trim(value.substr(0, assign)));
-                StringView text = trim(value.substr(assign + 2));
+            String name = fold(conditional_symbol(at, value));
+            StringView rest = trim(value.substr(name.size()));
+            if (cmd == "define" && rest.starts_with(":=")) {
+                StringView text = trim(rest.substr(2));
                 int number = 0;
                 auto [end, failed] = std::from_chars(text.data(), text.data() + text.size(), number);
                 bool whole = failed == std::errc() && end == text.data() + text.size();
                 return define(at, name, true, whole ? Optional<int>(number) : Optional<int>(), text);
             }
-            define(at, arg, cmd == "define");
+            define(at, name, cmd == "define");
         } else if (cmd == "include" || (cmd == "i" && arg != "+" && arg != "-")) {
             include(at, path_argument(at, value), depth);
         } else if (cmd == "unitpath") {
