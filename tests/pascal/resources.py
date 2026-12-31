@@ -1,4 +1,4 @@
-"""Compiled Win32 resources are part of the program, including --separate builds."""
+"""Compiled resources and translatable strings across Pascal units."""
 
 import json
 import struct
@@ -197,3 +197,49 @@ messages.greeting:7145892
 first? World!
 first World
 """, files={"messages.pas": messages}, flags=flags)
+
+
+def test_gettext_catalogs(compiler, work):
+    def catalog(endian, entries):
+        keys = sorted(entries)
+        strings = [s.encode() for s in keys + [entries[key] for key in keys]]
+        table = 28 + len(keys) * 8
+        data = bytearray(struct.pack(endian + "7I", 0x950412DE, 0, len(keys), 28, table, 0, 0))
+        offset = table + len(keys) * 8
+        for s in strings:
+            data.extend(struct.pack(endian + "II", len(s), offset))
+            offset += len(s) + 1
+        return data + b"\0".join(strings) + b"\0"
+
+    (work / "fr.mo").write_bytes(catalog("<", {"": "metadata", "City": "ville", "Road": "route"}))
+    (work / "fr_CA.mo").write_bytes(catalog(">", {"Road": "chaussée"}))
+    invalid = catalog("<", {"City": "bad"})
+    struct.pack_into("<I", invalid, 32, 0xfffffffe)
+    (work / "broken.mo").write_bytes(invalid)
+    check(compiler, work, """
+program Localized;
+uses GetText, Types, SysUtils;
+resourcestring
+  City = 'City';
+  Road = 'Road';
+  Empty = '';
+var IDs: TStringDynArray; I: Integer;
+procedure Report(const FileName, UnitName: AnsiString; E: Exception; out ReRaise: Boolean);
+begin
+  if not (E is EMOFileError) then Halt(1);
+  WriteLn(FileName);
+  ReRaise := False
+end;
+begin
+  IDs := GetLanguageIDList('fr_CA:fr:de_DE.UTF-8@euro:de', '', 'de_DE', 'C');
+  for I := 0 to High(IDs) do Write(IDs[I], ' ');
+  WriteLn;
+  TranslateResourceStrings('%s.mo', IDs);
+  WriteLn(City, ' ', Road, Empty);
+  if Length(GetLanguageIDList('fr', 'C.UTF-8', '', 'de')) <> 0 then Halt(2);
+  OnTranslationError := @Report;
+  SetLength(IDs,1);
+  TranslateResourceStrings('broken.mo', IDs);
+  WriteLn(City, ' ', Road)
+end.
+""", "fr_CA fr de_DE de \nville chaussée\nbroken.mo\nville chaussée\n")
