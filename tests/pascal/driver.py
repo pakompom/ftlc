@@ -1647,22 +1647,20 @@ begin
 
 
 def test_streamed_diagnostics(compiler, work):
-    # The first import is in the initial declarations. Specializing TImporter
-    # adds a conflicting import later. Show the right source line for each.
-    (work / "main.pas").write_text("""program Abi;
-procedure First; cdecl; external name 'clash';
-type TImporter<T> = class
-  class procedure Second(X: T); static; cdecl; external name 'clash';
+    # PsArray is in the initial runtime. Specialization in the program body
+    # streams a new record declaration whose field exceeds the object size limit.
+    (work / "main.pas").write_text("""program TooLarge;
+type TBig<T> = record
+  Data: array[0..$1fffffff] of T;
 end;
 begin
-  First;
-  TImporter<Integer>.Second(7)
+  WriteLn(SizeOf(TBig<QWord>))
 end.
 """)
     run = subprocess.run([compiler, "-j2", "-fsyntax-only", "-ferror-limit=1", "main.pas"],
                          cwd=work, text=True, capture_output=True)
     assert run.returncode == 1, run
-    assert "clash() PS_ALIAS(clash)" in run.stderr and "clash(int32_t) PS_ALIAS(clash)" in run.stderr, run.stderr
+    assert "T elements[N];" in run.stderr and "PsArray<uint64_t,536870912>" in run.stderr, run.stderr
 
 
 def test_public_routine_aliases(compiler, work):
