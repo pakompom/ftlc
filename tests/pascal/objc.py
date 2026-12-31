@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from pascal.support import check, reject
 from separate_support import macos, only
 
@@ -49,3 +51,34 @@ type NSString = objcclass external
 end;
 begin end.
 """, "selector does not match")
+
+
+@only(macos)
+def test_darwin_paths(compiler, work):
+    package = Path(__file__).resolve().parents[2] / "packages" / "darwin"
+    check(compiler, work, """
+program NativePaths;
+{$mode objfpc}{$modeswitch objectivec1}
+uses MacOSAll, CocoaAll;
+function Absolute(S: NSString): Boolean;
+begin
+  Result := (S.length > 0) and (S.characterAtIndex(0) = Ord('/'))
+end;
+var
+  Paths: NSArray;
+  URL: CFURLRef;
+  Path: CFStringRef;
+  Buffer: array[0..4095] of AnsiChar;
+begin
+  Paths := NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, True);
+  if Paths.count = 0 then Halt(1);
+  WriteLn(Absolute(Paths.objectAtIndex(0)));
+  URL := CFBundleCopyBundleURL(CFBundleGetMainBundle());
+  Path := CFURLCopyFileSystemPath(URL, kCFURLPOSIXPathStyle);
+  if not CFStringGetCString(Path, @Buffer[0], SizeOf(Buffer), kCFStringEncodingUTF8) then Halt(2);
+  WriteLn(Buffer[0] = '/');
+  CFRelease(Path);
+  CFRelease(URL)
+end.
+""", "TRUE\nTRUE\n", flags=(f"-Fu{package}", "-lobjc", "-framework", "Cocoa",
+                           "-framework", "CoreFoundation"))
