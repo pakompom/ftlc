@@ -1039,6 +1039,8 @@ struct State {
         defines.try_emplace("cpu" + cpu());
         defines.try_emplace(arch_info.ptr_size == 8 ? "cpu64" : "cpu32");
         defines.try_emplace(target_is_x64 ? "cpuamd64" : "cpuarm64");
+        if (arch_info.arch == Arch::X64) defines.try_emplace("fpusse64");
+        if (arch_info.arch == Arch::A64) defines.try_emplace("fpuvfp");
         if (target_os_macos || target_os_linux) defines.try_emplace("unix");
         if (target_os_macos) defines.try_emplace("macosx");
         if (target_os_windows) {

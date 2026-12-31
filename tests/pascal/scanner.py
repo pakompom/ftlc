@@ -455,3 +455,16 @@ end.
     check(compiler, work, source, "FALSE 42 TRUE\n98 8\n")
     reject(compiler, work, source.replace("mode delphi", "mode objfpc"), "expected writable assignment target")
     reject(compiler, work, source.replace("@A := nil", "@@A := nil"), "expected writable assignment target")
+
+
+def test_target_fpu(compiler, work):
+    check(compiler, work, """
+program TargetFpu;
+begin
+  {$if defined(CPUAARCH64) and defined(FPUVFP)}
+    WriteLn('ok')
+  {$elseif defined(CPUX86_64) and defined(FPUSSE64)}
+    WriteLn('ok')
+  {$endif}
+end.
+""", "ok\n")
