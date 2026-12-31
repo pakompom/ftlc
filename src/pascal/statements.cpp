@@ -437,6 +437,28 @@ struct Binder {
         s.args.push_back(std::move(lhs));
     }
 
+    // Break, Continue and Exit are System routines. They can be shadowed.
+    bool control(Statement& s) {
+        bool qualified = p.is("system") && p.peek(1) == ".";
+        StringView name = p.peek(qualified ? 2 : 0);
+        if (name != "exit" && name != "break" && name != "continue") return false;
+        if (p.pos[qualified ? 2 : 0].kind != TK::Id) return false;
+        At first = p.pos;
+        for (const auto& receiver : p.withs)
+            if (p.scope->member(receiver.value.type, first->text(), p.binding_limit)) return false;
+        if (qualified) {
+            ++p.pos;
+            if (p.unit_qualifier(first) != &p.c.system) {
+                p.pos = first;
+                return false;
+            }
+        } else if (p.scope->lookup(first->text(), p.binding_limit)) return false;
+        ++p.pos;
+        if (name == "exit") leave(s);
+        else s.op = name == "break" ? Op::Break : Op::Continue;
+        return true;
+    }
+
     void dispatch(Statement& s) {
         if (p.take("if")) {
             s.op = Op::If;
@@ -457,9 +479,7 @@ struct Binder {
         } else if (p.take("for")) for_loop(s);
         else if (p.take("case")) choice(s);
         else if (p.take("with")) with(s);
-        else if (p.take("exit")) leave(s);
-        else if (p.take("break")) s.op = Op::Break;
-        else if (p.take("continue")) s.op = Op::Continue;
+        else if (control(s)) return;
         else if (p.take("try")) protected_statement(s);
         else if (p.take("raise")) {
             if (stop() || p.is(";")) {

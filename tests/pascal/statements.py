@@ -1,6 +1,24 @@
 from pascal.support import check, reject
 
 
+def test_control_names(compiler, work):
+    check(compiler, work, """
+program Shadow;
+var Continue: Boolean;
+procedure Break;
+begin Write('b') end;
+procedure Exit;
+begin Write('e') end;
+begin
+  Continue := True;
+  if Continue then Break;
+  Exit;
+  System.Exit;
+  Write('unreachable')
+end.
+""", "be")
+
+
 def test_extreme_loop_bounds(compiler, work):
     check(compiler, work, """
 program ExtremeLoops;
