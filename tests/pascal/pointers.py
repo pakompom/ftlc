@@ -390,6 +390,7 @@ begin
   A[1] := TCell.Create;
   P := @A[1].Value;
   P^ := 42;
+  if P <> @(A[1].Value) then Halt(1);
   WriteLn(A[1].Value);
   A[1].Free
 end.
@@ -397,3 +398,5 @@ end.
     check(compiler, work, source, "42\n")
     reject(compiler, work, source.replace("@A[1].Value", "@A[1].Other"),
            "expected addressable expression")
+    reject(compiler, work, source.replace("P := @A[1].Value", "Inc(A[1].Value)"),
+           "'inc' requires a variable")
