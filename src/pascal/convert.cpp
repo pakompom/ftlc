@@ -83,7 +83,7 @@ Routine* callback_target(const Expr& arg, Type* t, bool cast) {
     return nullptr;
 }
 
-bool character_array(const Type* t) { return t->kind == Kind::Array && t->base->kind == Kind::Char; }
+bool character_array(const Type* t) { return t->kind == Kind::Array && t->characters(); }
 
 bool inherits(Type* source, Type* target, u32 limit) {
     for (Type* t = source; t; t = t->base) {
@@ -434,8 +434,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         return result(cpp::make(t, {e.code}));
     }
     if (t->str()) {
-        if (from->str() || from->kind == Kind::Char || convert_impl::character_pointer(from) ||
-            (from->kind == Kind::Array && from->base->kind == Kind::Char)) {
+        if (from->text()) {
             Code code = convert_impl::typed_string(c, e, t->wide);
             if (t->kind == Kind::ShortString) code = cpp::make(t, {code});
             Expr r = result(code);
@@ -713,15 +712,30 @@ Expr Parser::initialize(Type* t) {
     if ((dynamic || t->kind == Kind::Array) && take(brackets ? "[" : "(")) {
         const char* close = brackets ? "]" : ")";
         Vec<Code> items;
-        u64 count = u64(t->high) - u64(t->low) + 1;
+        u64 count = u64(t->high) - u64(t->low) + 1, n = 0;
+        unsigned __int128 packed = 0;
+        unsigned used = 0;
         while (!is(close)) {
-            if (!dynamic && items.size() == count) fail("too many elements in array initializer");
-            items.push_back(initialize(t->base).code);
+            if (!dynamic && ++n > count) fail("too many elements in array initializer");
+            Expr item = initialize(t->base);
+            if (!t->element_bits) items.push_back(item.code);
+            else {
+                if (!item.constant) fail("expected an ordinal constant for a bitpacked element");
+                u64 mask = (u64(1) << t->element_bits) - 1;
+                packed |= static_cast<unsigned __int128>(item.value & mask) << used;
+                used += t->element_bits;
+                while (used >= 8) {
+                    items.push_back(cpp::number(cpp::literal_int, u8(packed)));
+                    packed >>= 8;
+                    used -= 8;
+                }
+            }
             if (!take(",")) break;
         }
         expect(close);
         if (dynamic) return Expr(t, cpp::braces(t, items));
-        if (items.size() != count) fail("incomplete array initializer");
+        if (n != count) fail("incomplete array initializer");
+        if (used) items.push_back(cpp::number(cpp::literal_int, u8(packed)));
         return Expr(t, cpp::braces(t, {cpp::list(items)}));
     }
     if (t->kind == Kind::Record && take("(")) {

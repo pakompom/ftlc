@@ -177,7 +177,7 @@ static Code io(Parser& p, const String& name, const Vec<Expr>& args, Code ck) {
                 }
             } else if (t->kind == Kind::Enum) {
                 run(cpp::call("ps_read_enum", {file, dst, enum_names(t), ck}));
-            } else if (t->kind == Kind::Array && t->base->kind == Kind::Char && !t->base->wide) {
+            } else if (character_array(t) && !t->base->wide) {
                 run(cpp::call("ps_read_chars", {file, dst, cpp::flag(t->low == 0), ck}));
             } else if (t->kind == Kind::Char && t->wide) {
                 run(cpp::call("ps_read_wide", {file, dst, cpp::flag(p.c.units.contains("cwstring")), ck}));
@@ -441,6 +441,7 @@ Expr Builtin::size_of() {
 }
 
 Expr Builtin::bit_size_of() {
+    if (a.packed_bits) return ordinal_value(b.i64, a.packed_bits, false);
     Expr bytes = size_of();
     if (bytes.constant) return ordinal_value(b.i64, bytes.value * 8, false);
     return Expr(b.i64, cpp::infix(bytes.code, "*", cpp::name("8")));
@@ -519,6 +520,7 @@ Expr Builtin::bounds() {
 
 Expr Builtin::slice() {
     if (!t->array()) error(site(0), "Slice requires an array and an element count");
+    if (t->packed) error(site(0), "cannot make an open array from a bitpacked array");
     Type* view = c.array(Kind::Open, t->base);
     if (args[1].type->kind == Kind::Proc) args[1] = convert(std::move(args[1]), b.i64);
     Expr slice = pure(view, cpp::checked("ps_slice", {cpp::make(view, {x}), integer(1), cpp::flag(mode.range_check)}));

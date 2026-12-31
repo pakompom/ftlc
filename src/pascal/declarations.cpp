@@ -393,6 +393,24 @@ static bool range_start(Parser& p) {
         || op == "mod" || op == "shl" || op == "shr" || op == "or" || op == "and" || op == "xor";
 }
 
+static void pack_array(Type* array) {
+    array->packed = true;
+    Type* item = array->base;
+    if (!item->ordinal()) return;
+    int bits = 1;
+    if (item->kind != Kind::Bool) {
+        if (item->uns) bits = max(1, std::bit_width(u64(item->high)));
+        else bits += std::bit_width(u64(max(~item->low, item->high)));
+    }
+    if (bits == 8 * item->bytes) return;
+    array->element_bits = bits;
+    // FPC aligns a field by the widest access to a single element.
+    // A three-bit element can span two bytes, a four-bit one cannot.
+    int span = bits + 8 - min(8, bits & -bits);
+    array->alignment = bits > 32 ? 8 : span > 16 ? 4 : span > 8 ? 2 : 1;
+    array->refresh_cpp();
+}
+
 } // namespace decl
 
 Type* Parser::parse_type(At named) {
@@ -403,6 +421,7 @@ Type* Parser::parse_type(At named) {
     bool distinct = is("type") && peek(1) != "of" && take("type");
     bool inquiry = is("type") && peek(1) == "of";
     bool packed = take("packed");
+    bool bitpacked = peek(1) == "array" && take("bitpacked");
     At start = pos;
     if (take("^")) {
         Type* ptr = decl::reference_type(*this, false);
@@ -423,6 +442,7 @@ Type* Parser::parse_type(At named) {
     if (is("(") && !decl::range_start(*this)) return decl::enumeration(*this, named);
     if (take("array")) {
         if (!take("[")) {
+            if (bitpacked) error(*start, "dynamic arrays cannot be bitpacked");
             expect("of");
             Type* base = take("const") ? b.vararg : parse_type();
             return c.array(Kind::Dynamic, base, 0, -1, named);
@@ -438,6 +458,7 @@ Type* Parser::parse_type(At named) {
         Type* value = parse_type();
         for (usize i = bounds.size(); i; --i) {
             value = c.array(Kind::Array, value, bounds[i-1]->low, bounds[i-1]->high);
+            if (bitpacked) decl::pack_array(value);
             value->index = bounds[i-1];
             value->at = named ? named : start;
         }

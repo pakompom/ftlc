@@ -120,6 +120,7 @@ static Layout layout(Type* t, int depth, bool delphi) {
                 if (t->at) error(*t->at, "array type is too large");
                 fatal("array type is too large");
             }
+            if (t->element_bits) return {i64((__int128(n) * t->element_bits + 7) / 8), t->alignment};
             return {item.size * i64(n), item.align};
         }
         case Kind::Record: {
@@ -201,10 +202,11 @@ static void emit_fields(Type* t, usize& i, int arm, String& out) {
             }
         }
         ++i;
-        // Apply word alignment to the field so a five-byte set retains its
-        // five-byte stride in arrays.
+        // Align the field, preserving the byte stride of packed elements and sets.
         Type* elem = f->type;
-        while (elem->kind == Kind::Array) elem = elem->base;
+        while (elem->kind == Kind::Array && !elem->element_bits) elem = elem->base;
+        if (elem->element_bits && elem->alignment > 1)
+            out += "alignas(" + std::to_string(elem->alignment) + ") ";
         if (elem->kind == Kind::Set && elem->bytes >= 5 && elem->bytes % 8)
             out += "alignas(8) ";
         out += f->type->cpp + " " + f->cpp + ";\n";

@@ -579,6 +579,48 @@ template<class T, intptr_t N> struct PsArray {
     const T& operator[](intptr_t i) const { return elements[i]; }
 };
 
+// Store consecutive ordinals low bit first. The last element can end in
+// the last byte of a page, so access only bytes that overlap the element.
+template<class T, intptr_t N, unsigned Bits> struct PsBitArray {
+    uint8_t bytes[(N / 8) * Bits + ((N % 8) * Bits + 7) / 8];
+    intptr_t size() const { return N; }
+    uint8_t* raw() const { return const_cast<uint8_t*>(bytes); }
+    T operator[](uintptr_t i) const {
+        uintptr_t bit = i * Bits;
+        const uint8_t* src = bytes + bit / 8;
+        unsigned shift = bit % 8;
+        uint64_t value = *src >> shift;
+        if constexpr (8 % Bits != 0)
+            for (unsigned n = 8 - shift; n < Bits; n += 8) value |= uint64_t(*++src) << n;
+        if constexpr (std::is_signed_v<T> && !std::is_same_v<T, char>)
+            return T(int64_t(value << (64 - Bits)) >> (64 - Bits));
+        return T(value & ((uint64_t(1) << Bits) - 1));
+    }
+
+    struct Element {
+        PsBitArray* array;
+        uintptr_t index;
+        T get() const { return (*array)[index]; }
+        void put(T value) const {
+            uintptr_t bit = index * Bits;
+            uint8_t* dst = array->bytes + bit / 8;
+            unsigned shift = bit % 8;
+            uint64_t data = value;
+            unsigned left = Bits;
+            do {
+                unsigned n = 8 % Bits == 0 || left < 8 - shift ? left : 8 - shift;
+                unsigned mask = ((1u << n) - 1) << shift;
+                *dst = (*dst & ~mask) | ((data << shift) & mask);
+                ++dst;
+                data >>= n;
+                left -= n;
+                shift = 0;
+            } while (left);
+        }
+    };
+    Element write(uintptr_t i) { return {this, i}; }
+};
+
 template<class A, class C> A ps_char_array(const PsText<C>& s) {
     A result{};
     intptr_t n = s.size() < result.size() ? s.size() : result.size();

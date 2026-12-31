@@ -411,12 +411,18 @@ struct Binder {
         }
         if (p.is("+=") || p.is("-=") || p.is("*=") || p.is("/=")) {
             if (!p.pos->mode.c_operators) p.fail("'" + p.pos->text() + "' requires {$COPERATORS ON}");
-            if (!lhs.writable()) error(*start, "expected writable target for compound assignment");
+            if (!lhs.writable() && !lhs.writable_bits())
+                error(*start, "expected writable target for compound assignment");
             s.op = Op::Update;
             Token op = *p.next();
             op.word = p.c.scanner.words.literal(StringView(op.text()).substr(0, 1));
             s.temp = p.fresh_name();
             Expr target(lhs.type, s.temp, true);
+            if (lhs.packed_bits) {
+                target.code = cpp::place(cpp::query(target.code, "get"), target.code);
+                target.packed_bits = lhs.packed_bits;
+                target.lvalue = false;
+            }
             Expr value = p.binary(&op, target, p.expression());
             p.access(lhs, Access::Update);
             s.args.push_back(std::move(lhs));

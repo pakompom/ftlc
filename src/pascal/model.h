@@ -120,6 +120,7 @@ struct Expr {
     bool accessor_projection = false;
     unsigned scalar_cost() const { return is_constant() ? 0 : accessor_cost; }
     bool lvalue = false;
+    u8 packed_bits = 0; // a bit field is assignable but has no address
     bool readonly = false;
     bool writable_view = false; // Slice elements are writable, the descriptor is read-only
     bool invoked = false; // top-level call expression
@@ -160,6 +161,7 @@ struct Expr {
     Expr(Type* t, cpp::Piece c, bool lv = false) : type(t), code(c.code), lvalue(lv) {}
     Code target() const { return cpp::written(code); }
     bool writable() const { return lvalue && !is_type && !readonly; }
+    bool writable_bits() const { return packed_bits && !is_type && !readonly; }
     bool writable_argument(Type* formal) const;
     bool is_constant() const;
     bool bare_routine() const { return address && !untyped_address; }
@@ -279,6 +281,7 @@ struct Type {
     i64 low = 0, high = 0;
     i64 bytes = 0;
     int first_bit = 0; // lowest ordinal represented in set storage
+    u8 element_bits = 0; // zero for individually addressable elements
     bool uns = false, packed = false, wide = false, extended = false;
     bool currency = false; // Float with four fixed decimals, stored as an integer
     bool pointer_math = false; // retained from the ^T declaration, independent of the current switch
@@ -340,7 +343,7 @@ struct Type {
     bool ordinal() const { return kind == Kind::Int || kind == Kind::Bool || kind == Kind::Char || kind == Kind::Enum; }
     bool real() const { return kind == Kind::Float; }
     bool str() const { return kind == Kind::String || kind == Kind::ShortString; }
-    bool characters() const { return (kind == Kind::Pointer || kind == Kind::Array) && base && base->kind == Kind::Char; }
+    bool characters() const { return (kind == Kind::Pointer || kind == Kind::Array) && !element_bits && base && base->kind == Kind::Char; }
     bool text() const { return str() || kind == Kind::Char || characters(); }
     bool wide_text() const { return wide || (base && base->kind == Kind::Char && base->wide); }
     bool array() const { return kind == Kind::Array || kind == Kind::Dynamic || kind == Kind::Open; }

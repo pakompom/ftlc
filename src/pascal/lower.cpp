@@ -250,7 +250,7 @@ struct Writer {
             break;
         case Op::Store: store(*s.store); break;
         case Op::Update: {
-            add("{auto& ", s.temp, "=", s.args[0].code, ";");
+            add(s.args[0].packed_bits ? "{auto " : "{auto& ", s.temp, "=", s.args[0].code, ";");
             store(*s.store);
             out += "}";
             break;

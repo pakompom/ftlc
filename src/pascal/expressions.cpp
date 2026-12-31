@@ -318,7 +318,11 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         p.fail("incompatible index type");
     if (!t->array() && !t->str() && t->kind != Kind::Pointer) error(*at, "value is not indexable");
     Type* elem = t->str() ? (t->wide ? p.b.wch : p.b.ch) : t->base;
-    if (e.is_type) return selected_type(elem);
+    if (e.is_type) {
+        Expr field = selected_type(elem);
+        field.packed_bits = t->element_bits;
+        return field;
+    }
     if (p.pos->mode.range_check && index.constant && (t->kind == Kind::Array || t->kind == Kind::ShortString)) {
         i64 low = t->kind == Kind::Array ? t->low : 0;
         if (index.value < low || index.value > t->high)
@@ -359,6 +363,17 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         u64 distance = low < 0 ? 0 - u64(low) : u64(low);
         Code offset = cpp::text(std::to_string(distance) + (distance > u64(INT64_MAX) ? "ULL" : ""), Level::Primary);
         sub = cpp::infix(index.type->bytes < 4 ? sub : cpp::cast("int64_t", sub), low < 0 ? "+" : "-", offset);
+    }
+    if (t->element_bits) {
+        if (p.pos->mode.range_check)
+            sub = cpp::checked("ps_checked_index", {index.code, std::to_string(t->low), std::to_string(t->high)});
+        Expr r(elem, cpp::order(steps, cpp::index(e.code, sub)));
+        r.packed_bits = t->element_bits;
+        r.readonly = !e.writable();
+        if (!r.readonly)
+            r.code = cpp::place(r.code, cpp::order(steps, cpp::query(e.code, "write", {sub})));
+        r.demand = binary_demand("[]", e.demand, index.demand);
+        return r;
     }
     bool indirect = t->kind == Kind::Pointer || t->kind == Kind::Dynamic;
     // A reference to the element must not outlive its owner.
@@ -1135,6 +1150,11 @@ Assignment Parser::assignment(Expr dest, Expr value) {
     if (dest.sym && dest.sym->role == Role::Property) {
         auto setter = expr::property(*this, dest, dest.sym->writer, true, &value);
         return {Assignment::Setter, std::move(dest), std::move(setter)};
+    }
+    if (dest.writable_bits()) {
+        Expr rhs = convert(std::move(value), dest.type);
+        rhs.code = cpp::method(dest.target(), "put", {rhs.code});
+        return {Assignment::Setter, std::move(dest), std::move(rhs)};
     }
     if (!dest.writable()) error(*target, "expected writable assignment target");
     if (dest.type->kind == Kind::Open)

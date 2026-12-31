@@ -1,6 +1,60 @@
 from pascal.support import check, reject
 
 
+def test_bitpacked_arrays(compiler, work):
+    source = """
+program PackedArrays;
+{$mode objfpc}{$R+}{$COPERATORS ON}
+uses SysUtils;
+type
+  TRow = bitpacked array[2..11] of 0..7;
+  TFlags = bitpacked array[-5..6] of Boolean;
+  TOffsets = bitpacked array[1..4] of -1024..1023;
+  TOption = (A, B, C);
+  TOptions = bitpacked array[1..5] of TOption;
+  TNumbers = bitpacked array[1..3] of 0..$100000000;
+  TEntry = record Tag: Byte; Steps: TOffsets; Tail: Byte end;
+const
+  Values: TRow = (1, 3, 7, 5, 4, 0, 1, 7, 0, 4);
+  Options: TOptions = (A, C, B, C, A);
+var
+  Grid: array[1..3] of TRow;
+  Flags: TFlags; Numbers: TNumbers; Entry: TEntry; Index, I: LongInt;
+function Next: Integer;
+begin Inc(Index); Result := Index end;
+begin
+  Grid[2] := Values;
+  Index := 2;
+  Grid[2, Next] := 4;
+  Grid[2, 2] += 2;
+  for I in Grid[2] do Write(I);
+  WriteLn(' ', Index, ' ', SizeOf(Grid), ' ', BitSizeOf(Grid[2, 4]));
+  for I := Low(Flags) to High(Flags) do Flags[I] := Odd(I);
+  WriteLn(PByte(@Flags)[0], ' ', PByte(@Flags)[1], ' ', Ord(Options[4]));
+  Entry.Tail := 89;
+  Entry.Steps[1] := -33; Entry.Steps[2] := -1024;
+  Entry.Steps[3] := 1023; Entry.Steps[4] := 99;
+  for I := 1 to 4 do Write(Entry.Steps[I], ' ');
+  WriteLn(Entry.Tail, ' ', PtrUInt(@Entry.Tail) - PtrUInt(@Entry));
+  Numbers[1] := $100000000; Numbers[2] := $100000000; Numbers[3] := 12;
+  WriteLn(Numbers[1], ' ', Numbers[2], ' ', Numbers[3]);
+  I := -6;
+  try Flags[I] := true except on ERangeError do WriteLn('index') end;
+  I := 8;
+  try Grid[1, 4] := I except on ERangeError do WriteLn('value') end
+end.
+"""
+    for flags in [(), ("--separate",)]:
+        check(compiler, work, source, "3475401704 3 12 3\n85 5 2\n-33 -1024 1023 99 89 10\n"
+                                      "4294967296 4294967296 12\nindex\nvalue\n", flags=flags)
+    bits = "var X: bitpacked array[0..9] of Boolean; "
+    reject(compiler, work, bits + "begin Write(PtrUInt(@X[0])) end.", "expected addressable expression")
+    reject(compiler, work, bits + "procedure F(var V: Boolean); begin end; begin F(X[0]) end.",
+           "expected a writable variable")
+    reject(compiler, work, bits + "procedure F(const V: array of Boolean); begin end; begin F(X) end.",
+           "expected an open array")
+
+
 def test_views(compiler, work):
     check(compiler, work, """
 program Storage;

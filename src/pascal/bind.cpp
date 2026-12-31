@@ -389,9 +389,10 @@ Type* Compiler::type(Kind k, At at, String cpp) {
 void Type::refresh_cpp() {
     if (kind == Kind::Pointer) cpp = base->cpp + "*";
     else if (array()) {
-        cpp = kind == Kind::Array ? "PsArray<" : kind == Kind::Open ? "PsOpen<" : "PsDyn<";
+        cpp = element_bits ? "PsBitArray<" : kind == Kind::Array ? "PsArray<" : kind == Kind::Open ? "PsOpen<" : "PsDyn<";
         cpp += base->cpp;
         if (kind == Kind::Array) cpp += "," + std::to_string(u64(high) - u64(low) + 1);
+        if (element_bits) cpp += "," + std::to_string(element_bits);
         cpp += ">";
     }
 }
