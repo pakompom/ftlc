@@ -301,3 +301,41 @@ begin
 end.
 """, "IP 41\n10\n")
     reject(compiler, work, "program Bad; begin WriteLn(Addr(3)) end.", "expected addressable expression")
+
+
+def test_handle_casts(compiler, work):
+    source = """
+program Transfer;
+{$mode objfpc}{$H+}
+var
+  A, B: AnsiString;
+  Wide: UnicodeString;
+  Items: array of Integer;
+  P: Pointer;
+procedure Take(var X: Pointer);
+begin P := X; X := nil end;
+begin
+  A := Copy(ParamStr(1), 2, 4);
+  Take(Pointer(A));
+  Pointer(B) := P;
+  WriteLn(Length(A), ' ', B);
+  Wide := 'ok';
+  P := Pointer(Wide);
+  Pointer(Wide) := nil;
+  Write(Length(Wide), ' ');
+  Pointer(Wide) := P;
+  WriteLn(Wide);
+  SetLength(Items,2);
+  Items[1] := 42;
+  P := Pointer(Items);
+  Pointer(Items) := nil;
+  Write(Length(Items), ' ');
+  Pointer(Items) := P;
+  WriteLn(Items[1])
+end.
+"""
+    check(compiler, work, source, "0 bcde\n0 ok\n0 42\n", args=("abcdef",))
+    reject(compiler, work, source.replace("Pointer(B) := P", "PChar(B) := nil"),
+           "expected writable assignment target")
+    reject(compiler, work, source.replace("Pointer(B) := P", "Pointer(Copy(B, 1, 2)) := nil"),
+           "expected writable assignment target")

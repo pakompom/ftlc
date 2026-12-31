@@ -278,6 +278,16 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
     if (t->kind != Kind::Proc && e.address && e.sym && e.sym->routine && e.sym->routine->nested && !e.sym->routine->external)
         error(*(e.origin ? e.origin : pos), "the address of a nested routine needs a nested procedural type");
     auto reinterpret = [&](Code place) { return cpp::prefix('*', cpp::pointer_cast(t, cpp::address(place))); };
+    // A writable hard cast uses the conversion for reads, but assignments
+    // and var arguments refer to the bits of the original variable.
+    auto hard_cast = [&](Code value) {
+        Expr r = result(value);
+        if (cast && e.lvalue) {
+            r.lvalue = true;
+            r.code = cpp::place(value, reinterpret(e.target()));
+        }
+        return r;
+    };
     auto invalid = [&]() -> void {
         error(*(e.origin ? e.origin : pos), "incompatible types, expected '" + display_type(t) +
               "' but got '" + display_type(from) + "'");
@@ -477,7 +487,9 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         if (from->kind != Kind::Open) keep(e, e.origin ? e.origin : pos);
         // Only a matching character pointer needs a terminator for an empty string.
         if (chars) return result(cpp::query(e.code, "data"));
-        return result(cpp::cast(t, cpp::query(e.code, "raw")));
+        Code value = cpp::cast(t, cpp::query(e.code, "raw"));
+        if (from->kind == Kind::String || from->kind == Kind::Dynamic) return hard_cast(value);
+        return result(value);
     }
     // Reinterpret lvalues in place and bit-copy temporaries.
     if (cast && (from == b.untyped || t->kind == Kind::Record || from->kind == Kind::Record ||
@@ -502,12 +514,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
                 t->uns ? i64(std::bit_cast<u32>(float(d))) : i64(std::bit_cast<i32>(float(d)));
             return ordinal_value(t, bits, false);
         }
-        Expr r = result(cpp::compute("std::bit_cast<" + t->cpp + ">", {cpp::cast(from, e.code)}));
-        if (e.lvalue) {
-            r.lvalue = true;
-            r.code = cpp::place(r.code, reinterpret(e.target()));
-        }
-        return r;
+        return hard_cast(cpp::compute("std::bit_cast<" + t->cpp + ">", {cpp::cast(from, e.code)}));
     }
     if (t->real() && (e.constant || e.real)) {
         X87Bits v;
@@ -547,12 +554,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         // true is 1 (Boolean16/32/64) rather than -1 (WordBool etc.).
         if (t->wide_bool()) value = cpp::prefix('-', value);
         if (t->cpp != "bool") value = cpp::cast(t, value, true);
-        Expr r = result(value);
-        if (cast && e.lvalue && t->bytes == from->bytes) {
-            r.lvalue = true;
-            r.code = cpp::place(r.code, reinterpret(e.target()));
-        }
-        return r;
+        return t->bytes == from->bytes ? hard_cast(value) : result(value);
     }
     if (t->ordinal() && e.constant) {
         if (!cast && pos->mode.range_check) {
@@ -607,13 +609,8 @@ Expr Parser::convert(Expr e, Type* t, bool cast) {
         bool numeric = native(t).bytes && native(from).bytes && t->kind != Kind::Bool;
         bool upcast = (from->kind == Kind::Class && t->kind == Kind::Class && inherits(from, t)) ||
                       (t == b.ptr && (from->kind == Kind::Class || from->kind == Kind::Pointer));
-        Expr r = result(cpp::cast(t, value, numeric || upcast));
-        // Delphi permits writable typecasts, for example Inc(PByte(p)).
-        if (cast && e.lvalue && t->bytes == from->bytes && !t->real() && !from->real()) {
-            r.lvalue = true;
-            r.code = cpp::place(r.code, reinterpret(e.target()));
-        }
-        return r;
+        Code converted = cpp::cast(t, value, numeric || upcast);
+        return t->bytes == from->bytes && !t->real() && !from->real() ? hard_cast(converted) : result(converted);
     }
     invalid();
     return {};
