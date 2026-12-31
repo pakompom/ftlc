@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <setjmp.h>
+#include <sys/stat.h>
 
 template<class B> jmp_buf& ps_jump_context(B& b) {
     static_assert(sizeof(B) >= sizeof(jmp_buf) && alignof(B) >= alignof(jmp_buf));
@@ -245,7 +246,11 @@ PS_LOCAL void ps_close_text(PsFile& file) {
 PS_LOCAL void ps_text_device(PsFile& file) {
     bool output = file.mode != ps_fm_input;
     file.io_fn = output ? ps_drain_text : ps_fill_text;
-    file.flush_fn = output && isatty(file.fd) ? ps_drain_text : nullptr;
+    // A pipe or socket peer can be waiting for a prompt before it writes.
+    struct stat st;
+    bool device = output && fstat(file.fd,&st) == 0 &&
+                  (S_ISCHR(st.st_mode) || S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode));
+    file.flush_fn = device ? ps_drain_text : nullptr;
     file.close_fn = ps_close_text;
 }
 PS_LOCAL void ps_open_text(PsFile& file) {

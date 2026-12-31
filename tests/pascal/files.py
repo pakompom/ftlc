@@ -64,6 +64,29 @@ end.
 """, "TRUE\nTRUE\n")
 
 
+def test_pipe_output(compiler, work):
+    # Output and StdOut have separate buffers connected to the same pipe.
+    # Their writes must reach the reader in program order.
+    check(compiler, work, """
+program PipeOutput;
+{$mode objfpc}{$H+}
+var F: Text;
+begin
+  Write('a');
+  Write(StdOut,'b');
+  Write('c');
+  WriteLn(StdOut,'d');
+  Flush(Output);
+  Flush(StdOut);
+  Assign(F,'regular.txt');
+  Rewrite(F);
+  Write(F,'abc');
+  WriteLn(TextRec(F).BufPos);
+  Close(F)
+end.
+""", "abcd\n3\n")
+
+
 def test_output_driver(compiler, work):
     check(compiler, work, """
 program Redirect;
