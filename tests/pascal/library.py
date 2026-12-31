@@ -299,7 +299,8 @@ begin
   if (PtrUInt(T) = 0) or (T <> ID) or not IsMultiThread then Halt(4);
   ThreadSwitch;
   RTLEventSetEvent(E);
-  WriteLn(WaitForThreadTerminate(T, 0), ' ', Data);
+  WriteLn(WaitForThreadTerminate(T, 5000), ' ', Data);
+  if CloseThread(T) <> 0 then Halt(5);
   RTLEventDestroy(E)
 end.
 """, "17 42\n")

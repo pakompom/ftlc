@@ -342,6 +342,7 @@ function Align(Addr: Pointer; Alignment: PtrUInt): Pointer; overload; inline;
 function BeginThread(Func: TThreadFunc; Param: Pointer = nil): TThreadHandle; overload;
 function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID): TThreadHandle; overload;
 function WaitForThreadTerminate(Handle: TThreadHandle; TimeoutMs: LongInt): DWord; external name 'ps_join_thread';
+function CloseThread(Handle: TThreadHandle): DWord; inline;
 procedure ThreadSwitch; external name 'ps_thread_yield';
 function RTLEventCreate: PRTLEvent; external name 'ps_event_create';
 procedure RTLEventDestroy(Event: PRTLEvent); external name 'ps_event_destroy';
@@ -471,6 +472,11 @@ function BeginThread(Func: TThreadFunc; Param: Pointer; var ID: TThreadID): TThr
 begin
   ID := BeginThread(Func, Param);
   Result := ID
+end;
+function CloseThread(Handle: TThreadHandle): DWord;
+begin
+  { On Unix, WaitForThreadTerminate joins the thread and releases the handle. }
+  Result := 0
 end;
 procedure RTLEventWaitFor(Event: PRTLEvent);
 begin RTLEventWaitFor(Event, -1) end;
