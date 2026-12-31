@@ -195,6 +195,9 @@ type
     tkArray, tkRecord, tkInterface, tkClass, tkObject, tkWChar, tkBool,
     tkInt64, tkQWord, tkDynArray, tkInterfaceRaw, tkProcVar, tkUString,
     tkUChar, tkHelper, tkFile, tkClassRef, tkPointer);
+  TVisibilityClass = (vcPrivate, vcProtected, vcPublic, vcPublished);
+  {$packset 4}
+  TVisibilityClasses = set of TVisibilityClass;
   {$pop}
   THandle = Integer;
 const
@@ -438,6 +441,7 @@ function InterlockedDecrement64(var Target: Int64): Int64;
 function InterlockedExchange64(var Target: Int64; Value: Int64): Int64; external name 'ps_exchange';
 function InterlockedExchangeAdd64(var Target: Int64; Value: Int64): Int64; external name 'ps_exchange_add';
 procedure ReadBarrier; external name 'ps_memory_barrier';
+procedure ReadDependencyBarrier; external name 'ps_memory_barrier';
 procedure WriteBarrier; external name 'ps_memory_barrier';
 procedure ReadWriteBarrier; external name 'ps_memory_barrier';
 procedure MemoryBarrier; external name 'ps_memory_barrier';

@@ -178,6 +178,46 @@ end.
      "!owner11!second11!watcher11\n", flags=("--separate",))
 
 
+def test_streamed_children(compiler, work):
+    check(compiler, work, """
+program StreamChildren;
+{$mode objfpc}{$H+}
+uses Classes;
+type
+  TFolder = class(TComponent)
+    procedure Show(Child: TComponent);
+    procedure Visit;
+  end;
+  TRecursive = class(TFolder)
+    procedure GetChildren(Proc: TGetChildProc; Root: TComponent); override;
+  end;
+procedure TFolder.Show(Child: TComponent);
+begin Write(Child.Name) end;
+procedure TFolder.Visit;
+begin GetChildren(@Show, Self); WriteLn('.') end;
+procedure TRecursive.GetChildren(Proc: TGetChildProc; Root: TComponent);
+var Child: TComponent;
+begin
+  inherited;
+  for Child in Root do if csSubComponent in Child.ComponentStyle then Proc(Child)
+end;
+procedure Probe(F: TFolder);
+var Child: TComponent;
+begin
+  Child := TComponent.Create(F); Child.Name := 'Visible'; Child.SetSubComponent(True);
+  TComponent.Create(F).Name := 'Hidden';
+  F.Visit;
+  F.Free
+end;
+begin
+  ReadDependencyBarrier;
+  WriteLn(SizeOf(TVisibilityClass),' ',SizeOf(TVisibilityClasses));
+  Probe(TFolder.Create(nil));
+  Probe(TRecursive.Create(nil))
+end.
+""", "1 4\n.\nVisible.\n")
+
+
 def test_component_interfaces(compiler, work):
     source = """
 program ComponentInterfaces;

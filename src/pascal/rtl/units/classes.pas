@@ -222,6 +222,8 @@ type
   end;
   EComponentError = class(Exception) end;
   TComponentName = type string;
+  TComponent = class;
+  TGetChildProc = procedure(Child: TComponent) of object;
   TComponentEnumerator = class;
   TComponent = class(TPersistent, IUnknown)
   private
@@ -246,6 +248,7 @@ type
     procedure ValidateRename(Child: TComponent; const CurName,NewName: string); virtual;
     procedure Notification(Child: TComponent; Operation: TOperation); virtual;
     procedure RemoveFreeNotifications;
+    procedure GetChildren(Proc: TGetChildProc; Root: TComponent); virtual;
     procedure Loading; virtual;
     procedure Loaded; virtual;
     procedure Updating; virtual;
@@ -1293,6 +1296,10 @@ begin
   if Value = I then Exit;
   FOwner.FChildren.Delete(I);
   FOwner.FChildren.Insert(Value,Self)
+end;
+procedure TComponent.GetChildren(Proc: TGetChildProc; Root: TComponent);
+begin
+  { Descendants choose which owned components to stream. }
 end;
 procedure TComponent.Loading;
 begin Include(FComponentState,csLoading) end;
