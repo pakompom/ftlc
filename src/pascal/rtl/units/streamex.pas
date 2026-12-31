@@ -35,6 +35,20 @@ type
     property OwnsStream: Boolean read FOwnsStream write FOwnsStream;
   end;
 
+  TWindowedStream = class(TOwnerStream)
+  private
+    FStart, FLength, FBase, FOffset: Int64;
+    procedure MoveSource(Offset: Int64);
+  protected
+    function GetSize: Int64; override;
+    procedure SetSize(const NewSize: Int64); overload; override;
+  public
+    constructor Create(Stream: TStream; const WindowSize: Int64; const PositionHere: Int64 = 0);
+    function Read(var Buffer; Count: LongInt): LongInt; override;
+    function Write(const Buffer; Count: LongInt): LongInt; override;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
+  end;
+
   TStreamHelper = class helper for TStream
     function ReadWordLE: Word; inline;
     function ReadWordBE: Word; inline;
@@ -56,6 +70,63 @@ type
 
 implementation
 uses SysUtils;
+
+constructor TWindowedStream.Create(Stream: TStream; const WindowSize: Int64; const PositionHere: Int64);
+begin
+  inherited Create(Stream);
+  FStart := Stream.Position;
+  if (WindowSize < 0) or (FStart < 0) or (FStart > High(Int64) - WindowSize) or
+     (PositionHere > High(Int64) - WindowSize) then raise EStreamError.Create('Invalid stream window');
+  FBase := PositionHere;
+  FLength := WindowSize
+end;
+
+function TWindowedStream.GetSize: Int64;
+begin Result := FLength end;
+
+procedure TWindowedStream.SetSize(const NewSize: Int64);
+begin
+  if NewSize <> FLength then raise EWriteError.Create('Cannot resize a stream window')
+end;
+
+procedure TWindowedStream.MoveSource(Offset: Int64);
+var Target: Int64;
+begin
+  Target := FStart + Offset;
+  if (Source.Position <> Target) and (Source.Seek(Target, soBeginning) <> Target) then InvalidSeek
+end;
+
+function TWindowedStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+var Next: Int64;
+begin
+  case Origin of
+    soBeginning: Next := Offset - FBase;
+    soCurrent: Next := FOffset + Offset;
+    soEnd: Next := FLength + Offset
+  end;
+  if (Next < 0) or (Next > FLength) then raise EReadError.Create('Seek outside stream window');
+  if Next <> FOffset then MoveSource(Next);
+  FOffset := Next;
+  Result := FBase + FOffset
+end;
+
+function TWindowedStream.Read(var Buffer; Count: LongInt): LongInt;
+begin
+  if Count > FLength - FOffset then Count := FLength - FOffset;
+  if Count <= 0 then Exit(0);
+  MoveSource(FOffset);
+  Result := Source.Read(Buffer, Count);
+  if Result > 0 then Inc(FOffset, Result)
+end;
+
+function TWindowedStream.Write(const Buffer; Count: LongInt): LongInt;
+begin
+  if Count > FLength - FOffset then raise EWriteError.Create('Write outside stream window');
+  if Count <= 0 then Exit(0);
+  MoveSource(FOffset);
+  Result := Source.Write(Buffer, Count);
+  if Result > 0 then Inc(FOffset, Result)
+end;
 
 function TTextReader.ReadLine: AnsiString;
 begin ReadLine(Result) end;

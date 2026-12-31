@@ -387,3 +387,36 @@ begin
   InputStream.Free
 end.
 """, "small 11\nrange\nposition 14\nlarge 8589934592\ndirect 16\nd\nback\n")
+
+
+def test_windowed_stream(compiler, work):
+    source = """
+program StreamWindow;
+{$mode objfpc}{$H+}
+uses Classes, StreamEx;
+var Base: TMemoryStream; Window: TWindowedStream; Data: array[0..7] of Byte;
+begin
+  Base := TMemoryStream.Create;
+  Base.WriteDWordBE($11223344);
+  Base.WriteWordBE($5566);
+  Base.Position := 1;
+  Window := TWindowedStream.Create(Base, 4, 10);
+  WriteLn(Window.SourceOwner, ' ', Window.Position, ' ', Window.Size);
+  WriteLn(Window.ReadByte);
+  Base.Position := 0;
+  WriteLn(Window.Read(Data, SizeOf(Data)), ' ', Data[0], ' ', Data[2]);
+  WriteLn(Window.Read(Data, 1));
+  try Window.WriteByte(0) except on EWriteError do WriteLn('end') end;
+  try Window.Size := 5 except on EWriteError do WriteLn('fixed') end;
+  Window.Seek(-2, soEnd);
+  Window.WriteWordBE($ABCD);
+  Window.Position := 10;
+  WriteLn(Window.ReadDWordBE = $2233ABCD);
+  Window.Free;
+  Base.Position := 5;
+  WriteLn(Base.ReadByte);
+  Base.Free
+end.
+"""
+    for flags in [(), ("--separate",)]:
+        check(compiler, work, source, "FALSE 10 4\n34\n3 51 85\n0\nend\nfixed\nTRUE\n102\n", flags=flags)
