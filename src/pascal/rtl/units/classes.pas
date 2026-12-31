@@ -633,6 +633,8 @@ type
   end;
 var
   MainThreadID: PtrUInt;
+  RegisterComponentsProc: procedure(const Page: string; ComponentClasses: array of TComponentClass);
+procedure RegisterComponents(const Page: string; ComponentClasses: array of TComponentClass);
 function Bounds(X,Y,W,H: Integer): TRect;
 function Point(X,Y: Integer): TPoint;
 function Rect(L,T,R,B: Integer): TRect;
@@ -721,6 +723,10 @@ class procedure TThread.Sleep(Milliseconds: Cardinal);
 begin SysUtils.Sleep(Milliseconds) end;
 class function TThread.GetTickCount64: QWord;
 begin Result := SysUtils.GetTickCount64 end;
+procedure RegisterComponents(const Page: string; ComponentClasses: array of TComponentClass);
+begin
+  if Assigned(RegisterComponentsProc) then RegisterComponentsProc(Page,ComponentClasses)
+end;
 function Bounds(X,Y,W,H: Integer): TRect;
 begin Result := Types.Bounds(X,Y,W,H) end;
 function Point(X,Y: Integer): TPoint;

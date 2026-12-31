@@ -200,3 +200,19 @@ begin
   try raise EInvalidOperation.Create('bad action') except on E:EInvalidOperation do WriteLn(E.Message) end
 end.
 """, "4 2 4 1 1\n4 14 20 TRUE FALSE\nTComponent TRUE TComponent\nbad action\n")
+
+
+def test_component_registration(compiler, work):
+    check(compiler, work, """
+program RegisterTest;
+{$mode objfpc}{$H+}
+uses Classes;
+type MyClass = class(TComponent);
+procedure OnRegister(const Page: string; Components: array of TComponentClass);
+begin WriteLn(Page,' ',Length(Components),' ',Components[1].ClassName) end;
+begin
+  RegisterComponents('one',[TComponent]);
+  RegisterComponentsProc := @OnRegister;
+  RegisterComponents('two',[TComponent,MyClass]);
+end.
+""", "two 2 MyClass\n")
