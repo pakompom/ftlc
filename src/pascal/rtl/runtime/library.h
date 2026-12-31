@@ -314,44 +314,50 @@ PS_RTL int64_t ps_file_seek(int fd,int64_t offset,int origin) { return lseek(fd,
 // FilePos, FileSize, Seek and block I/O count records at the opened width.
 // Typed Read and Write always transfer one value of the declared element type.
 struct PsBinaryFile {
-    PsStr path;
-    int fd = -1;
-    int width = 0;
-    void set_path(const PsStr& name) { path = name; }
+    int fd = 0, mode = 0;
+    int64_t width = 0;
+    unsigned char reserved[64]{}, user[32]{};
+    char16_t name[256]{};
+    PsWide full_name;
+    bool opened() const { return mode >= ps_fm_input && mode <= ps_fm_inout; }
 };
+static_assert(sizeof(PsBinaryFile) == 632);
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME
 extern uint8_t ps_filemode;
 #else
 uint8_t ps_filemode = 2;
 #endif
 PS_RTL void ps_assign(PsBinaryFile& file, const PsStr& path) {
-    file.path = path;
+    file = PsBinaryFile{};
     file.fd = -1;
-    file.width = 128;
+    file.mode = ps_fm_closed;
+    ps_set_path(file, path);
 }
 PS_RTL void ps_close(PsBinaryFile& file, bool check) {
     if (ps_io_pending(check)) return;
-    if (file.fd < 0) { ps_io_fail(103, check); return; }
+    if (!file.opened()) { ps_io_fail(103, check); return; }
     int failed = close(file.fd);
-    file.fd = -1;
+    file.mode = ps_fm_closed;
     if (failed) ps_io_fail(101, check);
 }
 PS_RTL void ps_binary_open(PsBinaryFile& file, int64_t width, bool create, bool check) {
     if (ps_io_pending(check)) return;
-    if (!file.width) { ps_io_fail(102, check); return; }
-    if (file.fd >= 0) ps_close(file, check);
+    if (!file.mode) { ps_io_fail(102, check); return; }
+    if (file.opened()) ps_close(file, check);
     if (ps_ioerror) return;
     if (width <= 0 || width > INT32_MAX) { ps_io_fail(2, check); return; }
     file.width = width;
-    file.fd = ps_file_open_impl(file.path, create ? 2 : ps_filemode, create, 0666);
+    int mode = create ? 2 : ps_filemode;
+    file.fd = ps_file_open_impl(ps_file_path(file), mode, create, 0666);
     if (file.fd < 0) ps_io_fail(errno == ENOENT ? 2 : 5, check);
+    else file.mode = ps_fm_input + (mode & 3);
 }
 PS_RTL int64_t ps_records(PsBinaryFile& file, bool size, bool check) {
     if (ps_io_pending(check)) return 0;
-    if (file.fd < 0) { ps_io_fail(103, check); return 0; }
+    if (!file.opened()) { ps_io_fail(103, check); return 0; }
     struct stat st;
     int64_t bytes = size ? (fstat(file.fd,&st) ? -1 : st.st_size) : lseek(file.fd,0,SEEK_CUR);
-    if (bytes < 0) { ps_io_fail(100, check); return 0; }
+    if (bytes < 0 || file.width <= 0) { ps_io_fail(100, check); return 0; }
     return bytes / file.width;
 }
 PS_RTL bool ps_eof(PsBinaryFile& file, bool, bool check) {
@@ -359,14 +365,14 @@ PS_RTL bool ps_eof(PsBinaryFile& file, bool, bool check) {
 }
 PS_RTL void ps_seek(PsBinaryFile& file, int64_t pos, bool check) {
     if (ps_io_pending(check)) return;
-    if (file.fd < 0) { ps_io_fail(103, check); return; }
-    if (pos < 0 || pos > INT64_MAX/file.width || lseek(file.fd,pos*file.width,SEEK_SET) < 0)
+    if (!file.opened()) { ps_io_fail(103, check); return; }
+    if (pos < 0 || file.width <= 0 || pos > INT64_MAX/file.width || lseek(file.fd,pos*file.width,SEEK_SET) < 0)
         ps_io_fail(100, check);
 }
 PS_RTL int64_t ps_transfer(PsBinaryFile& file, const void* data, int64_t count, int64_t width,
                            bool writing, bool exact, bool check) {
     if (ps_io_pending(check)) return 0;
-    if (file.fd < 0) { ps_io_fail(103, check); return 0; }
+    if (!file.opened()) { ps_io_fail(103, check); return 0; }
     if (width <= 0 || count < 0 || count > INT64_MAX/width) { ps_io_fail(writing ? 101 : 100, check); return 0; }
     size_t bytes = count * width;
     auto done = writing ? write(file.fd,data,bytes) : read(file.fd,(void*)data,bytes);
@@ -391,16 +397,16 @@ template<class T> void ps_read_record(PsBinaryFile& file, T& value, bool check) 
 PS_LOCAL void ps_file_status(int failed) {
     if (failed) ps_io_fail(errno == ENOENT ? 2 : errno == ENOTDIR ? 3 : errno == EEXIST || errno == EACCES || errno == ENOTEMPTY ? 5 : 101, false);
 }
-template<class F> void ps_erase(F& file) { if (!ps_io_pending(false)) ps_file_status(unlink(file.path.data())); }
+template<class F> void ps_erase(F& file) { if (!ps_io_pending(false)) ps_file_status(unlink(ps_file_path(file).data())); }
 template<class F> void ps_rename(F& file, const PsStr& name) {
     if (ps_io_pending(false)) return;
-    int failed = rename(file.path.data(), name.data());
+    int failed = rename(ps_file_path(file).data(), name.data());
     ps_file_status(failed);
-    if (!failed) file.set_path(name);
+    if (!failed) ps_set_path(file, name);
 }
 PS_RTL void ps_truncate(PsBinaryFile& file) {
     if (ps_io_pending(false)) return;
-    if (file.fd < 0) ps_io_fail(103, false);
+    if (!file.opened()) ps_io_fail(103, false);
     else ps_file_status(ftruncate(file.fd, lseek(file.fd, 0, SEEK_CUR)));
 }
 PS_RTL void ps_mkdir(const PsStr& path) { if (!ps_io_pending(false)) ps_file_status(mkdir(path.data(), 0777)); }

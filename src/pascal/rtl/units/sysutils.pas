@@ -2,6 +2,7 @@ unit SysUtils;
 interface
 type
   TTextRec = TextRec;
+  TFileRec = FileRec;
   TExecuteFlags = set of (ExecInheritsHandles);
   Exception = class(TObject)
     Message: string;

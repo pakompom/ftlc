@@ -888,7 +888,7 @@ void Compiler::setup() {
     bind(b.pwide, {"pwidechar","punicodechar"});
     bind(scalar(Kind::Opaque,"PsCritical",8), {"trtlcriticalsection"});
     b.text_file = scalar(Kind::TextFile,"PsFile",920);
-    b.binary_file = scalar(Kind::BinaryFile,"PsBinaryFile",16);
+    b.binary_file = scalar(Kind::BinaryFile,"PsBinaryFile",632);
     // FPC returns 1 for SizeOf before resolving the variable type.
     b.pending_type = scalar(Kind::Forward, "void", 1);
     bind(b.text_file, {"text","textfile"});

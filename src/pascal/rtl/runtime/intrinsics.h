@@ -196,23 +196,32 @@ struct PsFile {
     PsShort<3> line_end{};
     char buffer[256]{};
     uint16_t codepage = 0;
-    PsStr path;
+    PsWide full_name;
     Driver read_wide = nullptr;
     void (*write_wide)(PsFile&, bool) = nullptr;
     unsigned char rest[4]{};
 
-    void set_path(const PsStr& value) {
-        path = value;
-        PsWide w(value);
-        intptr_t n = w.size() < 255 ? w.size() : 255;
-        if (n) memcpy(name, w.data(), n * sizeof(char16_t));
-        name[n] = 0;
-    }
     void setup();
     PsFile() = default;
     explicit PsFile(int handle);
 };
 static_assert(sizeof(PsFile) == 920);
+
+// FileRec and TextRec share the same inline name buffer. Longer paths
+// retain the full name in a managed string.
+template<class F> void ps_set_path(F& file, const PsStr& path) {
+    PsWide wide(path);
+    intptr_t n = wide.size() < 255 ? wide.size() : 255;
+    if (n) memcpy(file.name, wide.data(), n * sizeof(char16_t));
+    file.name[n] = 0;
+    file.full_name = wide.size() > n ? std::move(wide) : PsWide();
+}
+template<class F> PsStr ps_file_path(const F& file) {
+    if (file.full_name.ptr) return PsStr(file.full_name);
+    intptr_t n = 0;
+    while (n < 256 && file.name[n]) ++n;
+    return PsStr(PsWide(file.name, n));
+}
 
 PS_LOCAL void ps_fill_text(PsFile& file) {
     file.pos = 0;
@@ -242,7 +251,7 @@ PS_LOCAL void ps_text_device(PsFile& file) {
 PS_LOCAL void ps_open_text(PsFile& file) {
     bool input = file.mode == ps_fm_input;
     int flags = input ? O_RDONLY : file.mode == ps_fm_append ? O_WRONLY | O_APPEND : O_WRONLY | O_CREAT | O_TRUNC;
-    file.fd = file.path.size() ? open(file.path.data(), flags, 0666) : input ? 0 : 1;
+    file.fd = file.name[0] ? open(ps_file_path(file).data(), flags, 0666) : input ? 0 : 1;
     if (file.fd < 0) { ps_ioerror = errno == ENOENT ? 2 : 5; return; }
     if (!input) file.mode = ps_fm_output;
     ps_text_device(file);
@@ -270,7 +279,7 @@ PS_RTL void ps_assign(PsFile& file, const PsStr& path) {
     file.setup();
     file.mode = ps_fm_closed;
     file.fd = -1;
-    file.set_path(path);
+    ps_set_path(file, path);
 }
 PS_RTL void ps_set_text_buf(PsFile& file, void* buf, int64_t size) {
     file.buf = (char*)buf;

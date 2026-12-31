@@ -307,3 +307,29 @@ begin
   Close(F)
 end.
 """, "1251\n65001 2 1040\n192 2 208 144\n")
+
+
+def test_file_record(compiler, work):
+    check(compiler, work, """
+program FileState;
+{$mode objfpc}{$H+}
+uses SysUtils;
+var F: File of Word; W: Word;
+begin
+  AssignFile(F, 'sample.dat');
+  with TFileRec(F) do
+    WriteLn(SizeOf(F), ' ', Mode = fmClosed, ' ', RecSize, ' ', Ord(Name[0]), ' ', FullName = nil);
+  Rewrite(F);
+  Write(F, 54321);
+  CloseFile(F);
+  FileMode := 0;
+  Reset(F);
+  with TFileRec(F) do
+  begin
+    if FileRead(Handle,W,SizeOf(W)) <> SizeOf(W) then Halt(1);
+    WriteLn(Mode = fmInput, ' ', RecSize, ' ', W, ' ', FilePos(F))
+  end;
+  CloseFile(F);
+  Erase(F)
+end.
+""", "632 TRUE 0 115 TRUE\nTRUE 2 54321 1\n")

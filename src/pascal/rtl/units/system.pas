@@ -189,12 +189,22 @@ type
   {$pop}
   THandle = Integer;
 const
+  FileRecNameLength = 255;
   TextRecNameLength = 256;
   TextRecBufSize = 256;
 type
   TLineEndStr = string[3];
   TFileTextRecChar = WideChar;
   PFileTextRecChar = ^TFileTextRecChar;
+  FileRec = record
+    Handle: THandle;
+    Mode: LongInt;
+    RecSize: SizeInt;
+    _Private: array[1..64] of Byte;
+    UserData: array[1..32] of Byte;
+    Name: array[0..FileRecNameLength] of TFileTextRecChar;
+    FullName: Pointer;
+  end;
   TextBuf = array[0..TextRecBufSize-1] of AnsiChar;
   TTextBuf = TextBuf;
   { Text is accessed through this record by Pascal device drivers. }
