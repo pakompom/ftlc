@@ -599,13 +599,15 @@ type
   TThread = class(TObject)
   private
     FNative: Pointer;
-    FStartOnCreate: Boolean;
+    FConstructed, FStartOnCreate: Boolean;
     FPriority: TThreadPriority;
     procedure Run;
     function GetTerminated: Boolean;
     function GetFinished: Boolean;
     function GetThreadID: PtrUInt;
     function GetFatalException: TObject;
+    function GetFreeOnTerminate: Boolean;
+    procedure SetFreeOnTerminate(Value: Boolean);
     procedure SetPriority(Value: TThreadPriority);
   protected
     procedure Execute; virtual; abstract;
@@ -624,6 +626,7 @@ type
     property Priority: TThreadPriority read FPriority write SetPriority;
     property ThreadID: PtrUInt read GetThreadID;
     property Finished: Boolean read GetFinished;
+    property FreeOnTerminate: Boolean read GetFreeOnTerminate write SetFreeOnTerminate;
     property FatalException: TObject read GetFatalException;
   end;
 var
@@ -638,7 +641,9 @@ threadvar
 procedure MoveItems(Items: Pointer; Size, Source, Dest, Count: NativeInt); external name 'ps_move_items';
 function NewThread: Pointer; external name 'ps_thread_new';
 procedure DisposeThread(State: Pointer); external name 'ps_thread_dispose';
-function StartThread(State: Pointer; RunMethod: TThreadMethod): Boolean; external name 'ps_thread_start';
+function StartThread(State: Pointer; RunMethod: TThreadMethod; Priority: Integer): Boolean; external name 'ps_thread_start';
+function ThreadAutoFree(State: Pointer): Boolean; external name 'ps_thread_auto_free';
+procedure SetThreadAutoFree(State: Pointer; Value: Boolean); external name 'ps_thread_set_auto_free';
 procedure StopThread(State: Pointer); external name 'ps_thread_stop';
 function ThreadStopped(State: Pointer): Boolean; external name 'ps_thread_stopped';
 function ThreadFinished(State: Pointer): Boolean; external name 'ps_thread_finished';
@@ -656,6 +661,7 @@ end;
 procedure TThread.AfterConstruction;
 begin
   inherited AfterConstruction;
+  FConstructed := True;
   if FStartOnCreate then Start
 end;
 destructor TThread.Destroy;
@@ -669,10 +675,21 @@ begin
   try Execute finally ActiveThread := nil end
 end;
 procedure TThread.Start;
+var Pri: Integer;
 begin
-  if not StartThread(FNative,Run) then raise EThread.Create('Cannot start thread');
-  if FPriority <> tpNormal then SetNativePriority(FNative,Ord(FPriority))
+  if not FConstructed then
+  begin
+    FStartOnCreate := True;
+    Exit
+  end;
+  Pri := -1;
+  if FPriority <> tpNormal then Pri := Ord(FPriority);
+  if not StartThread(FNative,Run,Pri) then raise EThread.Create('Cannot start thread')
 end;
+function TThread.GetFreeOnTerminate: Boolean;
+begin Result := ThreadAutoFree(FNative) end;
+procedure TThread.SetFreeOnTerminate(Value: Boolean);
+begin SetThreadAutoFree(FNative,Value) end;
 procedure TThread.Terminate;
 begin StopThread(FNative) end;
 function TThread.WaitFor: Integer;

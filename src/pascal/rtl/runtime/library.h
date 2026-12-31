@@ -688,13 +688,23 @@ PS_RTL uint32_t ps_join_thread(uint64_t id, int timeout) {
 
 struct PsThread {
     pthread_t id{};
+    std::mutex startup;
     PsMethod<void(*)(void*)> run;
     PsObject* failure = nullptr;
-    bool stopped = false, finished = false, joined = false;
+    bool stopped = false, finished = false, joined = false, free_on_terminate = false;
 };
 
+PS_RTL bool ps_thread_auto_free(void* state) {
+    return __atomic_load_n(&((PsThread*)state)->free_on_terminate,__ATOMIC_ACQUIRE);
+}
+PS_RTL void ps_thread_set_auto_free(void* state,bool value) {
+    __atomic_store_n(&((PsThread*)state)->free_on_terminate,value,__ATOMIC_RELEASE);
+}
 PS_LOCAL void* ps_thread_entry(void* arg) {
     auto* t=(PsThread*)arg;
+    // The creator must finish setting the handle and priority before
+    // Execute can release both the Pascal object and its native state.
+    { std::lock_guard<std::mutex> ready(t->startup); }
     try {
         t->run();
     } catch (PsException& e) {
@@ -702,16 +712,16 @@ PS_LOCAL void* ps_thread_entry(void* arg) {
         t->failure=e.object;
         e.object=nullptr;
     }
+    bool release = ps_thread_auto_free(t);
     __atomic_store_n(&t->finished,true,__ATOMIC_RELEASE);
+    if (release) {
+        pthread_detach(t->id);
+        t->joined = true;
+        ps_free((PsObject*)t->run.data);
+    }
     return nullptr;
 }
 PS_RTL void* ps_thread_new() { return new PsThread{}; }
-PS_RTL bool ps_thread_start(void* state, PsMethod<void(*)(void*)> run) {
-    auto* t=(PsThread*)state;
-    if (t->id) return false;
-    t->run=run;
-    return pthread_create(&t->id,nullptr,ps_thread_entry,t)==0;
-}
 PS_RTL void ps_thread_stop(void* state) {
     __atomic_store_n(&((PsThread*)state)->stopped,true,__ATOMIC_RELEASE);
 }
@@ -736,6 +746,18 @@ PS_RTL void ps_thread_priority(void* state,int value) {
     if (lo<0 || hi<=lo) return;
     param.sched_priority=lo+(hi-lo)*value/6;
     pthread_setschedparam(t->id,policy,&param);
+}
+PS_RTL bool ps_thread_start(void* state, PsMethod<void(*)(void*)> run, int priority) {
+    auto* t=(PsThread*)state;
+    std::lock_guard<std::mutex> guard(t->startup);
+    if (t->id) return false;
+    t->run=run;
+    if (pthread_create(&t->id,nullptr,ps_thread_entry,t)!=0) {
+        t->id = {};
+        return false;
+    }
+    if (priority >= 0) ps_thread_priority(t,priority);
+    return true;
 }
 PS_RTL bool ps_thread_wait(void* state) {
     auto* t=(PsThread*)state;

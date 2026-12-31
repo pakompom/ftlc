@@ -340,6 +340,48 @@ end.
 """, "42\nbackground exception\n")
 
 
+def test_worker_auto_free(compiler, work):
+    check(compiler, work, """
+program Detached;
+uses cthreads, Classes, SysUtils;
+type TWorker = class(TThread)
+  ShouldFail: Boolean;
+  constructor Create(RaiseError: Boolean);
+  destructor Destroy; override;
+  procedure Execute; override;
+end;
+var Released, Errors, Tries: Integer;
+constructor TWorker.Create(RaiseError: Boolean);
+begin
+  inherited Create(True);
+  ShouldFail := RaiseError;
+  FreeOnTerminate := True;
+  Start
+end;
+procedure TWorker.Execute;
+begin
+  if ShouldFail then raise Exception.Create('background exception')
+end;
+destructor TWorker.Destroy;
+begin
+  if not FreeOnTerminate then Halt(1);
+  if FatalException <> nil then InterlockedIncrement(Errors);
+  inherited Destroy;
+  InterlockedIncrement(Released)
+end;
+begin
+  TWorker.Create(False);
+  TWorker.Create(True);
+  for Tries := 1 to 2000 do
+  begin
+    if InterlockedCompareExchange(Released, 0, 0) = 2 then Break;
+    Sleep(1)
+  end;
+  WriteLn(Released, ' ', Errors)
+end.
+""", "2 1\n")
+
+
 def test_dates_and_separators(compiler, work):
     check(compiler, work, """
 program Dates;
