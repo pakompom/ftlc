@@ -91,6 +91,32 @@ end.
      "ab last <>end<>more<>more\n")
 
 
+def test_strings_line_break_style(compiler, work):
+    check(compiler, work, """
+program LineBreaks;
+uses Classes;
+var A, B: TStringList;
+begin
+  A := TStringList.Create;
+  Write(Ord(A.TextLineBreakStyle), ' ');
+  DefaultTextLineBreakStyle := tlbsCR;
+  B := TStringList.Create;
+  WriteLn(Ord(B.TextLineBreakStyle));
+  A.TextLineBreakStyle := tlbsCRLF;
+  A.Text := 'a'#10'b'#13'c';
+  A.SkipLastLineBreak := True;
+  WriteLn(A.Count, ' ', A.Text = 'a'#13#10'b'#13#10'c');
+  B.Assign(A);
+  WriteLn(B.Text = A.Text, ' ', B.LineBreak = LineEnding);
+  B.LineBreak := '|';
+  B.TextLineBreakStyle := tlbsLF;
+  WriteLn(B.Text);
+  A.Free;
+  B.Free
+end.
+""", "0 2\n3 TRUE\nTRUE TRUE\na|b|c\n")
+
+
 def test_strings_sorted(compiler, work):
     check(compiler, work, """
 program SortOps;

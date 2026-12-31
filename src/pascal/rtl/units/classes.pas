@@ -349,6 +349,7 @@ type
     FNameValueSeparator, FDelimiter, FQuoteChar: Char;
     FStrictDelimiter, FAlwaysQuote, FTrailingLineBreak: Boolean;
     FLineBreak: string;
+    FLineBreakStyle: TTextLineBreakStyle;
     FMissingSeparator: TMissingNameValueSeparatorAction;
     function GetName(Index: Integer): string;
     function GetValue(const Name: string): string;
@@ -434,6 +435,7 @@ type
     property Values[const Name: string]: string read GetValue write SetValue;
     property ValueFromIndex[Index: Integer]: string read GetValueFromIndex write SetValueFromIndex;
     property LineBreak: string read FLineBreak write FLineBreak;
+    property TextLineBreakStyle: TTextLineBreakStyle read FLineBreakStyle write FLineBreakStyle;
     property TrailingLineBreak: Boolean read FTrailingLineBreak write FTrailingLineBreak;
     property SkipLastLineBreak: Boolean read GetSkipLastLineBreak write SetSkipLastLineBreak;
     property Delimiter: Char read FDelimiter write FDelimiter;
@@ -1401,7 +1403,8 @@ begin
   FNameValueSeparator := '=';
   FDelimiter := ',';
   FQuoteChar := '"';
-  FLineBreak := #10;
+  FLineBreak := LineEnding;
+  FLineBreakStyle := DefaultTextLineBreakStyle;
   FTrailingLineBreak := True
 end;
 function TStrings.GetEnumerator: TStringsEnumerator;
@@ -1480,6 +1483,7 @@ begin
     FQuoteChar := Items.FQuoteChar;
     FStrictDelimiter := Items.FStrictDelimiter;
     FLineBreak := Items.FLineBreak;
+    FLineBreakStyle := Items.FLineBreakStyle;
     FTrailingLineBreak := Items.FTrailingLineBreak;
     AddStrings(Items)
   finally EndUpdate end
@@ -1681,7 +1685,17 @@ begin
   end
 end;
 function TStrings.GetTextStr: string;
-begin Result := Join(FLineBreak,#0,True,FTrailingLineBreak) end;
+var Sep: string;
+begin
+  Sep := FLineBreak;
+  if Sep = LineEnding then
+    case FLineBreakStyle of
+      tlbsLF: Sep := #10;
+      tlbsCRLF: Sep := #13#10;
+      tlbsCR: Sep := #13
+    end;
+  Result := Join(Sep,#0,True,FTrailingLineBreak)
+end;
 procedure TStrings.SetTextStr(const Value: string);
 begin ReadLines(Value,True) end;
 procedure TStrings.AddText(const Value: string);
@@ -1696,7 +1710,7 @@ begin
     N := Length(Value);
     while I <= N do begin
       Start := I;
-      if FLineBreak = #10 then begin
+      if FLineBreak = LineEnding then begin
         while (I <= N) and (Value[I] <> #10) and (Value[I] <> #13) do Inc(I);
         Add(Copy(Value,Start,I-Start));
         if (I <= N) and (Value[I] = #13) then Inc(I);

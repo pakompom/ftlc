@@ -222,8 +222,10 @@ type
   PNativeUInt = ^NativeUInt;
   HMODULE = PtrInt;
   TExitCode = LongInt;
+  TTextLineBreakStyle = (tlbsLF, tlbsCRLF, tlbsCR);
 const
   sLineBreak = LineEnding;
+  DefaultTextLineBreakStyle: TTextLineBreakStyle = tlbsLF;
   AllowDirectorySeparators: set of AnsiChar = ['/','\'];
   ExtensionSeparator = '.';
   AllFilesMask = '*';
