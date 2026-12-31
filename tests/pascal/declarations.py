@@ -940,6 +940,26 @@ end.
         check(compiler, work, source, "aXa\n10 5 1\n", flags=flags)
 
 
+def test_helper_literal_receivers(compiler, work):
+    check(compiler, work, """
+program Receivers;
+{$mode objfpc}{$modeswitch typehelpers}
+type
+  HSmall = type helper for SmallInt function Value: Integer; end;
+  HReal = type helper for Double function Value: Integer; end;
+  HPtr = type helper for Pointer function Value: Integer; end;
+function HSmall.Value: Integer; begin Result := 1000 + Self end;
+function HReal.Value: Integer; begin Result := Round(Self) end;
+function HPtr.Value: Integer; begin Result := Ord(Self <> nil) end;
+var X: Extended; N: SmallInt;
+begin
+  N := 200; X := 12.6;
+  WriteLn(-200.Value,' ',-N.Value,' ',X.Value,' ',-1.2e0.Value);
+  WriteLn(nil.Value,' ',(@X).Value,' ',{$T+}(@N).Value)
+end.
+""", "800 -1200 13 -1\n0 1 1\n")
+
+
 def test_literal_helper_modes(compiler, work):
     source = """
 program TextModes;

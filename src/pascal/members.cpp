@@ -318,6 +318,7 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         }
         p.expect("for");
         type->base = lookup_type(p);
+        if (type->base == p.b.extended) type->base = p.b.dbl;
         Kind target = type->base->kind;
         if (target == Kind::Helper || target == Kind::ClassRef || target == Kind::Forward || target == Kind::Proc)
             error(*id, "type '" + display_type(type->base) + "' cannot be extended by a helper");

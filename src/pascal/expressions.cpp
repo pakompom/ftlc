@@ -769,6 +769,8 @@ Expr Parser::field(Expr base, At name, bool type_query) {
         }
         return convert(std::move(elements), base.type);
     }
+    // Extended has separate arithmetic rules but shares Double's helper scope.
+    if (base.type == b.extended) base.type = b.dbl;
     // Untyped text takes its helper from the String mode at the use site.
     if (base.type == b.str && base.literal && !base.typed_text) {
         if (!name->mode.long_strings) {
@@ -781,6 +783,8 @@ Expr Parser::field(Expr base, At name, bool type_query) {
     if (base.type->kind == Kind::Pointer && name->mode.auto_deref && !base.untyped_address &&
         base.type->base && base.type->base->members)
         base = expr::dereference(*this, base);
+    // Address literals use Pointer helpers even with typed addresses enabled.
+    if (base.type == b.nil || base.address_literal) base = convert(std::move(base), b.ptr);
     if (name->word->folded->generic_routine) {
         auto* found = find_generic(name, base.type);
         if (found && (generic_arity(true) || (name->mode.implicit_generics && is("(") && !scope->member(base.type, name, binding_limit))))
@@ -879,6 +883,9 @@ Expr Parser::primary(Type* expected, Designator context) {
         return e;
     }
     if (take("not") || take("+") || take("-")) {
+        // In -200.Method, the sign belongs to the literal receiver.
+        if (at->text() != "not" && (pos->kind == TK::Integer || pos->kind == TK::Real) && peek(1) == ".")
+            return unary(at, primary());
         Expr value = unary(at, expression(4));
         value.invoked = false;
         return value;
@@ -1139,6 +1146,7 @@ Expr Parser::postfix(Expr e, Type* expected, Designator context) {
             // The address of a string element doesn't detach a shared buffer.
             Expr ref(ptr, cpp::cast(ptr, cpp::address(e.type, e.readonly || cpp::detaches(e.code) ? e.code : e.target())));
             ref.storage = e.storage;
+            ref.address_literal = true;
             ref.untyped_address = !pos->mode.typed_address;
             ref.demand.score = e.demand.score;
             return ref;

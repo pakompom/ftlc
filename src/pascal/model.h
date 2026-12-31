@@ -160,7 +160,7 @@ struct ExprInfo {
     bool indexed_accessor : 1 = false;
     bool type_receiver : 1 = false;
     bool array_constructor : 1 = false; // plain [a,b] can still bind as an open array
-    bool address : 1 = false, untyped_address : 1 = false;
+    bool address : 1 = false, untyped_address : 1 = false, address_literal : 1 = false;
     bool slice : 1 = false;
 };
 
