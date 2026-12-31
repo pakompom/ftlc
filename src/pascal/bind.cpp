@@ -504,8 +504,7 @@ Native common(Native a, Native b) {
 // A literal of exactly the given type. Int and unsigned literals already
 // have the type of the 32-bit integers.
 Code number_code(const Type* t, i64 value) {
-    if (t->native_bool()) return cpp::flag(value);
-    if (t->kind == Kind::Bool && !t->wide_bool()) value = value != 0;
+    if (t->native_bool() && (value == 0 || value == 1)) return cpp::flag(value);
     bool word32 = t->ordinal() && t->bytes == 4;
     if (word32 && t->uns) return cpp::number(cpp::literal_unsigned, value);
     if (t->kind == Kind::Char && !t->wide && value >= ' ' && value < 127 && value != '\'' && value != '\\')
@@ -878,7 +877,8 @@ void Compiler::setup() {
     b.u32 = scalar(Kind::Int, "uint32_t", 4, true);
     b.i64 = scalar(Kind::Int, "int64_t", 8);
     b.u64 = scalar(Kind::Int, "uint64_t", 8, true);
-    b.boolean = scalar(Kind::Bool, "bool", 1, true);
+    // Integer casts and untyped writes can store any byte in a Pascal Boolean.
+    b.boolean = scalar(Kind::Bool, "uint8_t", 1, true);
     b.ch = scalar(Kind::Char, "char", 1, true);
     b.wch = scalar(Kind::Char, "char16_t", 2, true);
     b.wch->wide = true;
@@ -922,7 +922,7 @@ void Compiler::setup() {
     bind(scalar(Kind::Bool,"int16_t",2), {"wordbool"});
     bind(scalar(Kind::Bool,"int32_t",4), {"longbool"});
     bind(scalar(Kind::Bool,"int64_t",8), {"qwordbool"});
-    // Boolean16/32/64 store 0 or 1 at the declared width.
+    // True is 1 for Boolean16/32/64.
     bind(scalar(Kind::Bool,"uint16_t",2,true), {"boolean16"});
     bind(scalar(Kind::Bool,"uint32_t",4,true), {"boolean32"});
     bind(scalar(Kind::Bool,"uint64_t",8,true), {"boolean64"});

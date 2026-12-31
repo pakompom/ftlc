@@ -488,6 +488,41 @@ begin Run; WriteLn end.
         check(compiler, work, text, "12\n")
 
 
+def test_boolean_bytes(compiler, work):
+    check(compiler, work, """
+program BooleanBytes;
+{$mode objfpc}
+type
+  TFlag = type Boolean;
+  TBits = record Active: Boolean; Tag: Byte; Data: Word end;
+const Initial: Boolean = Boolean(42);
+function Kind(X: Boolean): Char; overload; begin Result := 'b' end;
+function Kind(X: Byte): Char; overload; begin Result := 'i' end;
+procedure Store(var B: Boolean; I: Int64);
+begin B := Boolean(I) end;
+var Bits: TBits; Flag: TFlag; I: Int64;
+begin
+  WriteLn(SizeOf(Bits),' ',Ord(Low(Boolean)),' ',Ord(High(Boolean)),' ',Ord(Initial));
+  Bits.Tag := 17; Bits.Data := 1234;
+  Store(Bits.Active, -256);
+  WriteLn(Bits.Active,' ',Kind(Bits.Active),Kind(Bits.Tag),' ',not Bits.Active,' ',Bits.Active xor True);
+  I := -2;
+  Store(Bits.Active, I);
+  Flag := Bits.Active;
+  WriteLn(Ord(Bits.Active),' ',Ord(Flag),' ',Ord(Boolean(I)),' ',Bits.Tag,' ',Bits.Data);
+  FillChar(Bits.Active,1,$80);
+  WriteLn(Ord(Bits.Active),' ',not Bits.Active,' ',Ord(WordBool(Bits.Active)));
+  Store(Bits.Active, 1);
+  WriteLn(Bits.Active xor True,' ',Bits.Active xor False)
+end.
+""", """4 0 1 42
+FALSE bi TRUE TRUE
+254 254 254 17 1234
+128 FALSE -1
+FALSE TRUE
+""")
+
+
 def test_boolean_storage_casts(compiler, work):
     check(compiler, work, """
 program BooleanCasts;

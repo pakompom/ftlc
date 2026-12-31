@@ -403,7 +403,7 @@ Expr Parser::convert(Expr e, Type* t, bool cast, At site) {
     // Constant expressions cannot reinterpret bits between integer and real types.
     if (constant_context && cast && ((from->real() && t->ordinal()) || (from->ordinal() && t->real())))
         error(*(e.origin ? e.origin : pos), "integer/real typecast is not a constant expression");
-    if (t->str() && renamed(from, t)) e.type = t;
+    if ((t->str() || t->kind == Kind::Bool) && renamed(from, t)) e.type = t;
     if (e.type == t || t == b.untyped) {
         if (cast && e.address) {
             // An explicit pointer cast resolves the routine address.
@@ -605,11 +605,9 @@ Expr Parser::convert(Expr e, Type* t, bool cast, At site) {
                 fail("constant outside range of '" + t->name + "'");
             return ordinal_value(t, !e.value ? 0 : t->wide_bool() ? -1 : 1, false);
         }
-        // An explicit cast between equal-width runtime Booleans preserves
-        // the bits. Use integer storage so C++ bool cannot normalize a byte.
-        if (cast && t->bytes == from->bytes)
-            return hard_cast(cpp::cast(c.integer(t->bytes, t->uns), e.code));
-        Code value = from->native_bool() ? e.code : cpp::cast("bool", e.code);
+        // Explicit casts between equal-width Boolean variables preserve the bits.
+        if (cast && t->bytes == from->bytes) return hard_cast(cpp::cast(t, e.code));
+        Code value = cpp::cast("bool", e.code);
         // Ord uses the Boolean's storage type. Keep its width even when
         // true is 1 (Boolean16/32/64) rather than -1 (WordBool etc.).
         if (t->wide_bool()) value = cpp::prefix('-', value);

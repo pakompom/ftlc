@@ -342,6 +342,7 @@ struct Type {
     bool nested = false; // routine with its enclosing frame
     bool recursive_proc = false; // the procedure signature refers back to its own type
     bool late = false; // created while binding a routine body
+    // Boolean and Boolean8 store a byte but logical expressions can use C++ bool.
     bool native_bool() const { return kind == Kind::Bool && uns && bytes == 1; }
     // ByteBool, WordBool and LongBool treat any nonzero value as true.
     // Converting Boolean True sets all bits.
