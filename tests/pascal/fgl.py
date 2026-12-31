@@ -255,3 +255,57 @@ end.
 """
     for flags in ((), ("--separate",)):
         check(compiler, work, source, "word1word503\n7\n2550\n251\n", flags=flags)
+
+
+def test_fgl_sort_range(compiler, work):
+    source = """
+program SortRanges;
+{$mode objfpc}{$H+}
+uses SysUtils, FGL, SortBase;
+type
+  TNumbers = specialize TFPGList<Integer>;
+  TMap = specialize TFPGMap<Integer, string>;
+var
+  Algorithm: TSortingAlgorithm;
+  L: TNumbers;
+  M: TMap;
+  P: array[0..3] of Pointer;
+  I: Integer;
+function Compare(const A, B: Integer): Integer;
+begin Result := A - B end;
+function ByPointer(A, B: Pointer): Integer;
+begin Result := PtrInt(A) - PtrInt(B) end;
+procedure SortItems(Data: Pointer; N, Size: SizeUInt; Cmp: TListSortComparer_Context; Context: Pointer);
+begin
+  WriteLn(Data = @L.List^[1], ' ', N, ' ', Size);
+  QuickSort_ItemList_Context(Data, N, Size, Cmp, Context)
+end;
+begin
+  L := TNumbers.Create;
+  M := TMap.Create;
+  for I := 5 downto 1 do begin
+    L.Add(I);
+    M.Add(I, 'n' + IntToStr(I))
+  end;
+  Algorithm := DefaultSortingAlgorithm^;
+  Algorithm.ItemListSorter_ContextComparer := @SortItems;
+  L.SortRange(1, 3, @Compare, @Algorithm);
+  M.SortRange(1, 3);
+  for I := 0 to 4 do Write(L[I], M.Data[I], ' ');
+  WriteLn;
+  L.Clear;
+  try L.SortRange(0, 0, @Compare) except on E: FGL.EListError do WriteLn('empty') end;
+  M.Clear;
+  for I := 0 to 96 do M.Add(I * 37 mod 97, IntToStr(I * 37 mod 97));
+  M.Sort;
+  for I := 0 to 96 do
+    if (M.Keys[I] <> I) or (M.Data[I] <> IntToStr(I)) then Halt(1);
+  L.Free; M.Free;
+  P[0] := Pointer(4); P[1] := Pointer(1); P[2] := Pointer(3); P[3] := Pointer(2);
+  QuickSort_PtrList_NoContext(@P[0], Length(P), @ByPointer);
+  for I := 0 to 3 do Write(PtrUInt(P[I]));
+  WriteLn
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "TRUE 3 4\n5n5 2n2 3n3 4n4 1n1 \nempty\n1234\n", flags=flags)

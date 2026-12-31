@@ -2,7 +2,7 @@ unit FGL;
 { Typed dynamic arrays handle managed elements. Maps use parallel key and value lists. }
 {$mode objfpc}{$H+}
 interface
-uses SysUtils, Types;
+uses SysUtils, Types, SortBase;
 const MaxListSize = MaxInt div 4;
 type
   EListError = class(Exception) end;
@@ -57,7 +57,7 @@ type
   private
     FItems: array of T;
     FCompare: TCompareFunc;
-    function CompareAt(A, B: Integer): Integer;
+    class function CompareItems(A, B, Context: Pointer): Integer; static;
     function Get(Index: Integer): T;
     procedure Put(Index: Integer; const Item: T);
     function GetList: PTypeList;
@@ -76,8 +76,6 @@ type
     procedure Deref(Item: Pointer); override;
     { Remove without calling Dropped. }
     function Release(Index: Integer): T;
-    { Move the original item at First + Order[I] to First + I. }
-    procedure Rearrange(First: Integer; const Order: array of Integer);
   public
     constructor Create;
     function Add(const Item: T): Integer;
@@ -90,9 +88,8 @@ type
     function Remove(const Item: T): Integer;
     { Remove zero-filled entries, including nil. }
     procedure Pack;
-    { Stable sort. }
-    procedure Sort(Compare: TCompareFunc);
-    procedure SortRange(First, Last: Integer; Compare: TCompareFunc);
+    procedure Sort(Compare: TCompareFunc; Algorithm: PSortingAlgorithm = nil);
+    procedure SortRange(First, Last: Integer; Compare: TCompareFunc; Algorithm: PSortingAlgorithm = nil);
     function GetEnumerator: TEnumerator;
     property Items[Index: Integer]: T read Get write Put; default;
     property First: T read GetFirst write SetFirst;
@@ -135,7 +132,8 @@ type
     FOnKeyCompare: TKeyCompareFunc;
     FOnDataCompare: TDataCompareFunc;
     function CompareKeys(const A, B: TKey): Integer;
-    function CompareAt(A, B: Integer): Integer;
+    class function CompareKeysAt(A, B, Context: Pointer): Integer; static;
+    class procedure ExchangeKeysAt(A, B, Context: Pointer); static;
     procedure CheckUnsorted;
     function GetCount: Integer;
     procedure SetCount(Value: Integer);
@@ -168,7 +166,8 @@ type
     function IndexOf(const Key: TKey): Integer;
     function IndexOfData(const Data: TData): Integer;
     function TryGetData(const Key: TKey; out Data: TData): Boolean;
-    procedure Sort;
+    procedure Sort(Algorithm: PSortingAlgorithm = nil);
+    procedure SortRange(First, Last: Integer; Algorithm: PSortingAlgorithm = nil);
     property Count: Integer read GetCount write SetCount;
     property Capacity: Integer read GetCapacity write SetCapacity;
     property Duplicates: TDuplicates read FDuplicates write FDuplicates;
@@ -193,45 +192,7 @@ type
     constructor Create;
   end;
 
-type
-  TFPGOrder = array of Integer;
-  TFPGOrderCompare = function(A, B: Integer): Integer of object;
-function SortedOrder(First, Count: Integer; Compare: TFPGOrderCompare): TFPGOrder;
-
 implementation
-
-{ Bottom-up merge sort of item indices. }
-function SortedOrder(First, Count: Integer; Compare: TFPGOrderCompare): TFPGOrder;
-var Source: TFPGOrder; Width, Start, Middle, Stop, I, J, K: Integer;
-begin
-  SetLength(Result,Count);
-  for I := 0 to Count-1 do Result[I] := I;
-  Width := 1;
-  while Width < Count do begin
-    Source := Result;
-    Result := nil;
-    SetLength(Result,Count);
-    Start := 0;
-    while Start < Count do begin
-      Middle := Start+Width;
-      if Middle > Count then Middle := Count;
-      Stop := Middle+Width;
-      if Stop > Count then Stop := Count;
-      I := Start;
-      J := Middle;
-      for K := Start to Stop-1 do
-        if (I < Middle) and ((J >= Stop) or (Compare(First+Source[I],First+Source[J]) <= 0)) then begin
-          Result[K] := Source[I];
-          Inc(I)
-        end else begin
-          Result[K] := Source[J];
-          Inc(J)
-        end;
-      Start := Stop
-    end;
-    Width := Width*2
-  end
-end;
 
 procedure MoveItems(Items: Pointer; Size, Source, Dest, Count: NativeInt); external name 'ps_move_items';
 
@@ -467,25 +428,21 @@ begin
     if CompareMem(@FItems[I],@Item,SizeOf(T)) then Exit(Release(I));
   Result := Default(T)
 end;
-function TFPGCustomList.CompareAt(A, B: Integer): Integer;
-begin Result := FCompare(FItems[A],FItems[B]) end;
-procedure TFPGCustomList.Rearrange(First: Integer; const Order: array of Integer);
-var Before: array of T; I: Integer;
+class function TFPGCustomList.CompareItems(A, B, Context: Pointer): Integer;
 begin
-  SetLength(Before,Length(Order));
-  for I := 0 to High(Order) do Before[I] := FItems[First+I];
-  for I := 0 to High(Order) do FItems[First+I] := Before[Order[I]]
+  Result := TFPGCustomList(Context).FCompare(TTypeList(A)^, TTypeList(B)^)
 end;
-procedure TFPGCustomList.SortRange(First, Last: Integer; Compare: TCompareFunc);
+procedure TFPGCustomList.SortRange(First, Last: Integer; Compare: TCompareFunc; Algorithm: PSortingAlgorithm);
 begin
-  if Last <= First then Exit;
+  if Last < First then Exit;
   CheckIndex(First);
   CheckIndex(Last);
+  if Algorithm = nil then Algorithm := DefaultSortingAlgorithm;
   FCompare := Compare;
-  Rearrange(First,SortedOrder(First,Last-First+1,@CompareAt))
+  Algorithm^.ItemListSorter_ContextComparer(AddressOf(First), Last - First + 1, SizeOf(T), @CompareItems, Self)
 end;
-procedure TFPGCustomList.Sort(Compare: TCompareFunc);
-begin SortRange(0,FCount-1,Compare) end;
+procedure TFPGCustomList.Sort(Compare: TCompareFunc; Algorithm: PSortingAlgorithm);
+begin SortRange(0, FCount - 1, Compare, Algorithm) end;
 function TFPGCustomList.GetEnumerator: TEnumerator;
 begin Result := TEnumerator.Create(Self) end;
 
@@ -538,8 +495,16 @@ begin
   if Assigned(FOnKeyCompare) then Result := FOnKeyCompare(A,B)
   else Result := Ord(A > B) - Ord(A < B)
 end;
-function TFPGCustomMap.CompareAt(A, B: Integer): Integer;
-begin Result := CompareKeys(FKeys.FItems[A],FKeys.FItems[B]) end;
+class function TFPGCustomMap.CompareKeysAt(A, B, Context: Pointer): Integer;
+type PKey = ^TKey;
+begin Result := TFPGCustomMap(Context).CompareKeys(PKey(A)^, PKey(B)^) end;
+class procedure TFPGCustomMap.ExchangeKeysAt(A, B, Context: Pointer);
+var Owner: TFPGCustomMap; Base: PtrUInt;
+begin
+  Owner := TFPGCustomMap(Context);
+  Base := PtrUInt(Owner.FKeys.AddressOf(0));
+  Owner.Exchange((PtrUInt(A) - Base) div SizeOf(TKey), (PtrUInt(B) - Base) div SizeOf(TKey))
+end;
 function TFPGCustomMap.Find(const Key: TKey; out Index: Integer): Boolean;
 var Limit, Middle: Integer;
 begin
@@ -646,13 +611,18 @@ begin
   Result := IndexOf(Key);
   if Result <> -1 then Delete(Result)
 end;
-procedure TFPGCustomMap.Sort;
-var Order: TFPGOrder;
+procedure TFPGCustomMap.SortRange(First, Last: Integer; Algorithm: PSortingAlgorithm);
 begin
-  Order := SortedOrder(0,FKeys.Count,@CompareAt);
-  FKeys.Rearrange(0,Order);
-  FValues.Rearrange(0,Order)
+  if Last < First then Exit;
+  FKeys.CheckIndex(First);
+  FKeys.CheckIndex(Last);
+  if Algorithm = nil then Algorithm := DefaultSortingAlgorithm;
+  // Keys and values use separate storage and must move together.
+  Algorithm^.ItemListSorter_CustomItemExchanger_ContextComparer(FKeys.AddressOf(First),
+    Last - First + 1, SizeOf(TKey), @CompareKeysAt, @ExchangeKeysAt, Self)
 end;
+procedure TFPGCustomMap.Sort(Algorithm: PSortingAlgorithm);
+begin SortRange(0, Count - 1, Algorithm) end;
 procedure TFPGCustomMap.SetSorted(Value: Boolean);
 begin
   if Value and not FSorted then Sort;
