@@ -920,7 +920,15 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool ctor_defaults_changed_ = false;
     static constexpr char op_what[] = "operator";
     Func* x87_math_target(Func* f, const Vec<Expr*>& args);
-    Expr* call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first = false);
+    // An assignment whose operands are not yet in evaluation order. The indexes
+    // are the first temporary and the first call of each operand. left is null
+    // once sequence_assignment has run.
+    struct AssignmentOrder {
+        Expr* left;
+        usize left_temp, left_call, right_temp, right_call;
+    };
+    void sequence_assignment(AssignmentOrder& order);
+    Expr* call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first = false, AssignmentOrder* order = nullptr);
     bool cmath_bool_fn(const Func* f);
     bool implicit_move_suppressed(StructDef* sd);
     Vec<Expr*> noproto_calls_;
@@ -941,7 +949,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<String, Var*> typeids_;
     UnorderedMap<String, u32> typeid_names_;
     UnorderedMap<StructDef*, Var*> class_typeids_;
-    Expr* call_func_args(Func* f, Vec<Expr*>& args, usize sret, SrcLoc loc);
+    Expr* call_func_args(Func* f, Vec<Expr*>& args, usize sret, SrcLoc loc, AssignmentOrder* order = nullptr);
     Expr* call_overload_set(const Entry* e, Vec<Expr*>& args, Vec<TArg>* explicit_args, SrcLoc loc);
     Expr* call_overload_set_noted(const Entry* e, Vec<Expr*>& args, Vec<TArg>* explicit_args, SrcLoc loc);
     Expr* call_overload_set_impl(const Entry* e, Vec<Expr*>& args, Vec<TArg>* explicit_args, SrcLoc loc);
@@ -976,11 +984,12 @@ class Parser : TokenCursor, ParseState, SoftState {
     void collect_methods(Type* cls, u32 name, Vec<Func*>& out);
     [[gnu::noinline]] bool declares_deleted(Type* cls, u32 name);
     enum class OpLookup { Normal, Exact, RewriteEq };
-    Expr* user_operator(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode = OpLookup::Normal);
-    Expr* user_operator_noted(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode);
-    Expr* user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode);
+    Expr* user_operator(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode = OpLookup::Normal,
+                        AssignmentOrder* order = nullptr);
+    Expr* user_operator_noted(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode, AssignmentOrder* order);
+    Expr* user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode, AssignmentOrder* order);
     Vec<Entry> directive_mates(u32 sym, const Entry* e);
-    Expr* user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLookup mode);
+    Expr* user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLookup mode, AssignmentOrder* order);
     bool operands_better(Func* x, Func* y, Expr* l, Expr* r);
     struct NoUserOp;
     u64 no_user_op_key(u32 sym, const Vec<Expr*>& operands, NoUserOp& k, OpLookup mode, bool any = false);
@@ -1584,7 +1593,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Type* inheriting_cls_ = nullptr;
     UnorderedMap<const Type*, Type*> typedef_aligned_;
     void check_implicit_assign(Expr* l, Expr* r, SrcLoc loc);
-    Expr* assign_expr(Expr* l, Expr* r, SrcLoc loc);
+    Expr* assign_expr(Expr* l, Expr* r, SrcLoc loc, AssignmentOrder* order = nullptr);
     bool cond_no_common(const Expr* a, const Expr* b);
     bool default_init_ill_formed(Type* t, bool c = false);
     bool nothrow_special(Type* t, int which, bool base = false);
@@ -1766,7 +1775,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     Expr* construct_noted(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc, InitKind k);
     Type* abbrev_trailing_ = nullptr;
     bool is_move_source(const Expr* e);
-    Expr* copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct = false, InitKind k = InitKind::Direct, CopyPart part = {});
+    Expr* copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct = false, InitKind k = InitKind::Direct, CopyPart part = {},
+                    AssignmentOrder* order = nullptr);
     Func* member_template_takes(Type* cls, bool construct, Expr* dst, Expr* src, bool rref, bool cnst);
     Expr* copy_array(Expr* dst, Expr* src, SrcLoc loc, bool construct = false, bool nested = false, CopyPart part = {});
     static bool declares_copy_assign(const Vec<Func*>& ops, Type* cls);
@@ -4445,7 +4455,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Expr* overflow_i128(int op, Expr* x, Expr* y, Type* rt, Expr* r, SrcLoc loc);
     Expr* overflow_bigint(int op, Expr* x, Expr* y, Type* rt, Expr* r, SrcLoc loc);
     Expr* comma(Expr* a, Expr* b);
-    Expr* call(Func* f, Vec<Expr*> args, SrcLoc loc);
+    Expr* call(Func* f, Vec<Expr*> args, SrcLoc loc, AssignmentOrder* order = nullptr);
     Expr* immediate_construct(Type* cls, Expr* obj, Expr* c, const Vec<Expr*>& args, SrcLoc loc);
     Expr* immediate_call(Expr* e);
     void escalate();
@@ -4847,17 +4857,19 @@ class Parser : TokenCursor, ParseState, SoftState {
     Vec<CeMemo> ce_memo_;
     usize ce_memo_lost_ = 0;
     u32 ce_memo_floor_ = 0;
-    [[gnu::noinline]] Expr* assign_value_first(Expr* l, Expr* r);
-    Expr* assign(Expr* l, Expr* r, bool user = false);
+    [[gnu::noinline]] Expr* assign_value_first(Expr* l, Expr* r, AssignmentOrder* order);
+    Expr* assign(Expr* l, Expr* r, bool user = false, AssignmentOrder* order = nullptr);
     Expr* compound_rhs_first(ExprKind op, Expr* l, Expr* r, SrcLoc loc);
-    Expr* compound_assign(ExprKind op, Expr* l, Expr* r, SrcLoc loc);
+    Expr* compound_assign(ExprKind op, Expr* l, Expr* r, SrcLoc loc, AssignmentOrder* order = nullptr);
     static bool has_effects(Expr* e);
     static bool is_simple_lvalue(Expr* e);
+    static bool stable_address(const Expr* base);
     static bool index_moves(const Expr* base, const Expr* idx);
     static bool is_pure(Expr* e);
     Expr* bind_once(Expr* e, Expr*& pre, SrcLoc loc);
     Expr* pin_address(Expr*& e, SrcLoc loc);
     Expr* pin_address(Expr*& e, Type* t, SrcLoc loc);
+    Expr* pin_copy_addresses(Expr*& dst, Expr*& src, SrcLoc loc);
     Expr* incdec(Expr* l, bool inc, bool post, SrcLoc loc);
     Func* lvalue_scalar_conversion(Type* t, bool bool_ok);
     void check_ptr_arith(Type* p, SrcLoc loc);

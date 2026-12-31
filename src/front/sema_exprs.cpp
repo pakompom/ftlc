@@ -236,7 +236,7 @@ bool Parser::c_const_result(const Func* f) {
     return contains(syms, f->name);
 }
 
-Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
+Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc, AssignmentOrder* order) {
     use(f);
     Expr* e = mk(ExprKind::Call, f->ty->base, loc);
     e->fn = f;
@@ -259,7 +259,7 @@ Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
     if (f->runtime && cxx() && !args.empty() && e->ty->is_ptr() && !(e->ty->pcv & Type::cv_const) && !in_runtime()
         && c_const_result(f) && (decayed_type(args[0])->pcv & Type::cv_const))
         e->ty = ptr(Types::qual(e->ty->base, e->ty->pcv | Type::cv_const));
-    for (usize i = 0; i < args.size(); ++i) {
+    auto convert = [&](usize i) {
         if (!written || i >= ps.size())
             ;
         else if (ps[i]->kind == TypeKind::Ptr && cxx() && user)
@@ -279,7 +279,15 @@ Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
                     break;
                 }
         args[i] = i < ps.size() ? convert_arg(args[i], ps[i]) : promote_vararg(args[i]);
+    };
+    usize end = args.size();
+    if (order) {
+        // Include the right operand's conversion before recording cleanup.
+        e->right_first = true;
+        convert(--end);
+        sequence_assignment(*order);
     }
+    for (usize i = 0; i < end; ++i) convert(i);
     if (packs_varargs(f) && !unevaluated()) {
         if (target_os_linux && parse_setup.native_object && !f->runtime && !f->body && args.size() > ps.size()
             && std::all_of(args.begin() + ps.size(), args.end(),
@@ -2560,10 +2568,10 @@ Expr* Parser::fold(Expr* e) {
     return r;
 }
 
-[[gnu::noinline]] Expr* Parser::assign_value_first(Expr* l, Expr* r) {
+[[gnu::noinline]] Expr* Parser::assign_value_first(Expr* l, Expr* r, AssignmentOrder* order) {
     if (l->ty->is_string() || (l->ty->is_vector() && (r->ty->is_vector() || r->kind == ExprKind::InitList))
         || (l->kind == ExprKind::Comma && l->ty->is_class()))
-        if (Expr* first = object_rhs_first(l, r)) return comma(first, assign(l, r));
+        if (Expr* first = object_rhs_first(l, r)) return comma(first, assign(l, r, false, order));
     if (l->kind == ExprKind::Comma && l->ty->is_scalar() && has_effects(l->a) && r->kind != ExprKind::Int
         && r->kind != ExprKind::Float && !(r->kind == ExprKind::Var && r->var->is_temp)) {
         Var* t = new_temp(l->ty, l->loc);
@@ -2574,7 +2582,7 @@ Expr* Parser::fold(Expr* e) {
         && has_effects(l->a) && has_effects(r) && !in_runtime()) {
         Var* t = new_temp(r->ty, r->loc);
         Expr* set = assign(var_ref(t, r->loc), r);
-        return comma(set, assign(l, var_ref(t, r->loc)));
+        return comma(set, assign(l, var_ref(t, r->loc), false, order));
     }
     if (fn_ && l->ty->is_scalar() && r->ty->is_scalar() && l->kind != ExprKind::Comma
         && r->kind != ExprKind::InitList && has_effects(l) && has_effects(r) && !in_runtime()) {
@@ -2585,21 +2593,21 @@ Expr* Parser::fold(Expr* e) {
     return nullptr;
 }
 
-Expr* Parser::assign(Expr* l, Expr* r, bool user) {
+Expr* Parser::assign(Expr* l, Expr* r, bool user, AssignmentOrder* order) {
     if (r->ty->is_arith() && is_ext_vector(l->ty)) r = cast(r, l->ty);
     if (is_i128(l->ty) && r->ty != l->ty && (r->kind != ExprKind::InitList || is_i128(r->ty))) r = to_i128(r, l->ty);
     if (r->ty != l->ty && r->kind != ExprKind::InitList && (is_cplx(l->ty) || is_cplx(r->ty)))
         r = cast(r, l->ty);
-    if (cxx() && l->kind != ExprKind::Var)
-        if (Expr* x = assign_value_first(l, r)) return x;
-    if (l->kind == ExprKind::Comma) {
-        // The operator's right operand comes before all of the left one.
-        if (!cxx() || in_runtime() || !l->ty->is_class() || !l->ty->sd->user_class || !has_effects(r))
-            return comma(l->a, assign(l->b, r, user));
+    if (order && l->kind == ExprKind::Comma && l->ty->is_class() && l->ty->sd->user_class) {
+        // Splitting off the comma would run its first expression too early,
+        // before any implicit conversion on the right.
         bool rvalue = is_rvalue(l);
         l = un(ExprKind::Deref, l->ty, addr_of(l));
         l->xvalue = rvalue;
+    } else if (cxx() && l->kind != ExprKind::Var) {
+        if (Expr* x = assign_value_first(l, r, order)) return x;
     }
+    if (l->kind == ExprKind::Comma) return comma(l->a, assign(l->b, r, user, order));
     if ((l->ty->atomic || r->ty->atomic) && l->ty->is_struct() && !cxx()) [[unlikely]]
         if (Expr* x = atomic_struct_copy(l, r)) return x;
     if (cxx() && l->kind == ExprKind::Assign && (l->ty->is_scalar() || l->ty->is_class()) && is_simple_lvalue(l->a)) {
@@ -2618,8 +2626,16 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
     }
     if (cxx() && l->ty->is_scalar()) l = lvalue_node(l);
     if (!l->is_lvalue() || (cxx() && l->xvalue && l->ty->is_scalar())) fatal(l->loc, "expression is not assignable");
+    // A container or std::function copies elements after evaluating both
+    // operands. Record the order before these copies, which can throw. A
+    // braced list still has to construct temporaries for the right operand.
+    if (order && r->kind != ExprKind::InitList && (l->ty->is_owning() || is_function_wrapper(l->ty)))
+        sequence_assignment(*order);
     if (l->ty->is_owning()) return assign_owning(l, r, user);
     if (l->ty->is_struct()) {
+        auto copy = [&](Expr* from, SrcLoc loc) {
+            return copy_into(l, from, loc, false, InitKind::Direct, {}, order);
+        };
         if (is_function_wrapper(l->ty)) {
             check_wrapper_target(l->ty, r, l->loc);
             return assign_function(l, r, l->loc);
@@ -2672,7 +2688,7 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
                         Var* t = new_temp(x, r->loc);
                         Expr* built = comma(list_init(x, var_ref(t, r->loc), r, r->loc, InitKind::CopyList), var_ref(t, r->loc));
                         temp_dtor(t);
-                        return call_func(f, {l, built}, l->loc);
+                        return call_func(f, {l, built}, l->loc, false, order);
                     }
             bool own_copy = declares_copy_assign(cands, l->ty);
             bool same_class = r->kind != ExprKind::InitList && r->ty->is_struct()
@@ -2717,8 +2733,10 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
                     if (sfinae_fails()) return l;
                     fatal(l->loc, "no viable overloaded '=': the object of type '{}' is const", Types::display(Types::unqual(l->ty)));
                 }
-                if (f && !(f->implicit && f->default_assign))
-                    return f->is_virtual && !in_runtime() ? virtual_call(f, args, l->loc) : call_func(f, args, l->loc);
+                if (f && !(f->implicit && f->default_assign)) {
+                    if (f->is_virtual && !in_runtime()) f = dispatcher_of(f);
+                    return call_func(f, std::move(args), l->loc, false, order);
+                }
             }
         }
         if (user && cxx() && !is_sf(l->ty) && !is_i128(l->ty)
@@ -2733,7 +2751,7 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
             Var* t = new_temp(l->ty, r->loc);
             Expr* init = list_init(l->ty, var_ref(t, r->loc), r, r->loc, InitKind::CopyList);
             temp_dtor(t);
-            return comma(init, copy_into(l, as_xvalue(var_ref(t, r->loc)), r->loc));
+            return comma(init, copy(as_xvalue(var_ref(t, r->loc)), r->loc));
         }
         if (vec_differs_in_sign(l->ty, r->ty) || vec_mask_to(l->ty, r))
             return copy_into(l, reinterpret128(r, unqual(l->ty)), l->loc);
@@ -2741,7 +2759,7 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
             for (const auto& u : l->ty->sd->using_from)
                 if (u.first == S_assign && u.second->is_struct()
                     && (u.second->sd == r->ty->sd || is_base_of(u.second, r->ty, nullptr)))
-                    return assign(deref(cast(addr_of(l), ptr(u.second)), l->loc), r);
+                    return assign(deref(cast(addr_of(l), ptr(u.second)), l->loc), r, user, order);
         if (!r->ty->is_struct() || (r->ty->sd != l->ty->sd && !is_base_of(l->ty, r->ty, nullptr))) {
             Vec<Expr*> a{r};
             Var* t = new_temp(l->ty, r->loc);
@@ -2753,9 +2771,9 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
                 fatal(r->loc, "incompatible types when assigning to type '{}' from type '{}'", shown_type(l->ty),
                       shown_type(r->ty));
             temp_dtor(t);
-            return comma(init, copy_into(l, as_xvalue(var_ref(t, r->loc)), r->loc));
+            return comma(init, copy(as_xvalue(var_ref(t, r->loc)), r->loc));
         }
-        return copy_into(l, r, l->loc);
+        return copy(r, l->loc);
     }
     if (l->ty->kind == TypeKind::Array && r->kind == ExprKind::InitList && l->ty->base->needs_zero_init()) {
         Expr* seq = nullptr;
@@ -2800,13 +2818,13 @@ Expr* Parser::compound_rhs_first(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     return comma(assign(var_ref(t, loc), v), compound_assign(op, l, var_ref(t, loc), loc));
 }
 
-Expr* Parser::compound_assign(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
+Expr* Parser::compound_assign(ExprKind op, Expr* l, Expr* r, SrcLoc loc, AssignmentOrder* order) {
     if (!cxx() && l->ty->atomic && is_i128(l->ty) && l->is_lvalue())
         if (Expr* a = atomic_rmw(op, l, r, false, loc)) return a;
     if (l->ty->is_string() && op == ExprKind::Add) return string_append(l, r, loc);
     if (sfinae_ && fp_down(unref(r->ty), unref(l->ty))) return sfinae_fails(), l;
     if (cxx() && (is_class_like(l->ty) || l->ty->is_enum || is_class_like(r->ty)))
-        if (Expr* u = user_operator(String(op_name(op)) + "=", {l, r}, loc)) return u;
+        if (Expr* u = user_operator(String(op_name(op)) + "=", {l, r}, loc, OpLookup::Normal, order)) return u;
     if (cxx() && is_class_like(l->ty)) {
         if (Expr* lb = lib_subobject(l)) return comma(compound_assign(op, lb, r, loc), l);
         if (Func* one = lvalue_scalar_conversion(l->ty, true)) return compound_assign(op, conversion_call(one, l, loc), r, loc);
@@ -3099,12 +3117,16 @@ static bool names_without(const Expr* e, const Var* n) {
     }
 }
 
-bool Parser::index_moves(const Expr* base, const Expr* idx) {
+bool Parser::stable_address(const Expr* base) {
     while (base->kind == ExprKind::Member) base = base->a;
-    if (base->kind == ExprKind::Var) return false;
-    if (const Var* p = base->kind == ExprKind::Deref && base->a->kind == ExprKind::Var ? base->a->var : nullptr;
-        p && (p->ty->kind == TypeKind::Ref || p->is_temp || p->name == S_this))
-        return false;
+    if (base->kind == ExprKind::Var) return true;
+    if (base->kind != ExprKind::Deref || base->a->kind != ExprKind::Var) return false;
+    const Var* p = base->a->var;
+    return p->ty->kind == TypeKind::Ref || p->is_temp || p->name == S_this;
+}
+
+bool Parser::index_moves(const Expr* base, const Expr* idx) {
+    if (stable_address(base)) return false;
     while (idx->kind == ExprKind::Cast) idx = idx->a;
     bool step = idx->kind == ExprKind::PostInc || idx->kind == ExprKind::PreInc;
     return !step || idx->a->kind != ExprKind::Var || !names_without(base, idx->a->var);

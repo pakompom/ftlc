@@ -30,6 +30,13 @@ void show() {
 }
 
 int main() {
+    int a[2] = {}, i = 0;
+    a[i] += {++i};
+    if (a[1] != 1) return 2;
+    Row rows[2] = {{"first", 10}, {"second", 20}}, copy;
+    i = 0;
+    (++i, copy) = rows[i];
+    if (copy.number != 10 || i != 1) return 3;
     values[count] = row().text; show();
     values[count] = Text(row().text); show();
     values[count] = first(Pair{{"pair", row().text}}); show();

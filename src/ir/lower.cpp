@@ -3629,8 +3629,11 @@ class Lowerer {
                 Inst *ret_dst = nullptr, *ret_tmp = nullptr;
                 const Vec<Expr*>& args = e->cargs();
                 Vec<Inst*> early;
+                Inst* rhs = nullptr;
                 bool id_first = e->fn->dispatcher && e->fn->fp_id == e->fn->hidden;
-                if (e->fn->wrapper_dispatch && args.size() > usize(e->fn->hidden) + 2) {
+                if (e->right_first) {
+                    rhs = value(args.back());
+                } else if (e->fn->wrapper_dispatch && args.size() > usize(e->fn->hidden) + 2) {
                     usize id = e->fn->hidden, first = id + 2;
                     early.resize(args.size());
                     if (id) early[0] = value(args[0]);
@@ -3642,13 +3645,8 @@ class Lowerer {
                         for (usize i = first; i < args.size(); ++i) early[i] = value(args[i]);
                     }
                     early[id] = value(args[id]);
-                } else if (src_->runtime) {
-                } else if (e->right_first) {
-                    early.assign(args.size(), nullptr);
-                    early.back() = value(args.back());
-                    for (usize i = 0; i + 1 < args.size(); ++i) early[i] = value(args[i]);
-                } else if (usize first = e->fn->hidden + id_first; target_args_right_to_left && args.size() >= first + 2
-                           && !e->fn->is_ctor && effects_need_order(args, first)
+                } else if (usize first = e->fn->hidden + id_first; !src_->runtime && target_args_right_to_left
+                           && args.size() >= first + 2 && !e->fn->is_ctor && effects_need_order(args, first)
                            && !is_left_first_op(operator_name(interner().name(e->fn->name)))) {
                     bool scalar = true;
                     for (usize i = first; i < args.size() && scalar; ++i) scalar = scalar_temporaries_only(args[i]);
@@ -3660,7 +3658,7 @@ class Lowerer {
                 }
                 for (usize ai = 0; ai < args.size(); ++ai) {
                     Expr* a = args[ai];
-                    Inst* v = early.empty() ? value(a) : early[ai];
+                    Inst* v = rhs && ai + 1 == args.size() ? rhs : early.empty() ? value(a) : early[ai];
                     if (atomic_word_struct(a->ty) && a->kind != ExprKind::Call) v = atomic_struct_copy(a->ty, v);
                     usize k = c->ops.size();
                     if (k == 0 && checked && (callee->reg_ret || (callee->native_abi && callee->native_abi->result.count))

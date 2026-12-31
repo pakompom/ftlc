@@ -652,9 +652,9 @@ Expr* Parser::call_overload_set_noted(const Entry* e, Vec<Expr*>& args, Vec<TArg
                                                   : ~usize{0};
     return noted_call(r, call_overload_set_impl(e, args, explicit_args, loc));
 }
-Expr* Parser::user_operator_noted(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode) {
+Expr* Parser::user_operator_noted(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode, AssignmentOrder* order) {
     usize r = note_operator_call(op, operands, loc);
-    return noted_call(r, user_operator_impl(op, std::move(operands), loc, mode));
+    return noted_call(r, user_operator_impl(op, std::move(operands), loc, mode, order));
 }
 Expr* Parser::method_call_noted(Expr* obj, u32 name, Vec<Expr*>& args, SrcLoc loc, bool user_site) {
     usize r = obj ? note_call(nullptr, interner().name(name), obj->ty, args, loc) : ~usize{0};

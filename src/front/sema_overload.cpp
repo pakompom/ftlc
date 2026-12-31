@@ -18,10 +18,10 @@ Expr* Parser::call_overload_set(const Entry* e, Vec<Expr*>& args, Vec<TArg>* exp
     return call_overload_set_impl(e, args, explicit_args, loc);
 }
 
-Expr* Parser::user_operator(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode) {
+Expr* Parser::user_operator(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode, AssignmentOrder* order) {
     if (view_on_) [[unlikely]]
-        return user_operator_noted(op, std::move(operands), loc, mode);
-    return user_operator_impl(op, std::move(operands), loc, mode);
+        return user_operator_noted(op, std::move(operands), loc, mode, order);
+    return user_operator_impl(op, std::move(operands), loc, mode, order);
 }
 
 Expr* Parser::method_call(Expr* obj, u32 name, Vec<Expr*>& args, SrcLoc loc, bool user_site) {
@@ -3140,7 +3140,7 @@ Expr* Parser::floatn_call(StringView name, SrcLoc loc) {
     return nullptr;
 }
 
-Expr* Parser::call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first) {
+Expr* Parser::call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first, AssignmentOrder* order) {
     if (fold_wide() && !cxx() && f->c_runtime && !rt_folding_ && !in_runtime() && !unevaluated())
         if (Expr* e = rt_fold(f, args, loc)) return e;
     if (f->attrs & FnAttr::Deprecated) warn_deprecated_call(f, loc);
@@ -3323,7 +3323,7 @@ Expr* Parser::call_func(Func* f, Vec<Expr*> args, SrcLoc loc, bool obj_first) {
         fatal(
             loc, "wrong number of arguments to '{}'", interner().name(f->name));
     }
-    Expr* r = call_func_args(f, args, sret, loc);
+    Expr* r = call_func_args(f, args, sret, loc, order);
     if (obj_side) {
         bool lv = r->is_lvalue();
         r = comma(cast(obj_side, void_type), r);
@@ -3461,20 +3461,20 @@ void Parser::finish_noproto_calls(bool last) {
     noproto_fns_.resize(kept);
 }
 
-Expr* Parser::call_func_args(Func* f, Vec<Expr*>& args, usize sret, SrcLoc loc) {
+Expr* Parser::call_func_args(Func* f, Vec<Expr*>& args, usize sret, SrcLoc loc, AssignmentOrder* order) {
     Type* rt = f->ty->base;
     if (rt->kind == TypeKind::Ref) {
-        Expr* c = call(f, std::move(args), loc);
+        Expr* c = call(f, std::move(args), loc, order);
         c->ty = ptr(Types::pointee(rt));
         Expr* d = pointee_obj(rt->base, c);
         return rt->rref ? as_xvalue(d) : d;
     }
-    if (!sret) return call(f, std::move(args), loc);
+    if (!sret) return call(f, std::move(args), loc, order);
     Var* t = new_temp(rt, loc);
     t->prvalue = true;
     if (cxx() && (f->ret_cv & Var::obj_const)) t->cv = Var::obj_const;
     args.insert(args.begin(), addr_of(var_ref(t, loc)));
-    Expr* c = call(f, std::move(args), loc);
+    Expr* c = call(f, std::move(args), loc, order);
     c->ty = void_type;
     temp_dtor(t);
     return comma(c, var_ref(t, loc));
@@ -4650,7 +4650,7 @@ Vec<Entry> Parser::directive_mates(u32 sym, const Entry* e) {
     return more;
 }
 
-Expr* Parser::user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode) {
+Expr* Parser::user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc, OpLookup mode, AssignmentOrder* order) {
     u32 sym = interner().intern(op);
     for (Expr* o : operands)
         if (o->ty->is_struct() && o->ty->sd->lazy) [[unlikely]]
@@ -4664,16 +4664,16 @@ Expr* Parser::user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc,
     }
     NoUserOp nk;
     u64 nkey = cxx() ? no_user_op_key(sym, operands, nk, mode) : 0;
-    if (!nkey) return user_operator_found(sym, std::move(operands), loc, mode);
+    if (!nkey) return user_operator_found(sym, std::move(operands), loc, mode, order);
     u64 gen_before = lookup_gen_;
     u32 access_before = access_asked_;
     int diags_before = diag_errors() + diag_warnings();
     if (auto it = no_user_op_.find(nkey); it != no_user_op_.end() && it->second.gen == lookup_gen_ && it->second.same(nk)) {
-        if (verify_memos() && user_operator_found(sym, std::move(operands), loc, mode)) [[unlikely]]
+        if (verify_memos() && user_operator_found(sym, std::move(operands), loc, mode, order)) [[unlikely]]
             fatal(loc, "internal: stale negative operator cache ({})", op);
         return nullptr;
     }
-    Expr* r = user_operator_found(sym, std::move(operands), loc, mode);
+    Expr* r = user_operator_found(sym, std::move(operands), loc, mode, order);
     if (!r && lookup_gen_ == gen_before && access_asked_ == access_before
         && diag_errors() + diag_warnings() == diags_before) {
         nk.gen = lookup_gen_;
@@ -4682,7 +4682,7 @@ Expr* Parser::user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc,
     return r;
 }
 
-Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLookup mode) {
+Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLookup mode, AssignmentOrder* order) {
     bool pick_only = exchange(pick_only_, false);
     auto plain_none = [&] {
         return !verify_memos() && std::ranges::all_of(operands, [](Expr* o) {
@@ -4693,7 +4693,7 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLo
     bool lean = !exchange(no_lean_, false) && plain_none();
     auto full = [&] {
         no_lean_ = true, pick_only_ = pick_only;
-        return user_operator_found(sym, std::move(operands), loc, mode);
+        return user_operator_found(sym, std::move(operands), loc, mode, order);
     };
     Scratch<Func*> cand_buf(func_scratch_);
     Vec<Func*>& cands = cand_buf.v;
@@ -4903,8 +4903,8 @@ Expr* Parser::user_operator_found(u32 sym, Vec<Expr*> operands, SrcLoc loc, OpLo
     if (pick_only) return operands[0];
     if (f->cls)
         check_func_access(operands[0]->ty->is_class() ? operands[0]->ty : f->cls, f, loc);
-    if (f->is_virtual) return virtual_call(f, operands, loc);
-    return call_func(f, std::move(operands), loc, f->cls && f->is_static);
+    if (f->is_virtual) f = dispatcher_of(f);
+    return call_func(f, std::move(operands), loc, f->cls && f->is_static, order);
 }
 
 int Parser::builtin_vs(Func* f, u32 sym, const Vec<Expr*>& ops) {

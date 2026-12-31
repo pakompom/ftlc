@@ -785,3 +785,28 @@ begin
 end.
 """
     check(compiler, work, source, "9 9\nabc!?\nERangeError\nEIntOverflow\n5 1\n1 5\n")
+
+
+def test_assignment_target_order(compiler, work):
+    # The right side changes the index of the target. The generated C++ relies
+    # on operator= evaluating its right operand first.
+    check(compiler, work, """
+program Target;
+{$mode objfpc}{$H+}
+type
+  TNames = array of string;
+  TRow = record S: string end;
+var
+  I: Integer;
+  Names: array[0..2] of TNames;
+  Texts: array[0..2] of string;
+function Next(const S: string): TRow;
+begin Inc(I); Result.S := S end;
+begin
+  Names[I] := TNames.Create(Next('a').S, Next('b').S);
+  WriteLn(Length(Names[0]), Length(Names[1]), Length(Names[2]));
+  I := 0;
+  Texts[I] := Next('c').S;
+  WriteLn('[', Texts[0], '][', Texts[1], ']')
+end.
+""", "002\n[][c]\n")

@@ -6550,16 +6550,23 @@ bool Parser::is_move_source(const Expr* e) {
     }
 }
 
+// A field's assignment operator can change a pointer or index used by
+// either operand. Evaluate the source address first and keep both for the copy.
+Expr* Parser::pin_copy_addresses(Expr*& dst, Expr*& src, SrcLoc loc) {
+    Expr* seq = nullptr;
+    if (!src->is_lvalue() || !stable_address(src)) seq = pin_address(src, dst->ty, loc);
+    if (!dst->is_lvalue() || !stable_address(dst)) seq = comma(seq, pin_address(dst, dst->ty, loc));
+    return seq;
+}
+
 Expr* Parser::copy_array(Expr* dst, Expr* src, SrcLoc loc, bool construct, bool nested, CopyPart part) {
     Type* at = dst->ty;
     bool by_template = !construct && cxx() && at->elem()->is_struct() && (src->xvalue || comma_last(src)->xvalue)
         && ((special_deleted(at, false, true) && template_assigns(at)) || parts_template_assigned(at->elem()->sd));
     if (trivial_copy(at) && !by_template) return bin(ExprKind::Assign, at, dst, src);
     Type* et = at->base;
-    Expr* seq = nullptr;
     bool xv = src->xvalue || comma_last(src)->xvalue;
-    if (!is_pure(src) || !src->is_lvalue()) seq = pin_address(src, at, loc);
-    if (!dst->is_lvalue() || !is_pure(dst)) seq = comma(seq, pin_address(dst, at, loc));
+    Expr* seq = pin_copy_addresses(dst, src, loc);
     if (construct && !nested && at->needs_zero_init())
         seq = comma(seq, bin(ExprKind::Assign, at, dst, mk(ExprKind::InitList, at, loc)));
     if (cxx() && et->is_class() && at->count > 8) {
@@ -6821,7 +6828,8 @@ Func* Parser::member_template_takes(Type* cls, bool construct, Expr* dst, Expr* 
     return takes ? f : nullptr;
 }
 
-Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKind ik, CopyPart part) {
+Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKind ik, CopyPart part,
+                        AssignmentOrder* order) {
     bool copy_init = ik == InitKind::Copy;
     Type* cls = dst->ty;
     if (!src->ty->is_struct() && src->kind != ExprKind::InitList && is_i128(cls))
@@ -6939,7 +6947,7 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
            })) {
         Vec<Expr*> a{dst, src};
         if (Func* f = member_template_takes(cls, construct, dst, src, xv, src_c); f && !f->is_explicit)
-            return construct ? ctor_into(f, a, loc) : call_func(f, a, loc);
+            return construct ? ctor_into(f, a, loc) : call_func(f, a, loc, false, order);
     }
     bool tm = construct && cxx() && cls->is_struct() && cls->sd->user_class && template_moves(cls);
     if (triv && !resolve && !tm) return bin(ExprKind::Assign, cls, dst, src);
@@ -7010,7 +7018,7 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
             if (part.subobject || part.member) ops = ref_qual_viable(ops, dst, nullptr);
             if (Func* f = pick_overload(ops, a, loc, nullptr, 0)) {
                 if (!part.subobject) f = check_assign_choice(cls, f, dst, loc, src);
-                if (!f->default_assign || (!f->defaulted && f != fn_)) return call_func(f, a, loc);
+                if (!f->default_assign || (!f->defaulted && f != fn_)) return call_func(f, a, loc, false, order);
                 as_copy = special_member_kind(cls->sd, f) == SpecialMember::CopyAssign;
             }
         }
@@ -7020,8 +7028,12 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
     if (!part.subobject && (!moving || steal_buffers) && !unevaluated())
         if (Func* f = implicit_copy_fn(cls, moving, !construct); f && f != fn_) {
             Vec<Expr*> a{dst, src};
-            return construct ? ctor_into(f, a, loc) : call_func(f, a, loc);
+            return construct ? ctor_into(f, a, loc) : call_func(f, a, loc, false, order);
         }
+    // The rest calls the operator of each base and member directly. Record the
+    // order before these calls, so that a throw destroys the temporaries of
+    // both operands.
+    if (order) sequence_assignment(*order);
     if (moving && !steal_buffers && !obj_const(src))
         for (Func* m : cls->sd->methods)
             if ((construct ? m->is_ctor : m->default_assign) && m->ty->params.size() > m->hidden
@@ -7040,15 +7052,12 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
     bool const_rv = moving && cxx() && obj_const(src);
     no_move |= const_rv || as_copy;
     Expr* s = materialize(src);
-    Expr* seq = nullptr;
+    Expr* seq = pin_copy_addresses(dst, s, loc);
     auto part_done = [&](usize tm, Expr* e) {
         if (construct || temps_.size() <= tm) return e;
         Expr* d = flush_inner_temps(tm);
         return d ? comma(cast(e, void_type), d) : e;
     };
-    if (s->kind == ExprKind::Comma || !is_simple_lvalue(s)) seq = pin_address(s, cls, loc);
-    if (!dst->is_lvalue() || !is_pure(dst->kind == ExprKind::Deref ? dst->a : dst))
-        seq = comma(seq, pin_address(dst, cls, loc));
     bool top = !part.subobject;
     bool lib_nc = !part.src_const && !obj_const(src) && lib_tmpl(cls, "pair");
     bool src_const = (!moving || const_rv) && !lib_nc && (part.src_const || obj_const(src) || implicit_copy_takes_const(cls, !construct));

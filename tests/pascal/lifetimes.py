@@ -101,6 +101,40 @@ def test_record_lifetime(compiler, work):
         check(compiler, work, HANDLES, "77 5 5 8 12\n9 8\n33 z 33 4\n67\n44\n76\n8\ncaught 2\ncaught 3\n0\n", flags=flags)
 
 
+def test_record_copy_addresses(compiler, work):
+    # Copy changes the pointer during the first field or element. The rest
+    # of the assignment must still use the original source and destination.
+    source = """
+program CopyAddress;
+{$mode delphi}
+type
+  TField = record
+    N: Integer;
+    class operator Copy(constref Src: TField; var Dst: TField);
+  end;
+  TRow = record First: TField; Last: Integer end;
+  TItems = array[0..1] of TField;
+var A, B, C: TRow; P: ^TRow;
+    X, Y, Z: TItems; Q: ^TItems;
+class operator TField.Copy(constref Src: TField; var Dst: TField);
+begin Dst.N := Src.N; P := @C; Q := @Z end;
+begin
+  A.First.N := 5; A.Last := 10; C.Last := 20;
+  P := @A; B := P^;
+  WriteLn(B.First.N, ' ', B.Last);
+  P := @A; B.Last := 30; P^ := B;
+  WriteLn(A.Last, ' ', C.Last);
+  X[0].N := 6; X[1].N := 11; Z[1].N := 21;
+  Q := @X; Y := Q^;
+  WriteLn(Y[0].N, ' ', Y[1].N);
+  Q := @X; Y[1].N := 31; Q^ := Y;
+  WriteLn(X[1].N, ' ', Z[1].N)
+end.
+"""
+    for flags in BOTH:
+        check(compiler, work, source, "5 10\n30 20\n6 11\n31 21\n", flags=flags)
+
+
 def test_temporary_finalizer_and_local_assignment(compiler, work):
     # A temporary's finalizer can reach the assignment destination through a pointer.
     check(compiler, work, """
