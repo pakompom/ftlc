@@ -25,28 +25,35 @@ static bool is_sign(const Inst* s, const Inst* v) {
 }
 static bool form_signed_mulh(Function& f, Block* b, usize& k) {
     Inst* i = b->insts[k];
-    Vec<Inst*> leaves, work{i};
+    SmallVec<Inst*, 8> leaves, work{i};
     while (!work.empty() && leaves.size() < 8) {
         Inst* x = take_back(work);
         if (x->op == Op::Add && x->ty == Ty::I64 && (x == i || work.size() + leaves.size() < 6)) work.push_back(x->ops[0]), work.push_back(x->ops[1]);
         else leaves.push_back(x);
     }
     if (!work.empty() || leaves.size() < 2) return false;
-    for (Inst* h : leaves) {
+    // Match positions in the sum. One instruction can supply several terms.
+    const usize n = leaves.size();
+    for (usize high = 0; high < n; ++high) {
+        Inst* h = leaves[high];
         if (h->op != Op::MulHU || h->ty != Ty::I64) continue;
         Inst *x = h->ops[0], *y = h->ops[1];
         if (x->is_const()) swap(x, y);
-        Inst *p = nullptr, *q = nullptr;
-        for (Inst* m : leaves)
-            if (m->op == Op::Mul)
-                for (int s : {0, 1})
-                    if (!p && m->ops[s] == y && is_sign(m->ops[1 - s], x)) p = m;
-                    else if (!q && m != p && m->ops[s] == x && is_sign(m->ops[1 - s], y)) q = m;
-        if (!p || (!q && !(y->is_const() && y->imm >= 0))) continue;
+        usize p = n, q = n;
+        for (usize j = 0; j < n; ++j) {
+            Inst* m = leaves[j];
+            if (m->op != Op::Mul) continue;
+            auto correction = [&](Inst* a, Inst* b) {
+                return (m->ops[0] == b && is_sign(m->ops[1], a)) || (m->ops[1] == b && is_sign(m->ops[0], a));
+            };
+            if (p == n && correction(x, y)) p = j;
+            else if (q == n && correction(y, x)) q = j;
+        }
+        if (p == n || (q == n && !(y->is_const() && y->imm >= 0))) continue;
         IRBuilder ib = IRBuilder(f).at(b, k);
         Inst* sum = ib.make(Op::MulHS, Ty::I64, {x, y});
-        for (Inst* l : leaves)
-            if (l != h && l != p && l != q) sum = ib.make(Op::Add, Ty::I64, {sum, l});
+        for (usize j = 0; j < n; ++j)
+            if (j != high && j != p && j != q) sum = ib.make(Op::Add, Ty::I64, {sum, leaves[j]});
         set_form(i, sum->op, {sum->ops[0], sum->ops[1]});
         k = b->index_of(i);
         return true;
