@@ -292,6 +292,9 @@ inline int main(int argc, char** argv, int first, bool diff) {
                                nullptr};
                 Options plain;
                 plain.inputs.push_back(script.c_str());
+#if defined(FTL_OS_MACOS)
+                darwin_sdk(plain.headers);
+#endif
                 Hash128 key, pack;
                 BuildCache::Result hit;
                 if (!cache_key(plain, 5, cmd, cfg, key, pack) || !BuildCache::lookup(cfg, key, hit) || !hit.err.empty()

@@ -30,6 +30,23 @@ def test_run_from_path(compiler, work):
     assert out == b"ok\n"
 
 
+def test_cached_run(compiler, work):
+    source = work / "main.c"
+    source.write_text("int main(void) { return 17; }\n")
+    cmd = [compiler, "run", source.name]
+    assert subprocess.run(cmd, cwd=work).returncode == 17
+    # Replacing an unchanged program makes macOS check it again on launch.
+    program, = (p for p in (work / "cache/run").iterdir() if not p.suffix)
+    before = program.stat()
+    assert subprocess.run(cmd, cwd=work).returncode == 17
+    assert os.path.samestat(before, program.stat())
+    verified = subprocess.run(cmd, cwd=work, env=dict(os.environ, FTLC_CACHE_VERIFY="full"),
+                              capture_output=True, text=True)
+    assert verified.returncode == 17 and "complete result verified" in verified.stderr, verified
+    source.write_text("int main(void) { return 23; }\n")
+    assert subprocess.run(cmd, cwd=work).returncode == 23
+
+
 def test_standalone_language(compiler, work):
     # Both argv lists contain the same flags in the same order. Only
     # their position relative to the source determines the language.
