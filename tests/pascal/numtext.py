@@ -15,6 +15,9 @@ begin
   WriteLn(TryStrToInt('x'#0'2',N),' ',TryStrToInt('12s',N));
   if not TryStrToFloat('2.5'#0' seconds',D) then Halt(1);
   WriteLn(Trunc(10*D),' ',TryStrToFloat('2.5x',D));
+  if not TryStrToFloat('4.9406564584124654E-324',D) or (D <> Double.Epsilon) then Halt(3);
+  if not TryStrToFloat('1E-324',D) or (D <> 0) then Halt(4);
+  if TryStrToFloat('1E400',D) then Halt(5);
   if not TryStrToBool('0'#0'flag',B) then Halt(2);
   WriteLn(B)
 end.

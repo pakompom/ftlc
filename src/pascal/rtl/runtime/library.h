@@ -281,7 +281,8 @@ PS_RTL bool ps_try_float(PsStr s, double& out,char separator='.') {
     char* end=nullptr;
     errno=0;
     double v=strtod(s.data(), &end);
-    if (end==s.data() || errno==ERANGE) return false;
+    // strtod also reports ERANGE for subnormals and underflow to zero.
+    if (end==s.data() || (errno==ERANGE && !std::isfinite(v))) return false;
     if (*end) {
         while (*end==' ') ++end;
         if (end!=s.data()+s.size()) return false;
