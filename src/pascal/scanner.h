@@ -27,7 +27,7 @@ struct Mode {
     bool pointer_to_procvar : 1 = true, duplicate_locals : 1 = true, repeat_forward : 1 = false;
     bool nested_comments : 1 = false, classic_procvars : 1 = true, objective_c : 1 = false, var_string_checks : 1 = true;
     bool unicode_strings : 1 = false;
-    bool inherit_rtti : 1 = true;
+    bool inherit_rtti : 1 = true, prefixed_attributes : 1 = true;
     u8 pack_set : 4 = 1;
     u8 alignment : 5 = 8, enum_size : 3 = 1;
     u8 rtti = 0; // field visibility in the low nibble, properties in the high nibble
@@ -40,7 +40,7 @@ struct Mode {
                        implicit_generics, anonymous, references, nested_procvars, array_operators,
                        inlining, stack_frames, published, c_operators, excess_precision, raw_interfaces,
                        pointer_to_procvar, duplicate_locals, repeat_forward, nested_comments, implicit_result, classic_procvars,
-                       var_string_checks, inherit_rtti})
+                       var_string_checks, inherit_rtti, prefixed_attributes})
             bits = bits * 2 + b;
         return ((bits << 20) + (rtti << 12) + (alignment << 7) + (enum_size << 4) + pack_set) * 0x9e3779b97f4a7c15;
     }

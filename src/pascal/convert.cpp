@@ -725,12 +725,13 @@ Expr Parser::variant_argument(Expr e) {
     return r;
 }
 
-Expr Parser::constant_value(Type* expected) {
+Expr Parser::constant_value(Type* expected, bool class_argument) {
     At at = pos;
     constant_context = true;
     Expr value = expression(0, expected);
     constant_context = false;
     if (value.is_type && value.type->kind == Kind::Interface) value = c.interface_value(value.type, at);
+    if (class_argument && value.is_type && value.type->kind == Kind::Class) return value;
     // Only typed constants may contain linker-resolved addresses.
     Symbol* s = value.storage;
     bool fixed = s && (s->typed_const || (s->routine && !s->routine->nested) ||

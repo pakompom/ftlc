@@ -996,6 +996,7 @@ struct State {
             error(at, "unsupported Pascal mode '" + name + "'");
         unicode_strings(name == "delphiunicode");
         mode.delphi = name == "delphi" || mode.unicode_strings;
+        mode.prefixed_attributes = mode.delphi;
         mode.statement_expressions = mode.delphi;
         mode.type_inquiry = name == "objfpc";
         mode.implicit_result = name != "fpc";
@@ -1527,6 +1528,7 @@ struct State {
                 else warn_at(Warn::Cpp, at, "the result mode switch must precede declarations");
             }
             else if (arg == "objectivec1") mode.objective_c = enabled;
+            else if (arg == "prefixedattributes") mode.prefixed_attributes = enabled;
             else if (arg == "typehelpers") mode.type_helpers = enabled;
             else if (arg == "anonymousfunctions") mode.anonymous = enabled;
             else if (arg == "functionreferences") mode.references = enabled;

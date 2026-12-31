@@ -26,6 +26,50 @@ static bool more_declarations(Parser& p) {
     return !p.done() && !section_end(*p.pos);
 }
 
+Vec<String> attributes(Parser& p) {
+    Vec<String> result;
+    if (!p.pos->mode.prefixed_attributes) p.fail("attributes require the prefixedattributes mode switch");
+    if (p.proc || p.instance) p.fail("attributes on local or specialized types are unsupported");
+    NodeScope nodes;
+    while (p.take("[")) {
+        do {
+            At id = p.ident();
+            Scope* unit = p.unit_qualifier(id);
+            if (unit) id = p.ident();
+            auto lookup = [&](const String& name) {
+                return (unit ? unit : p.scope)->type(name, 0, p.binding_limit, unit != nullptr);
+            };
+            Symbol* attr = lookup(id->text() + "attribute");
+            if (!attr) attr = lookup(id->text());
+            if (!attr || attr->type->kind != Kind::Class || !inherits(attr->type, p.c.system.local("tcustomattribute")->type))
+                error(*id, "expected a TCustomAttribute descendant");
+            p.scope->require_access(attr, id);
+            Token create = *id;
+            create.word = p.c.scanner.words.identifier("Create");
+            Expr receiver(attr->type, attr->type->class_table());
+            receiver.is_type = true;
+            Expr ctor = p.field(receiver, &create);
+            if (!ctor.sym || !ctor.sym->routine || !ctor.sym->routine->constructor)
+                error(*id, "attribute requires a Create constructor");
+            ctor.origin = id;
+            Vec<Expr> args;
+            if (p.take("(") && !p.take(")")) {
+                do args.push_back(p.constant_value(nullptr, true)); while (p.take(","));
+                p.expect(")");
+            }
+            Expr value = p.call(std::move(ctor), std::move(args));
+            // Metadata in another unit can call the factory without seeing
+            // the constructor or its private argument types.
+            Names& names = *p.scope->module;
+            String name = names.prefix + "attr" + std::to_string(++names.routines);
+            p.c.attribute_factories += "PsObject* " + name + "(){return " + cpp::text(p.scheduled(value.code)) + ";}\n";
+            result.push_back(std::move(name));
+        } while (p.take(","));
+        p.expect("]");
+    }
+    return result;
+}
+
 // Ignore shadowing fields and parameters in type positions.
 static Type* visible_type(Scope* scope, At id, u32 limit, usize arguments = 0, bool warn = false) {
     for (Scope* s = scope; s; s = s->parent) {
@@ -220,16 +264,20 @@ static bool recursive_proc(Type* target) {
 
 void type_section(Parser& p, bool member) {
     auto begins = [&]() { return p.peek(1) == "=" || p.peek(1) == "<" || (!p.pos->mode.delphi && p.is("generic")); };
-    if (!more_declarations(p) || (member && !begins())) p.fail("expected type declaration");
+    auto more = [&]() { return more_declarations(p) || (!member && p.is("[")); };
+    if (!more() || (member && !begins())) p.fail("expected type declaration");
     usize first = p.c.types.size();
     Vec<Pair<Type*, Scope*>> pending;
     auto* outer = p.pending_pointers;
     p.pending_pointers = &pending;
-    while (more_declarations(p)) {
+    while (more()) {
         if (member && !begins()) break;
+        Vec<String> attrs;
+        if (p.is("[")) attrs = attributes(p);
         bool generic_keyword = !p.pos->mode.delphi && p.take("generic");
         At id = p.ident();
         if (generic_keyword || p.is("<")) {
+            if (!attrs.empty()) error(*id, "attributes on generic types are unsupported");
             if (!generic_keyword && !id->mode.delphi) error(*id, "generic declaration requires generic");
             auto parameters = p.generic_parameters();
             for (const auto& parameter : parameters)
@@ -280,6 +328,11 @@ void type_section(Parser& p, bool member) {
         if (binding->at != id)
             error(*id, "duplicate identifier '" + id->spelling() + "'", binding->at, "previous declaration here");
         binding->type = t;
+        if (!attrs.empty()) {
+            if (t->at != id || (t->kind != Kind::Class && t->kind != Kind::Record) || !t->members)
+                error(*id, "attributes require a class or record declaration");
+            p.c.attributes.emplace(id, std::move(attrs));
+        }
         // Do not overwrite an aliased type's identity.
         if (t->at == id && t->name.empty()) t->name = id->text();
         end_type(p, binding);

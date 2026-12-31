@@ -155,8 +155,20 @@ String Compiler::emit_scope(Scope* s, bool global) {
     return out;
 }
 
+String Compiler::attribute_list(At decl, const String& symbol, const String& linkage, String& out) const {
+    auto it = attributes.find(decl);
+    if (it == attributes.end()) return "nullptr";
+    String list;
+    for (const String& factory : it->second) {
+        out += "PsObject* " + factory + "();\n";
+        list += "&" + factory + ",";
+    }
+    out += linkage + "const PsAttributeFactory " + symbol + "[]={" + list + "nullptr};\n";
+    return symbol;
+}
+
 String Compiler::emit_storage() {
-    String out, rows;
+    String out = attribute_factories, rows;
     for (auto* m : order) {
         out += emit_scope(m->exports, true) + emit_scope(m->impl, true);
         if (m->resource_strings.empty()) continue;

@@ -148,7 +148,7 @@ static Vec<Symbol*> property_path(Parser& p, Type* owner, Symbol* prop, bool wri
     }
 }
 
-static void property(Parser& p, Type* t, bool class_member) {
+static Symbol* property(Parser& p, Type* t, bool class_member) {
     At id = p.ident();
     Vec<Param> indices;
     if (p.take("[")) indices = p.parameters("]");
@@ -252,6 +252,7 @@ static void property(Parser& p, Type* t, bool class_member) {
         while (hint(p, prop)) {}
         p.expect(";");
     }
+    return prop;
 }
 
 bool visibility(Parser& p) {
@@ -434,9 +435,17 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
             p.expect("end");
             break;
         }
+        Vec<String> attrs;
+        if (p.is("[")) {
+            attrs = attributes(p);
+            if (p.is("class") || routine_keyword(p.peek()) || visibility(p))
+                p.fail("attributes require a field or property");
+        }
         bool class_member = p.take("class");
-        if (p.take("property")) property(p, type, class_member);
-        else if (routine_keyword(p.peek()) || (!p.pos->mode.delphi && p.is("generic") && p.peek(1) != ":" && p.peek(1) != ","))
+        if (p.take("property")) {
+            auto* prop = property(p, type, class_member);
+            if (!attrs.empty()) p.c.attributes.emplace(prop->at, std::move(attrs));
+        } else if (routine_keyword(p.peek()) || (!p.pos->mode.delphi && p.is("generic") && p.peek(1) != ":" && p.peek(1) != ","))
             p.parse_routine(true, type, class_member);
         else if (class_member && (p.is("threadvar") || p.is("var"))) {
             bool threadvar = p.next()->text() == "threadvar";
@@ -446,6 +455,11 @@ Type* aggregate(Parser& p, At named, Kind k, bool packed) {
         else {
             if (p.take("var") && (empty_section() || p.is("case"))) continue;
             field_group(p, type, -1, "end");
+            if (!attrs.empty()) {
+                if (known_fields == type->fields.size()) p.fail("attributes require an instance field");
+                for (usize i = known_fields; i < type->fields.size(); ++i)
+                    p.c.attributes.emplace(type->fields[i]->at, attrs);
+            }
         }
     }
     type->defining = false;

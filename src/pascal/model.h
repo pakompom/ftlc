@@ -778,6 +778,9 @@ struct Compiler : Context {
     void setup_platform();
     struct TypeInfo { String declaration, definition; };
     StringMap<TypeInfo> type_infos;
+    UnorderedMap<At, Vec<String>> attributes;
+    String attribute_factories;
+    String attribute_list(At decl, const String& symbol, const String& linkage, String& out) const;
     Optional<Expr> type_info(Type* t);
     String type_cell(Type* t);
     using UsedTypeInfos = OrderedMap<String, const TypeInfo*>;
@@ -962,7 +965,7 @@ struct Parser {
     void convert_elements(Expr& list, Type* element);
     Expr variant_argument(Expr e);
     Expr initialize(Type* t);
-    Expr constant_value(Type* expected = nullptr);
+    Expr constant_value(Type* expected = nullptr, bool class_argument = false);
     Assignment assignment(Expr dest, Expr value);
     // Keep a temporary until routine exit if a pointer can reach it or
     // its finalizer can run Pascal code.

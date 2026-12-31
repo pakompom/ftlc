@@ -65,6 +65,7 @@ type
     function FieldAddress(const Name: ShortString): Pointer; external name 'ps_field_address';
     function GetInterfaceByStr(const IID: ShortString; out Obj): Boolean; external name 'ps_get_interface_by_text';
   end;
+  TCustomAttribute = class(TObject);
   IUnknown = interface ['{00000000-0000-0000-C000-000000000046}']
     function QueryInterface(constref IID: TGUID; out Obj): LongInt; cdecl;
     function _AddRef: LongInt; cdecl;

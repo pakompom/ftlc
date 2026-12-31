@@ -1,6 +1,31 @@
 from pascal.support import check, reject
 
 
+def test_prefixed_attributes(compiler, work):
+    source = """
+program Markers;
+{$mode objfpc}{$modeswitch prefixedattributes}
+var Created: Integer;
+type
+  TMarkAttribute = class(TCustomAttribute)
+    constructor Create(N: Integer; Owner: TClass);
+  end;
+  [TMark(2 + 3, TObject)]
+  TBox = class
+    [TMarkAttribute(4, TObject)]
+    Value: Integer;
+  end;
+constructor TMarkAttribute.Create(N: Integer; Owner: TClass);
+begin Inc(Created) end;
+begin WriteLn(TBox.ClassName, ' ', Created) end.
+"""
+    # Constructors run only when the program requests the metadata.
+    check(compiler, work, source, "TBox 0\n")
+    reject(compiler, work, source.replace("prefixedattributes}", "prefixedattributes-}"), "attributes require")
+    reject(compiler, work, source.replace("2 + 3", "Created"), "expected a constant expression")
+    reject(compiler, work, source.replace("TMark(2 + 3, TObject)", "TObject"), "TCustomAttribute descendant")
+
+
 def test_scanner_literals(compiler, work):
     check(compiler, work, """\ufeffPrOgRaM Literals;
 {$MODE DELPHI}

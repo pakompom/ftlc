@@ -7,6 +7,7 @@ namespace Ftl::Pascal::decl {
 
 // declarations.cpp
 Vec<At> names(Parser& p);
+Vec<String> attributes(Parser& p);
 Type* lookup_type(Parser& p);
 Type* stored(Type* t, At at);
 Type* signature_type(Parser& p, bool result, Pass pass = Pass::Value);
