@@ -700,6 +700,44 @@ end.
 """, "TRUE TRUE\n2 zero nameA\nnameA nameB nameB\nmismatch\n0\n")
 
 
+def test_tvalue_numbers(compiler, work):
+    for flags in ((), ("--separate",)):
+        check(compiler, work, """
+program ValueNumbers;
+{$mode objfpc}{$H+}
+uses SysUtils, TypInfo, Rtti;
+type
+  TMark = (mkFirst,mkLast);
+  TOffsets = array of Double;
+var V: TValue; A: TOffsets; S: String; O: Currency;
+begin
+  S := StringOfChar('x',7);
+  TValue.Make(NativeInt(S),TypeInfo(String),V);
+  S := 'changed';
+  WriteLn(V.AsString);
+  TValue.Make(NativeInt(Ord(True)),TypeInfo(Boolean),V);
+  WriteLn(V.AsBoolean,' ',V.AsOrdinal);
+  V := TValue.FromOrdinal(TypeInfo(TMark),Ord(mkLast));
+  WriteLn(V.IsOrdinal,' ',V.AsOrdinal);
+  V := TValue.FromOrdinal(TypeInfo(SmallInt),-5);
+  WriteLn(V.AsInteger,' ',V.AsExtended:0:1);
+  TValue.specialize Make<Currency>(3.125,V);
+  WriteLn(V.AsCurrency:0:3,' ',V.AsExtended:0:3);
+  V := TValue.FromArray(TypeInfo(TOffsets),[TValue.specialize From<Integer>(-4),V]);
+  V.ExtractRawData(@A);
+  WriteLn(A[0]:0:2,' ',A[1]:0:3);
+  V.SetArrayElement(1,TValue.specialize From<Single>(17.5));
+  WriteLn(A[1]:0:2);
+  try V := TValue.FromOrdinal(TypeInfo(String),2) except on EInvalidCast do WriteLn('cast') end;
+  V := TValue.specialize From<QWord>(High(QWord));
+  WriteLn(V.specialize AsType<Single> > 0);
+  V := TValue.specialize From<Int64>(123456789012345);
+  O := V.specialize AsType<Currency>;
+  WriteLn(O:0:4)
+end.
+""", "xxxxxxx\nTRUE 1\nTRUE 1\n-5 -5.0\n3.125 3.125\n-4.00 3.125\n17.50\ncast\nTRUE\n123456789012345.0000\n", flags=flags)
+
+
 def test_tvalue_accessors(compiler, work):
     check(compiler, work, """
 program ValueMethods;

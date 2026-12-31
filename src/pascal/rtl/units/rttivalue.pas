@@ -18,14 +18,20 @@ type
     function Element(Index: SizeInt; out Info: PTypeInfo): Pointer;
   public
     class function Empty: TValue; static;
-    class procedure Make(Buffer: Pointer; Info: PTypeInfo; out Value: TValue); static;
+    class procedure Make(Buffer: Pointer; Info: PTypeInfo; out Value: TValue); static; overload;
+    class procedure Make(AValue: NativeInt; Info: PTypeInfo; out Value: TValue); static; overload;
+    class procedure Make<T>(const AValue: T; out Value: TValue); static; overload;
+    class function FromOrdinal(Info: PTypeInfo; AValue: Int64): TValue; static;
     class function From<T>(constref AValue: T): TValue; static;
     class function FromArray(ArrayInfo: PTypeInfo; const Values: array of TValue): TValue; static;
     function GetArrayLength: SizeInt;
     function GetArrayElement(Index: SizeInt): TValue;
     procedure SetArrayElement(Index: SizeInt; constref Value: TValue);
     function GetReferenceToRawArrayElement(Index: SizeInt): Pointer;
+    function IsOrdinal: Boolean;
     function AsOrdinal: Int64;
+    function AsExtended: Extended;
+    function AsCurrency: Currency;
     function AsInteger: Integer;
     function AsInt64: Int64;
     function AsBoolean: Boolean;
@@ -64,6 +70,11 @@ begin
   inherited Destroy
 end;
 
+procedure BadCast;
+begin raise EInvalidCast.Create('Invalid type cast') end;
+
+const OrdinalKinds = [tkInteger,tkInt64,tkQWord,tkChar,tkWChar,tkBool,tkEnumeration];
+
 class function TValue.Empty: TValue;
 begin Result := Default(TValue) end;
 
@@ -85,6 +96,21 @@ begin
   if Buffer <> nil then RawCopy(Info,Value.GetReferenceToRawData,Buffer)
 end;
 
+class procedure TValue.Make(AValue: NativeInt; Info: PTypeInfo; out Value: TValue);
+begin
+  if (Info <> nil) and (RawSize(Info) > SizeOf(AValue)) then BadCast;
+  Make(@AValue,Info,Value)
+end;
+
+class procedure TValue.Make<T>(const AValue: T; out Value: TValue);
+begin Make(@AValue,System.TypeInfo(T),Value) end;
+
+class function TValue.FromOrdinal(Info: PTypeInfo; AValue: Int64): TValue;
+begin
+  if (Info = nil) or not (Info^.Kind in OrdinalKinds) then BadCast;
+  Make(@AValue,Info,Result)
+end;
+
 class function TValue.From<T>(constref AValue: T): TValue;
 begin Make(@AValue,System.TypeInfo(T),Result) end;
 
@@ -99,9 +125,6 @@ procedure TValue.ExtractRawData(Buffer: Pointer);
 begin
   if (FInfo <> nil) and (Buffer <> nil) then RawCopy(FInfo,Buffer,GetReferenceToRawData)
 end;
-
-procedure BadCast;
-begin raise EInvalidCast.Create('Invalid type cast') end;
 
 function TValue.GetArrayLength: SizeInt;
 begin
@@ -160,12 +183,15 @@ begin
   for I := 0 to N-1 do Result.SetArrayElement(I,Values[I])
 end;
 
+function TValue.IsOrdinal: Boolean;
+begin Result := Kind in OrdinalKinds end;
 function TValue.AsOrdinal: Int64;
 var P: Pointer;
 begin
+  if FInfo = nil then Exit(0);
+  if not IsOrdinal then BadCast;
   P := GetReferenceToRawData;
   if Kind in [tkInt64,tkQWord] then Exit(PInt64(P)^);
-  if not (Kind in [tkInteger,tkChar,tkWChar,tkBool,tkEnumeration]) then BadCast;
   case TypeData^.OrdType of
     otSByte: Result := PShortInt(P)^;
     otUByte: Result := PByte(P)^;
@@ -174,6 +200,23 @@ begin
     otSLong: Result := PLongInt(P)^;
     otULong: Result := PCardinal(P)^;
     else Result := PInt64(P)^
+  end
+end;
+function TValue.AsCurrency: Currency;
+begin
+  if (Kind <> tkFloat) or (TypeData^.FloatType <> ftCurr) then BadCast;
+  Result := PCurrency(GetReferenceToRawData)^
+end;
+function TValue.AsExtended: Extended;
+var P: Pointer;
+begin
+  if Kind <> tkFloat then Exit(AsInt64);
+  P := GetReferenceToRawData;
+  case TypeData^.FloatType of
+    ftSingle: Result := PSingle(P)^;
+    ftDouble: Result := PDouble(P)^;
+    ftCurr: Result := PCurrency(P)^;
+    else BadCast
   end
 end;
 function TValue.AsInteger: Integer;
@@ -213,7 +256,7 @@ begin
   Result := TObject(Pointer(FValue))
 end;
 procedure TValue.ConvertTo(Target: PTypeInfo; Buffer: Pointer);
-var N: Int64;
+var N: Int64; X: Extended;
 begin
   if Target = nil then BadCast;
   if Target = FInfo then ExtractRawData(Buffer)
@@ -221,6 +264,17 @@ begin
     tkInteger,tkInt64,tkQWord: begin
       N := AsInt64;
       Move(N,Buffer^,RawSize(Target))
+    end;
+    tkFloat: begin
+      if GetTypeData(Target)^.FloatType = ftCurr then begin
+        if Kind <> tkFloat then PCurrency(Buffer)^ := AsInt64
+        else if TypeData^.FloatType = ftCurr then PCurrency(Buffer)^ := AsCurrency
+        else PCurrency(Buffer)^ := AsExtended;
+        Exit
+      end;
+      if Kind = tkQWord then X := QWord(AsOrdinal) else X := AsExtended;
+      if GetTypeData(Target)^.FloatType = ftSingle then PSingle(Buffer)^ := X
+      else PDouble(Buffer)^ := X
     end;
     tkAString: PAnsiString(Buffer)^ := AsAnsiString;
     tkUString,tkWString: PUnicodeString(Buffer)^ := AsUnicodeString;
