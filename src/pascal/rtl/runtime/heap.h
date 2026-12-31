@@ -8,7 +8,6 @@
 #define PS_LOCAL static
 #endif
 
-#if defined(PS_TRACK_HEAP)
 #if defined(__APPLE__) && !defined(__FTLC__)
 #include <malloc/malloc.h>
 PS_LOCAL size_t ps_block_size(void* p) { return malloc_size(p); }
@@ -17,6 +16,7 @@ PS_LOCAL size_t ps_block_size(void* p) { return malloc_size(p); }
 PS_LOCAL size_t ps_block_size(void* p) { return malloc_usable_size(p); }
 #endif
 
+#if defined(PS_TRACK_HEAP)
 // Track the usable capacity of blocks held by Pascal. FTLC's allocator can
 // reuse blocks across threads. Its own caches are outside the Pascal heap.
 #if defined(PS_IMPORT_RUNTIME) && PS_IMPORT_RUNTIME

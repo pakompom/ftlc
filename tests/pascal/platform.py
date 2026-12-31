@@ -6,6 +6,26 @@ from pascal.support import check
 from separate_support import macos, only
 
 
+def test_cmem(compiler, work):
+    check(compiler, work, """
+program Heap;
+uses CMem;
+var P: PByte;
+begin
+  P := CAlloc(4, SizeOf(Byte));
+  Write(P[3], ' ');
+  P[1] := 42;
+  P := ReAlloc(P, 48);
+  WriteLn(P[1], ' ', MSize(P) >= 48);
+  FreeMem(P);
+  GetMem(P, 8);
+  CMem.Free(P);
+  P := Malloc(1);
+  CMem.Free(P)
+end.
+""", "0 42 TRUE\n")
+
+
 def test_variadic_conversion(compiler, work):
     check(compiler, work, """
 program Varargs;
