@@ -1837,6 +1837,11 @@ void Parser::end_translation_unit() {
         usize queued = lazy_queue_.size();
         for (; statics_unit_start_ < static_objs_.size(); ++statics_unit_start_)
             if (Func* d = full_dtor(static_objs_[statics_unit_start_]->ty->elem())) use(d);
+        // The exception cleanup table also needs destructors for types only
+        // caught by reference. Bind them before dropping this unit's names.
+        for (; exc_unit_start_ < exc_types_.size(); ++exc_unit_start_)
+            if (Type* t = exc_types_[exc_unit_start_]; t->is_struct())
+                if (Func* d = full_dtor(t)) use(d);
         more = lazy_queue_.size() > queued;
         for (usize k = fid_unit_start_; k < func_by_id_.size(); ++k)
             if (Func* f = func_by_id_[k]; !f->body && !f->queued && f->lazy && !f->runtime && f->address_used)
