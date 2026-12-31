@@ -1,6 +1,34 @@
 from pascal.support import check, reject
 
 
+def test_real_specializations(compiler, work):
+    source = """
+program RealBoxes;
+{$mode objfpc}{$H+}
+type
+  generic TBox<T> = class
+    X: T;
+    function Twice: T;
+  end;
+  TDoubleBox = specialize TBox<Double>;
+  TExtendedBox = specialize TBox<Extended>;
+function TBox.Twice: T;
+begin Result := X+X end;
+var A: TDoubleBox; B: TExtendedBox;
+begin
+  A := TDoubleBox.Create;
+  B := TExtendedBox.Create;
+  A.X := 0.5;
+  B.X := 1.5;
+  WriteLn(Trunc(A.Twice),' ',Trunc(B.Twice));
+  A.Free;
+  B.Free
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "1 3\n", flags=flags)
+
+
 def test_generic_records_and_arrays(compiler, work):
     source = """
 program GenericValues;
