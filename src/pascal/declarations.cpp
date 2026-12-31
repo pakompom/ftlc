@@ -578,18 +578,20 @@ static String initializer(Parser& p, Type* t) {
     return cpp::text(p.scheduled(cpp::assigned(p.initialize(t).code)));
 }
 
-void constants(Parser& p, bool member) {
+void constants(Parser& p, bool member, bool resource) {
+    if (resource && p.proc) p.fail("resource strings must be global");
     if (!more_members(p, member)) p.fail("expected constant declaration");
     while (more_members(p, member)) {
         if (member && p.peek(1) != "=" && p.peek(1) != ":") break;
         At id = p.ident();
-        Type* t = p.take(":") ? p.parse_type() : nullptr;
+        Type* t = resource ? p.b.str : p.take(":") ? p.parse_type() : nullptr;
         p.expect("=");
         if (t) {
             if (t->defining) error(*id, "incomplete type '" + display_type(t) + "'");
             Symbol* sym = p.c.define(p.scope, id, Role::Const, t);
             sym->typed_const = true;
-            sym->readonly = !id->mode.writable_const;
+            sym->readonly = resource || !id->mode.writable_const;
+            if (resource) p.scope->module->resource_strings.push_back(sym);
             if (p.is(";")) p.fail("expected constant initializer");
             sym->init = initializer(p, t);
             if (member) static_storage(p, sym);
@@ -665,8 +667,8 @@ void Parser::declarations(bool interface_only) {
         if (done() || take(";")) continue;
         if (take("type")) {
             decl::type_section(*this);
-        } else if (take("const") || take("resourcestring")) {
-            decl::constants(*this, false);
+        } else if (is("const") || is("resourcestring")) {
+            decl::constants(*this, false, next()->text() == "resourcestring");
         } else if (is("var") || is("threadvar")) {
             bool threadvar = next()->text() == "threadvar";
             decl::variables(*this, threadvar, false);

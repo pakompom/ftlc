@@ -611,6 +611,7 @@ struct Module : Names {
     Vec<Type*> class_tests;
     Range initialization, finalization;
     Vec<Routine*> class_inits;
+    Vec<Symbol*> resource_strings;
     Vec<Range> routines; // each routine implementation in source order
     struct Export { Range range; const Lexeme* name; };
     Vec<Export> exported; // routine headers declared in the interface section
@@ -769,6 +770,7 @@ struct Compiler : Context {
     String emit_late_storage(usize first = 0);
     String emit_late_class_inits();
     String emit_scope(Scope* s, bool global);
+    String emit_storage();
     static String start_variable(const Symbol* v);
     static String finish_variable(const Symbol* v);
     String import_scope(Scope* s, const Mentions& used);

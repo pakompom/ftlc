@@ -143,6 +143,24 @@ String Compiler::emit_scope(Scope* s, bool global) {
     return out;
 }
 
+String Compiler::emit_storage() {
+    String out, rows;
+    for (auto* m : order) {
+        out += emit_scope(m->exports, true) + emit_scope(m->impl, true);
+        if (m->resource_strings.empty()) continue;
+        String unit;
+        for (const Symbol* v : m->resource_strings)
+            unit += "{" + quoted(m->name + "." + v->name) + ",&" + v->cpp + "," + v->init + "},\n";
+        if (m->program) rows.insert(0, unit);
+        else rows += unit;
+    }
+    // System traverses the table only when a translation is requested.
+    out += "static void* ps_resource_strings(){";
+    if (rows.empty()) return out + "return nullptr;}\n";
+    return out + "static struct {const char* name; PsStr* value; PsStr original;} items[]={\n"
+         + rows + "{}};return items;}\n";
+}
+
 // Use a stable unit ID across object files.
 String unit_id(const Module* m) { return std::to_string(Words::hash(m->name)) + "ULL"; }
 

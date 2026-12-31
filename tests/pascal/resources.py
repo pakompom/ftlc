@@ -155,3 +155,45 @@ end.
     default.unlink()
     shadow.unlink()
     assert subprocess.check_output([work / "app"], cwd=work, text=True) == "99\n122\n"
+
+
+def test_resource_strings(compiler, work):
+    messages = """
+unit Messages;
+interface
+resourcestring
+  Greeting = 'first';
+function ReadGreeting: AnsiString;
+implementation
+function ReadGreeting: AnsiString;
+begin Result := Greeting end;
+end.
+"""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, """
+program Translate;
+uses Messages;
+resourcestring
+  Caption = 'World';
+function Change(Name, Value: AnsiString; ID: LongInt; Data: Pointer): AnsiString;
+begin
+  WriteLn(Name, ':', ID);
+  if Data = nil then Result := Value + '!' else Result := Value + '?'
+end;
+begin
+  WriteLn(ReadGreeting, ' ', Caption);
+  SetResourceStrings(@Change,nil);
+  WriteLn(LoadResString(@Greeting), ' ', Caption);
+  SetUnitResourceStrings('MESSAGES',@Change,@Caption);
+  WriteLn(ReadGreeting, ' ', Caption);
+  ResetResourceTables;
+  WriteLn(ReadGreeting, ' ', Caption)
+end.
+""", """first World
+translate.caption:6187300
+messages.greeting:7145892
+first! World!
+messages.greeting:7145892
+first? World!
+first World
+""", files={"messages.pas": messages}, flags=flags)

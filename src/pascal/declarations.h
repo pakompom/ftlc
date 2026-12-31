@@ -15,7 +15,7 @@ void type_section(Parser& p, bool member = false);
 void complete_types(Scope* scope);
 bool hint(Parser& p, Symbol* binding = nullptr);
 void static_storage(Parser& p, Symbol* sym);
-void constants(Parser& p, bool member);
+void constants(Parser& p, bool member, bool resource = false);
 void variables(Parser& p, bool threadvar, bool member);
 
 // routines.cpp

@@ -455,6 +455,16 @@ procedure ChDir(const Path: AnsiString); iocheck; external name 'ps_chdir';
 procedure GetDir(Drive: Byte; var Path: AnsiString); overload;
 procedure GetDir(Drive: Byte; var Path: ShortString); overload;
 
+type
+  TResStringRec = AnsiString;
+  PResStringRec = ^TResStringRec;
+  TResourceIterator = function(Name, Value: AnsiString; Hash: LongInt; Arg: Pointer): AnsiString;
+function LoadResString(P: PResStringRec): AnsiString;
+function Hash(S: AnsiString): LongWord;
+procedure ResetResourceTables;
+procedure SetResourceStrings(Translate: TResourceIterator; Arg: Pointer);
+procedure SetUnitResourceStrings(const UnitName: AnsiString; Translate: TResourceIterator; Arg: Pointer);
+
 implementation
 function Align(Addr, Alignment: PtrUInt): PtrUInt;
 begin
@@ -482,6 +492,51 @@ begin
 end;
 procedure RTLEventWaitFor(Event: PRTLEvent);
 begin RTLEventWaitFor(Event, -1) end;
+
+type
+  PResourceEntry = ^TResourceEntry;
+  TResourceEntry = record
+    Name: PAnsiChar;
+    Value: PResStringRec;
+    Original: AnsiString
+  end;
+function ResourceEntries: Pointer; external name 'ps_resource_strings';
+
+function LoadResString(P: PResStringRec): AnsiString;
+begin Result := P^ end;
+
+function Hash(S: AnsiString): LongWord;
+var I: SizeInt; Top: LongWord;
+begin
+  Result := 0;
+  for I := 1 to Length(S) do begin
+    Result := (Result shl 4) + Ord(S[I]);
+    Top := Result and $F0000000;
+    Result := (Result xor (Top shr 24)) and $0FFFFFFF
+  end;
+  if Result = 0 then Result := High(LongWord)
+end;
+
+procedure SetUnitResourceStrings(const UnitName: AnsiString; Translate: TResourceIterator; Arg: Pointer);
+var Entry: PResourceEntry; Prefix, Name, Text: AnsiString;
+begin
+  Prefix := UpCase(UnitName) + '.';
+  Entry := ResourceEntries;
+  while (Entry <> nil) and (Entry^.Name <> nil) do begin
+    Name := Entry^.Name;
+    if (UnitName = '') or (UpCase(Copy(Name,1,Length(Prefix))) = Prefix) then begin
+      if Assigned(Translate) then begin
+        Text := Translate(Name, Entry^.Original, LongInt(Hash(Entry^.Original)), Arg);
+        if Text <> '' then Entry^.Value^ := Text
+      end else Entry^.Value^ := Entry^.Original
+    end;
+    Inc(Entry)
+  end
+end;
+procedure SetResourceStrings(Translate: TResourceIterator; Arg: Pointer);
+begin SetUnitResourceStrings('', Translate, Arg) end;
+procedure ResetResourceTables;
+begin SetResourceStrings(nil, nil) end;
 
 procedure TObject.DefaultHandler(var Message);
 begin end;
