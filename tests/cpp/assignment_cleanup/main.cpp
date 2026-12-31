@@ -1,5 +1,6 @@
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <initializer_list>
 #include <vector>
 
@@ -135,6 +136,11 @@ int main() {
         from.emplace_back("from");
         to.emplace_back("to");
         at(to, Left()) = at(from, Left("R"));
+    });
+    // The callable is evaluated before the std::function.
+    run({"R", "L"}, [] {
+        std::function<int()> f;
+        at(f, Left()) = [n = (Left("R"), 1)] { return n; };
     });
 
     for (bool b : {true, false})

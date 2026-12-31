@@ -2638,7 +2638,12 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user, AssignmentOrder* order) {
         };
         if (is_function_wrapper(l->ty)) {
             check_wrapper_target(l->ty, r, l->loc);
-            return assign_function(l, r, l->loc);
+            // assign_function evaluates the wrapper first. Construct a
+            // temporary callable before that.
+            Expr* first = nullptr;
+            if (order && r->kind == ExprKind::Comma && r->b->kind == ExprKind::Var && r->b->var->prvalue)
+                first = r->a, r = r->b;
+            return comma(first, assign_function(l, r, l->loc));
         }
         if (cxx()) {
             Vec<Func*> cands;

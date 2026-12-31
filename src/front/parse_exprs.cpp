@@ -247,6 +247,7 @@ void Parser::sequence_assignment(AssignmentOrder& order) {
     Expr* e;
     if (op == ExprKind::Assign) {
         if (braced) {
+            if (l->ty->is_string() && char_list(r)) r = string_from_list(r, loc);
             vec_reassign_ = l->ty->is_vector();
             e = scatter ? write_swizzle(l, r, op, loc) : assign(l, r, false, order);
             vec_reassign_ = false;
@@ -261,10 +262,20 @@ void Parser::sequence_assignment(AssignmentOrder& order) {
         if (any_of(r->args(), [](Expr* a) { return !a->ty->is_arith() && !a->ty->is_enum; })) {
             e = string_append(l, string_from_list(r, loc, false), loc);
         } else {
+            // Read all characters before evaluating or modifying the string.
+            Expr* before = nullptr;
             Expr* seq;
             l = once_lvalue(l, &seq);
-            for (Expr* a : r->args()) seq = comma(seq, string_append(l, a, loc));
-            e = comma(seq, l);
+            for (Expr* a : r->args()) {
+                brace_narrowing(a, char_type);
+                if (a->kind != ExprKind::Int) {
+                    Expr* temp = var_ref(new_temp(char_type, loc), loc);
+                    before = comma(before, assign(temp, cast(a, char_type)));
+                    a = temp;
+                }
+                seq = comma(seq, string_append(l, a, loc));
+            }
+            e = comma(before, comma(seq, l));
         }
     } else if (braced && (!l->ty->is_scalar() || l->ty->is_enum)) {
         e = user_operator(String(op_name(op)) + "=", {l, r}, loc, OpLookup::Normal, order);

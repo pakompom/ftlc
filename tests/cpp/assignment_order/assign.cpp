@@ -1,7 +1,19 @@
 #include <cstdio>
+#include <string>
 
-// The right operand of an assignment is evaluated first, so it can change
-// which object the left operand names. This holds for operator= as well.
+// The right operand can change which object receives the assignment.
+struct Cell {
+    int value;
+    constexpr Cell& operator=(int x) { value = x; return *this; }
+};
+constexpr int update() {
+    Cell cells[2] = {};
+    int i = 0;
+    cells[i] = ++i;
+    return cells[1].value;
+}
+static_assert(update() == 1);
+
 struct Text {
     const char* data = "-";
     Text() {}
@@ -24,12 +36,17 @@ Text& at(int i) { std::printf("%d ", i); return values[i]; }
 Text first(const Pair& p) { return p.items[0]; }
 
 void show() {
-    for (Text& v : values) std::printf("%s ", v.data), v.data = "-";
-    std::puts("");
+    std::printf("%s %s %s %s\n", values[0].data, values[1].data, values[2].data, values[3].data);
+    for (Text& v : values) v.data = "-";
     count = 0;
 }
 
+std::string value;
+std::string& str() { ++count; return value; }
+char next() { return 'a' + count++; }
+
 int main() {
+    if (update() != 1) return 1;
     int a[2] = {}, i = 0;
     a[i] += {++i};
     if (a[1] != 1) return 2;
@@ -42,4 +59,7 @@ int main() {
     values[count] = first(Pair{{"pair", row().text}}); show();
     at(count) = Text(row().text); show();
     *target = Text((target = values + 2, Text("comma"))); show();
+    str() = {next(), next()};
+    str() += {next(), next()};
+    std::puts(value.c_str());
 }

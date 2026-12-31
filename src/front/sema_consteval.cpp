@@ -2439,13 +2439,15 @@ struct ConstEval {
         }
         const Vec<Expr*>& args = e->cargs();
         usize na = args.size(), base = argstack.size();
-        for (usize i = 0; i < na; ++i) {
+        i64 rhs = e->right_first ? eval(args.back()) : 0;
+        for (usize i = 0; i < na - e->right_first; ++i) {
             bool va_tail = f->va && i + 1 == na && ok, sv_hard = hard;
             long sv_steps = steps;
             i64 v = eval(args[i]);
             if (va_tail && !ok) ++taint, ok = true, hard = sv_hard, steps = sv_steps, v = 0;
             argstack.push_back(v);
         }
+        if (e->right_first) argstack.push_back(rhs);
         i64 r = 0;
         if (e->lv_comma && ok && user_ub() && argstack.size() >= base + 2) [[unlikely]]
             if (!s128_fits(e, f, argstack[argstack.size() - 2], argstack.back())) return argstack.resize(base), 0;
