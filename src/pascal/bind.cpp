@@ -354,8 +354,7 @@ At Compiler::synthetic(String name, At site) {
 }
 
 Scope* Compiler::scope(Scope* parent, Module* m) {
-    Scope* s = new Scope;
-    scopes.emplace_back(s);
+    Scope* s = &scopes.emplace_back();
     s->parent = parent;
     s->module = m ? m : parent ? parent->module : nullptr;
     if (parent) s->routine = parent->routine;
@@ -392,8 +391,7 @@ Symbol* Compiler::define(Scope* s, At at, Role role, Type* t, String as) {
         if (conflict)
             error(*at, "duplicate identifier '" + at->spelling() + "'", conflict->at, "previous declaration here");
     }
-    Symbol* sym = new Symbol;
-    symbols.emplace_back(sym);
+    Symbol* sym = &symbols.emplace_back();
     if (!frozen_order) ++declaration_order;
     if (s != &system) sym->declared_at = binding_limit();
     sym->at = at;
@@ -620,16 +618,6 @@ Type* Compiler::set_type(Type* base, i64 lo, i64 hi, At at) {
     return t;
 }
 
-Routine* Compiler::routine(At at) {
-    Routine* r = new Routine;
-    routines.emplace_back(r);
-    r->at = at;
-    if (at) r->name = at->text();
-    if (!split_units) r->cpp = "ps_fn" + std::to_string(routines.size());
-    r->result = b.nothing;
-    return r;
-}
-
 // Scalar aliases can share storage implicitly. Array conversions follow
 // the dialect's array compatibility rules even when declared with "type T".
 bool renamed(const Type* a, const Type* b) {
@@ -706,7 +694,8 @@ static void link_methods(Routine* r) {
     }
 }
 
-Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_result) {
+Routine* Compiler::declare(Scope* s, Routine&& signature, bool header, bool omitted_result) {
+    Routine* r = &signature;
     bool conversion_operator = r->operation == ":=" || r->operation == "explicit";
     Scope* dest = r->instance ? r->instance->scope : r->owner ? r->owner->members : s;
     Symbol* old = dest->local(r->name);
@@ -753,7 +742,7 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
                           prior->params[i].at, "previous parameter declaration");
                 r->params[i].def = declared;
             }
-            prior->params = r->params;
+            prior->params = std::move(r->params);
         }
         if (r->result != b.nothing && !same_storage(r->result, prior->result))
             error(*r->at, "function result differs from declaration of '" + r->name + "'");
@@ -792,6 +781,9 @@ Routine* Compiler::declare(Scope* s, Routine* r, bool header, bool omitted_resul
             (r->owner ? !old->routine->is_overload && !r->is_override : !old->routine->is_overload || !r->is_overload))
             error(*r->at, "all declarations of '" + r->name + "' must specify overload",
                   old->at, "previous declaration");
+        // Only a new declaration needs permanent storage and a linkage name.
+        r = &routines.emplace_back(std::move(signature));
+        if (!split_units) r->cpp = "ps_fn" + std::to_string(routines.size());
         r->sym = define(dest, r->at, Role::Routine, r->result, r->name);
         r->sym->routine = r;
         // Allocate top-level names once, including for forward declarations.

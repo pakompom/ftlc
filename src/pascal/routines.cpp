@@ -329,7 +329,9 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     bool operation = keyword->text() == "operator";
     if (operation && ((class_method && !owner) || (owner && (!class_method || owner->kind != Kind::Record))))
         error(*keyword, "class operator requires a record owner");
-    Routine* r = c.routine(name);
+    Routine signature;
+    Routine* r = &signature;
+    r->at = name;
     r->instance = specialized;
     if (operation) r->operation = decl::operator_name(r->at);
     r->lifetime = r->operation == "initialize" || r->operation == "finalize" || r->operation == "addref" || r->operation == "copy";
@@ -458,7 +460,8 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
     decl::check_operator(*this, r);
     if (r->class_init && (!r->params.empty() || r->is_virtual))
         error(*r->at, "a class constructor cannot have parameters or be virtual");
-    r = c.declare(scope, r, prototype, keyword->text() == "function" && r->result == b.nothing);
+    bool omitted_result = keyword->text() == "function" && r->result == b.nothing;
+    r = c.declare(scope, std::move(signature), prototype, omitted_result);
     // The first declaration has the default arguments.
     if (prototype || !r->header) r->header = {keyword, pos};
     // Exclude specialization replays from source ranges used for cache keys.

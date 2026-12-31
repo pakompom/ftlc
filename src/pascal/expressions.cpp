@@ -971,7 +971,8 @@ Expr Parser::primary(Type* expected, Designator context) {
 Expr Parser::anonymous(At keyword) {
     if (!withs.empty()) error(*keyword, "an anonymous routine inside a with statement is unsupported");
     bool function = keyword->text() == "function";
-    Routine* r = c.routine(keyword);
+    Routine* r = &c.routines.emplace_back();
+    r->at = keyword;
     r->anonymous = r->nested = true;
     r->parent = proc;
     r->name = r->cpp = c.names ? c.names->prefix + "a" + std::to_string(++c.names->routines) : fresh_name("ps_anon");

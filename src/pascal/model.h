@@ -6,6 +6,8 @@
 #include "pascal/order.h"
 #include "pascal/schedule.h"
 
+#include <deque>
+
 namespace Ftl::Pascal {
 
 struct Module;
@@ -720,14 +722,14 @@ struct Compiler : Context {
     Vec<generic::Instance*> pending_generics;
     unsigned specialization_depth = 0;
     usize prepared_types = 0;
-    Vec<Unique<Symbol>> symbols;
+    std::deque<Symbol> symbols;
     u32 declaration_order = 0;
     UnorderedSet<String> scalar_operators; // operators declared without record or array operands
     bool frozen_order = false; // replaying a generic at its original position
     bool trial = false; // specializing an unused generic only to check it
     u32 binding_limit() const { return declaration_order; }
-    Vec<Unique<Scope>> scopes;
-    Vec<Unique<Routine>> routines;
+    std::deque<Scope> scopes;
+    std::deque<Routine> routines;
     Vec<Unique<Module>> modules;
     StringMap<Module*> units;
     StringMap<String> unit_paths;
@@ -776,9 +778,8 @@ struct Compiler : Context {
     Expr integer_literal(At at, __int128 value, bool unsigned_bits = false);
     Type* array(Kind k, Type* base, i64 lo = 0, i64 hi = -1, At named = nullptr);
     Type* set_type(Type* base, i64 lo, i64 hi, At at);
-    Routine* routine(At at);
     void open_routine(Scope* enclosing, Routine* r);
-    Routine* declare(Scope* s, Routine* r, bool header, bool omitted_result = false);
+    Routine* declare(Scope* s, Routine&& signature, bool header, bool omitted_result = false);
     void setup();
     void setup_objects();
     Expr guid_value(const String& guid);

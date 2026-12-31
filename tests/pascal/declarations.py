@@ -468,6 +468,26 @@ begin Run end.
 """, "42 7\n0 yz 3\n2 yz 3\n")
 
 
+def test_forward_callback(compiler, work):
+    # Calls and addresses bound before the implementation refer to its original declaration.
+    check(compiler, work, """
+program ForwardCallback;
+{$mode objfpc}{$H+}
+type TFormat = function(const Text: string; N: Integer): string;
+function Format(const Text: string; N: Integer = 3): string; forward;
+function Make: TFormat;
+begin Result := @Format end;
+function Before: string;
+begin Result := Format('ab') end;
+function Format(const Text: string; N: Integer): string;
+begin
+  if N = 0 then Result := '' else Result := Text + Format(Text, N - 1)
+end;
+var F: TFormat;
+begin F := Make; WriteLn(Before, ' ', F('xy', 2), ' ', Format('z')) end.
+""", "ababab xyxy zzz\n")
+
+
 def test_repeated_defaults(compiler, work):
     check(compiler, work, """
 program ForwardDefaults;
