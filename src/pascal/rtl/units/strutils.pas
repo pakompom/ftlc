@@ -12,6 +12,12 @@ const
   StdWordDelims = [#0..' ',',','.',';','/',#92,':',#39,#34,#96] + Brackets;
   StdSwitchChars = ['-','/'];
 
+function HexToBin(Text: PAnsiChar; Dest: Pointer; Count: Integer): Integer; overload;
+function HexToBin(Text: PWideChar; Dest: Pointer; Count: Integer): Integer; overload;
+function HexToBin(Text: PAnsiChar; var Dest; Count: Integer): Integer; overload;
+function HexToBin(Text: PWideChar; var Dest; Count: Integer): Integer; overload;
+function HexToBin(const Text: PWideChar; Offset: Integer; var Dest: TBytes; Start, Count: Integer): Integer; overload;
+function HexToBin(const Text: TBytes; Offset: Integer; var Dest: TBytes; Start, Count: Integer): Integer; overload;
 function SplitCommandLine(S: RawByteString): TRawByteStringArray; overload;
 function SplitCommandLine(S: UnicodeString): TUnicodeStringArray; overload;
 function PosEx(const SubStr, S: AnsiString; Offset: SizeInt = 1): SizeInt; overload;
@@ -127,6 +133,53 @@ function ExtractSubstr(const S: string; var P: Integer; const Delims: TSysCharSe
 function ExtractSubstr(const S: string; var P: SizeInt; const Delims: TSysCharSet): string; overload;
 
 implementation
+
+function HexDigit(Code: Integer): Integer;
+begin
+  case Code of
+    Ord('0')..Ord('9'): Result := Code-Ord('0');
+    Ord('a')..Ord('f'): Result := Code-Ord('a')+10;
+    Ord('A')..Ord('F'): Result := Code-Ord('A')+10
+  else Result := -1
+  end
+end;
+
+function DecodeHex<T>(Text: T; Dest: PByte; Count: Integer): Integer;
+var A, B: Integer;
+begin
+  Result := 0;
+  while Result < Count do begin
+    A := HexDigit(Ord(Text[0]));
+    if A < 0 then Break;
+    B := HexDigit(Ord(Text[1]));
+    if B < 0 then Break;
+    Dest[Result] := (A shl 4) or B;
+    Inc(Text,2);
+    Inc(Result)
+  end
+end;
+
+function HexToBin(Text: PAnsiChar; Dest: Pointer; Count: Integer): Integer;
+begin Result := DecodeHex<PAnsiChar>(Text,Dest,Count) end;
+function HexToBin(Text: PWideChar; Dest: Pointer; Count: Integer): Integer;
+begin Result := DecodeHex<PWideChar>(Text,Dest,Count) end;
+function HexToBin(Text: PAnsiChar; var Dest; Count: Integer): Integer;
+begin Result := DecodeHex<PAnsiChar>(Text,@Dest,Count) end;
+function HexToBin(Text: PWideChar; var Dest; Count: Integer): Integer;
+begin Result := DecodeHex<PWideChar>(Text,@Dest,Count) end;
+function HexToBin(const Text: PWideChar; Offset: Integer; var Dest: TBytes; Start, Count: Integer): Integer;
+begin
+  if (Start < 0) or (Start >= Length(Dest)) or (Offset < 0) or (Offset >= StrLen(Text)) then Exit(0);
+  if Count > Length(Dest)-Start then Count := Length(Dest)-Start;
+  Result := DecodeHex<PWideChar>(Text+Offset,@Dest[Start],Count)
+end;
+function HexToBin(const Text: TBytes; Offset: Integer; var Dest: TBytes; Start, Count: Integer): Integer;
+begin
+  if (Start < 0) or (Start >= Length(Dest)) or (Offset < 0) or (Offset >= Length(Text)) then Exit(0);
+  if Count > Length(Dest)-Start then Count := Length(Dest)-Start;
+  if Count > (Length(Text)-Offset) div 2 then Count := (Length(Text)-Offset) div 2;
+  Result := DecodeHex<PAnsiChar>(PAnsiChar(@Text[Offset]),@Dest[Start],Count)
+end;
 
 function ParseCommandLine<TText,TArgs>(S: TText): TArgs;
 var I,First,P,N: SizeInt; Ch,Quote: Word;

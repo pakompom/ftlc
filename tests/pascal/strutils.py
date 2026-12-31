@@ -173,3 +173,28 @@ begin
   WriteLn(A,B,' ',specialize IfThen<string>(specialize EnsureOrder<string>(A,B),A,B))
 end.
 """, "az z\n")
+
+
+def test_hex_to_bin(compiler, work):
+    check(compiler, work, """
+program Decode;
+{$mode objfpc}{$H+}
+uses SysUtils, StrUtils;
+var
+  Text: AnsiString; Wide: WideString; Bytes, Raw: TBytes;
+  P: PAnsiChar; N: Integer;
+begin
+  Text := '0eF7x0';
+  Wide := 'ff0b2'; SetLength(Bytes,4);
+  P := PAnsiChar(Bytes);
+  N := HexToBin(PAnsiChar(Text),P,3);
+  WriteLn(N,' ',Bytes[0],' ',Bytes[1],' ',Bytes[2]);
+  N := HexToBin(PWideChar(Wide),Bytes[1],3);
+  WriteLn(N,' ',Bytes[1],' ',Bytes[2],' ',Bytes[3]);
+  Raw := BytesOf(Text);
+  N := HexToBin(Raw,1,Bytes,3,7);
+  WriteLn(N,' ',Bytes[3]);
+  N := HexToBin(PWideChar(Wide),2,Bytes,0,3);
+  WriteLn(N,' ',Bytes[0]);
+end.
+""", "2 14 247 0\n2 255 11 0\n1 239\n1 11\n")
