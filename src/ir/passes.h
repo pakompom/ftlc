@@ -38,6 +38,7 @@ struct OfferedUses {
     bool asked = false;
 };
 bool simplify(Function& f, bool lower_div = true, OfferedUses* offered = nullptr);
+[[nodiscard]] bool edge_implies(const Inst* v, i64 k, bool at_least, const Block* from, const Block* to);
 bool range_pair_one_bit_apart(const Inst* p, const Inst* q, Inst** x, i64* lo, i64* bit, i64* c);
 bool fold_known_compares(Function& f);
 [[nodiscard]] u64 known_umax(const Inst* v, int depth = 0);

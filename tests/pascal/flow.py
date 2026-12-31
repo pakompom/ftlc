@@ -35,6 +35,49 @@ end.
 """, "42 42\n-1 -1\n", flags=flags)
 
 
+def test_counted_loop_range(compiler, work):
+    check(compiler, work, """
+program CountedRange;
+{$mode objfpc}
+type TValues = array of LongInt;
+var Values: TValues; Calls: LongInt;
+function Sum(const A: TValues): LongInt;
+var I: LongInt;
+begin
+  Result := 0;
+  for I := 0 to High(A) do Inc(Result, A[I])
+end;
+function Limit(N: LongInt): Int64;
+begin
+  Inc(Calls);
+  Result := N
+end;
+{$Q+}{$R+}
+procedure Run;
+var I, N: LongInt;
+begin
+  if Sum(Values) <> 0 then Halt(1);
+  SetLength(Values, 67);
+  for I := 0 to High(Values) do Values[I] := I - 32;
+  if Sum(Values) <> 67 then Halt(2);
+  SetLength(Values, 64);
+  if Sum(Values) <> -32 then Halt(3);
+  N := 0;
+  for I := 0 to Limit(-2) do Halt(4);
+  for I := High(LongInt) - 2 to Limit(High(LongInt)) do begin
+    Inc(N);
+    if N > 3 then Halt(5);
+    Continue
+  end;
+  for I := -2 to Limit(1) do Inc(N);
+  WriteLn(N, ' ', Calls)
+end;
+begin
+  Run
+end.
+""", "7 3\n", levels=("-O0", "-O3"))
+
+
 def test_assignment_flow(compiler, work):
     source = """
 program Flow;

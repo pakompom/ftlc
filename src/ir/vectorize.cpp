@@ -5001,13 +5001,18 @@ static bool widen_constant_counter(
     if (sc.step != 1 || (sc.cmp->op != Op::Ult && sc.cmp->op != Op::Slt)) return false;
     Inst *t = sc.t, *cmp = sc.cmp, *i = sc.i, *i1 = sc.i1;
     usize back = sc.back;
-    Inst* s0 = i->ops[sc.pre_idx];
-    bool var = !cmp->ops[1]->is_const();
-    if (var && (cmp->op != Op::Ult || !s0->is_const() || s0->imm < 0 || s0->imm >= 0xFFFFFFFFLL || capped_short(cmp->ops[1], s0, false)))
+    Inst *s0 = i->ops[sc.pre_idx], *end = cmp->ops[1];
+    bool var = !end->is_const();
+    if (var && (cmp->op != Op::Ult || !s0->is_const() || s0->imm < 0 || s0->imm >= 0xFFFFFFFFLL || capped_short(end, s0, false)))
         return false;
-    i64 n = var ? 0 : cmp->ops[1]->imm;
+    i64 n = var ? 0 : end->imm;
     if (!var && (!s0->is_const() || s0->imm < 0 || s0->imm >= n || n >= (i64{1} << 31) || n - s0->imm < 32))
         return false;
+    // For i < unsigned(hi) + 1 with hi >= 0, every i in the body fits
+    // in signed 32 bits. Check the initial i separately for do-while loops.
+    bool nonnegative = !var || (s0->imm <= INT32_MAX && end->ty == Ty::I32
+        && end->op == Op::Add && end->ops[1]->is_const(1)
+        && sc.pre->preds.size() == 1 && edge_implies(end->ops[0], 0, true, sc.pre->preds[0], sc.pre));
     Vec<Inst*> exts, vals;
     for (Block* x : f.blocks)
         for (Inst* u : x->insts)
@@ -5015,7 +5020,7 @@ static bool widen_constant_counter(
                 if (o == i1 && !(x == b && (u == cmp || u == i))) return false;
                 if (o != i || u == i1) continue;
                 if (x != b) return false;
-                if ((u->op != Op::ZExt && (u->op != Op::SExt || var)) || u->ty != Ty::I64) vals.push_back(u);
+                if ((u->op != Op::ZExt && (u->op != Op::SExt || !nonnegative)) || u->ty != Ty::I64) vals.push_back(u);
                 else exts.push_back(u);
             }
     if (exts.empty()) return false;
@@ -5032,7 +5037,7 @@ static bool widen_constant_counter(
     IRBuilder ib(f);
     Inst* j = ib.at_index(b, 0).make(Op::Phi, Ty::I64);
     Inst* j1 = ib.before_terminator(b).make(Op::Add, Ty::I64, {j, ib.entry_const(Ty::I64, 1)});
-    Inst* bound = var ? ib.before_terminator(sc.pre).make(Op::ZExt, Ty::I64, {cmp->ops[1]}) : ib.entry_const(Ty::I64, n);
+    Inst* bound = var ? ib.before_terminator(sc.pre).make(Op::ZExt, Ty::I64, {end}) : ib.entry_const(Ty::I64, n);
     Inst* c = ib.before_terminator(b).make(Op::Slt, Ty::I32, {j1, bound});
     set_operands(j, back == 0 ? OpList{j1, ib.entry_const(Ty::I64, s0->imm)} : OpList{ib.entry_const(Ty::I64, s0->imm), j1});
     for (Inst* u : b->insts)

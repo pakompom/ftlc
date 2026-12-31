@@ -129,7 +129,7 @@ bool is_boolean(const Inst* v, int depth) {
 
 static i64 signed_imm(const Inst* c) { return c->ty == Ty::I32 ? i64(i32(c->imm)) : c->imm; }
 
-static bool edge_implies(const Inst* v, i64 k, bool at_least, const Block* from, const Block* to) {
+bool edge_implies(const Inst* v, i64 k, bool at_least, const Block* from, const Block* to) {
     for (int steps = 0; steps < (at_least ? 4 : 1); ++steps) {
         const Inst* br = from->terminator();
         if (br && br->op == Op::CondBr && from->succs.size() == 2 && from->succs[0] != from->succs[1]) {

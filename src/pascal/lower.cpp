@@ -182,7 +182,10 @@ struct Writer {
         if (!runs) out += "if(" + bound(first, "ps_lo") + (s.down ? ">=" : "<=") + bound(last, "ps_hi") + "){";
         add(wide ? "uint64_t" : "uint32_t", " ps_next=", first.constant ? bits(first.value) : "ps_lo", ";do{", place, "=ps_next;");
         inside(s.parts[0]);
-        add("}while((ps_next=", narrow ? "(unsigned char)" : "", place, one, ")!=",
+        // Use < when the unsigned counter cannot wrap before the exclusive
+        // bound. For signed counters even High(T) + 1 fits.
+        bool increasing = !s.down && !t->uns && first.constant && first.value >= 0;
+        add("}while((ps_next=", narrow ? "(unsigned char)" : "", place, one, increasing ? ")<" : ")!=",
             last.constant ? bits(i64(u64(last.value) + (s.down ? -1 : 1))) : "ps_hi" + one, ");");
         out += runs ? "}" : "}}";
     }
