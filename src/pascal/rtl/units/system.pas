@@ -190,6 +190,9 @@ type
       22: (VRecord, PRecInfo: Pointer);
   end;
   PVarData = ^TVarData;
+  PRawByteString = ^RawByteString;
+  TDynArrayIndex = SizeInt;
+  PDynArrayIndex = ^TDynArrayIndex;
   {$push}{$packenum 1}
   TTypeKind = (tkUnknown, tkInteger, tkChar, tkEnumeration, tkFloat,
     tkSet, tkMethod, tkSString, tkLString, tkAString, tkWString, tkVariant,
@@ -446,6 +449,12 @@ procedure ReadDependencyBarrier; external name 'ps_memory_barrier';
 procedure WriteBarrier; external name 'ps_memory_barrier';
 procedure ReadWriteBarrier; external name 'ps_memory_barrier';
 procedure MemoryBarrier; external name 'ps_memory_barrier';
+
+procedure DynArrayAssign(var Dest: Pointer; Src, TypeInfo: Pointer); external name 'ps_dynarray_assign';
+procedure DynArrayClear(var A: Pointer; TypeInfo: Pointer); external name 'ps_dynarray_clear';
+function DynArraySize(A: Pointer): TDynArrayIndex; external name 'ps_dynarray_size';
+function DynArrayRefCount(A: Pointer): SizeInt; external name 'ps_dynarray_ref_count';
+procedure DynArraySetLength(var A: Pointer; TypeInfo: Pointer; DimCnt: SizeInt; LengthVec: PSizeInt); external name 'ps_dynarray_set_length';
 
 function GetMemory(Size: PtrUInt): Pointer;
 function ReallocMemory(P: Pointer; Size: PtrUInt): Pointer;

@@ -44,7 +44,18 @@ struct PsPointerData { PsTypeCell base; };
 template<int N> struct PsMethodData { uint8_t kind, count; char params[N]; };
 struct PsProcData { uint8_t flags, convention; PsTypeCell result; int32_t count; };
 template<int N> struct PsArrayData { int64_t size, count; PsTypeCell element; uint8_t dimensions; PsTypeCell indices[N]; };
-template<int N> struct PsDynamicData { uint64_t size; PsTypeCell element; int32_t variant; PsTypeCell managed; char unit[N]; };
+// Keep the public TTypeData offsets. The padding after VarType stores
+// the offset of a typed callback following the variable-length unit name.
+using PsDynChange = void(*)(void*&, void*, const intptr_t*);
+struct PsDynamicHeader {
+    uint64_t size;
+    PsTypeCell element;
+    int32_t variant;
+    uint32_t change_offset;
+    PsTypeCell managed;
+    PsDynChange change() const { return *(const PsDynChange*)((const char*)this + change_offset); }
+};
+template<int N> struct PsDynamicData { PsDynamicHeader header; char unit[N]; PsDynChange change; };
 struct PsFieldType { PsTypeCell type; int64_t offset; };
 template<int N> struct PsRecordData { int32_t size, count; PsFieldType fields[N]; };
 template<int N> struct PsInterfaceData { PsTypeCell base; uint8_t flags; PsGuid guid; char names[N]; };
@@ -79,6 +90,37 @@ template<int N> struct PsClassData { PsClassHeader head; char unit[N]; };
 
 inline char* ps_type_data(void* info) {
     return (char*)(((uintptr_t)info + 3 + ((uint8_t*)info)[1] + 7) & -(uintptr_t)8);
+}
+template<class T> void ps_dynarray_change(void*& raw, void* src, const intptr_t* length) {
+    // Transfer the slot into a typed handle for normal element lifetime and COW.
+    PsDyn<T> value;
+    value.ptr = (T*)raw;
+    raw = nullptr;
+    if (length) value.resize(*length);
+    else value = PsDyn<T>(src);
+    raw = value.ptr;
+    value.ptr = nullptr;
+}
+inline intptr_t ps_dynarray_size(void* a) { return a ? ((PsDynHeader*)a)[-1].high + 1 : 0; }
+inline intptr_t ps_dynarray_ref_count(void* a) {
+    return a ? __atomic_load_n(&((PsDynHeader*)a)[-1].refs, __ATOMIC_RELAXED) : 0;
+}
+inline PsDynamicHeader* ps_dynarray_info(void* info) {
+    if (!info || *(uint8_t*)info != 21) ps_range_error();
+    return (PsDynamicHeader*)ps_type_data(info);
+}
+inline void ps_dynarray_assign(void*& dest, void* src, void* info) {
+    if (dest != src) ps_dynarray_info(info)->change()(dest, src, nullptr);
+}
+inline void ps_dynarray_clear(void*& dest, void* info) { ps_dynarray_assign(dest, nullptr, info); }
+PS_RTL void ps_dynarray_set_length(void*& dest, void* info, intptr_t dims, const intptr_t* lengths) {
+    if (!lengths || dims <= 0 || *lengths < 0) ps_range_error();
+    auto* data = ps_dynarray_info(info);
+    data->change()(dest, nullptr, lengths);
+    if (dims == 1) return;
+    if (!data->element) ps_range_error();
+    for (intptr_t i = 0; i < *lengths; ++i)
+        ps_dynarray_set_length(((void**)dest)[i], *data->element, dims - 1, lengths + 1);
 }
 // Build minimal RTTI on demand. The VMT stores the unit name after the class name.
 PS_RTL void* ps_class_info(PsVmt* c) {

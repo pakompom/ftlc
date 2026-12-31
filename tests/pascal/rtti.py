@@ -1,6 +1,33 @@
 from pascal.support import check, reject
 
 
+def test_dynarray_runtime(compiler, work):
+    check(compiler, work, """
+program DynInfo;
+{$mode objfpc}{$H+}
+type
+  TNames = array of String;
+  TGroups = array of TNames;
+var
+  A, B: TGroups;
+  Lens: array[0..1] of SizeInt;
+  P: Pointer;
+begin
+  P := TypeInfo(TGroups);
+  Lens[0] := 2; Lens[1] := 3;
+  DynArraySetLength(Pointer(A), P, 2, @Lens[0]);
+  A[1,2] := 'name' + Chr(65);
+  DynArrayAssign(Pointer(B), Pointer(A), P);
+  WriteLn(DynArraySize(Pointer(B)), ' ', Length(B[0]), ' ', DynArrayRefCount(Pointer(B)));
+  Lens[1] := 4;
+  DynArraySetLength(Pointer(B), P, 2, @Lens[0]);
+  A[1,2] := 'other';
+  DynArrayClear(Pointer(A), P);
+  WriteLn(Length(A), ' ', Length(B[1]), ' ', B[1,2], '.', B[1,3], '.', DynArrayRefCount(Pointer(B)))
+end.
+""", "2 3 2\n0 4 nameA..1\n")
+
+
 def test_set_elements(compiler, work):
     check(compiler, work, """
 program Sets;

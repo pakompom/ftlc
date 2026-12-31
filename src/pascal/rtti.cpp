@@ -183,10 +183,12 @@ struct Describer {
                 } while (item->kind == Kind::Array);
                 return {"PsArrayData<" + number(n) + ">", "{" + number(type_bytes(t)) + "," + number(count) + "," + cell(item) + "," + number(n) + ",{" + dims + "}}"};
             }
-            case Kind::Dynamic:
-                return {"PsDynamicData<" + number(unit_name(t).size() / 4 + 1) + ">",
-                        "{sizeof(" + t->base->cpp + ")," + cell(t->base) + "," + number(variant_type(t->base)) + "," +
-                        (t->base->managed ? cell(t->base) : String("nullptr")) + ",\"" + unit_name(t) + "\"}"};
+            case Kind::Dynamic: {
+                String data = "PsDynamicData<" + number(unit_name(t).size() / 4 + 1) + ">";
+                return {data, "{{sizeof(" + t->base->cpp + ")," + cell(t->base) + "," + number(variant_type(t->base)) +
+                        ",__builtin_offsetof(" + data + ",change)," + (t->base->managed ? cell(t->base) : String("nullptr")) +
+                        "},\"" + unit_name(t) + "\",&ps_dynarray_change<" + t->base->cpp + ">}"};
+            }
             case Kind::Record: {
                 String fields;
                 usize n = 0;
