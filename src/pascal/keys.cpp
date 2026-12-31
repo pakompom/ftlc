@@ -156,8 +156,8 @@ Hash128 Groups::visible(Module* unit) {
     Vec<Module*> found;
     UnorderedSet<Module*> seen;
     auto add = [&](Scope* scope) {
-        for (auto* m : scope->uses)
-            if (seen.insert(m).second) found.push_back(m);
+        for (const auto& use : scope->uses)
+            if (seen.insert(use.unit).second) found.push_back(use.unit);
     };
     add(unit->exports);
     add(unit->impl);

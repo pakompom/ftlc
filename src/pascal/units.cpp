@@ -98,7 +98,7 @@ public:
 Scope* Parser::unit_qualifier(At first) {
     if (!is(".")) return nullptr;
     const String& id = first->text();
-    if (id != "system" && !c.units.contains(id) && peek(2) != ".") return nullptr;
+    if (id != "system" && !c.units.contains(id) && peek(2) != "." && !c.unit_paths.contains(id)) return nullptr;
     // Local declarations and members shadow a unit. Names imported from
     // other units, including a routine named after its unit, do not.
     if (auto* sym = scope->lookup(id, binding_limit))
@@ -152,18 +152,28 @@ void Parser::uses() {
         if (it == c.units.end()) {
             auto path = c.unit_paths.find(name);
             String file = path != c.unit_paths.end() ? path->second : c.scanner.find_unit(name, from.path, from.unit_dirs);
-            if (!file.empty()) unit = c.load(file);
-            else {
+            String declared;
+            if (!file.empty()) {
+                // FPC accepts a short import name for an explicitly named source file.
+                // Keep the declared name for self-qualification and object identity.
+                if (path != c.unit_paths.end()) {
+                    StringView base = StringView(file).substr(file.rfind('/') + 1);
+                    declared = fold(base.substr(0, base.rfind('.')));
+                    it = c.units.find(declared);
+                }
+                unit = it != c.units.end() && it->second->path == file ? it->second : c.load(file);
+            } else {
                 name = library_name(name);
                 String source(library_unit(name));
                 if (source.empty()) error(*at, "cannot find unit '" + name + "'");
                 it = c.units.find(name);
                 unit = it != c.units.end() ? it->second : c.load("<" + name + ">", source);
             }
-            if (unit->name != name || unit->program) error(*at, "expected unit '" + name + "' in " + unit->path);
+            if (unit->program || (unit->name != name && (name.size() > 8 || unit->name != declared)))
+                error(*at, "expected unit '" + name + "' in " + unit->path);
         } else unit = it->second;
         if (unit->loading) error(*at, "circular unit interface dependency on '" + name + "'");
-        scope->uses.push_back(unit);
+        scope->uses.push_back({unit, std::move(name)});
         from.dependencies.push_back(unit);
     }
 }

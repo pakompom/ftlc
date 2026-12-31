@@ -560,7 +560,8 @@ struct Scope {
     Type* owner = nullptr;
     StringMap<Symbol*> names;
     Vec<Symbol*> vars;
-    Vec<Module*> uses;
+    struct Import { Module* unit; String name; };
+    Vec<Import> uses;
     struct Helper { Type* type; u32 declared_at; };
     Vec<Helper> helpers;
     Visibility visibility = Visibility::Public;

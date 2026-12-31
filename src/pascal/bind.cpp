@@ -62,7 +62,7 @@ String display_type(const Type* t) {
             consider(s);
             if (qualified) break;
             if (s->owner) consider(s->owner->members);
-            for (auto* unit : s->uses) consider(unit->exports);
+            for (const auto& use : s->uses) consider(use.unit->exports);
         }
     }
     String message = receiver ? "unknown member '" + id->spelling() + "' of '" + display_type(receiver) + "'"
@@ -130,7 +130,7 @@ Symbol* Scope::type(const String& name, usize arity, u32 limit, bool qualified) 
             if (auto* found = visit(s->module->exports->local(name, limit))) return found;
         if (qualified) break;
         for (usize i = s->uses.size(); i; --i)
-            if (auto* found = visit(s->uses[i - 1]->exports->local(name, limit))) return found;
+            if (auto* found = visit(s->uses[i - 1].unit->exports->local(name, limit))) return found;
     }
     return nearest;
 }
@@ -141,8 +141,9 @@ Scope* Scope::unit(const String& name) const {
         Module* m = s->module;
         if (!m->program && s == m->impl && m->name == name) return m->impl;
         if (!m->program && s == m->exports && m->name == name) return m->exports;
-        for (auto* u : s->uses)
-            if (u->name == name || (u->builtin && name.starts_with("system.") && library_name(name) == u->name)) return u->exports;
+        for (const auto& use : s->uses)
+            if (use.name == name || (use.unit->builtin && name.starts_with("system.") && library_name(name) == use.name))
+                return use.unit->exports;
     }
     return nullptr;
 }
@@ -232,7 +233,7 @@ Symbol* Scope::lookup(const String& name, u32 limit, Vec<Symbol*>* candidates, b
         }
         if (qualified) break;
         for (usize i = s->uses.size(); i > 0; --i)
-            if (visit(s->uses[i - 1]->exports->local(name, limit))) return first;
+            if (visit(s->uses[i - 1].unit->exports->local(name, limit))) return first;
     }
     return first;
 }
@@ -260,7 +261,7 @@ Type* Scope::helper(Type* extended, u32 limit) const {
         if (s->module && s == s->module->impl)
             if (Type* t = active(s->module->exports)) return t;
         for (usize i = s->uses.size(); i; --i)
-            if (Type* t = active(s->uses[i-1]->exports)) return t;
+            if (Type* t = active(s->uses[i-1].unit->exports)) return t;
     }
     return nullptr;
 }

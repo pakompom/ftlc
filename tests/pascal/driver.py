@@ -2,7 +2,7 @@ import json
 import os
 import subprocess
 
-from pascal.support import check
+from pascal.support import check, reject
 from separate_support import macos
 
 
@@ -15,6 +15,42 @@ def test_transitive_unit_path(compiler, work):
     }
     for flags in ([], ["--separate"]):
         check(compiler, work, source, "42 41\n", flags=flags, files=files)
+
+
+def test_short_unit_name(compiler, work):
+    source = """
+program Example;
+uses Reader, Short in 'dir/LongNames.pas', Alt in 'dir/LongNames.pas';
+begin WriteLn(Reader.Read, ' ', Short.N, ' ', Alt.Value) end.
+"""
+    files = {
+        "Reader.pas": """
+unit Reader;
+interface
+uses Short;
+function Read: Integer;
+implementation
+function Read: Integer;
+begin Result := Short.Value + 1 end;
+end.
+""",
+        "dir/LongNames.pas": """
+unit LongNames;
+interface
+const N = 41;
+function Value: Integer;
+implementation
+function Value: Integer;
+begin Result := LongNames.N end;
+end.
+""",
+    }
+    check(compiler, work, source, "42 41 41\n", files=files)
+    check(compiler, work, source, "42 41 41\n", files=files, flags=("--separate",))
+    files["dir/LongNames.pas"] = files["dir/LongNames.pas"].replace("N = 41", "N = 6")
+    check(compiler, work, source, "7 6 6\n", files=files, flags=("--separate",))
+    reject(compiler, work, source.replace("Short.N", "LongNames.N"), "unknown identifier 'LongNames'", files=files)
+    reject(compiler, work, source.replace("Alt in", "LongAlias in"), "expected unit 'longalias'", files=files)
 
 
 def test_driver(compiler, work):
