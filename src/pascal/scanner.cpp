@@ -1247,7 +1247,7 @@ struct State {
         String body;
         auto* bytes = path.empty() ? nullptr : source_file(path, body);
         if (!bytes) return fail(at, "cannot read include '" + name + "'");
-        file(path, *bytes, depth + 1);
+        file(arena().make<String>(path), *bytes, depth + 1);
     }
 
     bool module_header() const {
@@ -1361,11 +1361,11 @@ struct State {
             error(at, "unknown message level '" + level + "'");
     }
 
-    // Assign the macro invocation's source location to each expanded token.
-    void expand(const Token& at, const String& text, unsigned depth) {
+    // The replacement can redefine or undefine itself while it is being scanned.
+    void expand(const Token& at, String text, unsigned depth) {
         if (++expansions > 64) error(at, "macro '" + at.spelling() + "' expands without end");
         usize first = tokens.size();
-        file(*at.file, text, depth + 1);
+        file(at.file, text, depth + 1);
         for (usize i = first; i < tokens.size(); ++i) {
             tokens[i].file = at.file;
             tokens[i].line = at.line;
@@ -1588,7 +1588,7 @@ struct State {
                     if (is_directive) directive(at, input.source.substr(start, input.pos - start - 2), 3, depth);
                     return;
                 }
-            } else if (!is_directive && mode.nested_comments && (brace ? c == '{' : c == '(' && input.peek() == '*')) {
+            } else if ((is_directive || mode.nested_comments) && (brace ? c == '{' : c == '(' && input.peek() == '*')) {
                 if (!brace) input.take();
                 ++level;
             }
@@ -1596,8 +1596,8 @@ struct State {
         error(at, is_directive ? "unterminated compiler directive" : "unterminated Pascal comment");
     }
 
-    void file(const String& path, StringView source, unsigned depth) {
-        Input input{scanner.words, arena().make<String>(path), source};
+    void file(const String* path, StringView source, unsigned depth) {
+        Input input{scanner.words, path, source};
         input.lexical = &lexical;
         if (source.starts_with("\xef\xbb\xbf")) input.pos = 3;
         if (!depth) tokens.reserve(source.size() / 4 + 1);
@@ -1684,7 +1684,7 @@ Scanned Scanner::scan(const String& path, StringView builtin) {
     start.file = &path;
     start.line = start.column = 1;
     scan_impl::State state(*this, start, !builtin.empty());
-    state.file(path, source, 0);
+    state.file(arena().make<String>(path), source, 0);
     return std::move(state.result);
 }
 

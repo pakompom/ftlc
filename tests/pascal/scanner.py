@@ -272,6 +272,25 @@ def test_scanner_bad_includes(compiler, work):
            files={"outer.inc": "{$I inner.inc}", "inner.inc": "// comment\r\n  (* open"})
 
 
+def test_macro_directives(compiler, work):
+    source = """
+program MacroDirectives;
+{$mode objfpc}{$macro on}
+{$define Width :=
+  {$ifopt r+} 13 {checked} {$else} 8 {$endif}
+}
+{$define Once := {$undef Once} 32 }
+{$define Change := 5 {$define Change := 9} + 1}
+begin
+  {$R-} Write(Width, ' ');
+  {$R+} Writeln(Width, ' ', Once, ' ', {$ifdef Once} 0 {$else} 1 {$endif});
+  WriteLn(Change, ' ', Change)
+end.
+"""
+    for mode in "objfpc", "delphi":
+        check(compiler, work, source.replace("objfpc", mode), "8 13 32 1\n6 9\n")
+
+
 def test_macros_and_multiline_strings(compiler, work):
     check(compiler, work, """program Lexical;
 {$mode objfpc}{$H+}{$goto on}{$R+,Q-}
