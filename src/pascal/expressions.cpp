@@ -635,12 +635,10 @@ Expr Parser::lookup(At at) {
     }
     Scope* where = scope;
     bool qualified = false;
-    if (is(".") && (name == "system" || c.units.contains(name) || peek(2) == ".") && !scope->lookup(name, binding_limit)) {
-        if (Scope* unit = unit_qualifier(at)) {
-            where = unit;
-            at = ident();
-            qualified = true;
-        }
+    if (Scope* unit = unit_qualifier(at)) {
+        where = unit;
+        at = ident();
+        qualified = true;
     }
     const String& id = at->text();
     if (!qualified) {

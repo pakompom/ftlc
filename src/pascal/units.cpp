@@ -97,7 +97,13 @@ public:
 // Match the longest visible unit prefix. Remaining components may name nested types.
 Scope* Parser::unit_qualifier(At first) {
     if (!is(".")) return nullptr;
-    String name = first->text();
+    const String& id = first->text();
+    if (id != "system" && !c.units.contains(id) && peek(2) != ".") return nullptr;
+    // Local declarations and members shadow a unit. Names imported from
+    // other units, including a routine named after its unit, do not.
+    if (auto* sym = scope->lookup(id, binding_limit))
+        if (sym->scope->owner || sym->scope->module == scope->module) return nullptr;
+    String name = id;
     Scope* unit = name == "system" ? &c.system : scope->unit(name);
     At after = pos + 1;
     for (At q = after; (!end || q < end) && q->kind == TK::Id; q += 2) {

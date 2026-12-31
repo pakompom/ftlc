@@ -1071,6 +1071,45 @@ begin N := Provider.Total; System.WriteLn(N) end.
            "unknown type", files=files)
 
 
+def test_unit_name_collision(compiler, work):
+    source = """
+program Client;
+{$mode objfpc}
+uses Match%s;
+procedure Local;
+var Match: TItem;
+begin
+  Match.Value := 7;
+  WriteLn(Match.Value)
+end;
+var Item: Match.TItem;
+begin
+  Item.Value := Match.Match(2);
+  WriteLn(Item.Value);
+  Local
+end.
+"""
+    files = {"match.pas": """
+unit Match;
+{$mode objfpc}
+interface
+type TItem = record Value: Integer end;
+function Match(X: Integer): Integer;
+implementation
+function Match(X: Integer): Integer;
+begin Result := 40 + X end;
+end.
+""", "other.pas": """
+unit Other;
+interface
+type Match = Integer;
+implementation
+end.
+"""}
+    for imports in ("", ", Other"):
+        check(compiler, work, source % imports, "42\n7\n", files=files)
+
+
 def test_namespaced_unit(compiler, work):
     check(compiler, work, """
 program Client;

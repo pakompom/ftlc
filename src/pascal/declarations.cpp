@@ -46,10 +46,8 @@ static Type* visible_type(Scope* scope, At id, u32 limit, usize arguments = 0, b
 Type* lookup_type(Parser& p) {
     bool explicit_specialize = !p.pos->mode.delphi && p.take("specialize");
     At id = p.ident();
-    Type* t = visible_type(p.scope, id, p.binding_limit, p.generic_arity(), true);
-    if (!t && p.is(".")) {
-        Scope* members = p.unit_qualifier(id);
-        if (!members) error(*id, "unknown unit '" + id->spelling() + "'");
+    Type* t = nullptr;
+    if (Scope* members = p.unit_qualifier(id)) {
         if (p.pos[1].kind == TK::Id) explicit_specialize |= p.take("specialize");
         id = p.ident();
         Symbol* sym = members->type(id->text(), p.generic_arity(), p.binding_limit, true);
@@ -57,6 +55,9 @@ Type* lookup_type(Parser& p) {
             if (sym->type->kind != Kind::Generic) sym->warn_deprecated(id);
             t = sym->type;
         }
+    } else {
+        t = visible_type(p.scope, id, p.binding_limit, p.generic_arity(), true);
+        if (!t && p.is(".")) error(*id, "unknown unit '" + id->spelling() + "'");
     }
     if (t) t = p.specialization(t, id, explicit_specialize);
     while (t && !p.pending_angle && p.take(".")) {
