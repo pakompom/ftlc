@@ -176,7 +176,7 @@ static bool routine_directive(StringView word) {
     static const UnorderedSet<StringView> names = {
         "virtual", "dynamic", "override", "abstract", "static", "overload", "forward", "inline", "noinline", "noreturn",
         "varargs", "external", "message", "cdecl", "stdcall", "register", "pascal", "safecall", "cppdecl", "syscall",
-        "reintroduce", "final", "platform", "deprecated", "experimental", "unimplemented", "library"
+        "reintroduce", "final", "near", "far", "platform", "deprecated", "experimental", "unimplemented", "library"
     };
     return names.contains(word);
 }
@@ -407,7 +407,7 @@ void Parser::routine_header(At keyword, At name, At rest, Type* owner, bool head
             r->external = true;
         } else if (decl::convention(peek()) != Convention::Default) {
             r->convention = decl::convention(next()->text());
-        } else if (take("reintroduce") || take("final") || decl::hint(*this)) {
+        } else if (take("reintroduce") || take("final") || take("near") || take("far") || decl::hint(*this)) {
             // These directives do not change the calling sequence.
         } else {
             if (list) fail("expected a routine directive");

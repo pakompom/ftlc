@@ -573,6 +573,12 @@ static Expr choice(Parser& p, Type* expected) {
     return e;
 }
 
+static Expr address(Parser& p, Type* expected) {
+    Expr e = p.primary(expected);
+    e.address = true;
+    return p.postfix(std::move(e), expected);
+}
+
 } // namespace expr
 
 Symbol* Parser::find_generic(At name, Type* receiver) const {
@@ -653,8 +659,17 @@ Expr Parser::lookup(At at) {
     }
     Vec<Symbol*> candidates;
     Symbol* sym = where->lookup(id, binding_limit, &candidates, qualified);
-    if (!sym && (!qualified || where == &c.system) && builtin_facts(id))
-        sym = c.define(&c.system, nullptr, Role::Intrinsic, b.nothing, id);
+    if (!sym && (!qualified || where == &c.system)) {
+        // Addr takes a designator without calling it. Unlike @, it ignores {$T+}.
+        if (id == "addr") {
+            expect("(");
+            Expr e = expr::address(*this, nullptr);
+            expect(")");
+            e.untyped_address = true;
+            return e;
+        }
+        if (builtin_facts(id)) sym = c.define(&c.system, nullptr, Role::Intrinsic, b.nothing, id);
+    }
     if (!sym) {
         // The receiver type in a with statement may depend on a generic parameter.
         Independent report(c, withs.empty());
@@ -814,11 +829,7 @@ Expr Parser::primary(Type* expected) {
         value.invoked = false;
         return value;
     }
-    if (take("@")) {
-        Expr e = primary(expected);
-        e.address = true;
-        return postfix(std::move(e), expected);
-    }
+    if (take("@")) return expr::address(*this, expected);
     if (take("inherited")) {
         Scope* frame = scope;
         while (frame && !frame->owner) frame = frame->parent;

@@ -270,3 +270,34 @@ type TParse = function(const S: AnsiString; out I: LongInt): Boolean;
 var F: TParse; I: LongInt;
 begin F := @TryStrToInt; if F('42', I) then WriteLn(I) end.
 """, "42\n")
+
+
+def test_addr(compiler, work):
+    check(compiler, work, """
+program Addresses;
+{$mode objfpc}{$T+}
+type TStep = function(X: Integer): Integer;
+var A: array[0..1] of Integer; Step: TStep;
+procedure Pick(P: Pointer); overload;
+begin Write('P') end;
+procedure Pick(P: PInteger); overload;
+begin Write('I') end;
+function Next(X: Integer): Integer; far; forward;
+function Call(X: Integer): Integer; near;
+begin Result := Next(X) end;
+function Next(X: Integer): Integer;
+begin Result := X+1 end;
+procedure Shadow;
+  function Addr(X: Integer): Integer;
+  begin Result := X+2 end;
+begin WriteLn(Addr(8)) end;
+begin
+  A[1] := 40;
+  Pick(@A[1]);
+  Pick(Addr(A[1]));
+  Step := System.Addr(Call);
+  WriteLn(' ', Step(PInteger(Addr(A[1]))^));
+  Shadow
+end.
+""", "IP 41\n10\n")
+    reject(compiler, work, "program Bad; begin WriteLn(Addr(3)) end.", "expected addressable expression")
