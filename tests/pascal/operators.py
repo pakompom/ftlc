@@ -183,6 +183,32 @@ begin WriteLn(A = B) end.
 """, "cannot access strict private member")
 
 
+def test_record_operator_priority(compiler, work):
+    check(compiler, work, """
+program OperatorPriority;
+{$mode objfpc}{$modeswitch advancedrecords}
+type
+  TRec = record
+    N: Integer;
+    class operator * (const A: TRec; K: Single): TRec;
+  end;
+class operator TRec.* (const A: TRec; K: Single): TRec;
+begin Result.N := 1 end;
+operator * (const A: TRec; K: Single): TRec;
+begin Result.N := 2 end;
+operator * (const A: TRec; K: Integer): TRec;
+begin Result.N := 3 end;
+var A, B: TRec;
+begin
+  A.N := 5;
+  B := A * 2.0;
+  WriteLn(B.N);
+  B := A * 2;
+  WriteLn(B.N)
+end.
+""", "1\n3\n")
+
+
 def test_global_record_operators(compiler, work):
     source = """program GlobalOperators;
 {$mode objfpc}
