@@ -349,6 +349,8 @@ const Name = {$i %CurrentRoutine%};
 begin Nested end;
 begin
   WriteLn({$i %DATE%}, ' ', {$i %TIME%});
+  WriteLn({$i %DateYear%} + 1, ' ', {$i %DateMonth%}, ' ', {$i %DateDay%}, ' ',
+          {$i %TimeHour%}, ' ', {$i %TimeMinute%}, ' ', {$i %TimeSecond%});
   WriteLn({$i %currentroutine%}, ' ', Version);
   {$macro on}
   WriteLn(FPC_VERSION, '.', FPC_RELEASE, '.', FPC_PATCH, ' ', FPC_FULLVERSION);
@@ -358,7 +360,8 @@ begin
 end.
 """
     files = {"lib/place.inc": "WriteLn({$i %file%}, ':', {$i %line%})"}
-    for epoch, stamp in (("0", "1970/01/01 00:00:00"), ("12345678", "1970/05/23 21:21:18")):
+    for epoch, stamp in (("0", "1970/01/01 00:00:00\n1971 1 1 0 0 0"),
+                         ("12345678", "1970/05/23 21:21:18\n1971 5 23 21 21 18")):
         with patch.dict("os.environ", SOURCE_DATE_EPOCH=epoch):
             check(compiler, work, source, stamp + "\n$PASCALMAIN 3.3.1\n3.3.1 30301\nNested Run\nplace.inc:1\n",
                   flags=("--separate",), files=files)

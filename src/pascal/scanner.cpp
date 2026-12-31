@@ -1169,7 +1169,16 @@ struct State {
         read_resources(waiting() ? mark(at, Conditional::Resources).resources : result.resources, at, path, *bytes);
     }
 
-    const Lexeme* timestamp(const Token& at, bool date) {
+    bool timestamp(Token& at, StringView symbol) {
+        static constexpr struct { StringView name; const char* format; } fields[] = {
+            {"%date%", "%Y/%m/%d"}, {"%time%", "%H:%M:%S"},
+            {"%dateyear%", "%Y"}, {"%datemonth%", "%m"}, {"%dateday%", "%d"},
+            {"%timehour%", "%H"}, {"%timeminute%", "%M"}, {"%timesecond%", "%S"},
+        };
+        const char* format = nullptr;
+        for (auto& field : fields)
+            if (symbol == field.name) { format = field.format; break; }
+        if (!format) return false;
         std::time_t when = scanner.build_time;
         std::tm parts;
         // The driver includes SOURCE_DATE_EPOCH in its command key.
@@ -1184,8 +1193,12 @@ struct State {
             localtime_r(&when, &parts);
         }
         char buf[16];
-        std::strftime(buf, sizeof buf, date ? "%Y/%m/%d" : "%H:%M:%S", &parts);
-        return scanner.words.literal(buf);
+        std::strftime(buf, sizeof buf, format, &parts);
+        // Individual fields expand to decimal integers. DATE and TIME expand to text.
+        bool numeric = symbol != "%date%" && symbol != "%time%";
+        if (numeric) at.kind = TK::Integer;
+        at.word = scanner.words.literal(numeric && buf[0] == '0' ? buf + 1 : buf);
+        return true;
     }
 
     void include(Token at, const String& name, unsigned depth) {
@@ -1198,14 +1211,13 @@ struct State {
             else if (symbol == "%fpcversion%")
                 at.word = scanner.words.literal(std::to_string(fpc_version) + "." + std::to_string(fpc_release) +
                                                 "." + std::to_string(fpc_patch));
-            else if (symbol == "%date%" || symbol == "%time%") at.word = timestamp(at, symbol == "%date%");
             else if (symbol == "%currentroutine%") {
                 at.kind = TK::RoutineName;
                 at.word = scanner.words.literal(symbol);
             } else if (symbol == "%file%")
                 at.word = scanner.words.literal(StringView(*at.file).substr(at.file->rfind('/') + 1));
             else if (symbol == "%line%") at.word = scanner.words.literal(std::to_string(at.line));
-            else {
+            else if (!timestamp(at, symbol)) {
                 String key = symbol.substr(1, symbol.size() - 2);
                 for (char& ch : key)
                     if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
