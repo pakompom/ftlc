@@ -602,7 +602,6 @@ static Expr address(Parser& p, Type* expected) {
 } // namespace expr
 
 Symbol* Parser::find_generic(At name, Type* receiver) const {
-    if (!c.generic_routines) return nullptr;
     String key = generic_name(name->text());
     return receiver ? scope->visible_member(receiver, key) : scope->lookup(key, binding_limit);
 }
@@ -637,7 +636,7 @@ Expr Parser::generic_member(const Expr* base, Symbol* found, At at) {
 
 Expr Parser::lookup(At at, Designator context) {
     const String& name = at->text();
-    if (c.generic_routines && !is(".")) {
+    if (at->word->folded->generic_routine && !is(".")) {
         auto* found = find_generic(at);
         // A local generic takes precedence over a non-generic System routine.
         auto deducible = [&] {
@@ -734,7 +733,7 @@ Expr Parser::field(Expr base, At name, bool type_query) {
     }
     if (base.type->kind == Kind::Pointer && name->mode.auto_deref && !base.untyped_address)
         base = expr::dereference(*this, base);
-    if (c.generic_routines) {
+    if (name->word->folded->generic_routine) {
         auto* found = find_generic(name, base.type);
         if (found && (generic_arity(true) || (name->mode.implicit_generics && is("(") && !scope->member(base.type, name->text(), binding_limit))))
             return generic_member(&base, found, name);

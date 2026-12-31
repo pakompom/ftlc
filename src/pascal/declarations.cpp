@@ -145,7 +145,7 @@ static void end_type(Parser& p, Symbol* binding) {
 }
 
 Generic* new_generic(Parser& p, At id, Vec<Generic::Parameter> parameters, bool routine) {
-    p.c.generic_routines |= routine;
+    if (routine) id->word->folded->generic_routine = true;
     p.c.generics.push_back(std::make_unique<Generic>());
     Generic* g = p.c.generics.back().get();
     g->at = id;

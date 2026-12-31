@@ -51,7 +51,8 @@ struct Lexeme {
     const Lexeme* folded = this; // one entry for all spellings of an identifier
     mutable u32 mentioned = 0; // last query that found it, see Groups::visible
     static constexpr int record = 2;
-    int nesting = 0; // 1 opens a block of statements, -1 closes one
+    mutable bool generic_routine = false; // at least one declaration with this folded name
+    i8 nesting = 0; // 1 opens a block of statements, -1 closes one
     const Lexeme* next = nullptr;
     StringView bytes() const { return spelling.empty() ? text : spelling; }
 };

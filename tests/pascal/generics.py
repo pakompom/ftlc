@@ -524,9 +524,9 @@ generic function TBox.Conv<U>(X: U): U;
 begin Result := X end;
 var B: TOB;
 begin
-  WriteLn(specialize Max<Integer>(3, 4), Max(7, 6));
+  WriteLn(specialize Max<Integer>(3, 4), MAX(7, 6));
   specialize Show<string>('s'); Show(True);
-  B := TOB.Create; WriteLn(B.specialize Conv<Integer>(8)); B.Free
+  B := TOB.Create; WriteLn(B.specialize conv<Integer>(8)); B.Free
 end.
 """
     for flags in ((), ("--separate",)):

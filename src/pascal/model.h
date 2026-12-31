@@ -670,7 +670,6 @@ struct Compiler : Context {
     usize prepared_types = 0;
     Vec<Unique<Symbol>> symbols;
     u32 declaration_order = 0;
-    bool generic_routines = false; // skip generic lookup when false
     UnorderedSet<String> scalar_operators; // operators declared without record or array operands
     bool frozen_order = false; // replaying a generic at its original position
     bool trial = false; // specializing an unused generic only to check it
