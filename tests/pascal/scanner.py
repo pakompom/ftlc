@@ -490,3 +490,21 @@ begin
   {$endif}
 end.
 """, "ok\n")
+
+
+def test_rtti_selection(compiler, work):
+    source = """
+program Selection;
+{$mode objfpc}{$push}
+{$RTTI EXPLICIT FIELDS(DefaultFieldRttiVisibility) PROPERTIES([vcPublic])}
+uses TypInfo;
+type TBox = class
+  Value: Integer;
+  property P: Integer read Value;
+end;
+{$pop}{$RTTI INHERIT}
+begin WriteLn(GetPropInfo(TBox, 'P') = nil) end.
+"""
+    check(compiler, work, source, "TRUE\n")
+    reject(compiler, work, source.replace("vcPublic", "notVisibility"), "expected a visibility class")
+    reject(compiler, work, source.replace("INHERIT", "EXPLICIT"), "requires a member selection")

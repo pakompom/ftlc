@@ -1297,7 +1297,6 @@ struct State {
         else error(at, "unknown line ending '" + arg + "'");
     }
 
-    // Validate the directive only. Extended RTTI requires the unsupported RTTI unit.
     void rtti(const Token& at, Token first, StringView value) {
         Input input{scanner.words, at.file, value, 0, first.line, first.column};
         Token next;
@@ -1315,22 +1314,33 @@ struct State {
             if (!accept(word)) error(next.kind == TK::End ? at : next, "expected '" + String(word) + "' in $RTTI");
         };
         read();
-        if (!accept("inherit")) expect("explicit");
-        while (accept("methods") || accept("properties") || accept("fields")) {
+        mode.inherit_rtti = accept("inherit");
+        if (!mode.inherit_rtti) expect("explicit");
+        mode.rtti = 0;
+        bool options = false;
+        while (next.text() == "methods" || next.text() == "properties" || next.text() == "fields") {
+            options = true;
+            String group = next.text();
+            read();
             expect("(");
             bool list = accept("[");
+            unsigned mask = 0;
             do {
                 if (list && next.text() == "]") break;
-                const String& word = next.text();
-                bool known = list ? word == "vcprivate" || word == "vcprotected" || word == "vcpublic" || word == "vcpublished"
-                                  : word.starts_with("defaultmethodrttivisibility") || word.starts_with("defaultfieldrttivisibility") ||
-                                    word.starts_with("defaultpropertyrttivisibility");
-                if (!known) error(next, "expected a visibility class in $RTTI");
-                read();
+                if (list && accept("vcprivate")) mask |= 1;
+                else if (list && accept("vcprotected")) mask |= 2;
+                else if (list && accept("vcpublic")) mask |= 4;
+                else if (list && accept("vcpublished")) mask |= 8;
+                else if (!list && accept("defaultfieldrttivisibility")) mask |= 15;
+                else if (!list && (accept("defaultpropertyrttivisibility") || accept("defaultmethodrttivisibility"))) mask |= 12;
+                else error(next, "expected a visibility class in $RTTI");
             } while (accept(","));
             if (list) expect("]");
             expect(")");
+            if (group == "fields") mode.rtti |= mask;
+            if (group == "properties") mode.rtti |= mask << 4;
         }
+        if (!options && !mode.inherit_rtti) error(at, "$RTTI EXPLICIT requires a member selection");
         if (next.kind != TK::End) error(next, "unexpected text in $RTTI");
     }
 

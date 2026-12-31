@@ -26,9 +26,11 @@ struct Mode {
     bool raw_interfaces : 1 = false; // $INTERFACES CORBA
     bool pointer_to_procvar : 1 = true, duplicate_locals : 1 = true, repeat_forward : 1 = false;
     bool nested_comments : 1 = false, classic_procvars : 1 = true, objective_c : 1 = false, var_string_checks : 1 = true;
-    u8 alignment = 8;
-    u8 enum_size : 3 = 1, pack_set : 4 = 1;
     bool unicode_strings : 1 = false;
+    bool inherit_rtti : 1 = true;
+    u8 pack_set : 4 = 1;
+    u8 alignment : 5 = 8, enum_size : 3 = 1;
+    u8 rtti = 0; // field visibility in the low nibble, properties in the high nibble
 
     u64 key() const {
         u64 bits = 0;
@@ -38,9 +40,9 @@ struct Mode {
                        implicit_generics, anonymous, references, nested_procvars, array_operators,
                        inlining, stack_frames, published, c_operators, excess_precision, raw_interfaces,
                        pointer_to_procvar, duplicate_locals, repeat_forward, nested_comments, implicit_result, classic_procvars,
-                       var_string_checks})
+                       var_string_checks, inherit_rtti})
             bits = bits * 2 + b;
-        return ((bits << 16) + (alignment << 8) + (enum_size << 4) + pack_set) * 0x9e3779b97f4a7c15;
+        return ((bits << 20) + (rtti << 12) + (alignment << 7) + (enum_size << 4) + pack_set) * 0x9e3779b97f4a7c15;
     }
 };
 
@@ -80,10 +82,10 @@ enum class TK : u8 { End, Id, Integer, Real, Text, Symbol, Directive, RoutineNam
 struct Token {
     const Lexeme* word = &end_word;
     const String* file = nullptr;
-    u32 line = 0, column = 0;
-    Mode mode;
+    u32 line = 0, column : 24 = 0;
     TK kind : 4 = TK::End;
     bool escaped : 1 = false, wide_text : 1 = false;
+    Mode mode;
 
     const String& text() const { return word->text; }
     const String& spelling() const { return word->spelling; }
