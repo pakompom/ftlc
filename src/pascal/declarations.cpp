@@ -340,6 +340,9 @@ static Type* enumeration(Parser& p, At id) {
     Scope* enclosing = p.scope;
     Scope* members = p.c.scope(enclosing);
     if (start->mode.scoped_enums) p.scope = members;
+    // Unscoped enumerators belong to the enclosing block, even for nested types.
+    Scope* names = p.scope;
+    while (names->members()) names = names->parent;
     Vec<Symbol*> entries;
     i64 value = 0, lo = INT64_MAX, hi = INT64_MIN;
     do {
@@ -347,8 +350,8 @@ static Type* enumeration(Parser& p, At id) {
         if (p.take("=") || p.take(":=")) value = p.ordinal();
         // Bind ordinals immediately for use by later entries. Select storage
         // after determining the full range.
-        Symbol* sym = p.c.define(p.scope, item, Role::Const, p.b.i64);
-        if (p.scope != members) members->names[item->text()] = sym;
+        Symbol* sym = p.c.define(names, item, Role::Const, p.b.i64);
+        if (names != members) members->names[item->text()] = sym;
         sym->value = std::make_unique<Stored>(ordinal_value(p.b.i64, value, false));
         entries.push_back(sym);
         lo = min(lo, value);

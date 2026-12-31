@@ -1337,3 +1337,28 @@ end.
 """
     check(compiler, work, source, "7 3\n43 2\n")
     check(compiler, work, source.replace("mode delphi", "mode objfpc"), "2 1\n2 1\n")
+
+
+def test_nested_enum_scope(compiler, work):
+    unit = """
+unit Chart;
+{$mode objfpc}
+interface
+type TChart = class
+  public
+    type TColor = (clBlue = 3, clRed);
+    type TColors = set of TColor;
+end;
+implementation
+end.
+"""
+    check(compiler, work, """
+{$mode objfpc}
+uses Chart;
+var S: TChart.TColors;
+begin
+  S := [];
+  Include(S, clBlue);
+  WriteLn(Ord(Chart.clRed), ' ', TChart.TColor.clBlue in S)
+end.
+""", "4 TRUE\n", files={"chart.pas": unit})
