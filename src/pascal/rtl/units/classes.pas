@@ -126,6 +126,83 @@ type
   end;
   {$pop}
   TPersistentClass = class of TPersistent;
+  TCollection = class;
+  TCollectionItem = class(TPersistent)
+  private
+    FCollection: TCollection;
+    FID: Integer;
+    function GetIndex: Integer;
+  protected
+    function GetOwner: TPersistent; override;
+    procedure SetCollection(Value: TCollection); virtual;
+    procedure SetIndex(Value: Integer); virtual;
+    function GetDisplayName: string; virtual;
+    procedure SetDisplayName(const Value: string); virtual;
+    procedure Changed(AllItems: Boolean);
+  public
+    constructor Create(ACollection: TCollection); virtual;
+    destructor Destroy; override;
+    function GetNamePath: string; override;
+    property ID: Integer read FID;
+    property Collection: TCollection read FCollection write SetCollection;
+    property Index: Integer read GetIndex write SetIndex;
+    property DisplayName: string read GetDisplayName write SetDisplayName;
+  end;
+  TCollectionItemClass = class of TCollectionItem;
+  TCollectionNotification = (cnAdded, cnExtracting, cnDeleting);
+  TCollectionEnumerator = class
+  private
+    FItems: TCollection;
+    FIndex: Integer;
+  public
+    constructor Create(ACollection: TCollection);
+    function MoveNext: Boolean;
+    function GetCurrent: TCollectionItem;
+    property Current: TCollectionItem read GetCurrent;
+  end;
+  TCollection = class(TPersistent)
+  private
+    FItems: TFPList;
+    FItemClass: TCollectionItemClass;
+    FNextID, FUpdateCount: Integer;
+    procedure FreeItems;
+    function GetCount: Integer;
+  protected
+    function GetItem(Index: Integer): TCollectionItem;
+    procedure SetItem(Index: Integer; Value: TCollectionItem);
+    procedure SetItemName(Item: TCollectionItem); virtual;
+    procedure Notify(Item: TCollectionItem; Action: TCollectionNotification); virtual;
+    procedure Update(Item: TCollectionItem); virtual;
+    procedure Changed;
+    property UpdateCount: Integer read FUpdateCount;
+  public
+    constructor Create(AItemClass: TCollectionItemClass);
+    destructor Destroy; override;
+    function Owner: TPersistent;
+    function GetNamePath: string; override;
+    function GetEnumerator: TCollectionEnumerator;
+    function Add: TCollectionItem;
+    function Insert(Index: Integer): TCollectionItem;
+    function FindItemID(ID: Integer): TCollectionItem;
+    procedure Assign(Source: TPersistent); override;
+    procedure BeginUpdate; virtual;
+    procedure EndUpdate; virtual;
+    procedure Exchange(const Index1,Index2: Integer);
+    procedure Move(const Index1,Index2: Integer);
+    procedure Delete(Index: Integer);
+    procedure Clear;
+    property Count: Integer read GetCount;
+    property ItemClass: TCollectionItemClass read FItemClass;
+    property Items[Index: Integer]: TCollectionItem read GetItem write SetItem;
+  end;
+  TOwnedCollection = class(TCollection)
+  private
+    FOwner: TPersistent;
+  protected
+    function GetOwner: TPersistent; override;
+  public
+    constructor Create(AOwner: TPersistent; AItemClass: TCollectionItemClass);
+  end;
   TRecall = class(TObject)
   private
     FStorage, FReference: TPersistent;
@@ -811,6 +888,173 @@ begin
     if Prefix <> '' then Result := Prefix + '.' + Result
   end
 end;
+constructor TCollectionItem.Create(ACollection: TCollection);
+begin
+  inherited Create;
+  SetCollection(ACollection)
+end;
+destructor TCollectionItem.Destroy;
+begin
+  SetCollection(nil);
+  inherited Destroy
+end;
+function TCollectionItem.GetOwner: TPersistent;
+begin Result := FCollection end;
+procedure TCollectionItem.SetCollection(Value: TCollection);
+var Old: TCollection;
+begin
+  Old := FCollection;
+  if Value = Old then Exit;
+  if Old <> nil then begin
+    Old.Notify(Self,cnExtracting);
+    if Old.FItems.Last = Self then Old.FItems.Delete(Old.Count-1)
+    else Old.FItems.Remove(Self);
+    FCollection := nil;
+    Old.Changed
+  end;
+  if (Value = nil) or not InheritsFrom(Value.ItemClass) then Exit;
+  Value.FItems.Add(Self);
+  FCollection := Value;
+  FID := Value.FNextID;
+  Inc(Value.FNextID);
+  Value.SetItemName(Self);
+  Value.Notify(Self,cnAdded);
+  Value.Changed
+end;
+function TCollectionItem.GetIndex: Integer;
+begin
+  if FCollection = nil then Exit(-1);
+  Result := FCollection.FItems.IndexOf(Self)
+end;
+procedure TCollectionItem.SetIndex(Value: Integer);
+begin
+  if FCollection <> nil then FCollection.Move(Index,Value)
+end;
+function TCollectionItem.GetNamePath: string;
+begin
+  if FCollection = nil then Exit(ClassName);
+  Result := FCollection.GetNamePath + '[' + IntToStr(Index) + ']'
+end;
+function TCollectionItem.GetDisplayName: string;
+begin Result := ClassName end;
+procedure TCollectionItem.SetDisplayName(const Value: string);
+begin Changed(False) end;
+procedure TCollectionItem.Changed(AllItems: Boolean);
+begin
+  if (FCollection = nil) or (FCollection.UpdateCount <> 0) then Exit;
+  if AllItems then FCollection.Update(nil) else FCollection.Update(Self)
+end;
+constructor TCollectionEnumerator.Create(ACollection: TCollection);
+begin
+  inherited Create;
+  FItems := ACollection;
+  FIndex := -1
+end;
+function TCollectionEnumerator.MoveNext: Boolean;
+begin Inc(FIndex); Result := FIndex < FItems.Count end;
+function TCollectionEnumerator.GetCurrent: TCollectionItem;
+begin Result := FItems.Items[FIndex] end;
+constructor TCollection.Create(AItemClass: TCollectionItemClass);
+begin
+  inherited Create;
+  FItemClass := AItemClass;
+  FItems := TFPList.Create
+end;
+destructor TCollection.Destroy;
+begin
+  if FItems <> nil then begin
+    Inc(FUpdateCount);
+    FreeItems;
+    FItems.Free
+  end;
+  inherited Destroy
+end;
+function TCollection.Owner: TPersistent;
+begin Result := GetOwner end;
+function TCollection.GetNamePath: string;
+begin Result := ClassName end;
+function TCollection.GetCount: Integer;
+begin Result := FItems.Count end;
+function TCollection.GetItem(Index: Integer): TCollectionItem;
+begin Result := TCollectionItem(FItems[Index]) end;
+procedure TCollection.SetItem(Index: Integer; Value: TCollectionItem);
+begin GetItem(Index).Assign(Value) end;
+function TCollection.GetEnumerator: TCollectionEnumerator;
+begin Result := TCollectionEnumerator.Create(Self) end;
+function TCollection.Add: TCollectionItem;
+begin Result := FItemClass.Create(Self) end;
+function TCollection.Insert(Index: Integer): TCollectionItem;
+begin Result := Add; Result.Index := Index end;
+function TCollection.FindItemID(ID: Integer): TCollectionItem;
+var I: Integer;
+begin
+  for I := 0 to Count-1 do begin
+    Result := GetItem(I);
+    if Result.ID = ID then Exit
+  end;
+  Result := nil
+end;
+procedure TCollection.BeginUpdate;
+begin Inc(FUpdateCount) end;
+procedure TCollection.EndUpdate;
+begin
+  if FUpdateCount > 0 then Dec(FUpdateCount);
+  Changed
+end;
+procedure TCollection.Changed;
+begin if FUpdateCount = 0 then Update(nil) end;
+procedure TCollection.SetItemName(Item: TCollectionItem);
+begin end;
+procedure TCollection.Notify(Item: TCollectionItem; Action: TCollectionNotification);
+begin end;
+procedure TCollection.Update(Item: TCollectionItem);
+begin end;
+procedure TCollection.Assign(Source: TPersistent);
+var I: Integer;
+begin
+  if not (Source is TCollection) then begin inherited Assign(Source); Exit end;
+  BeginUpdate;
+  try
+    Clear;
+    for I := 0 to TCollection(Source).Count-1 do Add.Assign(TCollection(Source).Items[I])
+  finally
+    EndUpdate
+  end
+end;
+procedure TCollection.Exchange(const Index1,Index2: Integer);
+begin FItems.Exchange(Index1,Index2) end;
+procedure TCollection.Move(const Index1,Index2: Integer);
+begin
+  if Index1 = Index2 then Exit;
+  FItems.Move(Index1,Index2);
+  Changed
+end;
+procedure TCollection.Delete(Index: Integer);
+var Item: TCollectionItem;
+begin
+  Item := GetItem(Index);
+  Notify(Item,cnDeleting);
+  Item.Free
+end;
+procedure TCollection.FreeItems;
+begin while Count > 0 do TCollectionItem(FItems.Last).Free end;
+procedure TCollection.Clear;
+begin
+  if Count = 0 then Exit;
+  BeginUpdate;
+  try
+    FreeItems
+  finally
+    EndUpdate
+  end
+end;
+constructor TOwnedCollection.Create(AOwner: TPersistent; AItemClass: TCollectionItemClass);
+begin
+  inherited Create(AItemClass);
+  FOwner := AOwner
+end;
+function TOwnedCollection.GetOwner: TPersistent;
+begin Result := FOwner end;
 constructor TRecall.Create(AStorage,AReference: TPersistent);
 begin
   inherited Create;

@@ -45,6 +45,60 @@ begin P := TPersistent.Create; P.{member} end.
 """, "cannot access protected member")
 
 
+def test_collection_items(compiler, work):
+    for flags in ((), ("--separate",)):
+        check(compiler, work, """
+program Collections;
+{$mode objfpc}{$H+}
+uses Classes;
+type
+  TEntry = class(TCollectionItem)
+  public
+    Value: Integer;
+    procedure Assign(Source: TPersistent); override;
+  end;
+  TEntries = class(TCollection)
+  public
+    Updates, Added, Removed, Deleted: Integer;
+    procedure Update(Item: TCollectionItem); override;
+    procedure Notify(Item: TCollectionItem; Action: TCollectionNotification); override;
+  end;
+procedure TEntry.Assign(Source: TPersistent);
+begin Value := TEntry(Source).Value end;
+procedure TEntries.Update(Item: TCollectionItem);
+begin Inc(Updates) end;
+procedure TEntries.Notify(Item: TCollectionItem; Action: TCollectionNotification);
+begin
+  case Action of
+    cnAdded: Inc(Added);
+    cnExtracting: Inc(Removed);
+    cnDeleting: Inc(Deleted)
+  end
+end;
+var A: TEntries; B: TOwnedCollection; E: TCollectionItem;
+begin
+  A := TEntries.Create(TEntry);
+  B := TOwnedCollection.Create(A,TEntry);
+  A.BeginUpdate;
+  TEntry(A.Add).Value := 42;
+  TEntry(A.Insert(0)).Value := 5;
+  A.EndUpdate;
+  WriteLn(A.Updates, ' ', A.Added, ' ', A.FindItemID(0).Index);
+  B.Assign(A);
+  A.Items[1] := A.Items[0];
+  E := A.Items[1];
+  E.Collection := B;
+  E.Index := 0;
+  WriteLn(B.Owner = A, ' ', E.ID, ' ', E.GetNamePath);
+  for E in B do WriteLn(TEntry(E).Value);
+  A.Delete(0);
+  WriteLn(A.Add.ID, ' ', A.Removed, ' ', A.Deleted, ' ', A.Updates);
+  B.Free;
+  A.Free
+end.
+""", "1 2 1\nTRUE 2 TOwnedCollection[0]\n5\n5\n42\n2 2 1 4\n", flags=flags)
+
+
 def test_persistent_recall(compiler, work):
     check(compiler, work, """
 program Recall;
