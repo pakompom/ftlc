@@ -57,6 +57,30 @@ end.
 """, "1251 192\n65001 2 208 144\n1251 1 192\n1251 192 1251 1040 1251\n", files={"А/marker": ""})
 
 
+def test_search_directory(compiler, work):
+    # The fixture directory's UTF-8 bytes C2 A9 are also a valid CP1252 path.
+    source = """
+program SearchDirectory;
+{$mode objfpc}{$H+}
+uses cwstring, SysUtils;
+var F: TUnicodeSearchRec; Pattern: UnicodeString; Size: Int64;
+begin
+  SetMultiByteFileSystemCodePage(1252);
+  Pattern := WideChar($C2) + WideChar($A9) + '/*.txt';
+  if FindFirst(Pattern,faAnyFile,F) <> 0 then Halt(1);
+  ChDir('other');
+  repeat
+    Inc(Size,F.Size)
+  until FindNext(F) <> 0;
+  FindClose(F);
+  WriteLn(Size)
+end.
+"""
+    for flags in [(), ("--separate",)]:
+        check(compiler, work, source, "5\n", flags=flags,
+              files={"©/a.txt": "12", "©/b.txt": "345", "other/marker": ""})
+
+
 def test_archive_metadata(compiler, work):
     check(compiler, work, """
 program ArchiveMetadata;

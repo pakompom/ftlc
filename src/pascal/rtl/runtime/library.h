@@ -482,24 +482,24 @@ PS_RTL int ps_file_set_handle_date(int fd, int64_t age) {
     return futimens(fd,times) ? errno : 0;
 }
 enum { ps_fa_readonly = 1, ps_fa_hidden = 2, ps_fa_directory = 16, ps_fa_archive = 32, ps_fa_symlink = 1024 };
-PS_LOCAL int ps_attributes(const PsStr& file, const PsStr& path, const struct stat& st) {
+PS_LOCAL int ps_attributes(int dir, const char* path, const struct stat& st) {
+    const char* slash = dir == AT_FDCWD ? strrchr(path,'/') : nullptr;
+    const char* file = slash ? slash + 1 : path;
     int attrs = ps_fa_archive;
-    if (file[0]=='.' && file!=PsStr(".") && file!=PsStr("..")) attrs |= ps_fa_hidden;
+    if (file[0]=='.' && strcmp(file,".") && strcmp(file,"..")) attrs |= ps_fa_hidden;
     if (!(st.st_mode & 0222)) attrs |= ps_fa_readonly;
     if (S_ISLNK(st.st_mode)) {
         // Preserve the link's timestamp and size even for directory links.
         struct stat target;
         attrs |= ps_fa_symlink;
-        if (!stat(path.data(),&target) && S_ISDIR(target.st_mode)) attrs |= ps_fa_directory;
+        if (!fstatat(dir,path,&target,0) && S_ISDIR(target.st_mode)) attrs |= ps_fa_directory;
     } else if (S_ISDIR(st.st_mode)) attrs |= ps_fa_directory;
     return attrs;
 }
 PS_RTL int ps_file_attributes(const PsStr& path) {
     struct stat s;
     if (lstat(path.data(),&s)<0) return -1;
-    intptr_t i=path.size();
-    while (i>0 && path[i-1]!='/') --i;
-    return ps_attributes(ps_copy(path,i+1),path,s);
+    return ps_attributes(AT_FDCWD,path.data(),s);
 }
 PS_RTL bool ps_create_dir(const PsStr& path) { return mkdir(path.data(),0777)==0; }
 PS_RTL bool ps_remove_dir(const PsStr& path) { return rmdir(path.data())==0; }
@@ -557,7 +557,7 @@ PS_RTL PsStr ps_expand_file_name_at(const PsStr& p,const PsStr& base) {
 
 struct PsSearch {
     DIR* dir;
-    PsStr directory, mask;
+    PsStr mask;
     int include;
 };
 PS_RTL void* ps_find_open(const PsStr& path,int attr) {
@@ -566,22 +566,22 @@ PS_RTL void* ps_find_open(const PsStr& path,int attr) {
     PsStr directory=ps_copy(path,1,i);
     DIR* dir=opendir(i ? directory.data() : ".");
     if (!dir) return nullptr;
-    return new PsSearch{dir,directory,ps_copy(path,i+1),attr};
+    return new PsSearch{dir,ps_copy(path,i+1),attr};
 }
 PS_RTL int ps_find_next(void* ctx,PsStr& name,int32_t& attr,int64_t& size,int64_t& modified) {
     auto* search=(PsSearch*)ctx;
     if (!search) return -1;
+    int dir = dirfd(search->dir);
+    int flags = search->include & ps_fa_symlink ? AT_SYMLINK_NOFOLLOW : 0;
     while (auto* e=readdir(search->dir)) {
         if (fnmatch(search->mask.data(),e->d_name,0)) continue;
-        PsStr file(e->d_name);
         struct stat st;
-        PsStr path = search->directory + file;
-        if ((search->include & ps_fa_symlink ? lstat(path.data(),&st) : stat(path.data(),&st)) < 0) continue;
-        attr=ps_attributes(file,path,st);
+        if (fstatat(dir,e->d_name,&st,flags) < 0) continue;
+        attr=ps_attributes(dir,e->d_name,st);
         if (attr & ~search->include & (ps_fa_directory|ps_fa_hidden)) continue;
         size=st.st_size;
         modified=st.st_mtime;
-        name=file;
+        name=PsStr(e->d_name);
         return 0;
     }
     return -1;
