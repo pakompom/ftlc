@@ -194,3 +194,24 @@ begin
   FpClose(Fd)
 end.
 """, "3 1 1\n4 data\n", files={"data": "xyz"})
+
+
+def test_unix_fdset(compiler, work):
+    check(compiler, work, """
+program NetworkOrder;
+uses Sockets, BaseUnix;
+var Fds: TFDSet; I: Integer;
+begin
+  if FpFD_ZERO(Fds) <> 0 then Halt(1);
+  for I := 0 to 1023 do
+    if I mod 3 = 0 then
+      if FpFD_SET(I, Fds) <> 0 then Halt(2);
+  for I := 0 to 1023 do
+    if FpFD_ISSET(I, Fds) <> Ord(I mod 3 = 0) then Halt(3);
+  if FpFD_CLR(1023, Fds) <> 0 then Halt(4);
+  if FpFD_ISSET(1023, Fds) <> 0 then Halt(5);
+  WriteLn(SizeOf(Fds), ' ', FpFD_SET(-1, Fds), ' ', FpFD_CLR(1024, Fds), ' ', FpFD_ISSET(1024, Fds));
+  WriteLn(HToNS($1234), ' ', NToHL($12345678));
+  WriteLn(NToHS(HToNS($ABCD)), ' ', HToNL(NToHL($ABCD1234)))
+end.
+""", "128 -1 -1 -1\n13330 2018915346\n43981 2882343476\n")

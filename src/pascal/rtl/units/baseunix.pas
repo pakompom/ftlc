@@ -12,7 +12,18 @@ const
   {$ENDIF}
   SEEK_SET = 0; SEEK_CUR = 1; SEEK_END = 2;
   S_IFMT = &170000; S_IFREG = &100000; S_IFDIR = &40000; S_IFLNK = &120000;
+  FD_MAXFDSET = 1024;
 type
+  {$IFDEF DARWIN}
+  TFDSetEl = Cardinal;
+  {$ELSE}
+  TFDSetEl = PtrUInt;
+  {$ENDIF}
+const
+  BitsInWord = SizeOf(TFDSetEl) * 8;
+type
+  TFDSet = array[0..FD_MAXFDSET div BitsInWord - 1] of TFDSetEl;
+  PFDSet = ^TFDSet;
   TMode = UnixType.mode_t;
   Stat = record
     {$IFDEF DARWIN}
@@ -82,7 +93,43 @@ function FpS_ISDIR(Mode: TMode): Boolean; inline;
 function FpS_ISLNK(Mode: TMode): Boolean; inline;
 function FpReadLink(Name, Buffer: PAnsiChar; Count: PtrUInt): Integer; overload; external name 'ps_fp_readlink';
 function FpReadLink(const Name: RawByteString): RawByteString; overload;
+function FpFD_ZERO(out Fds: TFDSet): Integer; inline;
+function FpFDFillSet(var Fds: TFDSet): Integer; inline;
+function FpFD_SET(Fd: Integer; var Fds: TFDSet): Integer; inline;
+function FpFD_CLR(Fd: Integer; var Fds: TFDSet): Integer; inline;
+function FpFD_ISSET(Fd: Integer; const Fds: TFDSet): Integer; inline;
 implementation
+function FpFD_ZERO(out Fds: TFDSet): Integer;
+begin
+  FillChar(Fds, SizeOf(Fds), 0);
+  Result := 0
+end;
+function FpFDFillSet(var Fds: TFDSet): Integer;
+begin
+  FillChar(Fds, SizeOf(Fds), $FF);
+  Result := 0
+end;
+function FpFD_SET(Fd: Integer; var Fds: TFDSet): Integer;
+var I: Integer;
+begin
+  if Cardinal(Fd) >= FD_MAXFDSET then Exit(-1);
+  I := Fd div BitsInWord;
+  Fds[I] := Fds[I] or (TFDSetEl(1) shl (Fd mod BitsInWord));
+  Result := 0
+end;
+function FpFD_CLR(Fd: Integer; var Fds: TFDSet): Integer;
+var I: Integer;
+begin
+  if Cardinal(Fd) >= FD_MAXFDSET then Exit(-1);
+  I := Fd div BitsInWord;
+  Fds[I] := Fds[I] and not (TFDSetEl(1) shl (Fd mod BitsInWord));
+  Result := 0
+end;
+function FpFD_ISSET(Fd: Integer; const Fds: TFDSet): Integer;
+begin
+  if Cardinal(Fd) >= FD_MAXFDSET then Exit(-1);
+  Result := (Fds[Fd div BitsInWord] shr (Fd mod BitsInWord)) and 1
+end;
 function FpS_ISREG(Mode: TMode): Boolean; begin Result := Mode and S_IFMT = S_IFREG end;
 function FpS_ISDIR(Mode: TMode): Boolean; begin Result := Mode and S_IFMT = S_IFDIR end;
 function FpS_ISLNK(Mode: TMode): Boolean; begin Result := Mode and S_IFMT = S_IFLNK end;
