@@ -27,7 +27,8 @@ static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& funct
         units.push_back(m);
     }
     if (units.empty()) return 1;
-    usize count = min(units.size(), max(usize{4}, (total + 511) / 512));
+    constexpr usize min_groups = 4;
+    usize count = min(units.size(), max(min_groups, (total + 511) / 512));
     Vec<usize> load(count);
     std::stable_sort(units.begin(), units.end(), [&](Module* a, Module* b) { return sizes[a] > sizes[b]; });
     for (auto* m : units) {
@@ -35,6 +36,11 @@ static usize assign_groups(const Vec<Module*>& order, const Vec<Routine*>& funct
         m->group = 1 + usize(lightest - load.data());
         *lightest += sizes[m];
     }
+    // Once there is enough work for a full set of groups, let edits to the
+    // program body reuse the runtime, class tables and global storage.
+    if (count >= min_groups)
+        for (auto* m : order)
+            if (m->program) m->group = ++count;
     return count + 1;
 }
 

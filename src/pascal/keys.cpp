@@ -340,6 +340,11 @@ String Groups::key(usize group, const String& imports) {
         for (auto* m : c.order) {
             h.field(m->name).add_u64(bool(m->initialization) + 2 * bool(m->finalization) + 4 * generic_units.contains(m));
             for (auto* r : m->class_inits) h.field(r->cpp);
+            // Global records with lifetime operators are constructed at
+            // startup. Their storage declaration omits the initial value.
+            for (Scope* scope : {m->exports, m->impl})
+                for (auto* v : scope->vars)
+                    if (v->type->custom_lifetime) h.field(c.start_variable(v));
         }
         for (auto* r : c.functions)
             if (!local_prototype(r) && used.contains(r->cpp)) h.field(c.prototype(r));

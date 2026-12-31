@@ -195,6 +195,21 @@ type T = record N: Integer; class operator %s end;
            "type V = record case Byte of 0: (A: T); 1: (B: Byte) end;\n"), "a variant arm cannot contain managed fields")
 
 
+def test_program_variable_rebuild(compiler, work):
+    (work / "Traced.pas").write_text(TRACE)
+    for name in ("A", "B", "C"):
+        (work / f"{name}.pas").write_text(f"unit {name}; interface implementation initialization Write('{name} ') end.")
+    build = _track_objects(compiler, work, 6)
+    for compiled, value, extra in ((6, 50, 0), (1, 50, 1), (2, 60, 1)):
+        (work / "main.pas").write_text(f"""program Main;
+{{$mode objfpc}}
+uses Traced, A, B, C;
+var Preset: TItem = (Id: {value});
+begin Write(Preset.Id + {extra}, ' ') end.
+""")
+        build(compiled, f"+1 start A B C +2 {value + extra} -{value} end -1 ")
+
+
 def test_lifetime_rebuild(compiler, work):
     # Changing the lifetime operator invalidates record users. Editing only
     # its body invalidates the defining object.
