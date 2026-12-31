@@ -36,6 +36,8 @@ triac -Wall -Werror -fsyntax-only main.pas
   Triac reads Pascal sources directly. It cannot load FPC's compiled `.ppu` files.
 - `-dNAME` and `-DNAME` define a conditional symbol. `-UNAME` removes it.
   Pascal symbols are case insensitive. Test `{$ifdef FTLPAS}` for this compiler.
+  These switches affect project and package sources. Built-in units keep
+  the target's CPU and operating system definitions.
 - Use [library options](command-line.md#libraries) for native dependencies.
   `-Fl` is equivalent to `-L`. Units can request shared libraries with
   `{$linklib name}` and macOS frameworks with `{$linkframework name}`.
@@ -113,8 +115,13 @@ are source dependencies, with no separate binary unit format.
   declared inside loops. Converting a method to a function reference
   evaluates its receiver once.
 - Interface values hold the object itself. Their layout differs from Free
-  Pascal's. Published property metadata requires `TypInfo`. Using `Variant`
-  loads `Variants` automatically. OLE automation calls are unsupported.
+  Pascal's. Using `Variant` loads `Variants` automatically. OLE automation
+  calls are unsupported.
+- Use `TypInfo` for published properties and `Rtti` for typed access to
+  fields and properties. `TRttiContext.Create` selects published properties.
+  `TRttiContext.Create(False)` follows the `{$RTTI}` visibility settings.
+  Classes, records, fields and properties can carry custom attributes.
+  Dynamic `Invoke` supports only parameterless static procedures.
 - Call `SetJmp` directly. `LongJmp` skips cleanup, so avoid jumping across
   managed local variables or `try...finally` blocks.
 - `CaptureBacktrace` follows frame pointers. Use `-fno-omit-frame-pointer`
