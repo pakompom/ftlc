@@ -1612,7 +1612,6 @@ begin
   F := TFileStream.Create(FileName,fmCreate);
   try SaveToStream(F) finally F.Free end
 end;
-function ResourceData(const AType, AName: string; out N: Int64): Pointer; external name 'ps_resource_data';
 function ResourceType(Kind: PAnsiChar): string; overload;
 begin
   if PtrUInt(Kind) < 65536 then Result := '#' + IntToStr(PtrUInt(Kind))
@@ -1623,24 +1622,13 @@ begin
   if PtrUInt(Kind) < 65536 then Result := '#' + IntToStr(PtrUInt(Kind))
   else Result := Kind
 end;
-function ResourceKey(const Name: string): string;
-var ID, Code: Integer;
-begin
-  if (Length(Name) > 0) and (Name[1] = '#') then begin
-    Val(Copy(Name,2,Length(Name)), ID, Code);
-    if (Code = 0) and (ID >= 0) and (ID < 65536) then Exit('#' + IntToStr(ID));
-    Exit('#' + LowerCase(Name))
-  end;
-  Result := LowerCase(Name)
-end;
 procedure TResourceStream.Initialize(Instance: TFPResourceHMODULE; const AName, AType: string; Numeric: Boolean);
-var Key: string; P: Pointer; N: Int64;
+var Handle: TFPResourceHandle;
 begin
-  if Numeric then Key := '#' + AName else Key := ResourceKey(AName);
-  P := nil;
-  if Instance = HInstance then P := ResourceData(ResourceKey(AType),Key,N);
-  if P = nil then raise EResNotFound.CreateFmt('Resource "%s" not found',[AName]);
-  SetPointer(P,N)
+  if Numeric then Handle := FindResource(Instance,'#' + AName,AType)
+  else Handle := FindResource(Instance,AName,AType);
+  if Handle = 0 then raise EResNotFound.CreateFmt('Resource "%s" not found',[AName]);
+  SetPointer(LockResource(LoadResource(Instance,Handle)),SizeOfResource(Instance,Handle))
 end;
 constructor TResourceStream.Create(Instance: TFPResourceHMODULE; const ResName: string; ResType: PAnsiChar);
 begin inherited Create; Initialize(Instance,ResName,ResourceType(ResType),False) end;

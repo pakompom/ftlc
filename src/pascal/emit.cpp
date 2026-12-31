@@ -397,9 +397,9 @@ String Compiler::emit_routine(Routine* r, Lines& lines) {
 // Emit all resources in the root object to avoid invalidating other cache keys.
 String Compiler::emit_resources() {
     auto& entries = resources;
-    if (entries.empty() && !units.contains("classes")) return {};
     if (entries.empty())
-        return "static void* ps_resource_data(const PsStr&,const PsStr&,int64_t&){return nullptr;}\n";
+        return "static uint64_t ps_find_resource(const PsStr&,const PsStr&){return 0;}\n"
+               "static void* ps_resource_data(uint64_t,int64_t& size){size=0;return nullptr;}\n";
     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
         if (a.type != b.type) return a.type < b.type;
         if (a.name != b.name) return a.name < b.name;
@@ -417,21 +417,25 @@ String Compiler::emit_resources() {
     }
     // A lookup without an explicit language selects the lowest language ID.
     out += R"pas(};
-static void* ps_resource_data(const PsStr& type, const PsStr& name, int64_t& size) {
-    size_t lo = 0, hi = sizeof(ps_resources) / sizeof(ps_resources[0]);
-    const PsResource* match = nullptr;
+static constexpr size_t ps_resource_count = sizeof(ps_resources) / sizeof(ps_resources[0]);
+static uint64_t ps_find_resource(const PsStr& type, const PsStr& name) {
+    size_t lo = 0, hi = ps_resource_count, handle = 0;
     while (lo < hi) {
         size_t mid = lo + (hi-lo)/2;
         const auto& item = ps_resources[mid];
         int cmp = strcmp(item.type,type.data());
         if (!cmp) cmp = strcmp(item.name,name.data());
-        if (!cmp) match = &item;
+        if (!cmp) handle = mid + 1;
         if (cmp < 0) lo = mid + 1;
         else hi = mid;
     }
-    if (!match) return nullptr;
-    size = match->size;
-    return (void*)match->data;
+    return handle;
+}
+static void* ps_resource_data(uint64_t handle, int64_t& size) {
+    if (!handle || handle > ps_resource_count) { size = 0; return nullptr; }
+    const auto& item = ps_resources[handle - 1];
+    size = item.size;
+    return (void*)item.data;
 }
 )pas";
     return out;

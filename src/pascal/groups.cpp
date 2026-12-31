@@ -435,7 +435,8 @@ void Groups::write_program(const Program::Sink& sink, bool trees) {
         head += runtime();
         if (c.uses_variants()) head += variant_runtime();
         storage = c.emit_storage();
-        if (!c.resources.empty() || c.units.contains("classes")) head += "static void* ps_resource_data(const PsStr&,const PsStr&,int64_t&);\n";
+        head += "static uint64_t ps_find_resource(const PsStr&,const PsStr&);\n"
+                "static void* ps_resource_data(uint64_t,int64_t&);\n";
         head += "\n#line 1 \"<Pascal declarations>\"\n" + pieces.declarations(storage, {}) + storage;
         pieces.send(std::move(head));
     }

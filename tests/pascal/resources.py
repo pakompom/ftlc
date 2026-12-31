@@ -81,6 +81,34 @@ Writing to TResourceStream is not supported
 """)
 
 
+def test_resource_handles(compiler, work):
+    (work / "main.res").write_bytes(_resources(
+        (10, "Alpha", 0, b"alpha"),
+        (10, 7, 0, b"seven"),
+        ("custom", "blank", 0, b""),
+    ))
+    check(compiler, work, """
+program ResourceHandles;
+{$mode objfpc}{$H+}
+{$R *.res}
+var H: TFPResourceHandle; P: PAnsiChar; S: string;
+begin
+  S := 'Alpha';
+  H := FindResource(HInstance, PChar(S), RT_RCDATA);
+  if H = 0 then Halt(1);
+  P := LockResource(LoadResource(HInstance, H));
+  WriteLn(SizeOfResource(HInstance, H), ' ', P[2]);
+  WriteLn(H = FindResource(HInstance, 'ALPHA', RT_RCDATA));
+  H := FindResource(HInstance, MakeIntResource(7), RT_RCDATA);
+  P := LockResource(LoadResource(HInstance, H));
+  WriteLn(P[2], ' ', H = FindResource(HInstance, '#007', RT_RCDATA));
+  H := FindResource(HInstance, 'blank', 'CUSTOM');
+  WriteLn(H <> 0, ' ', SizeOfResource(HInstance, H));
+  WriteLn(FindResource(HInstance, 'missing', RT_RCDATA), ' ', SizeOfResource(HInstance, 0))
+end.
+""", "5 p\nTRUE\nv TRUE\nTRUE 0\n0 0\n")
+
+
 def test_resource_diagnostics(compiler, work):
     source = "program P; {$R sample.res} begin end."
     reject(compiler, work, source.replace("sample.res", "sample.rc"), "expected a compiled .res file")

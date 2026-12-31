@@ -497,6 +497,17 @@ procedure GetDir(Drive: Byte; var Path: AnsiString); overload;
 procedure GetDir(Drive: Byte; var Path: ShortString); overload;
 
 type
+  TFPResourceHandle = PtrUInt;
+  TFPResourceHGLOBAL = PtrUInt;
+function FindResource(Module: TFPResourceHMODULE; Name, Kind: PAnsiChar): TFPResourceHandle; overload;
+function FindResource(Module: TFPResourceHMODULE; const Name, Kind: AnsiString): TFPResourceHandle; overload;
+function FindResource(Module: TFPResourceHMODULE; const Name: AnsiString; Kind: PAnsiChar): TFPResourceHandle; overload;
+function FindResource(Module: TFPResourceHMODULE; Name: PAnsiChar; const Kind: AnsiString): TFPResourceHandle; overload;
+function LoadResource(Module: TFPResourceHMODULE; Handle: TFPResourceHandle): TFPResourceHGLOBAL;
+function SizeOfResource(Module: TFPResourceHMODULE; Handle: TFPResourceHandle): LongWord;
+function LockResource(Data: TFPResourceHGLOBAL): Pointer;
+
+type
   TResStringRec = AnsiString;
   PResStringRec = ^TResStringRec;
   TResourceIterator = function(Name, Value: AnsiString; Hash: LongInt; Arg: Pointer): AnsiString;
@@ -554,6 +565,52 @@ type
     Value: PResStringRec;
     Original: AnsiString
   end;
+function LookupResource(const Kind, Name: AnsiString): TFPResourceHandle; external name 'ps_find_resource';
+function ResourceData(Handle: TFPResourceHandle; out N: Int64): Pointer; external name 'ps_resource_data';
+function ResourceID(ID: PtrUInt): AnsiString;
+begin Str(ID,Result); Result := '#' + Result end;
+function ResourceName(P: PAnsiChar): AnsiString;
+begin
+  if PtrUInt(P) < 65536 then Exit(ResourceID(PtrUInt(P)));
+  Result := P
+end;
+function ResourceKey(const Name: AnsiString): AnsiString;
+var ID, Code: Integer;
+begin
+  if (Length(Name) > 0) and (Name[1] = '#') then begin
+    Val(Copy(Name,2,Length(Name)), ID, Code);
+    if (Code = 0) and (ID >= 0) and (ID < 65536) then Exit(ResourceID(ID));
+    Exit('#' + LowerCase(Name))
+  end;
+  Result := LowerCase(Name)
+end;
+function FindResource(Module: TFPResourceHMODULE; const Name, Kind: AnsiString): TFPResourceHandle;
+begin
+  if Module <> HInstance then Exit(0);
+  Result := LookupResource(ResourceKey(Kind),ResourceKey(Name))
+end;
+function FindResource(Module: TFPResourceHMODULE; Name, Kind: PAnsiChar): TFPResourceHandle;
+begin Result := FindResource(Module,ResourceName(Name),ResourceName(Kind)) end;
+function FindResource(Module: TFPResourceHMODULE; const Name: AnsiString; Kind: PAnsiChar): TFPResourceHandle;
+begin Result := FindResource(Module,Name,ResourceName(Kind)) end;
+function FindResource(Module: TFPResourceHMODULE; Name: PAnsiChar; const Kind: AnsiString): TFPResourceHandle;
+begin Result := FindResource(Module,ResourceName(Name),Kind) end;
+function LoadResource(Module: TFPResourceHMODULE; Handle: TFPResourceHandle): TFPResourceHGLOBAL;
+var N: Int64;
+begin
+  if Module <> HInstance then Exit(0);
+  Result := PtrUInt(ResourceData(Handle,N))
+end;
+function SizeOfResource(Module: TFPResourceHMODULE; Handle: TFPResourceHandle): LongWord;
+var N: Int64;
+begin
+  if Module <> HInstance then Exit(0);
+  ResourceData(Handle,N);
+  Result := N
+end;
+function LockResource(Data: TFPResourceHGLOBAL): Pointer;
+begin Result := Pointer(Data) end;
+
 function ResourceEntries: Pointer; external name 'ps_resource_strings';
 
 function LoadResString(P: PResStringRec): AnsiString;
