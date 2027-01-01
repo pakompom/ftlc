@@ -4487,6 +4487,10 @@ int main_on_large_stack(int argc, char** argv) {
     if (opt.separate) {
 #if defined(FTL_NATIVE_LINK)
         Separate::check(opt);
+        // Objects built at different optimization levels must agree on the
+        // layout of std::map and std::set, including their iterators.
+        if (opt.fast_maps == 0) fatal("-fmap-nodes=0 is incompatible with --separate");
+        opt.fast_maps = 1;
         if (!opt.compile_only) {
             native_libraries(opt);
             return Separate::build(opt, wp.argc, wp.argv, cache_flag);

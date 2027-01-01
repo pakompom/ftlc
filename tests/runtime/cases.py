@@ -10,6 +10,24 @@ test_ftl_libraries = Program("-std=c++23", "json.cpp", "pack.cpp")
 test_sha256_header = Program("digest.cpp")
 
 
+def test_map_node_layout(compiler, work):
+    (work / "read.cpp").write_text("""
+#include <map>
+int read_value(const std::map<int, int>& m) { return m.begin()->second; }
+""")
+    (work / "main.cpp").write_text("""
+#include <map>
+int read_value(const std::map<int, int>&);
+int main() {
+    std::map<int, int> m{{7, 42}};
+    return read_value(m) != 42;
+}
+""")
+    for reader, owner in [("-O0", "-O3"), ("-O3", "-O0")]:
+        subprocess.run([compiler, "--separate", reader, "-c", "read.cpp", "-o", "read.o"], cwd=work, check=True)
+        check(compiler, work, [owner, "main.cpp", "read.o"], 1, "")
+
+
 def test_demand_library_names(compiler, work):
     # A container hook and a separately gated stream operation can appear
     # together even when another frontend has an intrinsic named Flush.
