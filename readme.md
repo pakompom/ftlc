@@ -36,11 +36,14 @@ Triac uses its own object format and standard libraries.
   or LLDB on [Apple silicon](docs/targets/a64-macos.md).
 - [Compile Pascal](docs/pascal.md) together with C and C++ source files.
   The experimental frontend shares the optimizer and linker with both.
+- The experimental [FTL libraries](docs/ftl-libraries.md) support JSON,
+  compression, cryptography, TLS and HTTP. On Linux they can also compile
+  and call C++ functions at run time.
 
 ## Origins and license
 
 This project is maintained independently and builds on
-[FTLC 0.5.11](https://github.com/rysana-os/ftlc/tree/0.5.11) by Rysana.
+[FTLC 0.6.0](https://github.com/rysana-os/ftlc/tree/0.6.0) by Rysana.
 
 The [MIT license](LICENSE) includes a runtime exception for compiled programs.
 Some math routines come from LLVM and Arm under Apache 2.0 with LLVM exceptions.

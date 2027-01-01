@@ -6,6 +6,8 @@ from separate_support import Program, arm64, check, disassembly, long_case, maco
 test_static_order = Program("during.cpp", "between.cpp", expected="+1 +2 top -2 +3 late -3 between -1 ")
 test_static_cleanup = Program("cleanup.cpp", expected="1 2 ")
 test_private_prelude_name = Program("order.cpp", "main.cpp")
+test_ftl_libraries = Program("-std=c++23", "json.cpp", "pack.cpp")
+test_sha256_header = Program("digest.cpp")
 
 
 def test_demand_library_names(compiler, work):

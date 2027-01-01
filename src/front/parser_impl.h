@@ -859,7 +859,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     u8 arg_obj_cv(const Expr* a) const;
     ConvSeq conv_seq(Func* f, Type* p, Expr* a, bool is_this, bool std_only = false, bool strict = true);
     ConvSeq conv_seq_full(Func* f, Type* p, Expr* a, bool is_this, bool std_only, bool strict);
-    bool list_converts(Type* b, Expr* a);
+    bool list_converts(Type* b, Expr* a, bool copy_list = false);
     ConvSeq implicit_seq(Expr* a, Type* p) { return conv_seq(nullptr, p, a, false); }
     bool converts(Expr* a, Type* p) { return implicit_seq(a, p).viable(); }
     static int seq_rank(const ConvSeq& s) {
@@ -3651,6 +3651,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     UnorderedMap<String, Vec<Func*>> addr_taken_;
     StringSet fp_open_;
     StringSet fp_raw_;
+    bool new_code_ = false;
     UnorderedMap<String, Func*> foreign_calls_;
     bool fp_to_data_ = false;
     StringSet fp_vals_to_data_;
@@ -5327,6 +5328,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Expr* finish_get(Type* by_type, i64 idx, Vec<Expr*>& args, bool adl, u32 sym, SrcLoc loc);
     Expr* lib_elem(Expr* x, i64 idx, SrcLoc loc);
     Expr* reflect_builtin(StringView name, SrcLoc loc);
+    Expr* exports_builtin(Vec<Expr*> args, SrcLoc loc);
     Expr* swap_expand(Vec<Expr*>& a, bool own_only, bool std_named, SrcLoc loc);
     Expr* hooked_call(u32 sym, bool qualified, bool adl, SrcLoc loc);
     Expr* finish_hooked_call(u32 sym, Vec<Expr*>& a, bool qualified, bool adl, SrcLoc loc);

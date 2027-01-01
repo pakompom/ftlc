@@ -1348,7 +1348,7 @@ bool Parser::object_cv_dropped(const Func* f, const Expr* a) const {
         || (!f->vol_method && !f->runtime && (cv & Type::cv_volatile));
 }
 
-bool Parser::list_converts(Type* b, Expr* a) {
+bool Parser::list_converts(Type* b, Expr* a, bool copy_list) {
     complete_lazy(b);
     if (!b->sd->complete) return false;
     bool desig = false;
@@ -1388,7 +1388,7 @@ bool Parser::list_converts(Type* b, Expr* a) {
         }
     if (!user_ctor) return list_fits_aggregate(a, b);
     if (a->args().empty()) return dflt || il_ctor;
-    InitKind k = b->sd->user_class || lib_tmpl(b, "pair") ? InitKind::List : InitKind::CopyList;
+    InitKind k = !copy_list && (b->sd->user_class || lib_tmpl(b, "pair")) ? InitKind::List : InitKind::CopyList;
     bool sv = exchange(ics_list_probe_, true);
     bool ok = probe_list(a, [&] {
         Var* t = new_temp(Types::unqual(b), a->loc);
@@ -1906,7 +1906,10 @@ class_ref:
                     }
                 }
                 if (!q->rref && !q->copy_in && !((q->pcv | b->cv) & Type::cv_const)) return bad;
-                if (!list_converts(b, a)) return bad;
+                // A reference to the class being constructed may bind directly to
+                // the list element above. A temporary must be copy-list-initialized.
+                bool self = f && f->is_ctor && f->cls && f->cls->sd == b->sd;
+                if (!list_converts(b, a, self)) return bad;
                 return seq(ConvSeq::User, ConvSeq::Exact);
             }
             if (std_only) return bad;

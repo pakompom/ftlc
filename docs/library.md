@@ -24,9 +24,15 @@ std::uniform_int_distribution<int> die(1, 6);
 int roll = die(rng);
 ```
 
-`ftl::pcg32` returns 32-bit values, `ftl::pcg64` 64-bit ones.
+`ftl::pcg32` returns 32-bit values and `ftl::pcg64` returns 64-bit values.
+These engines are intended for simulations and games.
 
-## SHA-256: `<ftl/sha256.h>`
+## FTL libraries
+
+The [experimental C++ libraries](ftl-libraries.md) cover JSON, compression,
+cryptography, TLS, HTTP and compiling C++ at run time.
+
+The original `<ftl/sha256.h>` names now use the implementation in `<ftl/crypto.h>`.
 
 ```cpp
 std::array<unsigned char, 32> d = ftl::sha256("abc");
@@ -35,7 +41,9 @@ ftl::sha256_state h;                                       // for data that come
 std::array<unsigned char, 32> same = h.update("ab").update("c").finish();
 ```
 
-Each takes a `std::string_view` of bytes. After `finish()` the state starts over.
+After `finish()` the state starts over. When passing a writable `char` array
+to `update`, use `std::string_view(buf)` for a null-terminated string or
+`{buf, n}` for exactly `n` bytes.
 
 ## `std::string::remove_prefix`, `remove_suffix`
 

@@ -286,7 +286,7 @@ struct Options {
     String p1689_file, p1689_target;
     String plugin_out;
     String profile, pgo_train, live;
-    int opt_level = 0;
+    int opt_level = 0, fast_maps = -1;
     u32 quote_count = 0;
     u32 system_from = 0, builtin_from = Ftl::target_os_linux && Ftl::native_target ? 0u : ~0u;
     bool no_dlopen = false;
@@ -1244,7 +1244,8 @@ Options parse_args(int argc, char** argv) {
                 option_error("Triac does not support '%s' on this target", a.c_str());
             o.no_dlopen = !o.link.dlopen;
             o.link.dlopen &= Ftl::target_os_linux;
-        } else if (a == "-fhardened") o.link.hardened = true;
+        } else if (a == "-fmap-nodes=0" || a == "-fmap-nodes=1") o.fast_maps = a.back() == '1';
+        else if (a == "-fhardened") o.link.hardened = true;
         else if (a.starts_with("-fsanitize") || a.starts_with("-fno-sanitize"))
             sanitize_option(a);
         else if (f_switch("trapv", trapv)) {
@@ -2025,8 +2026,29 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         if (h == "ftl/debug.h")
             for (StringView d : {"format", "sstream", "cstring", "cstdio"})
                 if (seen.insert(d).second) sel.headers.push_back(d);
-        if (h == "ftl/sha256.h")
-            for (StringView d : {"array", "string", "string_view"})
+        if (h == "ftl/crypto.h" || h == "ftl/sha256.h")
+            for (StringView d : {"array", "cstdlib", "cstring", "optional", "span", "string", "string_view", "vector"})
+                if (seen.insert(d).second) sel.headers.push_back(d);
+        if (h == "ftl/web.h")
+            for (StringView d : {"atomic", "cerrno", "charconv", "cstdio", "expected", "exception", "fcntl.h", "ftl/compress.h",
+                                 "ftl/tls.h", "functional", "map", "netdb.h", "netinet/tcp.h", "poll.h", "sstream", "sys/epoll.h",
+                                 "sys/stat.h", "sys/time.h", "thread", "unistd.h"})
+                if (seen.insert(d).second) sel.headers.push_back(d);
+        if (h == "ftl/compress.h" || h == "ftl/web.h")
+            for (StringView d : {"algorithm", "bit", "cstring", "expected", "memory", "string", "string_view", "utility", "vector"})
+                if (seen.insert(d).second) sel.headers.push_back(d);
+        if (h == "ftl/tls.h" || h == "ftl/web.h")
+            for (StringView d : {"algorithm", "arpa/inet.h", "array", "chrono", "cstdlib", "cstring", "ctime", "format", "fstream",
+                                 "ftl/crypto.h", "iterator", "memory", "netinet/in.h", "optional", "span", "string",
+                                 "string_view", "sys/socket.h", "utility", "variant", "vector"})
+                if (seen.insert(d).second) sel.headers.push_back(d);
+        if (h == "ftl/jit.h")
+            for (StringView d : {"bit", "cerrno", "cstdlib", "cstring", "elf.h", "expected", "fcntl.h", "format", "fstream", "iterator", "memory",
+                                 "span", "spawn.h", "stdexcept", "string", "string_view", "sys/mman.h", "sys/wait.h", "unistd.h", "utility", "vector"})
+                if (seen.insert(d).second) sel.headers.push_back(d);
+        if (h == "ftl/json.h")
+            for (StringView d : {"array", "bit", "charconv", "cmath", "cstdlib", "cstring", "expected", "map", "memory", "optional",
+                                 "span", "string", "string_view", "utility", "variant", "vector"})
                 if (seen.insert(d).second) sel.headers.push_back(d);
     }
     bool dunder_import = false;
@@ -2219,6 +2241,7 @@ constexpr LinkFlagField link_flag_fields[] = {
 
 void code_flags(const Options& opt) {
     const LinkFlags& l = opt.link;
+    Ftl::lex_options.fast_maps = opt.fast_maps < 0 ? opt.opt_level > 0 : opt.fast_maps;
     Ftl::lex_options.optimize = opt.opt_level > 0, Ftl::lex_options.optimize_size = opt.opt_level == 2, Ftl::lex_options.hardened = l.hardened;
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
     Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
@@ -3636,6 +3659,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     lx.edit_path = opt.live;
     PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed);
     sel.all |= every_header;
+    if (every_header)
+        for (StringView h : {"ftl/compress.h", "ftl/crypto.h", "ftl/jit.h", "ftl/json.h", "ftl/tls.h", "ftl/web.h"}) sel.headers.push_back(h);
     auto [img, img_size] = library_image();
     const char* lib_from = Ftl::debug_env().libimage ? "image (FTLC_LIBIMAGE)" : "image (embedded)";
     LibraryLoad load;

@@ -5,6 +5,14 @@ import sys
 from separate_support import check
 
 
+def test_jit(compiler, work):
+    # The JIT compiles at -O3 and must use the host's map layout.
+    for mode in ([], ["--separate"]):
+        subprocess.run([compiler, *mode, "-O0", "-std=c++23", "lookup.cpp", "-o", "host"],
+                       cwd=work, check=True)
+        subprocess.run(["./host", compiler], cwd=work, check=True)
+
+
 def test_dlopen(compiler, work):
     flags = ["-fdlopen", "-pie", "main.c", "compare.c"]
     check(compiler, work, flags, 2, "3 5 7\n")
