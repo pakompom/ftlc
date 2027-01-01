@@ -4,7 +4,7 @@ from separate_support import Program, check
 
 
 test_direct_init_with_casts = Program("casts.cpp")
-test_braced_constructor = Program("construct.cpp")
+test_braced_constructor = Program("-std=c++20", "construct.cpp")
 test_conditional_base = Program("-std=c++20", "choose.cpp")
 test_await_operators = Program("-std=c++20", "await.cpp")
 test_virtuals = Program("main.cpp", "make.cpp", expected="destroyed\n")
