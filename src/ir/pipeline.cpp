@@ -116,7 +116,7 @@ static bool is_three_way(const Inst* i) {
     auto gt = [](const Inst* c) {
         return c->op == Op::Sgt || c->op == Op::Ugt || c->op == Op::Slt || c->op == Op::Ult;
     };
-    return i->op == Op::Sub && i->ty == Ty::I32 && gt(i->ops[0]) && gt(i->ops[1]);
+    return i->op == Op::Sub && i->ty == Ty::I32 && ((gt(i->ops[0]) && gt(i->ops[1])) || i->ops[1]->op == Op::Mul);
 }
 static bool has_equality_chain(const Function& f) {
     int n = 0;
@@ -454,6 +454,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             eliminate_dead_code(f);
             if_convert_rounds(2);
         }
+        if (loops && any_inst(f, is_three_way) && fold_three_way_compares(f)) eliminate_dead_code(f);
         if (GATED(loops, evaluate_constant_loops(f))) clean();
         if (fold_ranged_checks(f)) clean();
         if (bool signs = false; fold_dominated_branches(f, !m.null_checks, &signs)) {

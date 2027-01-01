@@ -8,13 +8,7 @@ template <class T> string __include_ftl_json_h(const T& x);
 }
 namespace ftl::web {
 using crypto::bytes;
-inline bool __iequal(string_view a, string_view b) {
-  if (a.size() != b.size()) return false;
-  auto low = [](char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; };
-  for (size_t i = 0; i < a.size(); ++i)
-    if (low(a[i]) != low(b[i])) return false;
-  return true;
-}
+using tls::__iequal;
 inline string_view __trim(string_view s) {
   while (s.size() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
   while (s.size() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
@@ -278,7 +272,7 @@ struct __message {
   headers fields;
   bool old = false, keep = true, started = false;
   int status = 0, error = 0;
-  size_t left = 0, total = 0, extra = 0, scanned = 0;
+  size_t left = 0, total = 0, extra = 0, scanned = 0, weight = 0;
   string method, target;
   function<bool(string_view)> sink;
   __message(bool request, size_t most) : is_request(request), max_body(most) {}
@@ -316,13 +310,14 @@ struct __message {
         return fail(400);
     }
     if (version != "HTTP/1.1" && version != "HTTP/1.0") return fail(version.starts_with("HTTP/") ? 505 : 400);
-    old = version == "HTTP/1.0";
+    old = version == "HTTP/1.0", weight = h.size();
     for (h.remove_prefix(eol + 2); !h.empty();) {
       eol = h.find("\r\n");
       line = h.substr(0, eol), h.remove_prefix(eol + 2);
       if (!__field(line)) return fail(400);
       size_t colon = line.find(':');
       fields.add(string(line.substr(0, colon)), string(__trim(line.substr(colon + 1))));
+      weight += 2 * sizeof(pair<string, string>);
     }
     keep = old ? fields.lists("Connection", "keep-alive") : !fields.lists("Connection", "close");
     if (is_request && (fields.count("Host") > 1 || (!old && !fields.has("Host")))) return fail(400);
@@ -591,6 +586,13 @@ class server {
   static size_t __waiting(const __client& c) {
     return c.tls ? c.tls->output().size() : c.out.size() + (c.next ? c.next->size() : 0) - c.sent;
   }
+  static size_t __trim(__client& c) {
+    return tls::__shed(c.raw) + tls::__shed(c.out) + c.in.body.capacity() + c.in.weight + (c.tls ? c.tls->__trim() : 0)
+           + (c.next && c.next.use_count() == 1 ? c.next->capacity() : 0);
+  }
+  static void __extend(__client& c, size_t n, chrono::seconds most) {
+    c.deadline = min(__clock() + most.count() * 1000, c.deadline + (long)n * 4);
+  }
   static bool __hears(const __client& c) { return !c.closed && c.raw.size() <= 1 << 17; }
   static void __end(__client& c) {
     if (c.tls && !c.ending) c.tls->close();
@@ -639,6 +641,7 @@ class server {
       bool keep = c.in.keep && !__stop, old = c.in.old;
       c.in = __message(true, max_body), c.continued = false, c.in.keep = keep;
       __respond(c, __answer(r), r.method, keep, old);
+      c.deadline = max(c.deadline, __clock());
     }
   }
   bool __advance(__client& c, bool readable) {
@@ -663,15 +666,13 @@ class server {
       } else {
         c.raw.append(b, (size_t)n);
       }
-      if ((fresh && (!c.tls || c.tls->ready())) || c.in.at != __message::__head)
-        c.deadline = __clock() + request_timeout.count() * 1000;
+      if (fresh && !c.raw.empty()) c.deadline = __clock() + request_timeout.count() * 1000;
+      else if (c.in.at != __message::__head) __extend(c, (size_t)n, request_timeout);
       if ((size_t)n < sizeof b) break;
     }
     if (c.ending && closed && !__waiting(c)) return false;
     for (int turns = 0;;) {
       if (!c.tls || c.tls->ready()) __serve(c);
-      size_t now = c.raw.size() + c.in.body.size();
-      if ((__held += now - exchange(c.held, now)) > max_memory && now > 1 << 16) return false;
       while (c.stream && __waiting(c) < 1 << 16) {
         string piece, wrapped;
         bool more = false;
@@ -686,10 +687,11 @@ class server {
           c.stream = nullptr;
           if (c.chunked) wrapped += "0\r\n\r\n";
         }
-        __put(c, wrapped);
+        __put(c, wrapped), c.deadline = max(c.deadline, __clock());
         if (!more && !c.in.keep) __end(c);
       }
-      bool blocked = false, wrote = false;
+      bool blocked = false;
+      size_t wrote = 0;
       while (__waiting(c)) {
         const string& part = c.sent < c.out.size() || !c.next ? c.out : *c.next;
         size_t at = &part == &c.out ? c.sent : c.sent - c.out.size();
@@ -700,11 +702,13 @@ class server {
           blocked = true;
           break;
         }
-        wrote = true;
+        wrote += (size_t)n;
         if (c.tls) c.tls->sent((size_t)n);
         else if (c.sent += (size_t)n; !__waiting(c)) c.out.clear(), c.next = nullptr, c.sent = 0;
       }
-      if (wrote) c.deadline = __clock() + (c.in.started ? request_timeout : idle_timeout).count() * 1000;
+      if (wrote) __extend(c, blocked ? wrote : 1ul << 40, c.in.started ? request_timeout : idle_timeout);
+      size_t now = __trim(c);
+      if ((__held += now - exchange(c.held, now)) > max_memory && now > 1 << 15) return false;
       if (blocked || (c.stream && ++turns == 16)) return true;
       if (!wrote && !c.stream) break;
     }
@@ -1064,6 +1068,7 @@ class client {
     for (size_t at = 0;;) {
       bytes o = l.tls ? l.tls->output() : bytes(plain.data() + at, plain.size() - at);
       if (!o.size()) return {};
+      if (!__left()) return "timed out";
       ssize_t n = __send(l.s.fd, o.data(), o.size());
       if (n < 0 && !__later()) return string("sending failed: ") + strerror(errno);
       if (n < 0 && !__wait(l.s.fd, POLLOUT)) return "timed out";
@@ -1074,6 +1079,7 @@ class client {
   string __receive(__link& l, bool& end) {
     char b[65536];
     for (;;) {
+      if (!__left()) return "timed out";
       ssize_t n = recv(l.s.fd, b, sizeof b, 0);
       if (n < 0 && __later()) {
         if (!__wait(l.s.fd, POLLIN)) return "timed out";
@@ -1240,6 +1246,7 @@ class client {
       __message m(false, *o.max_body);
       m.no_body = o.method == "HEAD";
       bool heard = !l.raw.empty(), end = false, sinks = false;
+      int interim = 0;
       optional<variant<compress::gunzip_state, compress::unzstd_state>> packed;
       string why, plain;
       auto give = [&](string_view part) {
@@ -1268,6 +1275,7 @@ class client {
           }
         }
         if (m.complete() && m.status < 200 && m.status != 101) {
+          if (++interim > 100) return unexpected("too many interim answers");
           m = __message(false, *o.max_body), m.no_body = o.method == "HEAD";
           continue;
         }

@@ -9,8 +9,8 @@ the build, and what is left goes through the same optimizer as the rest of your 
 (``re`[a-z]+` ``), load a file as typed constants (`__load("config.toml")`), import a file as code
 (`__import("schema.sql")`) or act on an attribute (`[[soa::layout]]`).
 
-The `triac` you install has no plugins. `plugins/` in this repository has six: data, sql,
-regex, si, soa and layout. Plugins are experimental: how they are written may change between releases.
+The default build has no plugins. The six directories under `plugins/` provide eight plugins.
+The plugin API is experimental and may change between releases.
 
 ## Build a compiler with plugins
 

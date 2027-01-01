@@ -179,6 +179,8 @@ class connection {
   }
   bool send(bytes data) {
     if (!__ready || __closed || !__error.empty()) return false;
+    if (size_t n = __out.size() + data.size() + data.size() / 512 + 64; n > __out.capacity())
+      __out.reserve(max(n, 2 * __out.capacity()));
     for (size_t i = 0; i < data.size(); i += 16384) {
       if (exchange(__owes, false) || __write.sequence >= 1ul << 23) __key_update(0);
       __seal(23, {data.data() + i, min<size_t>(16384, data.size() - i)});
@@ -192,6 +194,7 @@ class connection {
   bool ready() const { return __ready; }
   bool ended() const { return __ended; }
   const string& error() const { return __error; }
+  size_t __trim() { return __shed(__raw) + __shed(__in) + __shed(__out) + __shed(__hand); }
   int alert() const { return __code; }
   const string& protocol() const { return __protocol; }
   const string& host() const { return __host; }

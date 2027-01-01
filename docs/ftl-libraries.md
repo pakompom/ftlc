@@ -1,6 +1,6 @@
 # FTL libraries
 
-Triac includes these experimental C++ libraries from FTLC 0.6.0.
+Triac includes the experimental C++ libraries introduced in FTLC 0.6.0.
 Include the header in a C++23 source file. They need no separate installation
 or linker flags. Their interfaces may change.
 
@@ -34,7 +34,13 @@ int main() {
 The JSON reader rejects duplicate keys, invalid UTF-8, comments and trailing
 commas. Decompression limits the output size to 256 MB by default.
 
+The HTTP server allows `request_timeout` for the request headers. Clients
+that send a body or read a response at less than 250 bytes per second
+can time out. The server counts client buffers and unshared queued responses
+toward `max_memory`. Over that limit, it closes the connection being checked
+if the connection holds more than 32 KiB.
+
 The JIT runs `triac` from `PATH` unless you set `ftl::jit::options::compiler`.
 Only compile trusted code. Loaded functions run inside the calling process.
-See the [upstream library notes](https://github.com/rysana-os/ftlc/blob/0.6.0/docs/ftl-libraries.md)
+See the [upstream library notes](https://github.com/rysana-os/ftlc/blob/0.6.2/docs/ftl-libraries.md)
 for platform limits and cautions about the experimental cryptography and TLS APIs.

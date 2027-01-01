@@ -1341,7 +1341,9 @@ template <class T> struct __ftl_fstate {
     if (claimed || ready) throw future_error(future_errc::promise_already_satisfied);
     claimed = true;
   }
+  bool is_ready() const { return __ftl_aload(&ready __FTL_ORDER(2)); }
   void wait() {
+    if (is_ready()) return;
     __ftl_thread_body* d;
     {
       lock_guard<mutex> l(m);
@@ -1357,7 +1359,7 @@ template <class T> struct __ftl_fstate {
   }
   void finish() {
     lock_guard<mutex> l(m);
-    ready = true;
+    __ftl_astore(&ready, true, 3);
     cv.notify_all();
   }
 };
@@ -1417,9 +1419,10 @@ template <class T> struct __ftl_fbase {
     __s->wait();
   }
   template <class D> future_status wait_for(const D& d) const { return __wait_ns(__ftl_dur_ns(d)); }
-  template <class P> future_status wait_until(const P& t) const { return __wait_ns(__ftl_until_ns(t)); }
+  template <class P> future_status wait_until(const P& t) const { return __wait_ns(__s && __s->is_ready() ? 0 : __ftl_until_ns(t)); }
   future_status __wait_ns(long ns) const {
     if (!__s) throw future_error(future_errc::no_state);
+    if (__s->is_ready()) return future_status::ready;
     unique_lock<mutex> l(__s->m);
     if (__s->deferred) return future_status::deferred;
     long end = __ftl_now_ns() + ns;

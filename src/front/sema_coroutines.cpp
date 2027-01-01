@@ -343,7 +343,7 @@ Expr* Parser::co_await_expr(SrcLoc loc, bool yield) {
     lex_at("(__ftl_co_suspend_on(__ftl_h, __ftl_pr, " + id + "), " + id + ".await_resume())", proto, tk);
     Expr* c = parse_synthetic(tk, false);
     Expr* last = comma_last(c);
-    if (last->kind == ExprKind::Var && last->var->prvalue && last->ty->is_class())
+    if (last->kind == ExprKind::Var && last->var->prvalue && (last->ty->is_class() || last->ty->is_owning()))
         while (c->kind == ExprKind::Comma) init = comma(init, c->a), c = c->b;
     return comma(init, c);
 }
@@ -363,7 +363,7 @@ Expr* Parser::co_return_expr(SrcLoc) {
         bool param = body->coro_body && e && e->kind == EntryKind::Var
             && (std::ranges::contains(body->init_exprs, static_cast<Var*>(e->p), &Pair<Var*, Expr*>::first)
                 || (static_cast<Var*>(e->p)->ty->rref && contains(body->explicit_caps, Pair{static_cast<Var*>(e->p), true})));
-        if (param || ms.kind == MoveSource::Local || ms.kind == MoveSource::RRef) a->xvalue = true;
+        if (param || ms.kind == MoveSource::Local || ms.kind == MoveSource::RRef) a = as_xvalue(a);
     }
     expect(Tok::RParen);
     bool v = a->ty->kind == TypeKind::Void;

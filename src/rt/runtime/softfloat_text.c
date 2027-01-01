@@ -453,6 +453,40 @@ static struct __ftl_f128 __ftl_ft_odd(const char* s, unsigned long n, int hex, c
 __FTL_SF_STRTO(f128, __ftl_f128_from_text(s, ~0UL, (const char**)end))
 __FTL_SF_STRTO(f16, __ftl_f128_to_f16(__ftl_ft_odd(s, ~0UL, 0, (const char**)end)))
 __FTL_SF_STRTO(bf16, __ftl_f128_to_bf16(__ftl_ft_odd(s, ~0UL, 0, (const char**)end)))
+static const char* __ftl_ft_narrow(const char* q, const char* l, int neg, int p, struct __ftl_f128* out) {
+  unsigned long m, w, hi, d = 1, r = 0;
+  int f[4], k, e, z, emax = p == 11 ? 15 : 127;
+  const char* t[2];
+  q = __ftl_dec_scan_in(q, l, &m, f, t);
+  if (!q || f[3]) return 0;
+  if (!m) return *out = __ftl_f128_bits(0, (unsigned long)neg << 63), q;
+  e = f[0];
+  if (e < -27 || e > 27) return 0;
+  for (k = e < 0 ? -e : e; k > 0; k--) d *= 5;
+  if (e >= 0) {
+    hi = __builtin_ftl_mulhi_u64(m, d), w = m * d;
+    z = hi ? __builtin_clzl(hi) : 64 + __builtin_clzl(w);
+    if (z < 64) r = w << z, w = z ? hi << z | w >> (64 - z) : hi;
+    else w <<= z - 64;
+    e += 127 - z;
+  } else {
+    z = __builtin_clzl(m), k = __builtin_clzl(d);
+    m <<= z, d <<= k;
+    w = __ftl_divlu(m >> 1, m << 63, d, &r);
+    e += k - z;
+    if (!(w >> 63)) w <<= 1, e--;
+  }
+  if (e <= -emax || e > emax) return 0;
+  r = w << p | (r != 0), w >>= 64 - p;
+  if (r) {
+    if (__ftl_directed()) return 0;
+    w += r > (1UL << 63) - (w & 1);
+    if (w >> p) w >>= 1, e++;
+    if (e > emax) return 0;
+  }
+  *out = __ftl_f128_bits(0, (unsigned long)neg << 63 | (unsigned long)(e + 16383) << 48 | (w << (49 - p) & 0xffffffffffffUL));
+  return q;
+}
 long __ftl_od_sf_parse(const char* f, const char* l, int fmt, int p, struct __ftl_f128* out) {
   const char *q = f, *e;
   struct __ftl_f128 r;
@@ -467,6 +501,7 @@ long __ftl_od_sf_parse(const char* f, const char* l, int fmt, int p, struct __ft
       c = __ftl_ft_at(e + 1, l);
       if (e == l || (c == '+' || c == '-' ? __ftl_ft_digit(__ftl_ft_at(e + 2, l)) : __ftl_ft_digit(c)) > 9) return 0;
     }
+    if ((p == 11 || p == 8) && (e = __ftl_ft_narrow(q, l, *f == '-', p, out))) return e - f;
   }
   r = __ftl_ft_odd(f, (unsigned long)(l - f), !word && fmt == 4, &e);
   if (e == f || e == q) return 0;

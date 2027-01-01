@@ -9086,7 +9086,30 @@ void Parser::finish_polymorphism() {
                 for (i32 id : ids_of(c)) when_id(f, id, int_lit(c->size, ulong_type, loc), r);
         return_body(f, r);
     }
-    if (dyn_typeid_ && (!dyn_typeid_->body || all)) {
+    if (dyn_typeid_ && (!dyn_typeid_->body || all) && poly_classes_.size() > 8) {
+        Type* rt = dyn_typeid_->ty->base;
+        i64 lo = sub_ids_.empty() ? 1 : sub_ids_.back().id, n = i64(poly_classes_.size()) - lo + 1;
+        if (!dyn_typeid_tab_) dyn_typeid_tab_ = constant_object(array(rt, n), {}, {}, loc);
+        Var* tab = dyn_typeid_tab_;
+        tab->ty = array(rt, n);
+        tab->data().assign(tab->ty->size, 0);
+        tab->relocs().clear();
+        for (Type* c : poly_classes_) {
+            Expr* o = typeid_object(c, loc);
+            addr_of(o);
+            for (i32 id : ids_of(c)) tab->relocs().push_back({u32((id - lo) * rt->size), -1, o->var, 0});
+        }
+        auto slot = [&] {
+            Expr* id = var_node(dyn_typeid_->params[0], int_type, loc);
+            return cast(bin(ExprKind::Sub, int_type, id, int_lit(lo, int_type, loc)), uint_type);
+        };
+        Stmt* unknown = mk_stmt(StmtKind::If, loc);
+        unknown->expr = bin(ExprKind::Ge, int_type, slot(), int_lit(n, uint_type, loc));
+        unknown->body = return_of(int_lit(0, rt, loc), loc);
+        Expr* off = bin(ExprKind::Mul, long_type, cast(slot(), long_type), int_lit(rt->size, long_type, loc));
+        Expr* at = bin(ExprKind::Add, ptr(char_type), cast(addr_of(var_ref(tab, loc)), ptr(char_type)), off);
+        dyn_typeid_->body = block_of({unknown, return_of(un(ExprKind::Deref, rt, cast(at, ptr(rt))), loc)}, loc);
+    } else if (dyn_typeid_ && (!dyn_typeid_->body || all)) {
         Type* rt = dyn_typeid_->ty->base;
         Expr* r = int_lit(0, rt, loc);
         for (Type* c : poly_classes_)

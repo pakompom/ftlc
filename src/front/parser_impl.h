@@ -943,6 +943,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Expr* typeid_object(Type* t, SrcLoc loc);
     Expr* typeid_dynamic(Expr* v, SrcLoc loc);
     Func* dyn_typeid_ = nullptr;
+    Var* dyn_typeid_tab_ = nullptr;
     String mangle(Type* t);
     String mangle_plain(Type* t);
     UnorderedMap<String, Var*> typeids_;

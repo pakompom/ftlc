@@ -414,13 +414,19 @@ Expr* Parser::string_binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
             Expr* rpre;
             Var* v = r->ty->is_string() ? nullptr : new_temp(r->ty, loc);
             r = v ? (rpre = assign(var_ref(v, loc), r), var_ref(v, loc)) : bind_owning(r, &rpre);
-            if (rpre) return comma(rpre, string_binary(op, l, r, loc));
+            if (rpre) {
+                Expr* x = string_binary(op, l, r, loc);
+                bool temp_last = x->kind == ExprKind::Comma && x->b->kind == ExprKind::Var && x->b->var->prvalue;
+                return temp_last ? comma(comma(rpre, x->a), x->b) : comma(rpre, x);
+            }
         }
         if (l->moved && l->ty->is_string() && ((r->ty->is_string() && r->is_lvalue()) || r->ty->is_scalar())) {
             Var* p = new_temp(ptr(l->ty), loc);
             Expr* pre = assign(var_ref(p, loc), addr_of(l));
             Expr* app = string_append(deref(var_ref(p, loc), loc), r, loc);
-            return comma(comma(pre, app), moved_owning(as_xvalue(deref(var_ref(p, loc), loc))));
+            Expr* x = steal_owning(deref(var_ref(p, loc), loc), loc);
+            concat_temps_.insert(x->b->var);
+            return comma(comma(comma(pre, app), x->a), x->b);
         }
         if (l->moved) l = moved_owning(l);
         else if (r->moved && !(l->ty->is_string() && l->is_lvalue())) r = moved_owning(r);

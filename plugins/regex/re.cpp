@@ -179,12 +179,14 @@ template <class R> struct All {
 };
 template <std::size_t N, std::size_t Slots, std::size_t Splits, int Mode, class Whole, class First, class Caps>
 struct Regex {
-    static constexpr bool Linear = Mode != 0, OnePass = Mode == 2;
+    static constexpr bool Linear = Mode == 1 || Mode == 2, OnePass = Mode == 2, Needs = Mode == 3;
     Whole whole_;
     First first_;
     Caps caps_;
     unsigned dfa_states = 0;
     unsigned char skip_n = 0, skip_a = 0, skip_b = 0, skip_c = 0;
+    const char* need = nullptr;
+    unsigned need_n = 0, need_w = 0;
     static constexpr std::size_t groups = N;
     static const unsigned char* bytes(std::string_view s) {
         return reinterpret_cast<const unsigned char*>(s.data() ? s.data() : "");
@@ -209,7 +211,14 @@ struct Regex {
             return m ? found(whole_(m, b + from, m == e, from == 0), m) : Found{};
         } else {
             Dead dead(b + from, e, dfa_states);
+            const unsigned char* hit = nullptr;
             for (std::size_t i = from; i <= s.size(); ++i) {
+                if constexpr (Needs)
+                    if (!hit || hit < b + i) {
+                        if (!(hit = skip_lit(b + i, e, need, need_n))) return Found{};
+                        std::size_t at = static_cast<std::size_t>(hit - b);
+                        if (at - i > need_w) i = at - need_w;
+                    }
                 if (skip_n) {
                     const unsigned char* q =
                         skip_n == 1 ? skip_to(b + i, e, skip_a) : skip_to_any(b + i, e, skip_a, skip_b, skip_c);
@@ -253,8 +262,10 @@ struct Regex {
 template <std::size_t N, std::size_t Slots, std::size_t Splits, int Mode, class Whole, class First, class Caps>
 constexpr Regex<N, Slots, Splits, Mode, Whole, First, Caps> make(Whole a, First b, Caps c, unsigned states = 0,
                                                                  unsigned char skip_n = 0, unsigned char sa = 0,
-                                                                 unsigned char sb = 0, unsigned char sc = 0) {
-    return Regex<N, Slots, Splits, Mode, Whole, First, Caps>{a, b, c, states, skip_n, sa, sb, sc};
+                                                                 unsigned char sb = 0, unsigned char sc = 0,
+                                                                 const char* need = nullptr, unsigned need_n = 0,
+                                                                 unsigned need_w = 0) {
+    return Regex<N, Slots, Splits, Mode, Whole, First, Caps>{a, b, c, states, skip_n, sa, sb, sc, need, need_n, need_w};
 }
 }
 )";
@@ -1089,6 +1100,62 @@ String literal_prefix(const Nfa& nfa) {
     return lit;
 }
 
+constexpr u32 any_width = 1u << 30;
+u32 max_width(const Vec<Node>& nodes, u32 n) {
+    const Node& x = nodes[n];
+    u64 w = 0;
+    switch (x.kind) {
+        case Node::Kind::Class: return 1;
+        case Node::Kind::Cat:
+            for (u32 k : x.kids) w = std::min<u64>(w + max_width(nodes, k), any_width);
+            break;
+        case Node::Kind::Alt:
+            for (u32 k : x.kids) w = std::max<u64>(w, max_width(nodes, k));
+            break;
+        case Node::Kind::Repeat:
+            if (x.max < 0) return max_width(nodes, x.kids[0]) ? any_width : 0;
+            w = u64(max_width(nodes, x.kids[0])) * u64(x.max);
+            break;
+        case Node::Kind::Group: return max_width(nodes, x.kids[0]);
+        default: break;
+    }
+    return static_cast<u32>(std::min<u64>(w, any_width));
+}
+void flatten(const Vec<Node>& nodes, u32 n, Vec<u32>& out) {
+    const Node& x = nodes[n];
+    if (x.kind == Node::Kind::Cat || x.kind == Node::Kind::Group)
+        for (u32 k : x.kids) flatten(nodes, k, out);
+    else out.push_back(n);
+}
+struct Needed {
+    String lit;
+    u32 before = 0;
+};
+Needed needed_literal(const Vec<Node>& nodes, u32 root) {
+    Vec<u32> seq;
+    flatten(nodes, root, seq);
+    Needed best, cur;
+    u64 w = 0;
+    for (u32 n : seq) {
+        if (w >= any_width) break;
+        const Node& x = nodes[n];
+        u32 count = 0, byte = 0;
+        if (x.kind == Node::Kind::Class)
+            for (u32 b = 0; b < 256 && count < 2; ++b)
+                if (x.cls.has(b)) ++count, byte = b;
+        if (count != 1 || cur.lit.size() == 64) {
+            if (cur.lit.size() > best.lit.size()) best = cur;
+            cur.lit.clear();
+        }
+        if (count == 1) {
+            if (cur.lit.empty()) cur.before = static_cast<u32>(w);
+            cur.lit += static_cast<char>(byte);
+        }
+        w = std::min<u64>(w + max_width(nodes, n), any_width);
+    }
+    return cur.lit.size() > best.lit.size() ? cur : best;
+}
+
 String cond(const Bits& b) {
     String e;
     for (u32 lo = 0; lo < 256;) {
@@ -1279,7 +1346,7 @@ void literal(const LiteralIn& in, Out& out) {
             out.error(0, "pattern too complex: its DFA needs more than 3000 states", static_cast<u32>(in.text.size()));
             return;
         }
-        code += "0>(" + full.code() + ", " + anchored.code() + ", ";
+        String mode = "0", lambdas = full.code() + ", " + anchored.code() + ", ";
         caps += ", " + std::to_string(anchored.states.size()) + "u";
         Bits first_bytes;
         u32 nb = 0;
@@ -1290,7 +1357,16 @@ void literal(const LiteralIn& in, Out& out) {
         if (nb >= 1 && nb <= 3) {
             if (nb == 2) set += set.substr(set.rfind(','));
             caps += ", " + std::to_string(nb) + "u" + set;
+        } else if (Needed need = needed_literal(ps.nodes, root); !need.lit.empty()) {
+            mode = "3";
+            caps += ", 0u, 0u, 0u, 0u, \"";
+            for (char ch : need.lit) {
+                u32 c = static_cast<u8>(ch);
+                caps += "\\" + std::to_string(c >> 6) + std::to_string(c >> 3 & 7) + std::to_string(c & 7);
+            }
+            caps += "\", " + std::to_string(need.lit.size()) + "u, " + std::to_string(need.before) + "u";
         }
+        code += mode + ">(" + lambdas;
     }
     code += caps + ")";
     out.code("(" + reserved_names(code) + ")", 0);

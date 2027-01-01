@@ -9,6 +9,18 @@ inline bool __same(bytes a, bytes b) {
   return a.size() == b.size() && (!a.size() || !__builtin_memcmp(a.data(), b.data(), a.size()));
 }
 inline void __append(buffer& to, bytes b) { to.insert(to.end(), b.data(), b.data() + b.size()); }
+template <class T>
+size_t __shed(T& b) {
+  if (b.empty() && b.capacity() > 1 << 14) T().swap(b);
+  return b.capacity();
+}
+inline bool __iequal(string_view a, string_view b) {
+  if (a.size() != b.size()) return false;
+  auto low = [](char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; };
+  for (size_t i = 0; i < a.size(); ++i)
+    if (low(a[i]) != low(b[i])) return false;
+  return true;
+}
 struct __der {
   const unsigned char *p, *end;
   __der(bytes b) : p(b.data()), end(p + b.size()) {}
@@ -223,10 +235,11 @@ struct certificate {
   }
   bool allows(const certificate& c) const {
     auto name_under = [](string_view name, bytes limit, bool excluding) {
-      string l((const char*)limit.data(), limit.size());
-      for (char& x : l) x = x >= 'A' && x <= 'Z' ? (char)(x + 32) : x;
+      string_view l((const char*)limit.data(), limit.size());
       auto under = [](string_view a, string_view b) {
-        return b.empty() || a == b || (a.size() > b.size() && a.ends_with(b) && a[a.size() - b.size() - 1] == '.');
+        if (b.empty() || a.size() < b.size()) return b.empty();
+        size_t at = a.size() - b.size();
+        return (!at || a[at - 1] == '.') && __iequal(a.substr(at), b);
       };
       if (!name.starts_with("*.")) return under(name, l);
       return under(name.substr(2), l) || (excluding && under(l, name.substr(2)));
@@ -359,16 +372,19 @@ inline string verify_chain(span<const certificate> chain, const root_store& root
   string why = roots.certificates.empty()
                    ? "no list of trusted authorities was found: set SSL_CERT_FILE, or give the roots"
                    : "the certificate's issuer is not trusted";
-  int budget = 64, names = 200000;
+  int budget = 64;
+  size_t work = 16 << 20;
   vector<const certificate*> path{&leaf};
   auto usable = [&](const certificate& ca) {
-    size_t below = 0;
+    size_t below = 0, rules = 0;
+    for (auto* list : {&ca.permitted, &ca.excluded})
+      for (auto& [tag, rule] : *list) rules += 64 + rule.size();
     for (const certificate* c : path) {
       if (c != &leaf && __same(c->subject, c->issuer)) continue;
       below += c != &leaf;
-      names -= (int)min<size_t>((ca.permitted.size() + ca.excluded.size()) * (c->names.size() + c->addresses.size()),
-                                1 << 20);
-      if (names < 0 || !ca.allows(*c)) return false;
+      size_t cost = rules * (c->names.size() + c->addresses.size());
+      if (cost > work || !ca.allows(*c)) return false;
+      work -= cost;
     }
     return ca.ca && !(ca.usage >= 0 && !(ca.usage >> 5 & 1)) && ca.server && !ca.unknown_rule
            && (ca.path < 0 || (size_t)ca.path >= below) && now >= ca.not_before && now <= ca.not_after;

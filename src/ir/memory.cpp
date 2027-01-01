@@ -1426,7 +1426,8 @@ static bool local_slot(const Inst* a, Ty mem) {
     return a->op == Op::Add && a->ops[0]->op == Op::Alloca && a->ops[1]->is_const()
         && within(a->ops[1]->imm, ty_size(mem), 0, a->ops[0]->imm);
 }
-static bool loadable_at(Inst* a, Ty mem, Ty ty, Block* b, usize pos, Inst** known = nullptr) {
+enum class Narrow : u8 { None, Signed, Unsigned };
+static bool loadable_at(Inst* a, Ty mem, Ty ty, Narrow narrow, Block* b, usize pos, Inst** known = nullptr) {
     bool clobbered = false;
     if (known) *known = nullptr;
     for (int d = 0; d < 4 && b; ++d) {
@@ -1436,7 +1437,9 @@ static bool loadable_at(Inst* a, Ty mem, Ty ty, Block* b, usize pos, Inst** know
                 return local_slot(a, mem);
             if ((i->op == Op::Load || i->op == Op::Store) && i->ops[0] == a && i->mem == mem) {
                 Inst* v = i->op == Op::Load ? i : i->ops[1];
-                if (known && !clobbered && v->ty == ty && (mem == ty || (mem == Ty::F32 && is_float_exact(v))))
+                if (known && !clobbered && v->ty == ty
+                    && (mem == ty || (mem == Ty::F32 && is_float_exact(v))
+                        || (i->op == Op::Load && narrow == (i->mem_signed ? Narrow::Signed : Narrow::Unsigned))))
                     *known = v;
                 return true;
             }
@@ -1449,26 +1452,29 @@ static bool loadable_at(Inst* a, Ty mem, Ty ty, Block* b, usize pos, Inst** know
     }
     return local_slot(a, mem);
 }
-static bool loadable_choice(Inst* a, Ty mem, Ty ty, Block* b, usize pos, int depth = 0) {
-    if (a->op == Op::Select && depth < 3 && (ty == Ty::I32 || ty == Ty::I64 || ty == Ty::F64))
-        return loadable_choice(a->ops[1], mem, ty, b, pos, depth + 1)
-            && loadable_choice(a->ops[2], mem, ty, b, pos, depth + 1);
+static bool loadable_choice(Inst* a, Ty mem, Ty ty, Narrow narrow, Block* b, usize pos, int depth = 0) {
+    // load_choice expands every select. A prior load through a selected
+    // address does not prove that both addresses can be read.
+    if (a->op == Op::Select)
+        return depth < 3 && (ty == Ty::I32 || ty == Ty::I64 || ty == Ty::F64)
+            && loadable_choice(a->ops[1], mem, ty, narrow, b, pos, depth + 1)
+            && loadable_choice(a->ops[2], mem, ty, narrow, b, pos, depth + 1);
     Inst* known;
-    return local_slot(a, mem) || (loadable_at(a, mem, ty, b, pos, &known) && known);
+    return local_slot(a, mem) || (loadable_at(a, mem, ty, narrow, b, pos, &known) && known);
 }
-static Inst* load_choice(Function& f, Ty ty, Ty mem, bool msigned, u8 tb, Inst* a, Block* b, usize& pos) {
+static Inst* load_choice(Function& f, Ty ty, Ty mem, bool msigned, Narrow narrow, u8 tb, Inst* a, Block* b, usize& pos) {
     auto ib = IRBuilder(f).at(b, pos);
     if (a->op != Op::Select) {
         Inst* v;
-        if (loadable_at(a, mem, ty, b, pos, &v) && v) return v;
+        if (loadable_at(a, mem, ty, narrow, b, pos, &v) && v) return v;
         v = ib.load(ty, mem, a, msigned);
         v->tbaa = tb;
         return v;
     }
     Inst* c = a->ops[0];
     if (ty == Ty::F64) {
-        Inst* x = load_choice(f, ty, mem, msigned, tb, a->ops[1], b, pos);
-        Inst* y = load_choice(f, ty, mem, msigned, tb, a->ops[2], b, pos);
+        Inst* x = load_choice(f, ty, mem, msigned, narrow, tb, a->ops[1], b, pos);
+        Inst* y = load_choice(f, ty, mem, msigned, narrow, tb, a->ops[2], b, pos);
         if ((c->op == Op::FLt || c->op == Op::FGt)
             && ((c->ops[0] == x && c->ops[1] == y) || (c->ops[0] == y && c->ops[1] == x))) {
             bool lt = c->op == Op::FLt;
@@ -1478,8 +1484,8 @@ static Inst* load_choice(Function& f, Ty ty, Ty mem, bool msigned, u8 tb, Inst* 
             ib.make(Op::Select, Ty::I64, {c, ib.make(Op::Bitcast, Ty::I64, {x}), ib.make(Op::Bitcast, Ty::I64, {y})});
         return ib.make(Op::Bitcast, Ty::F64, {bits});
     }
-    Inst* x = load_choice(f, ty, mem, msigned, tb, a->ops[1], b, pos);
-    Inst* y = load_choice(f, ty, mem, msigned, tb, a->ops[2], b, pos);
+    Inst* x = load_choice(f, ty, mem, msigned, narrow, tb, a->ops[1], b, pos);
+    Inst* y = load_choice(f, ty, mem, msigned, narrow, tb, a->ops[2], b, pos);
     return ib.make(Op::Select, ty, {c, x, y});
 }
 
@@ -1489,10 +1495,11 @@ bool load_through_alloca_phis(Function& f) {
     for (Block* b : f.blocks) {
         for (usize k = 0; k < b->insts.size(); ++k) {
             Inst* i = b->insts[k];
-            if (i->op != Op::Load || i->ops[0]->op != Op::Select || !loadable_choice(i->ops[0], i->mem, i->ty, b, k))
-                continue;
+            if (i->op != Op::Load || i->ops[0]->op != Op::Select) continue;
+            Narrow narrow = i->mem_signed ? Narrow::Signed : Narrow::Unsigned;
+            if (!loadable_choice(i->ops[0], i->mem, i->ty, narrow, b, k)) continue;
             usize at = k;
-            Inst* v = load_choice(f, i->ty, i->mem, i->mem_signed, i->tbaa, i->ops[0], b, at);
+            Inst* v = load_choice(f, i->ty, i->mem, i->mem_signed, narrow, i->tbaa, i->ops[0], b, at);
             k = at;
             rp.set(i, v);
             kill(i);
@@ -1511,7 +1518,8 @@ bool load_through_alloca_phis(Function& f) {
             ok = ok && (off == 0 || all_allocas);
             for (usize e = 0; ok && !all_allocas && e < p->ops.size(); ++e) {
                 Block* pred = b->preds[e];
-                ok = !pred->insts.empty() && loadable_choice(p->ops[e], i->mem, i->ty, pred, pred->insts.size() - 1);
+                ok = !pred->insts.empty()
+                  && loadable_choice(p->ops[e], i->mem, i->ty, Narrow::None, pred, pred->insts.size() - 1);
             }
             if (!ok) continue;
             Vec<Inst*> loads;
@@ -1520,7 +1528,7 @@ bool load_through_alloca_phis(Function& f) {
                 usize at = pred->insts.size() - 1;
                 Inst* a = p->ops[e];
                 if (off) a = IRBuilder(f).at(pred, at).offset(a, off);
-                loads.push_back(load_choice(f, i->ty, i->mem, i->mem_signed, i->tbaa, a, pred, at));
+                loads.push_back(load_choice(f, i->ty, i->mem, i->mem_signed, Narrow::None, i->tbaa, a, pred, at));
             }
             i->op = Op::Phi;
             set_operands(i, loads.begin(), loads.end());

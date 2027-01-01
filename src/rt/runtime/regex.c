@@ -23,6 +23,7 @@ struct __ftl_rx {
   struct __ftl_rx* cnt;
   int firstc;
   int hasfirst;
+  int anchored;
   int rev;
   struct __ftl_rx* rv;
   int dfa_ok;
@@ -545,6 +546,23 @@ static int __ftl_rx_gen(struct __ftl_rx* rx, struct __ftl_rxnode* n) {
   }
   return 0;
 }
+static int __ftl_rx_anchored(struct __ftl_rx* rx, int* stack, char* seen) {
+  int pc = 0, sp = 0;
+  for (;;) {
+    if (!seen[pc]) {
+      seen[pc] = 1;
+      switch (rx->op[pc]) {
+        case RX_JMP: pc = rx->x[pc]; continue;
+        case RX_SPLIT: stack[sp++] = rx->y[pc]; pc = rx->x[pc]; continue;
+        case RX_SAVE: case RX_EOL: case RX_WORDB: case RX_NWORDB: pc++; continue;
+        case RX_BOL: if (rx->multiline && !rx->x[pc]) return 0; break;
+        default: return 0;
+      }
+    }
+    if (!sp) return 1;
+    pc = stack[--sp];
+  }
+}
 static int __ftl_rx_finish(struct __ftl_rx* rx, struct __ftl_rxnode* root) {
   __ftl_rx_emit(rx, RX_SAVE, 0, 0);
   int e = __ftl_rx_gen(rx, root);
@@ -572,6 +590,8 @@ static int __ftl_rx_finish(struct __ftl_rx* rx, struct __ftl_rxnode* root) {
     }
   }
   rx->hasfirst = ok;
+  memset(seen, 0, (unsigned long)rx->n);
+  rx->anchored = !rx->needbt && __ftl_rx_anchored(rx, stack, seen);
   return 0;
 }
 int __ftl_rx_compile(const char* pat, long len, int flags, void** out, int* ngroups) {
@@ -929,11 +949,11 @@ static int __ftl_rx_pike(struct __ftl_rxm* M, long* out) {
   struct __ftl_rxlist* cl = &a;
   struct __ftl_rxlist* nl = &b;
   cl->n = 0;
-  int gen = 0, matched = 0;
+  int gen = 0, matched = 0, once = (M->mode & 1) || rx->anchored;
   const char* sp = M->start;
   for (;; sp++) {
-    if (!matched && (sp == M->start || !(M->mode & 1))) {
-      if (M->mode & 1) {
+    if (!matched && (sp == M->start || !once)) {
+      if (once) {
       } else if (cl->n == 0 && rx->firstc >= 0 && sp < M->end && (unsigned char)*sp != rx->firstc) {
         const char* q = (const char*)memchr(sp, rx->firstc, M->end - sp);
         sp = q ? q : M->end;
@@ -949,7 +969,7 @@ static int __ftl_rx_pike(struct __ftl_rxm* M, long* out) {
     }
   step:
     if (cl->n == 0) {
-      if (matched || (M->mode & 1) || sp >= M->end) break;
+      if (matched || once || sp >= M->end) break;
       continue;
     }
     int c = sp < M->end ? (unsigned char)*sp : -1;
@@ -963,6 +983,7 @@ static int __ftl_rx_pike(struct __ftl_rxm* M, long* out) {
         if ((M->mode & 2) && sp != M->end) continue;
         if ((M->mode & 4) && sp - M->base == caps[0]) continue;
         if (M->mode & 256) {
+          if (once && (M->mode & 512)) return 1;
           if (!matched || caps[0] < out[0] || (caps[0] == out[0] && caps[1] > out[1])) memcpy(out, caps, nc * 8);
           matched = 1;
           continue;

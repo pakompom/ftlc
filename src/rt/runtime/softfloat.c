@@ -674,7 +674,19 @@ static unsigned __ftl_f16_step(unsigned v, int up) {
   if (!(v & 0x7fff)) return up ? 1 : 0x8001;
   return (v >> 15) == (unsigned)up ? v - 1 : v + 1;
 }
-#define __FTL_SF_NARROW(T, INF) \
+static int __ftl_sf_directed(void) { return __ftl_directed(); }
+__attribute__((always_inline)) static int __ftl_sf_narrow(double x, int p, int emax) {
+  union { double d; unsigned long u; } v;
+  v.d = x;
+  unsigned long m = (v.u << 1 >> 1) - ((unsigned long)(1024 - emax) << 52), half = 1UL << (52 - p);
+  int sign = (int)(v.u >> 48 & 0x8000);
+  if (m < ((unsigned long)(2 * emax) << 52) - half) {
+    if (!(m & (2 * half - 1)) || !__ftl_sf_directed())
+      return (int)((m + (1UL << 52) + half - 1 + (m >> (53 - p) & 1)) >> (53 - p)) | sign;
+  } else if (!(v.u << 1)) return sign;
+  return -1;
+}
+#define __FTL_SF_NARROW(T, INF, P, EMAX) \
   struct __ftl_f128 __ftl_##T##_to_f128(struct __ftl_##T a) { return __ftl_f128_from_f64(__ftl_##T##_to_f64(a)); } \
   struct __ftl_##T __ftl_u128_to_##T(struct __ftl_u128 a, int sgn) { \
     return __ftl_##T##_encode(__ftl_sf_from_int(a, sgn)); \
@@ -683,7 +695,13 @@ static unsigned __ftl_f16_step(unsigned v, int up) {
   long __ftl_##T##_to_i64(struct __ftl_##T a) { return (long)__ftl_##T##_to_f32(a); } \
   unsigned long __ftl_##T##_to_u64(struct __ftl_##T a) { return __ftl_f32_to_u64(__ftl_##T##_to_f32(a)); } \
   struct __ftl_##T __ftl_f128_to_##T(struct __ftl_f128 a) { return __ftl_##T##_encode(__ftl_f128_unpack(a)); } \
-  struct __ftl_##T __ftl_##T##_from_f64(double x) { return __ftl_##T##_encode(__ftl_sf_from_f64(x)); } \
+  __attribute__((noinline, cold)) static struct __ftl_##T __ftl_##T##_from_f64_general(double x) { \
+    return __ftl_##T##_encode(__ftl_sf_from_f64(x)); \
+  } \
+  struct __ftl_##T __ftl_##T##_from_f64(double x) { \
+    int r = __ftl_sf_narrow(x, P, EMAX); \
+    return r < 0 ? __ftl_##T##_from_f64_general(x) : __ftl_##T##_bits((unsigned)r); \
+  } \
   struct __ftl_##T __ftl_##T##_from_i64(long x) { return __ftl_##T##_encode(__ftl_sf_from_i64(x)); } \
   struct __ftl_##T __ftl_##T##_from_u64(unsigned long x) { return __ftl_u128_to_##T(__ftl_sf_pair(0, x), 0); } \
   struct __ftl_##T __ftl_##T##_from_f32(float x) { return __ftl_##T##_from_f64(x); } \
@@ -731,8 +749,8 @@ static unsigned __ftl_f16_step(unsigned v, int up) {
     float x = __ftl_##T##_to_f32(a); \
     return x != x || a.v == (INF | 0x8000) ? a : __ftl_##T##_bits(__ftl_f16_step(a.v, 0)); \
   }
-__FTL_SF_NARROW(f16, 0x7c00)
-__FTL_SF_NARROW(bf16, 0x7f80)
+__FTL_SF_NARROW(f16, 0x7c00, 11, 15)
+__FTL_SF_NARROW(bf16, 0x7f80, 8, 127)
 
 struct __ftl_cplxf128 { _Float128 re, im; };
 struct __ftl_cplxf16 { _Float16 re, im; };

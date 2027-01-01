@@ -174,7 +174,7 @@ template <class I> constexpr bool __ftl_ra_f() {
 }
 template <class I> concept __ftl_ra = __ftl_ra_f<I>();
 template <class I, class S> long __ftl_dist(const I& b, const S& e) {
-  if constexpr (is_same_v<I, S> && __ftl_ra<I>) return (long)(e - b);
+  if constexpr ((is_same_v<I, S> && __ftl_ra<I>) || sized_sentinel_for<S, I>) return (long)(e - b);
   else {
     long n = 0;
     for (I i = b; i != e; ++i) ++n;
@@ -536,11 +536,16 @@ template <class I, class S = I> struct __take_view {
   __counted_it<I> begin() const { return __counted_it<I>{b, n}; }
   __counted_end<S> end() const { return __counted_end<S>{e}; }
 };
+struct __ftl_no_len {
+  constexpr __ftl_no_len(long = -1) {}
+  constexpr operator long() const { return -1; }
+};
 template <class I> struct __range_view {
   I b, e;
+  __ftl_no_unique_address conditional_t<__ftl_ra<I>, __ftl_no_len, long> n = -1;
   I begin() const { return b; }
   I end() const { return e; }
-  unsigned long size() const { return __ftl_dist(b, e); }
+  unsigned long size() const { return n >= 0 ? (long)n : __ftl_dist(b, e); }
   bool empty() const { return b == e; }
   explicit operator bool() const { return !empty(); }
   __ftl_iref<I> front() const { return *b; }
@@ -2100,12 +2105,16 @@ template <class D> struct __ftl_view_iface {
 template <class D> struct __ranges_view_interface : __ftl_view_iface<D> { using __ftl_vi_tag = void; };
 template <class R, class Ad> struct __ftl_live : __ftl_view_base, __ranges_view_interface<__ftl_live<R, Ad>> {
   using I = decltype(declval<R&>().begin());
-  static constexpr bool __sized_steps = (is_same_v<Ad, __stride_ad> || is_same_v<Ad, __chunk_ad>)
-      && !__ftl_ra<I> && !__ranges_disable_sized_range<remove_cvref_t<R>> && requires(R& r) { { r.size() } -> integral; };
+  static constexpr bool __sized = !__ftl_ra<I> && !__ranges_disable_sized_range<remove_cvref_t<R>> && requires(R& r) { { r.size() } -> __ftl_sz_int; };
+  static constexpr bool __sized_steps = (is_same_v<Ad, __stride_ad> || is_same_v<Ad, __chunk_ad>) && __sized;
   R* __r;
   Ad __a;
   __ftl_live(R& r, Ad a) : __r(&r), __a(a) {}
-  auto __v() const { return __a(__range_view<decltype(__r->begin())>{__r->begin(), __r->end()}); }
+  auto __v() const {
+    long n = -1;
+    if constexpr (__sized) n = (long)__r->size();
+    return __a(__range_view<I>{__r->begin(), __r->end(), n});
+  }
   auto begin() const {
     if constexpr (is_same_v<Ad, __reverse_ad> && requires { __r->rbegin(); }) return __r->rbegin();
     else return __v().begin();
@@ -4377,7 +4386,8 @@ template <class I, class S, class F, class P = identity> requires (__ftl_fw_it<I
 auto __ranges_find_last_if(I b, S e, F f, P p = {}) {
   if constexpr (bidirectional_iterator<I>) {
     I last = b;
-    if constexpr (random_access_iterator<I> && sized_sentinel_for<S, I>) last += e - b;
+    if constexpr (is_same_v<I, S> && !__ftl_lazy_end<I>) last = e;
+    else if constexpr (random_access_iterator<I> && sized_sentinel_for<S, I>) last += e - b;
     else while (last != e) ++last;
     for (I i = last; i != b;)
       if (invoke(f, invoke(p, *--i))) return __ftl_mk_sub(i, last);
@@ -4605,7 +4615,7 @@ bool __ranges_ends_with(I1 i, S1 ie, I2 j, S2 je, F f = {}, P1 p1 = {}, P2 p2 = 
   if constexpr (sized_sentinel_for<S2, I2>) nb = je - j;
   else nb = __ftl_dist(j, je);
   if (nb > na) return false;
-  for (long k = 0; k < na - nb; ++k) ++i;
+  __ranges_advance(i, (iter_difference_t<I1>)(na - nb));
   for (; j != je; ++i, (void)++j)
     if (!invoke(f, invoke(p1, *i), invoke(p2, *j))) return false;
   return true;
@@ -4905,6 +4915,10 @@ template <class R, class C = __ranges_less, class P = identity> requires (__ftl_
 bool __ranges_is_sorted(R&& r, C c = {}, P p = {}) {
   return __ranges_is_sorted_until(begin(r), end(r), c, p) == end(r);
 }
+template <class R, class I = __ftl_it_t<R>, class S = __ftl_se_t<R>> auto __ftl_sized_end(R& r) {
+  if constexpr (!is_same_v<I, S> && random_access_iterator<I> && !sized_sentinel_for<S, I>) return I(begin(r) + __ranges_distance(r));
+  else return end(r);
+}
 template <class I, class S, class F, class P = identity> I __ranges_partition_point(I b, S e, F f, P p = {}) requires (!__ftl_rng<I> && forward_iterator<I> && sentinel_for<S, I> && __ftl_ipred<F, I, P>) {
   long n = __ftl_dist(b, e);
   while (n > 0) {
@@ -4925,26 +4939,26 @@ template <class I, class S, class T, class C = __ranges_less, class P = identity
   else
     return __ranges_partition_point(b, e, [&](auto&& x) -> bool { return invoke(c, static_cast<decltype(x)&&>(x), v); }, p);
 }
-template <class R, class T, class C = __ranges_less, class P = identity> __ranges_borrowed_iterator_t<R> __ranges_lower_bound(R&& r, const T& v, C c = {}, P p = {}) requires (__ftl_fw_rng<R> && __ftl_vcmp<C, __ftl_it_t<R>, P, T>) { return __ranges_lower_bound(begin(r), end(r), v, c, p); }
+template <class R, class T, class C = __ranges_less, class P = identity> __ranges_borrowed_iterator_t<R> __ranges_lower_bound(R&& r, const T& v, C c = {}, P p = {}) requires (__ftl_fw_rng<R> && __ftl_vcmp<C, __ftl_it_t<R>, P, T>) { return __ranges_lower_bound(begin(r), __ftl_sized_end(r), v, c, p); }
 template <class I, class S, class T, class C = __ranges_less, class P = identity> I __ranges_upper_bound(I b, S e, const T& v, C c = {}, P p = {}) requires (__ftl_fw_it<I, S> && __ftl_vcmp<C, I, P, T>) {
   if constexpr (__ftl_direct_v<I> && is_same_v<I, S> && is_same_v<P, identity> && __ftl_cheap_cmp<remove_cvref_t<decltype(*b)>, C>)
     return __ftl_bound_flat<true>(b, e, v, c);
   else
     return __ranges_partition_point(b, e, [&](auto&& x) -> bool { return !invoke(c, v, static_cast<decltype(x)&&>(x)); }, p);
 }
-template <class R, class T, class C = __ranges_less, class P = identity> __ranges_borrowed_iterator_t<R> __ranges_upper_bound(R&& r, const T& v, C c = {}, P p = {}) requires (__ftl_fw_rng<R> && __ftl_vcmp<C, __ftl_it_t<R>, P, T>) { return __ranges_upper_bound(begin(r), end(r), v, c, p); }
+template <class R, class T, class C = __ranges_less, class P = identity> __ranges_borrowed_iterator_t<R> __ranges_upper_bound(R&& r, const T& v, C c = {}, P p = {}) requires (__ftl_fw_rng<R> && __ftl_vcmp<C, __ftl_it_t<R>, P, T>) { return __ranges_upper_bound(begin(r), __ftl_sized_end(r), v, c, p); }
 template <class I, class S, class T, class C = __ranges_less, class P = identity> auto __ranges_equal_range(I b, S e, const T& v, C c = {}, P p = {}) requires (__ftl_fw_it<I, S> && __ftl_vcmp<C, I, P, T>) {
   b = __ranges_lower_bound(b, e, v, c, p);
   return __ftl_mk_sub(b, __ranges_upper_bound(b, e, v, c, p));
 }
 template <class R, class T, class C = __ranges_less, class P = identity> auto __ranges_equal_range(R&& r, const T& v, C c = {}, P p = {}) requires (__ftl_fw_rng<R> && __ftl_vcmp<C, __ftl_it_t<R>, P, T>) {
-  return __ftl_dng<R>([&] { return __ranges_equal_range(begin(r), end(r), v, c, p); });
+  return __ftl_dng<R>([&] { return __ranges_equal_range(begin(r), __ftl_sized_end(r), v, c, p); });
 }
 template <class I, class S, class T, class C = __ranges_less, class P = identity> bool __ranges_binary_search(I b, S e, const T& v, C c = {}, P p = {}) requires (__ftl_fw_it<I, S> && __ftl_vcmp<C, I, P, T>) {
   I i = __ranges_lower_bound(b, e, v, c, p);
   return !(i == e) && !invoke(c, v, invoke(p, *i));
 }
-template <class R, class T, class C = __ranges_less, class P = identity> bool __ranges_binary_search(R&& r, const T& v, C c = {}, P p = {}) requires (__ftl_fw_rng<R> && __ftl_vcmp<C, __ftl_it_t<R>, P, T>) { return __ranges_binary_search(begin(r), end(r), v, c, p); }
+template <class R, class T, class C = __ranges_less, class P = identity> bool __ranges_binary_search(R&& r, const T& v, C c = {}, P p = {}) requires (__ftl_fw_rng<R> && __ftl_vcmp<C, __ftl_it_t<R>, P, T>) { return __ranges_binary_search(begin(r), __ftl_sized_end(r), v, c, p); }
 template <class I, class S, class O, bool Move = false> constexpr bool __ftl_flat_rng_v =
     is_same_v<I, S> && __ftl_bulk_assign_v<I, O, Move>;
 template <class I, class S, class O> requires __ftl_copy_it<I, S, O> __ranges_in_out_result<I, O> __ranges_copy(I b, S e, O o) {
@@ -5216,7 +5230,7 @@ bool __ranges_is_partitioned(R&& r, F f, P p = {}) {
 template <class R, class F, class P = identity> auto __ranges_partition_point(R&& r, F f, P p = {})
   requires(__ftl_rng<R> && forward_iterator<__ftl_it_t<R>> && sentinel_for<__ftl_se_t<R>, __ftl_it_t<R>>
            && __ftl_ipred<F, __ftl_it_t<R>, P>) {
-  return __ftl_dng<R>([&] { return __ranges_partition_point(begin(r), end(r), f, p); });
+  return __ftl_dng<R>([&] { return __ranges_partition_point(begin(r), __ftl_sized_end(r), f, p); });
 }
 template <class I1, class S1, class I2, class S2, class C, class P1, class P2> concept __ftl_ord2_it = __ftl_in_it<I1, S1>
     && __ftl_in_it<I2, S2> && indirect_strict_weak_order<C, __ftl_pj<I1, P1>, __ftl_pj<I2, P2>>;
