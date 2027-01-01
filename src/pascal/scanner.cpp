@@ -669,6 +669,7 @@ struct Condition {
     Vec<Token> tokens;
     Token current;
     bool decimal = false;
+    bool before_system = false;
     bool undecided = false; // requires parser context
     const UnorderedSet<String>* unsettled = nullptr; // symbols affected by deferred directives
     // Replay the saved tokens during parsing.
@@ -783,6 +784,7 @@ struct Condition {
             expect("(");
             const auto& name = identifier();
             expect(")");
+            if (before_system) return 0;
             if (operands) return live && operands->declared(name);
             undecided |= live;
             return 0;
@@ -1108,6 +1110,7 @@ struct State {
             condition.undecided = true;
         } else {
             condition.unsettled = &unsettled;
+            condition.before_system = header() == Header::BeforeSystem;
             result = condition.evaluate();
         }
         if (condition.undecided && !branch.deferred) {
@@ -1262,16 +1265,24 @@ struct State {
         file(arena().make<String>(path), *bytes, depth + 1);
     }
 
-    bool module_header() const {
-        if (tokens.empty()) return true;
+    // FPC loads System after the program heading or the unit's interface keyword.
+    // Until then Declared is false even for builtins.
+    enum class Header { BeforeSystem, AfterSystem, End };
+    Header header() const {
+        if (tokens.empty()) return Header::BeforeSystem;
         const String& kind = tokens.front().text();
-        if (kind != "program" && kind != "unit" && kind != "library") return false;
-        for (usize i = 0; i < tokens.size(); ++i)
-            if (tokens[i].text() == ";")
-                return i + 1 == tokens.size() ||
-                       (kind == "unit" && i + 2 == tokens.size() && tokens.back().text() == "interface");
-        return true;
+        if (kind != "program" && kind != "unit" && kind != "library") return Header::End;
+        for (usize i = 0; i < tokens.size(); ++i) {
+            if (tokens[i].text() != ";") continue;
+            if (kind == "unit") {
+                if (++i == tokens.size()) return Header::BeforeSystem;
+                if (tokens[i].text() != "interface") return Header::End;
+            }
+            return i + 1 == tokens.size() ? Header::AfterSystem : Header::End;
+        }
+        return Header::BeforeSystem;
     }
+    bool module_header() const { return header() != Header::End; }
 
     // Accepted for compatibility. These settings have no effect.
     static bool ignored(StringView cmd) {

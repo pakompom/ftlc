@@ -119,6 +119,7 @@ Scope* Parser::unit_qualifier(At first) {
 }
 
 void Parser::uses() {
+    while (pos->kind == TK::Directive) decide(pos);
     // An earlier unit can import a later one by name. Resolve every explicit
     // path relative to the file that supplied it before loading interfaces.
     Vec<Pair<At, String>> imports;
@@ -126,6 +127,8 @@ void Parser::uses() {
     if (target_os_macos && pos->mode.objective_c && (from.program || scope == from.exports))
         imports.emplace_back(pos, "objc");
     if (take("uses")) {
+        // All imports become visible together after the semicolon.
+        settle();
         do {
             At at = ident();
             String name = at->text();

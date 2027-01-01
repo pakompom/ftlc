@@ -86,6 +86,34 @@ begin end.
            "main.pas:3:17: error: unknown identifier 'Wrong'")
 
 
+def test_declared_headers(compiler, work):
+    (work / "Values.pas").write_text("unit Values; interface const Number = 42; implementation end.")
+    (work / "Guarded.pas").write_text("""unit Guarded;
+{$mode objfpc}
+{$if declared(RawByteString) or declared(Length)}{$define Early}{$endif}
+interface
+{$if declared(RawByteString)}
+uses Values{$if declared(Number)}, Missing{$endif};
+{$endif}
+{$if declared(Number) and not defined(Early)}
+const Answer = Number;
+{$else}
+const Answer = 0;
+{$endif}
+function Value: Integer;
+implementation
+{$if declared(Answer)}uses SysUtils;{$endif}
+function Value: Integer;
+begin Result := StrToInt(IntToStr(Answer)) end;
+end.""")
+    source = """{$if declared(Integer)}{$define Early}{$endif}
+program Headers;
+{$if declared(UnicodeString)}uses Guarded;{$endif}
+begin WriteLn({$ifdef Early}0{$else}Value{$endif}) end."""
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, "42\n", flags=flags)
+
+
 def test_declared_conditions(compiler, work):
     (work / "Sizes.pas").write_text("""unit Sizes;
 {$mode objfpc}
