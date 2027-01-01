@@ -4,7 +4,13 @@
 namespace Ftl::Pascal {
 
 namespace library {
-struct Unit { StringView name, text; };
+struct Unit {
+    StringView name, text;
+
+    // Scanning every unit for its length exceeds Clang's constexpr step limit with libstdc++.
+    template<usize N, usize M>
+    constexpr Unit(const char (&n)[N], const char (&source)[M]) : name(n, N - 1), text(source, M - 1) {}
+};
 #include "pascal_embed.inc"
 } // namespace library
 
