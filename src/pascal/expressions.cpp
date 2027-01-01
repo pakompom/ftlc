@@ -1246,7 +1246,7 @@ Assignment Parser::assignment(Expr dest, Expr value, At site) {
     access(dest, Access::Write);
     Expr rhs = convert(std::move(value), dest.type, false, site);
     if (rhs.releases && rhs.type->kind == Kind::Interface && !receives(dest, rhs)) rhs = hold(std::move(rhs));
-    if (rhs.code->op == Op::Join && !dest.acts() && !(dest.code->facts & Fact::Split) && cpp::same(dest.code, cpp::first_part(rhs.code))) {
+    if (rhs.code->op == Op::Join && !cpp::changes(dest.code) && !(dest.code->facts & Fact::Split) && cpp::same(dest.code, cpp::first_part(rhs.code))) {
         // In-place concatenation can reuse the destination buffer.
         rhs.code = cpp::append(dest.code, rhs.code);
         return {Assignment::Setter, std::move(dest), std::move(rhs)};

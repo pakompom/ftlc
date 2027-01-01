@@ -242,9 +242,9 @@ Expr Parser::concatenate(Expr left, Expr right, Type* t, bool delphi) {
         run.finish(*this);
         return left;
     }
-    // FPC reads a simple left variable last. It also evaluates two calls
-    // right to left. The scheduler ignores this flag in longer joins.
-    bool variable = left.lvalue && left.type == t && !left.acts();
+    // FPC reads a simple left variable last, including its nil and bounds
+    // checks. It also evaluates two calls right to left. Longer joins ignore this flag.
+    bool variable = left.lvalue && left.type == t && !cpp::changes(left.code);
     bool late = variable || (left.invoked && right.invoked) ||
         (delphi && !left_first("+", left.demand, right.demand));
     // An enclosing call must see the same demand for Concat(A, B) and A + B.

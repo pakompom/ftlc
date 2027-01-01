@@ -657,6 +657,39 @@ end.
               f"<1><2><3> {first}\n<1><2><3> 213\n")
 
 
+def test_saved_append_prefix(compiler, work):
+    # A second live copy of the large prefix would raise peak heap usage by at least N.
+    source = """
+program SavedPrefix;
+{$mode objfpc}{$H+}
+uses SysUtils;
+const N = 131072;
+var G, Saved: AnsiString; W, CopyW: UnicodeString;
+    P: PAnsiString; Heap: TFPCHeapStatus; C: AnsiChar;
+function Suffix: AnsiString; begin Result := 'x' end;
+function Keep: AnsiString; begin Saved := G; Result := 'y' end;
+function Replace: AnsiString; begin G := 'new'; Result := '/' end;
+function Redirect: AnsiString; begin P := @Saved; C := 'x'; Result := '/' end;
+function KeepWide: UnicodeString; begin CopyW := W; Result := 'z' end;
+function Fail: AnsiString; begin G := 'changed'; raise Exception.Create('stop') end;
+begin
+  SetLength(G,N); G[1] := 'a';
+  G := G + Suffix + ',';
+  Heap := GetFPCHeapStatus;
+  WriteLn(Length(G),' ',G[1],G[N+1],G[N+2],' ',Heap.MaxHeapUsed-Heap.CurrHeapUsed < N div 2);
+  G := 'a'; UniqueString(G); G := G + Keep + '!'; WriteLn(G,' ',Saved);
+  G := 'old'; G := G + Replace + G; WriteLn(G);
+  P := @G; P^ := P^ + Redirect; WriteLn(G,' ',Saved);
+  P := @G; C := 'b'; P^ := P^ + C + Redirect + '!'; WriteLn(G,' ',Saved);
+  W := 'ab'; UniqueString(W); W := W + KeepWide + '!'; WriteLn(W,' ',CopyW);
+  try G := G + Fail + '!' except on E:Exception do WriteLn(G,' ',E.Message) end
+end.
+"""
+    expected = "131074 ax, TRUE\nay! a\nold/new\nold/new a/\nold/new old/newb/!\nabz! ab\nchanged stop\n"
+    for flags in ((), ("--separate",)):
+        check(compiler, work, source, expected, flags=flags)
+
+
 def test_references_that_outlive_calls(compiler, work):
     # A method pointer, a const record and an overridden AfterConstruction can
     # all change a variable while other arguments are evaluated.
@@ -691,18 +724,23 @@ def test_checked_element_in_join(compiler, work):
     source = """
 program Joined;
 {$mode delphi}
-var A: array[0..1] of AnsiString; B: array[Boolean] of AnsiString; I: Integer;
+uses SysUtils;
+var A: array[0..1] of AnsiString; B: array[Boolean] of AnsiString; I,J: Integer;
 function Mutate: AnsiString; begin A[0] := 'xyz'; Result := '!' end;
+function Shift: AnsiString; begin I := 1; Result := '!' end;
+function Beyond: AnsiString; begin I := 3; Result := '!' end;
 begin
   A[0] := 'abc'; UniqueString(A[0]); {$R-} WriteLn(A[0] + Mutate + '?');
   A[0] := 'abc'; UniqueString(A[0]); {$R+} WriteLn(A[0] + Mutate + '?');
-  I := 3;
+  A[1] := 'next'; I := 0; WriteLn(A[I] + Shift);
+  I := 0; J := 0;
+  try A[I] := A[I] + Beyond + A[0][8 div J] except on E:EDivByZero do WriteLn('rhs') end;
   B[I in [1, 3]] := B[I in [1, 3]] + 'x';
   B[I in [1, 3]] := B[I in [1, 3]] + 'y' + B[True];
   WriteLn(B[True], Length(B[False]))
 end.
 """
-    check(compiler, work, source, "abc!?\nabc!?\nxyx0\n")
+    check(compiler, work, source, "abc!?\nabc!?\nnext!\nrhs\nxyx0\n")
 
 
 def test_deep_expressions(compiler, work):

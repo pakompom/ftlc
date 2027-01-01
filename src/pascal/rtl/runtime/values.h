@@ -400,6 +400,12 @@ void ps_append_parts(PsText<C>& s, const PsPart<C>* parts, intptr_t count) {
 template<class C, intptr_t N> void ps_assign_concat(PsText<C>& s, const PsPart<C> (&parts)[N]) {
     ps_append_parts(s, parts, N);
 }
+template<class C, intptr_t N> void ps_assign_concat(PsText<C>& s, const PsPart<C> (&parts)[N], PsText<C>& prefix) {
+    // The suffix has finished evaluating. If s still owns the saved prefix,
+    // drop the temporary reference before checking for unique ownership.
+    if (s.ptr == prefix.ptr) prefix.ps_clear();
+    ps_append_parts(s, parts, N);
+}
 template<class C> void ps_unique(PsText<C>& s) { s.resize(s.size()); }
 
 template<class C> __attribute__((noinline)) PsText<C> ps_format_integer(uint64_t n, bool negative) {

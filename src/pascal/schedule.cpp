@@ -159,6 +159,7 @@ Code Scheduler::join(Code x, Code place) {
     Steps list;
     Vec<Code> items;
     bool append = place != nullptr;
+    Code prefix = nullptr;
     if (separate(left) && separate(right) && left->slot_flags & SlotFlag::Late && interfere(left, right)) {
         Code second = bind(list, Node::Copy, "p", lower(value(right), false));
         items = {lower(value(left), false), second};
@@ -175,31 +176,39 @@ Code Scheduler::join(Code x, Code place) {
             } else parts.push_back({slot, false});
         }
 
-        // PsPart borrows a character buffer. Copy a stored string before a
-        // later operand can change it. Earlier calls must precede that copy.
+        // A suffix can redirect P^ or raise before a destination check.
+        // Finish it before locating the target of an indirect assignment.
+        const bool indirect = place && place->op != Op::Name;
+        // PsPart borrows a character buffer. Save a stored string before a
+        // later call can change it. If we move a call out of the list, also
+        // preserve earlier reads such as a character converted to a string.
         SmallVec<Code, 4> writes;
         bool saved = false;
         for (usize i = parts.size(); i--;) {
             Part& part = parts[i];
             Code slot = part.slot;
-            part.save = saved && acts(slot);
-            if (!part.save && (slot->facts & Fact::Stored))
+            if (slot->slot_flags & SlotFlag::Constant) continue;
+            part.save = (saved || (indirect && i != 0)) && acts(slot);
+            if (!part.save && (saved || (slot->facts & Fact::Stored)))
                 part.save = std::ranges::any_of(writes, [&](Code later) { return interfere(slot, later); });
             saved |= part.save;
             if (changes(slot)) writes.push_back(slot);
         }
-        if (parts.front().save) append = false;
         items.reserve(parts.size());
         for (const Part& part : parts) {
             Code text = lower(value(part.slot), false);
             items.push_back(part.save ? bind(list, Node::Copy, "p", text) : text);
         }
+        if (parts.front().save) prefix = items.front();
     }
     Code args = cpp::list(items);
     if (place) place = lower(place, true);
     Code sum;
     if (append) {
-        sum = wide ? cpp::call("ps_assign_concat<char16_t>", {place, args}) : cpp::call("ps_assign_concat<char>", {place, args});
+        auto assign = [&](cpp::Fragment fn) {
+            return prefix ? cpp::call(fn, {place, args, prefix}) : cpp::call(fn, {place, args});
+        };
+        sum = wide ? assign("ps_assign_concat<char16_t>") : assign("ps_assign_concat<char>");
     } else {
         sum = wide ? cpp::compute("ps_concat<char16_t>", {args}) : cpp::compute("ps_concat<char>", {args});
         if (place) sum = cpp::splice(Level::Assign, {place, "=", sum});
