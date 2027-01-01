@@ -232,9 +232,9 @@ struct Builtin {
             error(site(i), "'" + name + "' requires a variable");
         return args[i].target();
     }
-    Code address_of(usize i) const { return cpp::address(args[i].type, var(i)); }
+    Code address_of(usize i) const { return cpp::buffer(args[i].type, var(i)); }
     static Code address(const Expr& e) {
-        if (e.lvalue) return cpp::address(e.type, e.code);
+        if (e.lvalue) return cpp::buffer(e.type, e.code);
         if (e.literal && e.type->str()) return cpp::query(e.code, "data");
         return cpp::compute("ps_const_address", {e.code});
     }
@@ -801,7 +801,7 @@ Expr Builtin::fill_or_index() {
     }
     Code value = (name == "fillchar" && (k == Kind::Bool || k == Kind::Char)) || name == "indexchar"
         ? args[2].code : as(2, item);
-    if (!fill) return pure(b.i64, cpp::compute("ps_index<" + item->cpp + ">", {address(a), integer(1), value}));
+    if (!fill) return pure(b.i64, p.pointer_query("ps_index<" + item->cpp + ">", {address(a), integer(1), value}));
     String fn = item == b.u8 ? "ps_fill" : "ps_fill_words<" + item->cpp + ">";
     return action(cpp::call(fn, {address_of(0), integer(1), value}));
 }
@@ -809,7 +809,7 @@ Expr Builtin::fill_or_index() {
 Expr Builtin::compare_memory() {
     String fn = name == "comparedword" ? "ps_compare_words<uint32_t>" :
                 name == "compareword" ? "ps_compare_words<uint16_t>" : "ps_compare_byte";
-    return pure(b.i64, cpp::compute(fn, {address(a), address(args[1]), integer(2)}));
+    return pure(b.i64, p.pointer_query(fn, {address(a), address(args[1]), integer(2)}));
 }
 
 Expr Builtin::critical_section() {
@@ -830,7 +830,7 @@ Expr Builtin::interlocked() {
     if (compare)
         return result(t, cpp::call("ps_compare_exchange<" + t->cpp + ">", {var(0), as(1, t), as(2, t)}));
     String fn = name == "interlockedincrement" ? "__atomic_add_fetch" : "__atomic_sub_fetch";
-    return result(t, cpp::call(fn, {address_of(0), "1", "__ATOMIC_SEQ_CST"}));
+    return result(t, cpp::call(fn, {cpp::address(var(0)), "1", "__ATOMIC_SEQ_CST"}));
 }
 
 Expr Builtin::set_member() {

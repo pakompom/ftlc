@@ -263,7 +263,8 @@ static Expr member(Parser& p, Expr base, Symbol* sym, At at, Type* accessor = nu
     if (sym->role == Role::Field) {
         if (e.receiver_value && (owner->observable() || (owner->managed && holds_address(e.type))))
             p.keep(base, at);
-        e.code = cpp::field(base.code, owner->kind != Kind::Record, sym);
+        bool indirect = owner->kind != Kind::Record;
+        e.code = cpp::field(indirect ? p.nonnull(base.code) : base.code, indirect, sym);
         e.lvalue = owner->kind != Kind::Record || base.lvalue;
         e.demand.score |= 0x40;
         e.demand.extended = e.type->extended;
@@ -317,7 +318,8 @@ static Expr selected_type(Type* t) {
 static Expr dereference(Parser& p, const Expr& e) {
     Type* t = e.untyped_address ? p.b.untyped : e.type->base;
     if (e.is_type) return selected_type(t);
-    Expr ref(t, t == p.b.untyped ? cpp::prefix('*', cpp::cast("unsigned char*", e.code)) : cpp::deref(e.code), true);
+    Code ptr = t == p.b.untyped ? cpp::cast("unsigned char*", e.code) : e.code;
+    Expr ref(t, cpp::deref(p.nonnull(ptr)), true);
     ref.accessor_cost = min(255u, e.scalar_cost() + 1);
     ref.accessor_projection = true;
     ref.demand = {u16(e.demand.score | 0x40), t->extended};
@@ -399,7 +401,7 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
     if (t->element_bits) {
         if (p.pos->mode.range_check)
             sub = cpp::checked("ps_checked_index", {index.code, std::to_string(t->low), std::to_string(t->high)});
-        Expr r(elem, cpp::order(steps, cpp::index(e.code, sub)));
+        Expr r(elem, cpp::order(steps, cpp::index(e.code, sub, e.type)));
         r.packed_bits = t->element_bits;
         r.readonly = !e.writable();
         if (!r.readonly)
@@ -421,7 +423,7 @@ static Expr indexed(Parser& p, Expr e, Expr index, At at) {
         if (!location) r.code = cpp::make(elem, {r.code});
         else if (writable_text) r.code = cpp::place(r.code, cpp::stored(checked("ps_checked_write")), true);
     } else {
-        r.code = cpp::index(e.code, sub, borrowed || t->kind == Kind::Pointer);
+        r.code = cpp::index(e.type->kind == Kind::Pointer ? p.nonnull(e.code) : e.code, sub, e.type);
         // Writing detaches a shared buffer.
         if (writable_text) r.code = cpp::place(r.code, cpp::stored(cpp::query(e.code, "write", {sub})), true);
     }

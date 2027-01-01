@@ -38,6 +38,7 @@ enum class Op : u8 {
     Join,    // string concatenation of two slots
     Append,  // a variable and a Join that starts with it
     Written, // the location of its operand is modified, not read
+    CheckPointer, // checked when accessing storage, omitted when taking its address
 };
 
 // How a slot behaves in its evaluation order.
@@ -65,16 +66,18 @@ struct Fact {
         Raises = 8, // can raise, but has no other effect
         Kept = 16,  // needs a temporary that lasts as long as its routine
         TextOnly = 32, // contains syntax the C++ parser must read
-        Pending = 64   // still needs scheduling or a choice of read/write access
+        Pending = 64,  // still needs scheduling or a choice of read/write access
+        NilCheck = 128 // contains a pointer check that @ may omit
     };
 };
 
 // Bound nodes are immutable. Place shares operands between its two forms.
 // Each use of a Slot refers to one evaluation of its operand.
 struct Node {
-    // Location marks an Order that returns an lvalue. Nested marks a Join
-    // that was a single operand before conversion.
-    enum : u8 { Implicit = 1, Pointer = 2, Braces = 4, Lambda = 8, Location = 16, Wide = 64, Nested = 1 };
+    // Location marks an Order that returns storage or a Pascal address
+    // calculation. InlineElements distinguishes fixed arrays from handles.
+    // Nested marks a Join that was a single operand before conversion.
+    enum : u8 { Implicit = 1, Pointer = 2, Braces = 4, Lambda = 8, Location = 16, InlineElements = 32, Wide = 64, Nested = 1 };
     // How a step names a value.
     enum Binding : u8 { Copy, Reference, Forward };
     // Resolution of a call's target in the C++ frontend.
@@ -176,12 +179,14 @@ Code prefix(char op, Code x);
 Code infix(Code x, StringView op, Code y, const Type* wrapping = nullptr);
 ExprKind binary_kind(Code x);
 Code deref(Code x);
+Code check_pointer(Code x);
 Code address(Code x);
-Code address(const Type* type, Code x);
+Code address(const Type* type, Code x); // Pascal @ and untyped arguments only compute an address
+Code buffer(const Type* type, Code x);  // memory operations can accept P^ when their count is zero
 Code receiver(Code x); // the address of a record for its method, even if it is a const parameter
 Code field(Code x, bool pointer, const Symbol* s);
 Code field(Code x, bool pointer, Fragment name);
-Code index(Code x, Code at, bool pointer = false);
+Code index(Code x, Code at, const Type* container);
 
 // Calls can run user code by default. For runtime helpers, compute and
 // query have only their operands' effects. A checked operation can also raise.

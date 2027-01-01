@@ -96,12 +96,13 @@ template<class T> struct PsUnaligned { T value; };
 // fields. Never read the first element just to compute the address.
 template<class T> const void* ps_const_address(const T& x) { return &x; }
 PS_RTL void ps_move(const void* src, void* dst, intptr_t count) {
-    if (count > 0) memmove(dst, src, size_t(count));
+    if (count > 0) memmove(ps_nonnull(dst), ps_nonnull(src), size_t(count));
 }
 PS_RTL void ps_fill(void* dst, intptr_t count, int byte) {
-    if (count > 0) memset(dst, byte, size_t(count));
+    if (count > 0) memset(ps_nonnull(dst), byte, size_t(count));
 }
 template<class T> void ps_fill_words(void* dst, intptr_t count, T value) {
+    ps_nonnull(dst, count > 0);
     for (intptr_t i = 0; i < count; ++i) memcpy((char*)dst + sizeof(T)*i, &value, sizeof(T));
 }
 template<class T> T ps_load_word(const void* src, intptr_t i) {
@@ -110,6 +111,7 @@ template<class T> T ps_load_word(const void* src, intptr_t i) {
     return value;
 }
 template<class T> intptr_t ps_index(const void* src, intptr_t count, T value) {
+    ps_nonnull(src, count != 0);
     if constexpr (sizeof(T) == 1) {
         if (count > 0) {
             const void* hit = memchr(src, value, size_t(count));
@@ -123,6 +125,8 @@ template<class T> intptr_t ps_index(const void* src, intptr_t count, T value) {
     return -1;
 }
 template<class T> intptr_t ps_compare_words(const void* a, const void* b, intptr_t count) {
+    ps_nonnull(a, count > 0);
+    ps_nonnull(b, count > 0);
     for (intptr_t i = 0; i < count; ++i) {
         T x = ps_load_word<T>(a, i), y = ps_load_word<T>(b, i);
         if (x != y) return x < y ? -1 : 1;
@@ -130,7 +134,7 @@ template<class T> intptr_t ps_compare_words(const void* a, const void* b, intptr
     return 0;
 }
 PS_RTL intptr_t ps_compare_byte(const void* a, const void* b, intptr_t count) {
-    int result = count > 0 ? memcmp(a, b, size_t(count)) : 0;
+    int result = count > 0 ? memcmp(ps_nonnull(a), ps_nonnull(b), size_t(count)) : 0;
     return (result > 0) - (result < 0);
 }
 PS_RTL int64_t ps_free_mem(void* p, intptr_t size = 0) { ps_dealloc(p); return 0; }
@@ -292,7 +296,7 @@ PS_RTL void ps_assign(PsFile& file, const PsStr& path) {
     ps_set_path(file, path);
 }
 PS_RTL void ps_set_text_buf(PsFile& file, void* buf, int64_t size) {
-    file.buf = (char*)buf;
+    file.buf = (char*)ps_nonnull(buf, size > 0);
     file.size = size;
     file.pos = file.end = 0;
 }

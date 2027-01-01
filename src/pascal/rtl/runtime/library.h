@@ -406,6 +406,7 @@ PS_RTL int64_t ps_transfer(PsBinaryFile& file, const void* data, int64_t count, 
     if (!file.opened()) { ps_io_fail(103, check); return 0; }
     if (width <= 0 || count < 0 || count > INT64_MAX/width) { ps_io_fail(writing ? 101 : 100, check); return 0; }
     size_t bytes = count * width;
+    ps_nonnull(data, bytes != 0);
     auto done = writing ? write(file.fd,data,bytes) : read(file.fd,(void*)data,bytes);
     if (done < 0) {
         ps_io_fail(errno == EBADF ? (writing ? 105 : 104) : (writing ? 101 : 100), check);

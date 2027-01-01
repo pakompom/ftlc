@@ -109,7 +109,8 @@ Code Scheduler::lower(Code x, bool write) {
         fatal("Pascal operand used outside its evaluation order");
     case Op::Written: return lower((*x)[0], true);
     case Op::Place: return lower((*x)[write], false);
-    case Op::Address: return cpp::address(lower((*x)[0], write));
+    case Op::CheckPointer: return cpp::checked("ps_nonnull", {lower((*x)[0], false)});
+    case Op::Address: return cpp::address(x->detail & Node::Location ? location((*x)[0]) : lower((*x)[0], write));
     case Op::Deref: return cpp::deref(lower((*x)[0], write && (*x)[0]->op == Op::Sequence));
     case Op::Order: return order(x, write);
     case Op::Join: return join(x, nullptr);
@@ -124,8 +125,25 @@ Code Scheduler::lower(Code x, bool write) {
     }
 }
 
-Code Scheduler::order(Code x, bool write) {
+// @P^.Field only computes an offset. @P^.Next^.Field must still load Next,
+// and indexing a dynamic array must load its handle.
+Code Scheduler::location(Code x) {
+    if (!(x->facts & Fact::NilCheck)) return lower(x, false);
+    if (x->op == Op::Order && (x->detail & Node::Location)) return order(x, false, true);
+    if (x->op != Op::Deref && x->op != Op::Field && x->op != Op::Index) return lower(x, false);
+    Code base = (*x)[0];
+    if (base->op == Op::CheckPointer) base = lower((*base)[0], false);
+    else if ((x->op == Op::Field && !(x->detail & Node::Pointer)) ||
+             (x->op == Op::Index && (x->detail & Node::InlineElements))) base = location(base);
+    else return lower(x, false);
+    if (x->op == Op::Deref) return cpp::deref(base);
+    Code parts[] = {base, x->op == Op::Index ? lower((*x)[1], false) : nullptr};
+    return cpp::with(x, parts);
+}
+
+Code Scheduler::order(Code x, bool write, bool address) {
     const usize n = x->count - 1, outer = operands.size();
+    const bool inline_base = address && (*x)[n]->op == Op::Index && ((*x)[n]->detail & Node::InlineElements);
     Steps list;
     for (usize i = 0; i < n; ++i) {
         Code step = (*x)[i];
@@ -140,10 +158,11 @@ Code Scheduler::order(Code x, bool write) {
             for (usize j = i + 1; j < n && !keep; ++j)
                 keep = (*x)[j]->op != Op::Slot || interfere(step, (*x)[j]);
         }
-        Code done = lower(value(step), write && f & SlotFlag::Accessed);
+        Code done = inline_base && (f & SlotFlag::Accessed) ? location(value(step))
+                                                            : lower(value(step), write && f & SlotFlag::Accessed);
         operands.push_back({step, keep ? save(list, step, done) : unnamed(step, done)});
     }
-    Code result = lower((*x)[n], write);
+    Code result = address ? location((*x)[n]) : lower((*x)[n], write);
     operands.resize(outer);
     if (list.empty()) return result;
     if (x->detail & Node::Location) return cpp::deref(cpp::sequence(list, cpp::address(result), lambda));

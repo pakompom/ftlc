@@ -36,11 +36,11 @@ struct PsObject { PsVmt* vmt; void ps_cleanup() {} };
 // Bind by const reference to accept temporary record receivers for the duration of a call.
 template<class T> T* ps_record_self(const T& value) { return const_cast<T*>(&value); }
 
-inline PsVmt* ps_class(PsObject* obj) { return obj->vmt; }
+inline PsVmt* ps_class(PsObject* obj) { return ps_nonnull(obj)->vmt; }
 inline PsVmt* ps_class_type(PsVmt* c) { return c; }
-inline PsVmt* ps_class_parent(PsVmt* c) { return c->parent; }
-inline PsStr ps_class_name(PsVmt* c) { return PsStr(c->name); }
-inline long long ps_instance_size(PsVmt* c) { return c->size; }
+inline PsVmt* ps_class_parent(PsVmt* c) { return ps_nonnull(c)->parent; }
+inline PsStr ps_class_name(PsVmt* c) { return PsStr(ps_nonnull(c)->name); }
+inline long long ps_instance_size(PsVmt* c) { return ps_nonnull(c)->size; }
 #define PS_UNNUMBERED (~0u)
 #if defined(PS_DYNAMIC_CLASSES)
 // Walk unnumbered late specializations before testing the ancestor's ID range.
@@ -73,12 +73,12 @@ template<class T> void ps_finalize(PsObject* p) { ((T*)p)->ps_cleanup(); }
 
 // InitInstance and CleanupInstance also operate on storage owned by a pool.
 inline PsObject* ps_init_instance(PsVmt* c, void* memory) {
-    memset(memory, 0, c->size);
+    memset(ps_nonnull(memory), 0, ps_instance_size(c));
     return c->initialize(c, memory);
 }
-inline void ps_cleanup_instance(PsObject* p) { p->vmt->finalize(p); }
+inline void ps_cleanup_instance(PsObject* p) { ps_class(p)->finalize(p); }
 inline PsObject* ps_new_instance(PsVmt* c) {
-    void* memory = ps_calloc(1, c->size);
+    void* memory = ps_calloc(1, ps_instance_size(c));
     if (!memory) throw std::bad_alloc();
     try { return c->initialize(c, memory); }
     catch (...) { ps_dealloc(memory); throw; }
@@ -135,8 +135,8 @@ inline PsObject* ps_as(PsObject* obj, PsVmt* c) {
     return obj;
 }
 // Abstract slots point to a shared error handler.
-inline PsCode ps_method(PsVmt* cls, int slot) { return cls->slots()[slot]; }
-inline PsCode ps_method(PsObject* p, int slot) { return ps_method(p->vmt, slot); }
+inline PsCode ps_method(PsVmt* cls, int slot) { return ps_nonnull(cls)->slots()[slot]; }
+inline PsCode ps_method(PsObject* p, int slot) { return ps_class(p)->slots()[slot]; }
 
 inline PsCode ps_slot_code(PsObject* obj, const PsInterfaceSlot& entry) {
     return entry.slot >= 0 ? ps_method(obj, entry.slot) : entry.direct;
@@ -154,10 +154,10 @@ inline void ps_iface_after(PsObject* obj) {
     __atomic_sub_fetch(&((PsCounted*)obj)->refs, 1, __ATOMIC_ACQ_REL);
 }
 inline int ps_count_up(PsObject* obj) {
-    return __atomic_add_fetch(&((PsCounted*)obj)->refs, 1, __ATOMIC_RELAXED);
+    return __atomic_add_fetch(&((PsCounted*)ps_nonnull(obj))->refs, 1, __ATOMIC_RELAXED);
 }
 inline int ps_count_down(PsObject* obj) {
-    auto* refs = &((PsCounted*)obj)->refs;
+    auto* refs = &((PsCounted*)ps_nonnull(obj))->refs;
     int n = __atomic_sub_fetch(refs, 1, __ATOMIC_ACQ_REL);
     if (n == 0) {
         *refs = -1;
@@ -290,7 +290,7 @@ template<class S> const PsInterfaceTable* ps_find_named(PsVmt* v, const S& text)
 template<class G> uint8_t ps_class_has_guid(PsVmt* v, const G& id) { return ps_find_guid(v, id) != nullptr; }
 template<class S> uint8_t ps_class_has_name(PsVmt* v, const S& text) { return ps_find_named(v, text) != nullptr; }
 template<class G> int ps_query_interface(PsObject* obj, const G& id, void* dest) {
-    auto* i = ps_find_guid(obj->vmt, id);
+    auto* i = ps_find_guid(ps_class(obj), id);
     *(PsInterface*)dest = i ? ps_interface<PsInterface>(obj, i->id) : PsInterface();
     return i ? 0 : (int)0x80004002u;
 }
@@ -298,12 +298,12 @@ template<class G> uint8_t ps_get_interface(PsObject* obj, const G& id, void* des
     return ps_query_interface(obj, id, dest) == 0;
 }
 template<class G> uint8_t ps_get_interface_weak(PsObject* obj, const G& id, void* dest) {
-    auto* i = ps_find_guid(obj->vmt, id);
+    auto* i = ps_find_guid(ps_class(obj), id);
     *(PsRawInterface*)dest = i ? PsRawInterface(ps_interface<PsInterface>(obj, i->id).object) : PsRawInterface();
     return i != nullptr;
 }
 template<class S> uint8_t ps_get_interface_by_text(PsObject* obj, const S& text, void* dest) {
-    auto* i = ps_find_named(obj->vmt, text);
+    auto* i = ps_find_named(ps_class(obj), text);
     if (i && !ps_no_guid(i->id->guid)) *(PsInterface*)dest = ps_interface<PsInterface>(obj, i->id);
     else *(PsRawInterface*)dest = i ? ps_interface<PsRawInterface>(obj, i->id) : PsRawInterface();
     return i != nullptr;
@@ -329,7 +329,7 @@ template<class I> I ps_class_interface(PsObject* obj, const PsInterfaceId* id) {
     return ps_interface<I>(obj, id);
 }
 inline PsCode ps_interface_code(PsObject* obj, const PsInterfaceId* id, int slot) {
-    auto* table = ps_find_interface(obj, id);
+    auto* table = ps_find_interface(ps_nonnull(obj), id);
     if (!table) ps_invalid_cast();
     return ps_slot_code(obj, table->methods[slot]);
 }
@@ -367,7 +367,7 @@ PsObject* ps_construct(PsVmt* cls, PsCode fn, int slot, A&&... args) {
     return p;
 }
 template<class F, class T, class... A> decltype(auto) ps_object_virtual(T* p, int slot, A&&... args) {
-    F fn = (F)ps_method(p->vmt, slot);
+    F fn = (F)ps_method(ps_nonnull(p)->vmt, slot);
     return fn(p, (A&&)args...);
 }
 // The first ancestor that requires a VMT determines its offset in an old-style object.
@@ -388,7 +388,7 @@ template<class F> struct PsMethod {
     explicit operator bool() const { return code != nullptr; }
     explicit operator uintptr_t() const { return (uintptr_t)code; }
     template<class... A> decltype(auto) operator()(A&&... args) const {
-        return code(data, (A&&)args...);
+        return ps_nonnull(code)(data, (A&&)args...);
     }
 };
 
@@ -446,6 +446,6 @@ template<class R, class... A> struct PsReference {
     R operator()(A... a) const {
         // The callee can replace the variable that holds its own closure.
         PsReference keep(*this);
-        return target->enter(target, a...);
+        return ps_nonnull(target)->enter(target, a...);
     }
 };

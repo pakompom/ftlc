@@ -21,3 +21,11 @@
 #else
 #define PS_ALIAS(name) asm(#name)
 #endif
+
+[[noreturn, gnu::cold]] void ps_access_violation();
+template<class T> [[gnu::always_inline]] inline T* ps_nonnull(T* p, bool access = true) {
+#if defined(PS_CHECK_NIL)
+    if (!p && access) [[unlikely]] ps_access_violation();
+#endif
+    return p;
+}

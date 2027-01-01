@@ -75,7 +75,7 @@ static Node* node(Op op, Level level, usize count = 0) {
 // References to a slot need substitution. Its effects belong to the Order
 // or Join that evaluates it.
 static void set(Node* n, usize i, Code x) {
-    constexpr u8 inherited = Fact::Acts | Fact::Raises | Fact::Kept | Fact::TextOnly | Fact::Pending;
+    constexpr u8 inherited = Fact::Acts | Fact::Raises | Fact::Kept | Fact::TextOnly | Fact::Pending | Fact::NilCheck;
     n->begin()[i] = x;
     bool reference = x->op == Op::Slot && n->op != Op::Order && n->op != Op::Join;
     n->facts |= reference ? u8(Fact::Pending) : x->facts & inherited;
@@ -235,6 +235,13 @@ Code infix(Code x, StringView op, Code y, const Type* wrapping) {
 bool dereferenced(Code x) { return x->op == Op::Deref; }
 bool own_record(Code x) { return x->op == Op::Deref && is((*x)[0], "ps_self"); }
 
+Code check_pointer(Code x) {
+    if (x->op == Op::Address) return x;
+    Node* n = node(Op::CheckPointer, Level::Primary, {x});
+    n->facts |= Fact::Raises | Fact::NilCheck;
+    return n;
+}
+
 Code deref(Code x) {
     if (x->op == Op::Address) return (*x)[0];
     Node* n = node(Op::Deref, Level::Unary, {x});
@@ -265,9 +272,21 @@ Code address(Code x) {
     return n;
 }
 
+Code buffer(const Type* type, Code x) {
+    if (type->kind == Kind::Open) return query(x, "data");
+    // Let the runtime check P^ once it knows the byte count. For P^.Field
+    // the base must be checked before an offset can hide a nil pointer.
+    if (x->op == Op::Deref && (*x)[0]->op == Op::CheckPointer) return (*(*x)[0])[0];
+    return address(x);
+}
+
 Code address(const Type* type, Code x) {
-    // The open-array descriptor holds the address of the caller's data.
-    return type->kind == Kind::Open ? query(x, "data") : address(x);
+    if (type->kind == Kind::Open) return query(x, "data");
+    if (!(x->facts & Fact::NilCheck)) return address(x);
+    expose(x);
+    Node* n = node(Op::Address, Level::Unary, {x});
+    n->detail = Node::Location;
+    return n;
 }
 
 Code receiver(Code x) {
@@ -304,9 +323,10 @@ Code field(Code x, bool pointer, const Symbol* s) {
     return n;
 }
 
-Code index(Code x, Code at, bool pointer) {
+Code index(Code x, Code at, const Type* container) {
     Node* n = node(Op::Index, Level::Primary, {x, at});
-    n->detail = pointer ? Node::Pointer : 0;
+    if (container->kind == Kind::Pointer) n->detail = Node::Pointer;
+    if (container->kind == Kind::Array || container->kind == Kind::ShortString) n->detail = Node::InlineElements;
     n->facts |= x->facts & Fact::Stored;
     return n;
 }
@@ -467,7 +487,7 @@ Code with(Code x, const Code* operands) {
     }
     Node* n = node(x->op, x->level, x->count);
     *n = *x;
-    n->facts &= ~Fact::Pending;
+    n->facts &= ~(Fact::Pending | Fact::NilCheck);
     for (usize i = 0; i < x->count; ++i) set(n, i, operands[i]);
     if (x->op == Op::Field && !(x->detail & Node::Pointer) && dereferenced(operands[0])) {
         set(n, 0, address(operands[0]));
@@ -727,7 +747,7 @@ void Writer::emit(Code x) {
         for (Code part : n) write(part);
         return;
     case Op::Enclosed: return write(n[0], Level(n.value));
-    case Op::Order: case Op::Slot: case Op::Join: case Op::Append: case Op::Written:
+    case Op::Order: case Op::Slot: case Op::Join: case Op::Append: case Op::Written: case Op::CheckPointer:
         fatal("Pascal expression written before scheduling");
     }
 }

@@ -219,18 +219,19 @@ static Code typed_string(Compiler& c, const Expr& e, Type* to) {
     return to->code_page == cp_utf8 ? cpp::compute("ps_utf8_encode", {code}) : cpp::compute("ps_narrow", {code});
 }
 
-static Code method_value(Routine* r, const Expr& e, StringView type) {
+static Code method_value(Parser& p, Routine* r, const Expr& e, StringView type) {
     Code self = e.rest->receiver ? e.rest->receiver : cpp::name("ps_self");
     if (r->class_method && e.owner && e.owner->kind == Kind::Class) {
         // A nonvirtual class callback can carry an explicitly nil Self.
-        if (!e.nil_receiver || r->slot >= 0) self = cpp::compute("ps_class", {self});
+        if (!e.nil_receiver || r->slot >= 0) self = p.pointer_query("ps_class", {self});
     } else if (!r->class_method && r->owner->record_receiver() && !cpp::is(self, "ps_self")) self = cpp::receiver(self);
     Code fn = cpp::cast("PsCode", cpp::address(cpp::name(r)));
     if (r->slot >= 0 && !e.inherited) {
         bool iface = r->owner->kind == Kind::Interface;
         auto get = [&](Code obj) {
             String slot = std::to_string(r->slot);
-            return iface ? cpp::checked("ps_interface_code", {obj, r->owner->interface_id(), slot}) : cpp::compute("ps_method", {obj, slot});
+            return iface ? cpp::checked("ps_interface_code", {obj, r->owner->interface_id(), slot})
+                         : p.pointer_query("ps_method", {obj, slot});
         };
         if (iface) self = cpp::cast("PsObject*", self);
         if (e.acts()) {
@@ -361,11 +362,11 @@ Expr Parser::convert(Expr e, Type* t, bool cast, At site) {
             plain.reference = false;
             plain.of_object = r->owner && !r->is_static;
             plain.cpp = proc_signature(&plain);
-            Code target = plain.of_object ? convert_impl::method_value(r, e, plain.cpp)
+            Code target = plain.of_object ? convert_impl::method_value(*this, r, e, plain.cpp)
                                           : cpp::cast(cpp::Fragment(plain.cpp), cpp::address(cpp::name(r)));
             return result(cpp::acting(cpp::make(t, {target})));
         }
-        if (t->of_object) return result(convert_impl::method_value(r, e, t->cpp));
+        if (t->of_object) return result(convert_impl::method_value(*this, r, e, t->cpp));
         Expr proc = result(cpp::cast(t, cpp::address(cpp::name(r))));
         proc.storage = r->sym;
         return proc;

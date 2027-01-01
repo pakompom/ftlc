@@ -540,6 +540,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-d<name>\tdefine a Pascal conditional symbol\n"
      "-D<name>, -U<name>\tdefine or undefine a symbol in Pascal and C/C++\n"
      "-FcUTF8\trequire valid UTF-8 in quoted Pascal strings\n"
+     "--check-nil\traise a Pascal error on nil dereferences and indirect calls\n"
      "--separate\tcache each Pascal unit group and each C/C++ source\n"
      "--emit-cpp\twrite the Pascal translation to stdout or -o <file>\n"},
 #endif
@@ -961,7 +962,8 @@ bool pascal_option(Options& o, const String& a, int& i, int argc, char** argv) {
         if (++i == argc || !*argv[i]) option_error("'%s': missing argument", a.c_str());
         return argv[i];
     };
-    if (a.starts_with("-Fu")) p.unit_dirs.push_back(value(3));
+    if (a == "--check-nil") p.check_nil = true;
+    else if (a.starts_with("-Fu")) p.unit_dirs.push_back(value(3));
     else if (a.starts_with("-Fi")) p.include_dirs.push_back(value(3));
     else if (a.starts_with("-Fl")) o.lib_dirs.push_back(value(3));
     else if (a.starts_with("-Fc")) {

@@ -18,7 +18,8 @@ public:
 
 private:
     Code lower(Code x, bool write);
-    Code order(Code x, bool write);
+    Code location(Code x);
+    Code order(Code x, bool write, bool address = false);
     Code join(Code x, Code place);
     Code bind(Steps& steps, Node::Binding how, StringView prefix, Code value);
     Code save(Steps& steps, Code slot, Code value);

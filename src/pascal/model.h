@@ -985,6 +985,10 @@ struct Parser {
     Optional<Expr> operator_call(At at, StringView operation, Vec<Expr> args, Type* target = nullptr);
     Code operand(const Expr& e, u32 flags = 0, const char* name = "p") const { return operand(e, e.code, flags, name); }
     Code operand(const Expr& e, Code value, u32 flags, const char* name = "p") const;
+    Code nonnull(Code ptr) const { return c.options.check_nil ? cpp::check_pointer(ptr) : ptr; }
+    Code pointer_query(cpp::Fragment name, InitList<cpp::Piece> args) const {
+        return c.options.check_nil ? cpp::checked(name, args) : cpp::compute(name, args);
+    }
     // Schedule an expression outside the statement tree.
     Code scheduled(Code x) { return x ? Scheduler(c.temporary, !proc).lower(x) : x; }
     Expr unary(At op, Expr value);

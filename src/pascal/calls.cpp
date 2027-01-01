@@ -864,6 +864,7 @@ Expr Parser::call(Expr callee, Vec<Expr> args) {
         Code function = r ? cpp::name(r) : callee.code;
         if (!r && callee.type->recursive_proc)
             function = cpp::cast(cpp::Fragment(proc_signature(callee.type)), function);
+        if (!r && callee.type->plain_code()) function = nonnull(function);
         StringView name = r ? StringView(r->cpp) : StringView();
         if (r && r->nested && !r->external) function = cpp::text(nested_frame(proc, r, call_at) + "." + r->cpp, Level::Primary);
         // setjmp must save the Pascal caller's frame. A wrapper would have

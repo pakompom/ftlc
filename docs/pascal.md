@@ -42,6 +42,11 @@ triac -Wall -Werror -fsyntax-only main.pas
   Pascal symbols are case insensitive. Test `{$ifdef FTLPAS}` for this compiler.
   These switches affect project and package sources. Built-in units keep
   the target's CPU and operating system definitions.
+- `--check-nil` checks Pascal pointer dereferences, object field accesses
+  and indirect calls. With `SysUtils`, a nil access raises
+  `EAccessViolation`. Otherwise it stops the program with runtime error 216.
+  These checks are off by default. They cannot detect dangling pointers or
+  catch general memory faults. Ordinary `try…except` works without this flag.
 - Use [library options](command-line.md#libraries) for native dependencies.
   `-Fl` is equivalent to `-L`. Units can request shared libraries with
   `{$linklib name}` and macOS frameworks with `{$linkframework name}`.

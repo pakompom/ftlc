@@ -829,6 +829,7 @@ template<class T> union PsRaw {
     ~PsRaw() {}
 };
 template<class T, class F> void ps_each(T* p, intptr_t n, F f) {
+    ps_nonnull(p, n > 0);
     for (intptr_t i = 0; i < n; ++i) f(p[i]);
 }
 template<class T> const T& ps_zeros() {

@@ -431,6 +431,14 @@ struct Groups::Pieces {
     }
 };
 
+void Groups::emit_runtime(String& out) const {
+    if (c.options.check_nil) out += "#define PS_CHECK_NIL 1\n";
+    if (reads_heap_status()) out += "#define PS_TRACK_HEAP 1\n";
+    if (needs_value_ops()) out += "#define PS_TVALUE 1\n";
+    out += runtime();
+    if (c.uses_variants()) out += variant_runtime();
+}
+
 void Groups::write_program(const Program::Sink& sink, bool trees) {
     Body body;
     Pieces pieces{*this, c, sink, trees ? std::make_unique<Trees>() : nullptr};
@@ -439,10 +447,7 @@ void Groups::write_program(const Program::Sink& sink, bool trees) {
     output = &body;
     {
         String head, storage;
-        if (reads_heap_status()) head += "#define PS_TRACK_HEAP 1\n";
-        if (needs_value_ops()) head += "#define PS_TVALUE 1\n";
-        head += runtime();
-        if (c.uses_variants()) head += variant_runtime();
+        emit_runtime(head);
         storage = c.emit_storage();
         head += "static uint64_t ps_find_resource(const PsStr&,const PsStr&);\n"
                 "static void* ps_resource_data(uint64_t,int64_t&);\n";
@@ -570,14 +575,10 @@ Program::Group Groups::translate(usize group) {
     String specialized = instances(used);
     String types = declarations(group, uses, from, used) + infos + late_tables;
     String& out = result.source;
-    StringView prelude = runtime();
-    out.reserve(prelude.size() + types.size() + metadata.size() + storage.size() + body.text.size() + 65536);
+    out.reserve(runtime().size() + types.size() + metadata.size() + storage.size() + body.text.size() + 65536);
     if (count() > 1) out += group ? "#define PS_IMPORT_RUNTIME 1\n" : "#define PS_IMPORT_RUNTIME 0\n";
     if (c.dynamic_classes) out += "#define PS_DYNAMIC_CLASSES 1\n";
-    if (reads_heap_status()) out += "#define PS_TRACK_HEAP 1\n";
-    if (needs_value_ops()) out += "#define PS_TVALUE 1\n";
-    out += prelude;
-    if (c.uses_variants()) out += variant_runtime();
+    emit_runtime(out);
     UnorderedSet<String> literals;
     out += groups::literals(c.literals, literals, {metadata, storage, body.text});
     out += types;

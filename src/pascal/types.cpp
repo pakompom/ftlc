@@ -504,6 +504,7 @@ String Compiler::emit_vtables(usize begin, usize end) {
     };
     runtime_error("ps_invalid_cast", "einvalidcast", "Invalid type cast", 219);
     runtime_error("ps_abstract_error", "eabstracterror", "Abstract method called", 211);
+    if (options.check_nil) runtime_error("ps_access_violation", "eaccessviolation", "Access violation", 216);
     runtime_error("ps_int_overflow", "eintoverflow", "Arithmetic overflow", 215);
     runtime_error("ps_div_zero", "edivbyzero", "Division by zero", 200);
     runtime_error("ps_range_error", "erangeerror", "Range check error", 201);
@@ -576,12 +577,13 @@ Code Parser::emit_call(Routine* r, Expr callee, const Vec<Code>& args) {
         Code cell = fresh("record");
         return cpp::sequence({cpp::bind(Node::Reference, cell, self), cpp::run(direct(cpp::address(cell)))}, cell, !proc);
     }
-    if (r->class_method && !meta) self = callee.owner->object_type ? cpp::field(self, false, "vmt") : cpp::compute("ps_class", {self});
+    if (r->class_method && !meta) self = callee.owner->object_type ? cpp::field(self, false, "vmt") : pointer_query("ps_class", {self});
     if (r->class_method) return r->slot >= 0 && !callee.inherited ? virtual_call(false) : direct(self);
     if (r->owner->record_receiver() && !own) {
         self = cpp::receiver(self);
     }
-    if (r->destructor && !callee.inherited && !r->owner->object_type) return cpp::call("ps_free", {self});
+    if (r->destructor && !callee.inherited && !r->owner->object_type)
+        return cpp::call("ps_free", {nonnull(self)});
     if (r->slot >= 0 && !callee.inherited && r->owner->kind != Kind::Interface)
         return virtual_call(true);
     return direct(self);

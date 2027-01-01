@@ -192,6 +192,86 @@ end.
                    f"WriteLn(SizeOf({expr})) end.", "requires extended syntax", flags=[mode])
 
 
+def test_nil_checks(compiler, work):
+    files = {"Access.pas": """
+unit Access;
+{$mode objfpc}
+interface
+function ReadInt(P: PInteger): Integer;
+implementation
+function ReadInt(P: PInteger): Integer; begin Result := P^ end;
+end.
+"""}
+    source = """
+program NilAccess;
+{$mode objfpc}{$H+}
+uses SysUtils, Access;
+type
+  TObj = class
+    X: Integer;
+    function Safe: Boolean;
+    function Get: Integer; virtual;
+  end;
+  PNode = ^TNode;
+  TNode = record X,Y: Integer; Next: PNode end;
+function TObj.Safe: Boolean; begin Result := Self = nil end;
+function TObj.Get: Integer; begin Result := X end;
+var P: PInteger; O: TObj; R: PNode; N: Integer; Proc: procedure;
+function Produce: Integer; begin P := @N; Result := 77 end;
+function Rhs: Integer; begin Write('rhs '); Result := 1 end;
+begin
+  P := PInteger(PtrUInt(ParamCount)); O := TObj(P); R := PNode(P);
+  WriteLn(@P^ = nil, ' ', PtrUInt(@R^.Y), ' ', PtrUInt(@P[3]), ' ', O.Safe);
+  O.Free;
+  try
+    try WriteLn(ReadInt(P)) finally Write('clean ') end
+  except on E:EAccessViolation do WriteLn(E.Message) end;
+  try P^ := Rhs except on E:EAccessViolation do WriteLn('write') end;
+  try WriteLn(P[3]) except on E:EAccessViolation do WriteLn('index') end;
+  try WriteLn(PtrUInt(@R^.Next^.Y)) except on E:EAccessViolation do WriteLn('nested') end;
+  try WriteLn(O.X) except on E:EAccessViolation do WriteLn('field') end;
+  try WriteLn(O.Get) except on E:EAccessViolation do WriteLn('virtual') end;
+  try Proc() except on E:EAccessViolation do WriteLn('proc') end;
+  FillChar(P^, 0, 0); Move(P^, P^, 0); WriteLn(IndexByte(P^, 0, 42));
+  try FillChar(P^, 1, 0) except on E:EAccessViolation do WriteLn('fill') end;
+  P^ := Produce;
+  WriteLn(N, ' ', ReadInt(P))
+end.
+"""
+    expected = ("TRUE 4 12 TRUE\nclean Access violation\nrhs write\nindex\nnested\n"
+                "field\nvirtual\nproc\n-1\nfill\n77 77\n")
+    for flags in (("--check-nil",), ("--check-nil", "--separate")):
+        check(compiler, work, source, expected, files=files, flags=flags)
+
+
+def test_nil_without_sysutils(compiler, work):
+    check(compiler, work, "program NilRead; var P: PInteger; begin WriteLn(P^) end.",
+          flags=("--check-nil",), status=216, stderr="Access violation\n")
+
+
+def test_nil_address_and_access(compiler, work):
+    source = """
+program Addresses;
+{$mode delphi}{$delphiorder on}{$pointermath on}
+uses SysUtils;
+type TNode = record
+  X,Y: Integer;
+  Fixed: array[1..3] of Integer;
+  Data: array of Integer;
+end;
+var P: PInteger; R: ^TNode; Calls: Integer;
+function Index: Integer; begin Inc(Calls); Result := 1 end;
+begin
+  P := PInteger(PtrUInt(ParamCount)); R := Pointer(P);
+  WriteLn(PtrUInt(@P[Index]), ' ', PtrUInt(@R^.Fixed[Index]), ' ', Calls);
+  try WriteLn(PtrUInt(@R^.Data[1])) except on E:EAccessViolation do WriteLn('handle') end;
+  try FillChar(R^.Y, 1, 0) except on E:EAccessViolation do WriteLn('offset') end;
+  try WriteLn(InterlockedIncrement(P^)) except on E:EAccessViolation do WriteLn('atomic') end
+end.
+"""
+    check(compiler, work, source, "4 8 2\nhandle\noffset\natomic\n", flags=("--check-nil",))
+
+
 def test_pointer_constants(compiler, work):
     source = """
 program Positions;
