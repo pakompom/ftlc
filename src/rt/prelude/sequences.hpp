@@ -1059,14 +1059,16 @@ class list : public __ftl_seq_ops<list<T, A>> {
   A get_allocator() const noexcept { return A(__a); }
   list& operator=(list&& o) noexcept(__ftl_move_assign_nx<A>) {
     if (this == &o) return *this;
-    if (__NT::propagate_on_container_move_assignment::value || __a == o.__a) {
-      clear();
-      std::swap(s, o.s);
-      std::swap(n, o.n);
-      if constexpr (__NT::propagate_on_container_move_assignment::value) __a = static_cast<__NA&&>(o.__a);
-    } else {
-      assign(make_move_iterator(o.begin()), make_move_iterator(o.end()));
+    if constexpr (!__ftl_move_assign_nx<__NA>) {
+      if (!(__a == o.__a)) {
+        assign(make_move_iterator(o.begin()), make_move_iterator(o.end()));
+        return *this;
+      }
     }
+    clear();
+    std::swap(s, o.s);
+    std::swap(n, o.n);
+    if constexpr (__NT::propagate_on_container_move_assignment::value) __a = static_cast<__NA&&>(o.__a);
     return *this;
   }
   list& operator=(initializer_list<T> il) {
@@ -1516,14 +1518,16 @@ class forward_list : public __ftl_seq_ops<forward_list<T, A>> {
   }
   forward_list& operator=(forward_list&& o) noexcept(__ftl_move_assign_nx<A>) {
     if (this == &o) return *this;
-    if (__NT::propagate_on_container_move_assignment::value || __a == o.__a) {
-      clear();
-      if constexpr (__NT::propagate_on_container_move_assignment::value) __a = static_cast<__NA&&>(o.__a);
-      h = o.h;
-      o.h = nullptr;
-    } else {
-      assign(make_move_iterator(o.begin()), make_move_iterator(o.end()));
+    if constexpr (!__ftl_move_assign_nx<__NA>) {
+      if (!(__a == o.__a)) {
+        assign(make_move_iterator(o.begin()), make_move_iterator(o.end()));
+        return *this;
+      }
     }
+    clear();
+    if constexpr (__NT::propagate_on_container_move_assignment::value) __a = static_cast<__NA&&>(o.__a);
+    h = o.h;
+    o.h = nullptr;
     return *this;
   }
   forward_list& operator=(initializer_list<T> il) {
