@@ -682,8 +682,18 @@ class Parser : TokenCursor, ParseState, SoftState {
     usize user_pos_ = 0;
     Program prog_;
     Vec<Vec<Entry>> table_;
+    struct JumpVar {
+        Var* var;
+        const JumpVar* prev;
+        usize count;
+    };
+    struct JumpMark {
+        usize scanned = 0;
+        const JumpVar* vars = nullptr;
+    };
     struct ScopeStack {
         Vec<Vec<u32>> v;
+        Vec<JumpMark> jumps;
         usize n = 0;
         usize size() const { return n; }
         Vec<u32>& back() { return v[n - 1]; }
@@ -692,7 +702,10 @@ class Parser : TokenCursor, ParseState, SoftState {
             if (n == v.size()) v.emplace_back();
             ++n;
         }
-        void pop_back() { v[--n].clear(); }
+        void pop_back() {
+            v[--n].clear();
+            if (jumps.size() > n) jumps.pop_back();
+        }
     };
     ScopeStack scopes_;
     UnorderedMap<u32, Type*> tags_;
@@ -3780,24 +3793,26 @@ class Parser : TokenCursor, ParseState, SoftState {
         live_.push_back({new_releases_.back().p, depth(), true});
         live_.back().release = u32(new_releases_.size());
     }
+    struct JumpScope {
+        Vec<LiveObj> live;
+        const JumpVar* vars;
+    };
     struct GotoSite {
-        Func* fn;
         u32 label;
         Stmt* block;
-        Vec<LiveObj> live;
-        Vec<Var*> vars;
+        JumpScope scope;
     };
     UnorderedMap<Func*, UnorderedMap<u32, Vec<GotoSite>>> pending_gotos_;
-    UnorderedMap<Func*, UnorderedMap<u32, Vec<LiveObj>>> label_live_;
+    UnorderedMap<Func*, UnorderedMap<u32, JumpScope>> label_scopes_;
     Vec<u32> body_labels_;
     Vec<Pair<u32, SrcLoc>> body_label_uses_;
-    UnorderedMap<Func*, UnorderedMap<u32, Vec<Var*>>> label_vars_;
     void forget_labels(Func* f) {
-        pending_gotos_.erase(f), label_live_.erase(f), label_vars_.erase(f);
+        pending_gotos_.erase(f), label_scopes_.erase(f);
     }
     UnorderedMap<Var*, bool> bypass_scan_;
-    void goto_destroys(GotoSite& g, const Vec<LiveObj>& at_label, ListRef<Var*> label_vars);
-    Vec<Var*> scope_vars(usize from = 0);
+    void goto_destroys(const GotoSite& g, const JumpScope& target);
+    const JumpVar* jump_vars();
+    void append_scope_vars(usize depth, usize first, Vec<Var*>& out);
     bool bypass_ill_formed(Var* v, bool dtor);
     void track_constructed(Expr*& seq, Expr* obj, Type* t, SrcLoc loc, bool sub = false);
     Vec<usize> elem_temp_starts(const Vec<Expr*>& args);

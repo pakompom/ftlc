@@ -54,6 +54,14 @@ test_typedef_linkage = Program("impl.cpp", "main.cpp")
 test_typedef_declarators = Program("types.cpp")
 
 
+def test_goto_scope(compiler, work):
+    check(compiler, work, ["-std=c++26", "scope.cpp"], 1, "")
+    result = subprocess.run([compiler, "-fsyntax-only", "invalid.cpp"], cwd=work, text=True, capture_output=True)
+    assert result.returncode, result
+    for label, name in (("label 'next'", "value"), ("label 'again'", "value"), ("label 'end'", "first"), ("case label", "item")):
+        assert f"jump to {label} crosses initialization of '{name}'" in result.stderr, result.stderr
+
+
 def test_recursive_loop(compiler, work):
     check(compiler, work, ["walk.cpp"], 1, "")
     # An exception edge must survive unrolling each child call.

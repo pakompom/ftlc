@@ -5219,6 +5219,7 @@ void Parser::parse_library_at(const Vec<Pair<usize, u32>>& at, bool to_next, boo
     bool nested = depth() > 0;
     usize sv_scopes = scopes_.n;
     Vec<Vec<u32>> sv_scope_names;
+    Vec<JumpMark> sv_jumps;
     Vec<Pair<u32, Entry>> sv_locals;
     Vec<ClassFrame> sv_frames;
     Vec<Pair<u32, u32>> sv_block_usings;
@@ -5238,6 +5239,7 @@ void Parser::parse_library_at(const Vec<Pair<usize, u32>>& at, bool to_next, boo
                     sv_locals.push_back({sym, stk.back()}), forget_lookup(sym);
         for (usize d = 1; d < scopes_.n; ++d) sv_scope_names.push_back(std::move(scopes_.v[d])), scopes_.v[d].clear();
         scopes_.n = 1;
+        sv_jumps.swap(scopes_.jumps);
         floor_ = 0;
         sv_frames.swap(class_frames_);
         sv_block_usings.swap(block_usings_);
@@ -5281,6 +5283,7 @@ void Parser::parse_library_at(const Vec<Pair<usize, u32>>& at, bool to_next, boo
             scopes_.v[d] = std::move(sv_scope_names[d - 1]);
         }
         scopes_.n = sv_scopes;
+        sv_jumps.swap(scopes_.jumps);
         for (usize i = sv_locals.size(); i-- > 0;)
             table_[sv_locals[i].first].push_back(sv_locals[i].second), forget_lookup(sv_locals[i].first);
         class_frames_.swap(sv_frames);

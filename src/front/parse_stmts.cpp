@@ -2920,17 +2920,44 @@ void Parser::finish_local(const LocalDeclarator& ld) {
     }
 }
 
-Vec<Var*> Parser::scope_vars(usize from) {
-    Vec<Var*> r;
-    if (!cxx() || in_runtime()) return r;
-    for (usize i = max<usize>(from, fn_depth_); i < scopes_.size(); ++i)
-        for (u32 sym : scopes_[i])
-            for (const Entry& e : table_[sym])
-                if (e.kind == EntryKind::Var && e.depth == i && i > 0 && !static_cast<Var*>(e.p)->global
-                    && !static_cast<Var*>(e.p)->is_temp
-                    && !interner().name(sym).starts_with("__"))
-                    r.push_back(static_cast<Var*>(e.p));
-    return r;
+void Parser::append_scope_vars(usize d, usize first, Vec<Var*>& out) {
+    const auto& names = scopes_[d];
+    if (first == names.size()) return;
+    // Match each newly declared name with one entry, even for repeated '_'.
+    usize start = out.size();
+    UnorderedMap<u32, usize> remaining;
+    for (usize i = names.size(); i-- > first;) {
+        u32 sym = names[i];
+        const auto& entries = table_[sym];
+        usize end = entries.size();
+        usize& n = end > 1 ? remaining.try_emplace(sym, end).first->second : end;
+        while (n && entries[n - 1].depth != d) --n;
+        if (!n) continue;
+        const Entry& e = entries[--n];
+        if (e.kind != EntryKind::Var || interner().name(sym).starts_with("__")) continue;
+        auto* v = static_cast<Var*>(e.p);
+        if (!v->global && !v->is_temp) out.push_back(v);
+    }
+    std::reverse(out.begin() + start, out.end());
+}
+
+// Each goto or label saves a pointer to the last visible declaration.
+// Scan only names added since the previous jump in each scope.
+const Parser::JumpVar* Parser::jump_vars() {
+    if (!cxx() || in_runtime()) return nullptr;
+    scopes_.jumps.resize(scopes_.size());
+    const JumpVar* tail = nullptr;
+    Vec<Var*> added;
+    for (usize d = max<usize>(1, fn_depth_); d < scopes_.size(); ++d) {
+        JumpMark& m = scopes_.jumps[d];
+        if (m.scanned) tail = m.vars;
+        if (m.scanned == scopes_[d].size()) continue;
+        added.clear();
+        append_scope_vars(d, m.scanned, added);
+        for (Var* v : added) tail = arena().make<JumpVar>(JumpVar{v, tail, tail ? tail->count + 1 : 1});
+        m = {scopes_[d].size(), tail};
+    }
+    return tail;
 }
 
 bool Parser::bypass_ill_formed(Var* v, bool dtor) {
@@ -2959,13 +2986,15 @@ bool Parser::bypass_ill_formed(Var* v, bool dtor) {
     }();
 }
 
-void Parser::goto_destroys(GotoSite& g, const Vec<LiveObj>& at_label, ListRef<Var*> label_vars) {
+void Parser::goto_destroys(const GotoSite& g, const JumpScope& target) {
+    const auto& live = g.scope.live;
+    const auto& at_label = target.live;
     Vec<Stmt*> ds;
-    const usize live_shared = usize(std::ranges::mismatch(g.live, at_label, [](const LiveObj& a, const LiveObj& b) {
+    const usize live_shared = usize(std::ranges::mismatch(live, at_label, [](const LiveObj& a, const LiveObj& b) {
         return a.v == b.v && a.cleanup == b.cleanup;
-    }).in1 - g.live.begin());
-    for (usize i = g.live.size(); i-- > live_shared;) {
-        const LiveObj& o = g.live[i];
+    }).in1 - live.begin());
+    for (usize i = live.size(); i-- > live_shared;) {
+        const LiveObj& o = live[i];
         if (o.exc_only) continue;
         bool kept = any_of(at_label, [&](const LiveObj& l) {
             return l.v == o.v && l.cleanup == o.cleanup;
@@ -2974,26 +3003,26 @@ void Parser::goto_destroys(GotoSite& g, const Vec<LiveObj>& at_label, ListRef<Va
     }
     auto crosses = [&](Var* l) {
         StringView n = interner().name(g.label), v = interner().name(l->name);
-        fatal(g.block->loc, "jump to label '{}' crosses initialization of '{}'", n,
-              v);
+        fatal(g.block->loc, "jump to label '{}' crosses initialization of '{}'", n, v);
     };
     for (const LiveObj& l : std::span(at_label).subspan(live_shared))
         if (cxx() && !l.exc_only && !l.cleanup && !in_runtime()
             && !trivially_default_constructible(l.v->ty, false, false)
-            && none_of(g.live, [&](const LiveObj& o) { return o.v == l.v; }))
+            && none_of(live, [&](const LiveObj& o) { return o.v == l.v; }))
             crosses(l.v);
-    auto [lv, gv] = std::ranges::mismatch(label_vars, g.vars);
-    const std::span<Var* const> g_tail(gv, g.vars.end());
-    const bool big = g_tail.size() > 8;
-    UnorderedSet<Var*> g_set;
-    if (big && lv != label_vars.end()) g_set.insert(g_tail.begin(), g_tail.end());
-    for (; lv != label_vars.end(); ++lv)
-        if (!(big ? g_set.contains(*lv) : contains(g_tail, *lv)) && bypass_ill_formed(*lv, false)
-            && !contains(g.vars, *lv))
-            crosses(*lv);
+    // Walk back to the shared prefix, then check skipped declarations in source order.
+    Vec<Var*> skipped;
+    const JumpVar* from = g.scope.vars;
+    for (auto v = target.vars; v; v = v->prev) {
+        while (from && from->count > v->count) from = from->prev;
+        if (from == v) break;
+        skipped.push_back(v->var);
+    }
+    while (!skipped.empty())
+        if (Var* v = take_back(skipped); bypass_ill_formed(v, false)) crosses(v);
     for (const LiveObj& l : at_label)
         if (l.cleanup && vla_types_.contains(l.v)
-            && none_of(g.live, [&](const LiveObj& o) { return o.v == l.v; })) {
+            && none_of(live, [&](const LiveObj& o) { return o.v == l.v; })) {
             StringView n = interner().name(g.label), v = interner().name(l.v->name);
             fatal(g.block->loc, "jump to label '{}' into the scope of the variable-length array '{}'",
                   n, v);
@@ -4233,7 +4262,11 @@ Stmt* Parser::statement_inner() {
                     s->is_default = true;
                 }
                 expect(Tok::Colon);
-                for (Var* v : scope_vars(switch_depth_.back() + 1))
+                Vec<Var*> vars;
+                if (cxx() && !in_runtime())
+                    for (usize d = max<usize>(switch_depth_.back() + 1, fn_depth_); d < scopes_.size(); ++d)
+                        append_scope_vars(d, 0, vars);
+                for (Var* v : vars)
                     if (StringView n = interner().name(v->name); bypass_ill_formed(v, true))
                         fatal(lloc, "jump to case label crosses initialization of '{}'", n);
                 if (!vla_types_.empty()) [[unlikely]]
@@ -4270,9 +4303,9 @@ Stmt* Parser::statement_inner() {
             if (s->expr || (live_.empty() && !cxx() && in_runtime())) return s;
             Stmt* b = s;
             if (!live_.empty()) b = block_of({s}, loc);
-            GotoSite g{fn_, u32(s->label), b, live_, scope_vars()};
-            UnorderedMap<u32, Vec<LiveObj>>& labels = label_live_[fn_];
-            if (auto seen = labels.find(g.label); seen != labels.end()) goto_destroys(g, seen->second, label_vars_[fn_][g.label]);
+            GotoSite g{u32(s->label), b, {live_, jump_vars()}};
+            auto& labels = label_scopes_[fn_];
+            if (auto seen = labels.find(g.label); seen != labels.end()) goto_destroys(g, seen->second);
             else pending_gotos_[fn_][g.label].push_back(std::move(g));
             return b;
         }
@@ -4283,21 +4316,19 @@ Stmt* Parser::statement_inner() {
                 next();
                 body_labels_.push_back(u32(s->label));
                 {
-                    Vec<LiveObj> here = live_;
-                    Vec<Var*> vars = scope_vars();
+                    JumpScope here{live_, jump_vars()};
                     u32 l = u32(s->label);
-                    UnorderedMap<u32, Vec<LiveObj>>& labels = label_live_[fn_];
+                    auto& labels = label_scopes_[fn_];
                     if (!in_runtime() && labels.contains(l)) [[unlikely]] {
                         StringView n = interner().name(l);
                         fatal(loc, "duplicate label '{}'", n);
                     }
                     if (auto pg = pending_gotos_.find(fn_); pg != pending_gotos_.end())
                         if (auto gs = pg->second.find(l); gs != pg->second.end()) {
-                            for (GotoSite& g : gs->second) goto_destroys(g, here, vars);
+                            for (const GotoSite& g : gs->second) goto_destroys(g, here);
                             pg->second.erase(gs);
                         }
                     labels.try_emplace(l, std::move(here));
-                    if (cxx()) label_vars_[fn_].try_emplace(l, std::move(vars));
                 }
                 return s;
             }
