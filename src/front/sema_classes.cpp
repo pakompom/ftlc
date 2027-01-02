@@ -5613,6 +5613,18 @@ Type* Parser::template_list_param(TemplateDef* td, Expr* list) {
     return is_init_list(made) ? made : p;
 }
 
+bool Parser::inherited_list_fits(Type* cls, Expr* list) {
+    Type* lb = cls->sd->inherit_ctors;
+    while (lb && lb->is_struct() && lb->sd->inherit_ctors) lb = lb->sd->inherit_ctors;
+    if (!lb || lb != lib_base_type(cls) || list->args().empty()) return false;
+    if (lb->is_string()) return char_list(list);
+    // Only the initializer_list constructor has priority. Range and fill
+    // constructors compete with the derived class's ordinary constructors.
+    return lb->is_vector() && std::ranges::all_of(list->args(), [&](Expr* x) {
+        return conv_seq(nullptr, lb->base, x, false).viable();
+    });
+}
+
 Expr* Parser::list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k) {
     complete_lazy(cls);
     bool copy = k == InitKind::CopyList;
@@ -5738,12 +5750,9 @@ Expr* Parser::list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k
             if (Expr* c = construct(cls, obj, one, loc)) return c;
         }
     }
-    Type* lb = cls->sd->inherit_ctors;
-    while (lb && lb->is_struct() && lb->sd->inherit_ctors) lb = lb->sd->inherit_ctors;
-    if (lb && lb == lib_base_type(cls) && (lb->is_vector() || (lb->is_string() && char_list(list)))
-        && !list->args().empty()) {
+    if (inherited_list_fits(cls, list)) {
         Vec<Expr*> one{list};
-        if (Expr* c = construct(cls, obj, one, loc)) return c;
+        if (Expr* c = construct(cls, obj, one, loc, InitKind::InheritedList)) return c;
     }
     if (has_user_ctor(cls) || cls->sd->polymorphic || !cls->sd->vbases.empty()
         || (cls->sd->inherit_ctors && !list->args().empty())) {
@@ -6026,8 +6035,12 @@ Expr* Parser::construct_impl(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc,
             && std::equal(a->ty->params.begin() + a->hidden, a->ty->params.end(), b->ty->params.begin() + b->hidden,
                           [](Type* x, Type* y) { return same_type(x, y); });
     };
-    for (Func* m : cls->sd->methods)
-        if (m->is_ctor) ctors.push_back(m);
+    // list_init already selected the library constructor. Probing a copy
+    // constructor here would try to initialize the same class from this list.
+    bool inherit_list = ik == InitKind::InheritedList;
+    if (!inherit_list)
+        for (Func* m : cls->sd->methods)
+            if (m->is_ctor) ctors.push_back(m);
     // An exact non-template copy or move beats converting constructors and templates.
     // Probing those candidates can recursively request the very trait being computed.
     if (copy && args[0]->ty->sd == cls->sd && any_of(ctors, [&](Func* m) {
@@ -6036,7 +6049,7 @@ Expr* Parser::construct_impl(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc,
             return p->rref == is_rvalue(args[0]) && cv_through(p) == arg_obj_cv(args[0]);
         }))
         erase_if(ctors, [&](Func* m) { return special_member_kind(cls->sd, m) == SpecialMember::None; });
-    else if (!cls->sd->member_templates.empty()) add_member_templates(cls, cls->sd->name, args, ctors, false);
+    else if (!cls->sd->member_templates.empty() && !inherit_list) add_member_templates(cls, cls->sd->name, args, ctors, false);
     if (Type* ib = cls->sd->inherit_ctors; ib && ib->is_struct() && !ctors.empty() && !args.empty() && !copy && cxx()) {
         Vec<Func*> inh;
         for (Func* m : ib->sd->methods)
@@ -6049,6 +6062,14 @@ Expr* Parser::construct_impl(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc,
                            && (o->inst_of ? hides_template(o->inst_of, m->inst_of) : same_params(o, m));
                    }))
                 ctors.push_back(m);
+    }
+    auto not_list_ctor = [&](Func* m) {
+        return m->ty->params.size() <= m->hidden || !is_init_list(unref(m->ty->params[m->hidden]));
+    };
+    if (ik == InitKind::Direct && args.size() == 1 && args[0]->kind == ExprKind::InitList
+        && inherited_list_fits(cls, args[0])) {
+        erase_if(ctors, not_list_ctor);
+        inherit_list = true;
     }
     bool explicit_copy = false;
     if (implicit && (copy || any_of(ctors, [](Func* m) { return !m->is_explicit; }))) {
@@ -6210,9 +6231,10 @@ Expr* Parser::construct_impl(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc,
                 add_member_templates(b, b->sd->name, args, cands, false);
             }
             if (ik == InitKind::Copy) erase_if(cands, [](Func* m) { return m->is_explicit; });
+            if (inherit_list) erase_if(cands, not_list_ctor);
             Vec<Expr*> full{obj};
             full.insert(full.end(), args.begin(), args.end());
-            Func* best = pick_overload(cands, full, loc, "constructor", cls->sd->name);
+            Func* best = pick_overload(cands, full, loc, inherit_list ? nullptr : "constructor", cls->sd->name);
             for (usize i = 0; i < from.size(); ++i)
                 if (best && best->cls && best->cls->is_struct() && best->cls->sd == from[i]->sd) ib = via[i];
         }

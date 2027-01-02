@@ -366,7 +366,7 @@ struct Deduction;
 using namespace Types;
 
 enum class EntryKind : u8 { Var, Func, Type, EnumConst, Template, Namespace };
-enum class InitKind : u8 { Direct, Copy, List, CopyList };
+enum class InitKind : u8 { Direct, Copy, List, CopyList, InheritedList };
 struct CopyPart {
     bool subobject = false, member = false, src_const = false;
 };
@@ -5034,6 +5034,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         return e;
     }
     bool vec_reassign_ = false;
+    bool vector_ctor_args(Type* et, const Vec<Expr*>& args);
     Expr* vector_from_list(Expr* v, Expr* list);
     bool observable_copy(Type* et);
     bool observable_reloc(Type* et) { return cxx() && reloc_runs_user_code(et); }
@@ -6456,6 +6457,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     bool is_init_list(Type* t);
     Expr* make_init_list(Type* il_ty, Expr* list, SrcLoc loc);
     Type* template_list_param(TemplateDef* td, Expr* list);
+    bool inherited_list_fits(Type* cls, Expr* list);
     Expr* list_init(Type* cls, Expr* obj, Expr* list, SrcLoc loc, InitKind k = InitKind::List);
     Expr* no_explicit_ctor(Expr* c, Type* cls, SrcLoc loc);
     void no_explicit_default(Type* cls, SrcLoc loc);

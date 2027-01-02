@@ -895,6 +895,19 @@ static bool literal_list(const Expr* e) {
     return e->kind == ExprKind::Cast || e->kind == ExprKind::Neg ? literal_list(e->a) : e->kind <= ExprKind::Str;
 }
 
+// These lists pass constructor arguments rather than individual elements.
+bool Parser::vector_ctor_args(Type* et, const Vec<Expr*>& args) {
+    if (args.empty()) return false;
+    Expr* last = args.back();
+    if (last->kind != ExprKind::InitList && last->kind != ExprKind::Desig
+        && lib_tmpl(Types::unqual(unref(last->ty)), "allocator") && (args.size() == 1 || !converts(last, et)))
+        return true;
+    if (args[0]->kind == ExprKind::InitList || args[0]->kind == ExprKind::Desig) return false;
+    Type* first = Types::unqual(unref(args[0]->ty));
+    if (args.size() == 1) return is_init_list(first) && !converts(args[0], et);
+    return first->is_struct() && first->sd && !first->sd->user_class && interner().name(first->sd->name) == "from_range_t";
+}
+
 Expr* Parser::vector_from_list(Expr* v, Expr* list) {
     Type* et = vector_element(v->ty);
     bool reassign = vec_reassign_;
@@ -909,25 +922,11 @@ Expr* Parser::vector_from_list(Expr* v, Expr* list) {
     if (cxx() && list->args().size() == 1 && list->args()[0]->kind != ExprKind::InitList
         && list->args()[0]->ty->is_vector() && same_type(list->args()[0]->ty, v->ty))
         return copy_owning(v, list->args()[0], list->loc, !reassign);
-    if (cxx() && !reassign && list->args().size() == 1 && list->args()[0]->kind != ExprKind::InitList
-        && is_init_list(Types::unqual(unref(list->args()[0]->ty))) && !converts(list->args()[0], et)) {
+    if (cxx() && !reassign && vector_ctor_args(et, list->args())) {
         Vec<Expr*> args = list->args();
+        if (args.size() == 2 && args[0]->kind == ExprKind::InitList) return vector_from_list(v, args[0]);
         return vector_init_at([&] { return v; }, v->ty, args, nullptr, list->loc);
     }
-    if (cxx() && !reassign && list->args().size() >= 2 && list->args()[0]->kind != ExprKind::InitList)
-        if (const Type* tag = Types::unqual(unref(list->args()[0]->ty));
-            tag->is_struct() && tag->sd && !tag->sd->user_class && interner().name(tag->sd->name) == "from_range_t") {
-            Vec<Expr*> args = list->args();
-            return vector_init_at([&] { return v; }, v->ty, args, nullptr, list->loc);
-        }
-    if (cxx() && !reassign && !list->args().empty())
-        if (Expr* al = list->args().back(); al->kind != ExprKind::InitList
-            && lib_tmpl(Types::unqual(unref(al->ty)), "allocator")
-            && (list->args().size() == 1 || !converts(al, et))) {
-            Vec<Expr*> args = list->args();
-            if (args.size() == 2 && args[0]->kind == ExprKind::InitList) return vector_from_list(v, args[0]);
-            return vector_init_at([&] { return v; }, v->ty, args, nullptr, list->loc);
-        }
     if (cxx() && !reassign && (et->is_struct() || et->is_ptr() || et->is_enum)
         && !list->args().empty() && list->args().size() <= 2 && list->args()[0]->kind != ExprKind::InitList
         && list->args()[0]->ty->is_integer()
@@ -950,6 +949,8 @@ Expr* Parser::vector_from_list(Expr* v, Expr* list) {
             }
         }
         Type* a = decayed_type(list->args()[0]);
+        if (Expr*& end = list->args()[1]; a->is_ptr() && end->kind == ExprKind::InitList && !converts(list->args()[0], et))
+            end = scalar_list_cast(a, end, end->loc);
         Type* b = decayed_type(list->args()[1]);
         if (a->kind == TypeKind::Ptr && b->kind == TypeKind::Ptr && same_type(a->base, b->base)
             && a->base->kind != TypeKind::Func && !converts(list->args()[0], et)

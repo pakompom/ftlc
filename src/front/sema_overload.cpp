@@ -1386,7 +1386,7 @@ bool Parser::list_converts(Type* b, Expr* a, bool copy_list) {
             user_ctor = true;
             dflt |= !m->always_explicit && m->sig_required == 0;
         }
-    if (!user_ctor) return list_fits_aggregate(a, b);
+    if (!user_ctor && (!b->sd->inherit_ctors || a->args().empty())) return list_fits_aggregate(a, b);
     if (a->args().empty()) return dflt || il_ctor;
     InitKind k = !copy_list && (b->sd->user_class || lib_tmpl(b, "pair")) ? InitKind::List : InitKind::CopyList;
     bool sv = exchange(ics_list_probe_, true);
@@ -2016,6 +2016,9 @@ class_ref:
             if (a->kind == ExprKind::InitList && a->args().size() == 2 && a->args()[1]->ty && a->args()[1]->ty->is_string())
                 return bad;
             auto pair_ctor = [&](Expr* x, Expr* y) {
+                // A braced end iterator can use the type deduced from the first argument.
+                if (y->kind == ExprKind::InitList && y->args().size() > 1)
+                    return x->ty && x->ty->is_class() && conv_seq(nullptr, x->ty, y, false).viable();
                 return !x->ty || !y->ty || x->kind == ExprKind::InitList || y->kind == ExprKind::InitList
                     || !unref(x->ty)->is_arith() || unref(y->ty)->is_arith();
             };
@@ -2045,15 +2048,27 @@ class_ref:
                 if (xs.size() == 1 && xs[0]->kind != ExprKind::InitList && xs[0]->kind != ExprKind::Desig
                     && same_type(Types::unqual(unref(xs[0]->ty)), Types::unqual(b)) && simple_elem_mismatch(xs[0], b->base))
                     return seq(ConvSeq::Standard, ConvSeq::Exact);
-                bool range = xs.size() == 2 && xs[0]->kind != ExprKind::InitList && xs[0]->kind != ExprKind::Desig
-                    && xs[1]->kind != ExprKind::InitList && xs[1]->kind != ExprKind::Desig
-                    && (xs[0]->ty->is_ptr() || (xs[0]->ty->is_class() && declares_operator(xs[0]->ty, "operator*")))
-                    && same_type(Types::unqual(xs[0]->ty), Types::unqual(xs[1]->ty));
-                range |= xs.size() == 2 && simple_elem_mismatch(xs[0], b->base) && xs[0]->kind != ExprKind::InitList
-                    && xs[0]->ty->is_integer() && !simple_elem_mismatch(xs[1], b->base);
-                for (usize i = 0; !range && i < xs.size(); ++i)
-                    if (simple_elem_mismatch(xs[i], b->base)) return bad;
-                return seq(ConvSeq::User, ConvSeq::Exact);
+                if (vector_ctor_args(b->base, xs)) {
+                    if (xs.size() == 1 && is_init_list(unref(xs[0]->ty)) && !conv_seq(nullptr, b, xs[0], false).viable())
+                        return bad;
+                    return seq(ConvSeq::User, ConvSeq::Exact);
+                }
+                auto mismatch = [&](Expr* x) {
+                    return x->kind == ExprKind::InitList ? !conv_seq(nullptr, b->base, x, false).viable()
+                                                        : simple_elem_mismatch(x, b->base);
+                };
+                if (xs.size() == 2 && xs[0]->kind != ExprKind::InitList && xs[0]->kind != ExprKind::Desig) {
+                    Type* first = Types::unqual(decayed_type(xs[0]));
+                    if (first->is_integer() && mismatch(xs[0]) && !mismatch(xs[1]))
+                        return seq(ConvSeq::User, ConvSeq::Exact);
+                    // Range arguments are deduced by value, so an array decays to a pointer.
+                    if ((first->is_ptr() || (first->is_class() && declares_operator(first, "operator*")))
+                        && xs[1]->kind != ExprKind::Desig
+                        && (xs[1]->kind == ExprKind::InitList ? conv_seq(nullptr, first, xs[1], false).viable()
+                                                             : same_type(first, Types::unqual(decayed_type(xs[1])))))
+                        return seq(ConvSeq::User, ConvSeq::Exact);
+                }
+                return any_of(xs, mismatch) ? bad : seq(ConvSeq::User, ConvSeq::Exact);
             }
             if (at->is_class() && is_init_list(at))
                 return same_type(Types::unqual(at->sd->bindings.at(0).second.ty), Types::unqual(b->base)) ? seq(ConvSeq::User, ConvSeq::Exact) : bad;
