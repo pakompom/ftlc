@@ -133,8 +133,9 @@ Var* Parser::function_symbol(Func* f) {
         // like a weak data address. Both use the same pointer slot in IR.
         g->weak_undef = f->weak_import();
         g->link_name = interner().intern(object_key(f));
-        use(f);
     }
+    // An overload probe can cache the symbol and then unqueue the body.
+    use(f);
     return g;
 }
 
