@@ -2026,6 +2026,9 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     if (cxx() && (l->ty->is_struct() || r->ty->is_struct())) {
         auto conv = [&](Expr* x, Expr* other) {
             if (!x->ty->is_struct()) return x;
+            // Comparing two values of the same enum avoids promoting the enum operand.
+            if (other->ty->is_enum && op >= ExprKind::Eq && op <= ExprKind::Ge)
+                if (Expr* e = user_conversion(x, other->ty)) return e;
             bool obj_ptr = op == ExprKind::Add || op == ExprKind::Sub;
             auto scalar = [&](Type* r) {
                 return scalar_or_ref_to_scalar(r) && !unref(r)->is_arith()

@@ -1341,6 +1341,10 @@ Expr* Parser::three_way(Expr* l, Expr* r, SrcLoc loc, bool written) {
         }
     } else if (Expr *cl = l, *cr = r; cxx() && converted_to_defaulted_cmp(cl, cr, loc, 2)) {
         res = three_way(cl, cr, loc, written);
+    } else if (Expr* x = r->ty->is_enum ? user_conversion(l, r->ty) : nullptr) {
+        res = three_way(x, r, loc, written);
+    } else if (Expr* x = l->ty->is_enum ? user_conversion(r, l->ty) : nullptr) {
+        res = three_way(l, x, loc, written);
     } else if (Expr *bl = builtin_operand(l, false, loc), *br = builtin_operand(r, false, loc); bl != l || br != r) {
         res = three_way(bl, br, loc, written);
     } else if (Expr *pl = ptr_operand(l), *pr = ptr_operand(r); (pl != l || pr != r) && pl->ty->is_ptr() && pr->ty->is_ptr()) {
