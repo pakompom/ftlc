@@ -3085,8 +3085,9 @@ Expr* Parser::deref(Expr* e, SrcLoc loc) {
         }
         fatal(loc, "dereferencing 'void*'");
     }
+    // Folding *&x must preserve any qualifiers added or removed by a cast.
     if (e->kind == ExprKind::AddrOf && same_type(e->a->ty, e->ty->base)
-        && !(cxx() && ((e->ty->pcv | e->ty->base->cv) & ~e->a->ty->cv & (Type::cv_const | Type::cv_volatile))))
+        && (!cxx() || (e->ty->pcv | e->ty->base->cv) == e->a->ty->cv))
         return e->a;
     return at_operator(pointee_obj(e->ty->base, e), ExprKind::Deref, loc);
 }
