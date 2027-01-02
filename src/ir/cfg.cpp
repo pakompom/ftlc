@@ -111,7 +111,11 @@ bool has_cycle(const Function& f, bool unreached_too) {
 }
 
 void drop_dead(Function& f) {
-    for (Block* b : f.blocks) b->erase_if([](Inst* i) { return i->dead; });
+    for (Block* b : f.blocks)
+        b->erase_if([](Inst* i) {
+            if (i->dead) i->ops.release();
+            return i->dead;
+        });
 }
 
 Inst* clone_inst(Function& f, const Inst* i) {

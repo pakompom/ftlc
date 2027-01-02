@@ -179,8 +179,11 @@ struct Replacer {
             if (k < n)
                 b->edit_insts([&](Vec<Inst*>& v) {
                     usize w = k;
-                    for (usize j = k + 1; j < n; ++j)
-                        if (Inst* i = v[j]; !i->dead) v[w++] = i, resolve_all(f, t, i, any);
+                    for (usize j = k; j < n; ++j) {
+                        Inst* i = v[j];
+                        if (i->dead) i->ops.release();
+                        else v[w++] = i, resolve_all(f, t, i, any);
+                    }
                     v.resize(w);
                 });
         }

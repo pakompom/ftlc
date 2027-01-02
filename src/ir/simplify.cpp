@@ -3033,7 +3033,13 @@ template <bool Count> static bool dead_code(Function& f, u32* uses) {
         if (any) holes.push_back(b);
     }
     if (!dead) return false;
-    for (Block* b : holes) b->erase_if([st, live](Inst* i) { return st[i->id] != live; });
+    for (Block* b : holes)
+        b->erase_if([st, live](Inst* i) {
+            if (st[i->id] == live) return false;
+            // release_body only visits instructions still in a block.
+            i->ops.release();
+            return true;
+        });
     return true;
 }
 

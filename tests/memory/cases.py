@@ -6,6 +6,7 @@ from separate_support import Program, arm64, check, disassembly
 
 test_shared_indices = Program("index.c")
 test_nested_select = Program("choose.cpp")
+test_phi_liveness = Program("joins.c")
 test_transparent_union = Program("main.c")
 test_constant_copies = Program("copy.cpp")
 test_vector_pairs = Program("pairs.c")

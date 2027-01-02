@@ -28,10 +28,10 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     slot_of.assign(n, -1);
     struct Slot {
         Ty mem = Ty::None, val = Ty::None;
-        u8 ok = 1, punned = 0, wide8 = 0, live_in = 0;
+        u8 ok = 1, punned = 0, wide8 = 0;
         i8 load_signed = -1;
         bool both_signs = false;
-        i32 promo = -1, last_store = -1;
+        i32 promo = -1, access = -1;
     };
     Scratch<Vec<Slot>> sl;
     sl.assign(allocas.size(), {});
@@ -42,7 +42,12 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     };
     for (usize k = 0; k < allocas.size(); ++k) slot_of[allocas[k]->id] = i32(k);
     BlockMap<u8> accessed(f);
-    Scratch<Vec<Pair<i32, Block*>>> stores;
+    // One entry per slot and block, linked by slot in reverse block order.
+    struct Access {
+        i32 block, next;
+        bool read_before_store = false, store = false, first_store32 = false;
+    };
+    Scratch<Vec<Access>> accesses;
     for (Inst* i : insts_of(f)) {
         Inst* const* iops = i->ops.data();
         for (usize k = 0, nk = i->ops.size(); k < nk; ++k) {
@@ -52,11 +57,18 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
             bool fine = false;
             if ((i->op == Op::Load || i->op == Op::Store) && k == 0) {
                 accessed[i->block] = 1;
-                if (i->op == Op::Store && sl[s].last_store != i->block->id) {
-                    sl[s].last_store = i->block->id;
-                    stores.push_back({s, i->block});
+                i32& head = sl[s].access;
+                if (head < 0 || accesses[head].block != i->block->id) {
+                    accesses.push_back({i->block->id, head});
+                    head = i32(accesses.size() - 1);
                 }
-                if (i->op == Op::Load && sl[s].last_store != i->block->id) sl[s].live_in = 1;
+                if (Access& a = accesses[head]; !a.store) {
+                    if (i->op == Op::Load) a.read_before_store = true;
+                    else {
+                        a.store = true;
+                        a.first_store32 = !i->lifetime && ty_size(i->mem) == 4;
+                    }
+                }
                 lifetime_seen |= i->lifetime;
                 if (i->mem == Ty::I8 || i->mem == Ty::I16) narrow.push_back(i);
                 Ty vt = i->op == Op::Load ? i->ty : i->ops[1]->ty;
@@ -121,46 +133,62 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     std::fill(df_last.begin(), df_last.end(), 0);
     frontier_walk([&](Block* r, Block* b) { df[--df_at[r->id]] = b; });
     Vec<Vec<Inst*>> phi_at(nb);
-    Scratch<Vec<u32>> def_at;
-    def_at.assign(usize(np) + 1, 0);
-    Scratch<Vec<Block*>> def_blocks, work, phi_blocks;
-    {
-        for (auto [s, b] : stores)
-            if (sl[s].promo >= 0) ++def_at[usize(sl[s].promo)];
-        for (usize k = 0; k < usize(np); ++k) def_at[k + 1] += def_at[k];
-        def_blocks.assign(def_at[np], nullptr);
-        for (usize k = stores.size(); k-- > 0;) {
-            auto [s, b] = stores[k];
-            if (sl[s].promo >= 0) def_blocks[--def_at[usize(sl[s].promo)]] = b;
-        }
-    }
+    Scratch<Vec<Block*>> work, reads, candidates, phi_blocks;
     struct Placed {
-        i32 phi = -1, work = -1;
+        i32 phi = -1, def = -1, live = -1;
     };
     Scratch<Vec<Placed>> placed;
     placed.assign(nb, {});
     for (usize k = 0; k < allocas.size(); ++k) {
         i32 p = sl[k].promo;
-        if (p < 0 || !(sl[k].live_in || sl[k].punned & 2)) continue;
-        work.assign(def_blocks.begin() + def_at[p], def_blocks.begin() + def_at[p + 1]);
-        for (Block* b : work) placed[b->id].work = p;
+        if (p < 0) continue;
+        work.clear();
+        reads.clear();
+        for (i32 j = sl[k].access; j >= 0; j = accesses[j].next) {
+            const Access& a = accesses[j];
+            if (a.store) {
+                placed[a.block].def = p;
+                if (df_at[a.block] != df_at[a.block + 1]) work.push_back(f.blocks[a.block]);
+            }
+            // A partial store reads the previous high bits.
+            if (a.read_before_store || (a.first_store32 && (sl[k].punned & 2))) {
+                placed[a.block].live = p;
+                reads.push_back(f.blocks[a.block]);
+            }
+        }
+        if (work.empty() || reads.empty()) continue;
+        usize operands = 0;
+        candidates.clear();
         while (!work.empty()) {
             Block* b = take_back(work);
             for (u32 e = df_at[b->id]; e < df_at[b->id + 1]; ++e) {
                 Block* d = df[e];
                 if (placed[d->id].phi == p) continue;
                 placed[d->id].phi = p;
-                Inst* phi = f.new_inst(Op::Phi, sl[k].val);
-                phi->imm = p;
-                phi->block = d;
-                phi->ops.assign(d->preds.size(), nullptr);
-                if (phi_at[d->id].empty()) phi_blocks.push_back(d);
-                phi_at[d->id].push_back(phi);
-                if (placed[d->id].work != p) {
-                    placed[d->id].work = p;
-                    work.push_back(d);
-                }
+                candidates.push_back(d);
+                operands += d->preds.size();
+                if (placed[d->id].def != p) work.push_back(d);
             }
+        }
+        // Walk back from reads to definitions. For long live ranges the walk
+        // can cost more than building the phis, so stop and keep them all.
+        while (!reads.empty() && reads.back()->preds.size() <= operands) {
+            Block* b = take_back(reads);
+            operands -= b->preds.size();
+            for (Block* x : b->preds)
+                if (placed[x->id].live != p && placed[x->id].def != p) {
+                    placed[x->id].live = p;
+                    reads.push_back(x);
+                }
+        }
+        for (Block* d : candidates) {
+            if (reads.empty() && placed[d->id].live != p) continue;
+            Inst* phi = f.new_inst(Op::Phi, sl[k].val);
+            phi->imm = p;
+            phi->block = d;
+            phi->ops.assign(d->preds.size(), nullptr);
+            if (phi_at[d->id].empty()) phi_blocks.push_back(d);
+            phi_at[d->id].push_back(phi);
         }
     }
     for (Block* b : phi_blocks) {
