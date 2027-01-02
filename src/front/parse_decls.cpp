@@ -4732,7 +4732,7 @@ void Parser::using_directive() {
     u32 sym = expect(Tok::Ident).sym;
     expect(Tok::Semi);
     if (sym == S_std && q < 0) {
-        if (cur_ns_ && depth() == 0 && !nss_[cur_ns_].using_std_pos) {
+        if (depth() == 0 && !nss_[cur_ns_].using_std_pos) {
             nss_[cur_ns_].using_std_pos = in_runtime() || pos_ < user_start_ ? SIZE_MAX : pos_;
             forget_all_lookups();
         }
@@ -4886,6 +4886,10 @@ void Parser::using_declaration() {
             used_decl_funcs_.insert(static_cast<Func*>(copy.p));
         bring(sym, copy, sym_loc);
     };
+    auto note_std_using = [&](u32 sym, SrcLoc at) {
+        u64 key = u64(cur_ns_) << 32 | sym;
+        if (ns_used_lib_at_.insert(key).second) unit_edit(UnitEdit::NsUsedAt, 0, nullptr, key, at);
+    };
     usize end;
     int q = qual_chain(0, &end);
     note_lookup_change();
@@ -4909,7 +4913,7 @@ void Parser::using_declaration() {
             if (u32 sym = peek(end).sym; !interner().in_base(sym) && !name_class(sym)
                 && !lookup_q(-2, sym) && !is_concept_sym(sym) && !unsupported_name(interner().name(sym)))
                 error(peek(end).loc(), "no member '{}' in namespace 'std'", interner().name(sym));
-        if (q == -2 && depth() == 0 && !cur_ns_ && peek(end).kind == Tok::Ident) global_lib_usings_.insert(peek(end).sym);
+        if (q == -2 && depth() == 0 && !cur_ns_ && peek(end).kind == Tok::Ident) note_std_using(peek(end).sym, peek(end).loc());
         if (q == -2 && more && peek(end).kind == Tok::Ident) {
             pos_ += end + 2;
             return using_declaration();
@@ -4931,8 +4935,7 @@ void Parser::using_declaration() {
         && (e ? e->kind == EntryKind::Func || e->kind == EntryKind::Template : builtin_name(sym)))
     {
         if (ns_used_lib_.try_emplace(ns_mangle(sym), sym).second) unit_edit(UnitEdit::NsUsed, ns_mangle(sym), nullptr, 0, sym_loc);
-        if (ns_used_lib_at_.insert(u64(cur_ns_) << 32 | sym).second)
-            unit_edit(UnitEdit::NsUsedAt, 0, nullptr, u64(cur_ns_) << 32 | sym, sym_loc);
+        note_std_using(sym, sym_loc);
     }
     if (lib && (!e || e->kind == EntryKind::Func)) {
         if (e) {

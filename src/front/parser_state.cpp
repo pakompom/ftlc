@@ -626,7 +626,20 @@ const Entry* Parser::lookup_in_ns(u32 ns, u32 sym, bool via_using, NsSeen* seen)
     need_decl(sym);
     if (sym >= table_.size()) return nullptr;
     const auto& st = table_[sym];
-    const Entry *unnamed = nullptr, *unread = nullptr;
+    const Entry *unnamed = nullptr, *unread = nullptr, *library = nullptr;
+    auto std_only = [&](const Entry& e) {
+        if (!e.rt || !e.in_std || e.kind == EntryKind::Namespace || in_runtime()) return false;
+        usize at = nss_[0].using_std_pos;
+        if ((at && using_visible(at)) || ns_used_lib_at_.contains(sym)) return false;
+        // A C function can share an overload set with std, or be a built-in
+        // like abs whose overloads are all defined in the C++ prelude.
+        const Func* f = e.kind == EntryKind::Func ? static_cast<const Func*>(e.p)
+            : e.kind == EntryKind::Template ? static_cast<const TemplateDef*>(e.p)->plain : nullptr;
+        if (f && builtin_name(sym)) return false;
+        for (; f; f = f->next_overload)
+            if (f->c_runtime || !f->runtime) return false;
+        return true;
+    };
     for (usize i = st.size(); i-- > 0;) {
         if (st[i].depth != 0 || type_lookup_hides(st[i])) continue;
         if (view_filter_ && st[i].kind == EntryKind::Type && !st[i].rt && view_hides(st[i].p)) [[unlikely]]
@@ -644,8 +657,13 @@ const Entry* Parser::lookup_in_ns(u32 ns, u32 sym, bool via_using, NsSeen* seen)
             unread = &st[i];
             continue;
         }
-        if (!via_unnamed) return &st[i];
-        if (!unnamed) unnamed = &st[i];
+        // The C++ prelude shares namespace 0 with C declarations. For ::name,
+        // search using-directives before falling back to an entry from std.
+        if (via_unnamed) {
+            if (!unnamed) unnamed = &st[i];
+        } else if (!ns && via_using && st.size() > 1 && std_only(st[i])) {
+            if (!library) library = &st[i];
+        } else return &st[i];
     }
     if (unnamed) return unnamed;
     if (unread) return unread;
@@ -658,6 +676,7 @@ const Entry* Parser::lookup_in_ns(u32 ns, u32 sym, bool via_using, NsSeen* seen)
                 if (const Entry* e = lookup_in(u, sym, true, seen)) return e;
         }
     }
+    if (library) return library;
     if (via_using && ns && nss_[ns].using_std_pos
         && (nss_[ns].using_std_pos == SIZE_MAX || using_visible(nss_[ns].using_std_pos)))
         for (usize i = st.size(); i-- > 0;)
@@ -966,10 +985,12 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
                 fatal(loc, "redefinition of concept '{}' as a different kind of entity", interner().name(sym));
     forget_lookup(sym);
     auto& stack = table_[sym];
+    // Keep C headers from the shared prelude in the global namespace.
+    bool std_prelude = !cur_ns_ && in_runtime() && cxx_lib_pos(pos_) && !in_ranges(lx_.c_shared_lib, pos_);
     if ((force_global_ || (sym == lazy_decl_sym_ && lazy_decl_sym_)) && depth() > 0) {
         usize i = 0;
         while (i < stack.size() && stack[i].depth == 0) ++i;
-        stack.insert(stack.begin() + i, {kind, 0, p, value, in_runtime(), cur_ns_});
+        stack.insert(stack.begin() + i, {kind, 0, p, value, in_runtime(), cur_ns_, false, std_prelude});
         if (pos_ >= first_pass_end_) stack[i].seq = ++decl_seq_;
         scopes_[0].push_back(sym);
         return;
@@ -977,7 +998,7 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
     if (demand_reading_ && depth() == 0 && in_runtime() && !stack.empty() && stack.back().depth == 0 && !stack.back().rt) {
         usize i = stack.size();
         while (i > 0 && stack[i - 1].depth == 0 && !stack[i - 1].rt) --i;
-        stack.insert(stack.begin() + i, {kind, 0, p, value, true, cur_ns_});
+        stack.insert(stack.begin() + i, {kind, 0, p, value, true, cur_ns_, false, std_prelude});
         scopes_[0].push_back(sym);
         return;
     }
@@ -1107,9 +1128,8 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
     }
     stack.push_back(
         {kind, depth(), p, value, in_runtime(), cur_ns_,
-         class_body_depth_ > 0
-                     && (kind == EntryKind::Type || kind == EntryKind::EnumConst || kind == EntryKind::Template),
-                 in_user_std_}
+         class_body_depth_ > 0 && (kind == EntryKind::Type || kind == EntryKind::EnumConst || kind == EntryKind::Template),
+         in_user_std_ || std_prelude}
     );
     if (depth() == 0 && pos_ >= first_pass_end_ && !demand_reading_) stack.back().seq = ++decl_seq_;
     if (unit_langs_) note_lib_entry(sym, stack.back());

@@ -4395,7 +4395,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
         auto has = [&](const char* h) { return contains(lx_.includes, StringView(h)); };
         bool cpp = cxx()
             && (std_named || using_std_ || lib_using(sym) || in_runtime()
-                || global_lib_usings_.contains(sym) || ns_used_lib_at_.contains(u64(cur_ns_) << 32 | sym)
+                || ns_used_lib_at_.contains(sym) || (cur_ns_ && ns_used_lib_at_.contains(u64(cur_ns_) << 32 | sym))
                 || !(x->ty->is_arith() || is_sf(x->ty)) || has("math.h") || (name == "abs" && has("stdlib.h")));
         if (is_ld(x->ty) && (name == "abs" || name == "fabs") && cpp == cxx())
             return call_func(rt(HookId::rt_x87_fabsl), {x}, loc);

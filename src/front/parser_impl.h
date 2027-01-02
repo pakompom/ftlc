@@ -4212,7 +4212,6 @@ class Parser : TokenCursor, ParseState, SoftState {
     Vec<Pair<u32, u32>> lib_usings_;
     UnorderedSet<u64> ns_lib_funcs_;
     Vec<u8> ns_lib_syms_;
-    UnorderedSet<u32> global_lib_usings_;
     UnorderedMap<u32, u32> ns_used_lib_;
     UnorderedSet<const Func*> used_decl_funcs_;
     struct OverloadIndex {

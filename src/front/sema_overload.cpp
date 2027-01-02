@@ -618,7 +618,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         Entry* x = const_cast<Entry*>(e);
         if (decl_internal_ || (!cxx() && !replaces_library(static_cast<Func*>(x->p)->ty, ty)))
             return nf->own_entry = true, declare(name, EntryKind::Func, nf, 0, loc), nf;
-        x->p = nf, x->rt = false, forget_lookup(name);
+        x->p = nf, x->rt = false, x->in_std = in_user_std_, forget_lookup(name);
         return nf;
     };
     Func** chain = nullptr;
