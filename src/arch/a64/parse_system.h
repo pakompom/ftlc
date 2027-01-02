@@ -16,8 +16,8 @@ static i64 a64_system_word(StringView t) {
 static i64 a64_system_register(StringView t) {
     static constexpr Pair<StringView, u32> regs[] = {
         {"cntvct_el0", 0x1BE040}, {"cntvctss_el0", 0x1BE0C0}, {"cntpct_el0", 0x1BE020}, {"cntfrq_el0", 0x1BE000},
-        {"tpidr_el0", 0x1BD040}, {"ctr_el0", 0x1B0020}, {"dczid_el0", 0x1B00E0}, {"midr_el1", 0x180000},
-        {"fpcr", 0x1B4400}, {"fpsr", 0x1B4420}};
+        {"tpidr_el0", 0x1BD040}, {"tpidrro_el0", 0x1BD060}, {"ctr_el0", 0x1B0020}, {"dczid_el0", 0x1B00E0},
+        {"midr_el1", 0x180000}, {"fpcr", 0x1B4400}, {"fpsr", 0x1B4420}};
     for (auto [name, bits] : regs)
         if (t == name) return bits;
     return -1;

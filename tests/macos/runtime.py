@@ -4,6 +4,7 @@ from separate_support import Program, disassembly
 
 
 test_thread_info = Program("thread.c")
+test_system_memory = Program("memory.cpp")
 
 
 def test_tls_checks(compiler, work):

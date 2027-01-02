@@ -329,7 +329,9 @@ long __FTL_NR_madvise(long a, long n, long advice, long, long, long) {
   return r == lo ? 0 : (memset((void*)lo, 0, (unsigned long)(hi - lo)), 0);
 }
 int madvise(void* a, unsigned long n, int advice) {
-  return (int)__ftl_sysret(advice == 4 ? __ftl_mac_ret(__darwin_madvise(a, n, 4)) : __FTL_NR_madvise((long)a, (long)n, advice, 0, 0, 0));
+  // The public API uses Darwin values. The internal Linux syscall uses 8 for MADV_FREE.
+  if (advice >= 4 && advice <= 8) return (int)__ftl_sysret(__ftl_mac_ret(__darwin_madvise(a, n, advice)));
+  return (int)__ftl_sysret(__FTL_NR_madvise((long)a, (long)n, advice, 0, 0, 0));
 }
 long __FTL_NR_mremap(long a, long old, long n, long flags, long, long) {
   long have = (old + 16383) & -16384L, want = (n + 16383) & -16384L;
