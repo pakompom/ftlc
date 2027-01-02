@@ -72,8 +72,7 @@ class FuncAlloc {
     Vec<i32> pos_;
     Vec<i32> block_from_, block_to_;
     Vec<LiveInterval> intervals_;
-    usize words_ = 0;
-    Vec<i32> live_idx_, live_val_;
+    LivenessSets live_;
     Vec<i32> call_positions_;
     Vec<Inst*> call_insts_;
     Vec<RegMask> call_masks_;
@@ -173,16 +172,8 @@ class FuncAlloc {
         }
     }
 
-    Vec<u64> compute_live_out() {
-        usize n = usize(f_.next_id);
-        usize nb = f_.blocks.size();
-        if (nb == 1 && f_.blocks[0]->succs.empty()) {
-            live_idx_.assign(n, -1);
-            live_val_.clear();
-            words_ = 0;
-            live_in_.clear();
-            return {};
-        }
+    void compute_liveness() {
+        if (f_.blocks.size() == 1 && f_.blocks[0]->succs.empty()) return;
         Vec<Pair<u32, i32>> uses, phi_uses;
         Vec<Inst*> used;
         bool listed = !opt_ && f_.cross_valid;
@@ -202,12 +193,12 @@ class FuncAlloc {
             uses_by_walk(uses, phi_uses);
         }
         auto defines = [&](const Inst* i) { return i->op == Op::Phi || (!t().folded(i->id) && defines_value(i)); };
-        return solve_liveness(f_, uses, phi_uses, listed ? &used : nullptr, defines,
-                              LivenessSets{live_idx_, live_val_, words_, live_in_});
+        solve_liveness(f_, uses, phi_uses, listed ? &used : nullptr, defines, live_);
     }
 
-    void build_intervals(const Vec<u64>& live_out) {
-        usize n = usize(f_.next_id), words = words_;
+    void build_intervals() {
+        compute_liveness();
+        usize n = usize(f_.next_id);
         if (intervals_.empty()) swap(intervals_, spare_intervals());
         if (intervals_.size() > n) intervals_.resize(n);
         for (LiveInterval& iv : intervals_) iv.reset();
@@ -219,9 +210,7 @@ class FuncAlloc {
             Block* b = f_.blocks[bi];
             i32 from = block_from_[b->id], to = block_to_[b->id];
             f32 w = weight_of(b);
-            for (usize wd = 0; wd < words; ++wd)
-                for (u64 m = live_out[bi * words + wd]; m; m &= m - 1)
-                    intervals_[live_val_[wd * 64 + __builtin_ctzll(m)]].add_range(from, to);
+            live_.each_out(bi, [&](i32 v) { intervals_[v].add_range(from, to); });
             for (usize k = b->insts.size(); k-- > 0;) {
                 Inst* i = b->insts[k];
                 if (t().folded(i->id)) continue;
@@ -282,13 +271,13 @@ class FuncAlloc {
             if (e.exempt >= 0)
                 intervals_[e.exempt].fixed_hint = i8(__builtin_ctzll(e.exempt_regs)),
                 intervals_[e.exempt].fixed_first = true;
-        for (i32 v : live_val_) {
+        for (i32 v : live_.val) {
             LiveInterval& iv = intervals_[v];
             if (iv.ranges.size() > 1) iv.finish();
         }
 #ifdef FTL_CHECKED
         Vec<u8> crosses(n, 0);
-        for (i32 v : live_val_) crosses[v] = 1;
+        for (i32 v : live_.val) crosses[v] = 1;
         for (usize v = 0; v < n; ++v)
             if (intervals_[v].ranges.size() > 1 && !crosses[v])
                 fatal("intervals: %s %%%d has ranges in several blocks but is not in the liveness sets",
@@ -300,7 +289,6 @@ class FuncAlloc {
         return pool;
     }
 
-    Vec<u64> live_in_;
     Vec<Vec<Pair<i32, i32>>> region_children_;
     Vec<Vec<i32>> block_regions_;
     Vec<i32> child_at_p_, child_at_s_;
@@ -340,12 +328,6 @@ class FuncAlloc {
     void build_inst_of() {
         inst_of_.assign(usize(f_.next_id), nullptr);
         for (Inst* i : insts_of(f_)) inst_of_[i->id] = i;
-    }
-    template <class F>
-    void for_each_live_in(const Block* b, F&& fn) {
-        for (usize wd = 0; wd < words_; ++wd)
-            for (u64 bits = live_in_[usize(b->id) * words_ + wd]; bits; bits &= bits - 1)
-                fn(usize(live_val_[wd * 64 + usize(__builtin_ctzll(bits))]));
     }
     void add_region(const Vec<Block*>& body, Vec<Pair<i32, i32>>& children) {
         if (children.empty()) return;
@@ -460,7 +442,7 @@ class FuncAlloc {
                 for (Block* p : h->preds)
                     if (in_stamp[p->id] != gen) w += 2.0f * weight_of(p);
             }
-            for_each_live_in(h, [&](usize v) {
+            live_.each_in(h->id, [&](usize v) {
                 if (v >= n || (cover_stamp[v] == gen && enclosing[v] < 0)) return;
                 if (!intervals_[v].allowed || intervals_[v].empty() || !inst_of_[v]) return;
                 if (inst_of_[v]->block && in_stamp[inst_of_[v]->block->id] == gen) return;
@@ -576,7 +558,7 @@ class FuncAlloc {
                 }
                 LiveRanges lr = region_ranges(region);
                 Vec<Pair<i32, i32>> children;
-                for_each_live_in(d, [&](usize v) {
+                live_.each_in(d->id, [&](usize v) {
                     if (v >= n || covered[v] == gen || !intervals_[v].allowed || intervals_[v].empty()
                         || !inst_of_[v])
                         return;
@@ -620,7 +602,7 @@ class FuncAlloc {
             Vec<Pair<i32, i32>> children;
             if (n_spills_ == 0 && !any)
                 pre_split_ = intervals_;
-            for_each_live_in(w, [&](usize v) {
+            live_.each_in(w->id, [&](usize v) {
                 if (v >= n || !intervals_[v].allowed || intervals_[v].empty() || !inst_of_[v]) return;
                 if (inst_of_[v]->block && rin[inst_of_[v]->block->id]) return;
                 i32 c = cut_child(v, lr, intervals_[v].weight);
@@ -771,10 +753,6 @@ class FuncAlloc {
         return any_split_ && split_home_[v] != no_loc ? split_home_[v]
                                                                           : loc_[v];
     }
-    bool live_in_at(i32 v, Block* s) const {
-        i32 g = live_idx_[v];
-        return g >= 0 && (live_in_[usize(s->id) * words_ + usize(g) / 64] >> (g & 63)) & 1;
-    }
     void split_moves(Block* p, Block* s, Vec<PMove>& moves) {
         if (!any_split_ || block_regions_[p->id] == block_regions_[s->id]) return;
         split_stamp_gen_ += 3;
@@ -793,7 +771,7 @@ class FuncAlloc {
             if (st < g) return;
             bool in_p = st == g || st == g + 2, in_s = st == g + 1 || st == g + 2;
             st = 0;
-            if (!live_in_at(v, s)) return;
+            if (!live_.live_in_at(v, s)) return;
             i32 home = split_home_[v];
             i32 src = in_p ? loc_[child_at_p_[v]] : home;
             i32 dst = in_s ? loc_[child_at_s_[v]] : home;

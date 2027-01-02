@@ -364,10 +364,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
     template <class F>
     void spares(F&& f) {
-        f(skip_, order_, carry_fused_, flag_pass_, loc_, pos_, block_from_, block_to_, live_idx_, live_val_,
+        f(skip_, order_, carry_fused_, flag_pass_, loc_, pos_, block_from_, block_to_, live_.idx, live_.val,
           call_positions_, call_insts_, scratch_points_, alloc_scratch_,
           spill_off_, alloca_off_, seg_at_, slot_of_, block_segs_, pre_loads_, loop_slot_, home_loc_,
-          uses_.start, uses_.list, block_pos_, jump_fix_, jump_target_, flags_from_prev_, live_in_,
+          uses_.start, uses_.list, block_pos_, jump_fix_, jump_target_, flags_from_prev_, live_.rows,
           child_at_p_, child_at_s_, split_home_, inst_of_, split_stamp_, outer_of_, pre_split_, call_freq_, call_block_, call_saves_, save_stamp_, pos_fix_, placed_, code_of_, jt_of_,
           table_block_, framed_blocks_, restore_at_, frame_required_by_block_, occ_, spill_at_, def_slot_,
           call_moves_, pm_rr_, pm_rest_, saved_regs_, remat_);
@@ -1228,7 +1228,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (opt_) find_jump_tables();
         compute_scratch_points();
         vec_loads_.clear();
-        build_intervals(compute_live_out());
+        build_intervals();
         if (!vec_loads_.empty()) discount_reloadable_loads();
         if (shared_from_ < shared_to_)
             for (Inst* i : insts_of(f_))

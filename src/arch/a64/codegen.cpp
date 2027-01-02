@@ -2354,7 +2354,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 alloc_scratch_.push_back({pos_[i->id], -1, mask, 0});
                 scratch_points_.push_back({pos_[i->id], mask});
             }
-        build_intervals(compute_live_out());
+        build_intervals();
     }
 
     void layout_frame() {
